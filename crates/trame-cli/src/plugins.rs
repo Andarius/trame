@@ -224,7 +224,7 @@ fn build(list: &Path, format: &str, tag: &str) -> Result<PathBuf> {
         .args(["scripts/rust-package.sh", format])
         .env("PATH", &path)
         .env("TRAME_UPDATE_VIA", "rebuild")
-        // the fast local profile: the cached checkout keeps incremental state across rebuilds
+        .env("TRAME_LTO_INCREMENTAL", "1")
         .current_dir(&dir))?;
     Ok(dir.join(match format {
         "deb" => "dist/linux/trame.deb",

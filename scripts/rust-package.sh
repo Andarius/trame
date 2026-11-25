@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # DESCRIPTION: Build the native desktop packages (Linux x86_64, macOS arm64) with pinned PostgreSQL 18 resources.
 # USAGE: scripts/rust-package.sh [prepare|cli|deb|appimage|dmg]
-# Locally (plugin rebuilds included) it builds without LTO (fast rebuilds); CI, or TRAME_FULL_RELEASE=1
-# (bin/quickstart.sh), uses the shipped release profile. Switching between the two rebuilds everything once.
+# Local builds skip LTO by default. TRAME_LTO_INCREMENTAL=1 keeps thin LTO for plugin rebuilds.
+# CI and TRAME_FULL_RELEASE=1 use the shipped release profile.
 # TRAME_BUNDLE_ONLY=1 (Linux) bundles the binary an earlier run built, without rebuilding.
 # EXAMPLES: scripts/rust-package.sh deb
 #           scripts/rust-package.sh dmg   # on macOS arm64
@@ -20,11 +20,11 @@ esac
 sha="$(git rev-parse --short HEAD 2>/dev/null || printf src)"
 dirty="$(git status --porcelain --untracked-files=normal 2>/dev/null || true)"
 export TRAME_BUILD="$sha${dirty:+-dirty}"
-# local packages skip LTO and keep incremental: ~6s instead of ~75s per rebuild; CI ships the full profile
 if [[ -z "${CI:-}" && -z "${TRAME_FULL_RELEASE:-}" ]]; then
-    export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_INCREMENTAL=true
-    # linuxdeploy's per-library dpkg-query copyright lookups: AppImage bundling ~178s → ~32s; CI keeps them
-    export DISABLE_COPYRIGHT_FILES_DEPLOYMENT=1
+    export CARGO_PROFILE_RELEASE_INCREMENTAL=true DISABLE_COPYRIGHT_FILES_DEPLOYMENT=1
+    if [[ "${TRAME_LTO_INCREMENTAL:-}" != 1 ]]; then
+        export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+    fi
 fi
 # psql uses the host's GNU Readline (GPL-3) instead of shipping it in the AppImage
 export LINUXDEPLOY_EXCLUDED_LIBRARIES="libreadline.so*"
