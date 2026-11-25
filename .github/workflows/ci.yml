@@ -149,7 +149,19 @@ jobs:
 
       - uses: ./.github/actions/native-setup
 
+      - name: Cache incremental release builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/release/incremental
+          key: lto-inc-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: |
+            lto-inc-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            lto-inc-${{ runner.os }}-
+
       - name: Build native deb
+        env:
+          CARGO_PROFILE_RELEASE_INCREMENTAL: "true"
+          CARGO_INCREMENTAL: "1" # Override rust-cache's CARGO_INCREMENTAL=0.
         run: bash scripts/rust-package.sh deb && dpkg-deb -f dist/linux/trame.deb Version
 
   # the one required status check: green only when every job above passed or was skipped

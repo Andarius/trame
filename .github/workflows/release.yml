@@ -84,7 +84,18 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev \
             libicu74 liburing2 libnuma1 libxml2 libldap2 libpam0g libzstd1 liblz4-1 libpq5
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Cache incremental release builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/release/incremental
+          key: lto-inc-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ needs.prepare.outputs.commit }}
+          restore-keys: |
+            lto-inc-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            lto-inc-${{ runner.os }}-
       - name: Build deb
+        env:
+          CARGO_PROFILE_RELEASE_INCREMENTAL: "true"
+          CARGO_INCREMENTAL: "1" # Override rust-cache's CARGO_INCREMENTAL=0.
         run: bash scripts/rust-package.sh deb
       - name: Build snap
         # the snap only unpacks the deb: pack it on the runner (core24 = ubuntu-24.04) instead of in an LXD VM
@@ -123,7 +134,18 @@ jobs:
       - name: Rust toolchain
         run: rustup toolchain install  # reads rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Cache incremental release builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/release/incremental
+          key: lto-inc-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ needs.prepare.outputs.commit }}
+          restore-keys: |
+            lto-inc-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            lto-inc-${{ runner.os }}-
       - name: Build dmg (ad-hoc signed)
+        env:
+          CARGO_PROFILE_RELEASE_INCREMENTAL: "true"
+          CARGO_INCREMENTAL: "1" # Override rust-cache's CARGO_INCREMENTAL=0.
         run: bash scripts/rust-package.sh dmg
       - name: Upload macOS assets
         env:
