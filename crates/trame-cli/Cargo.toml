@@ -23,7 +23,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["json", "r
 rmcp = { version = "3.11.0", features = ["server", "transport-io", "macros"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
-sha2 = "0.11.1"
+sha2 = "0.11.2"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "process", "fs", "io-util", "net"] }
 trame-core = { path = "../trame-core" }
 uuid = { version = "1.29.3", features = ["v4"] }
