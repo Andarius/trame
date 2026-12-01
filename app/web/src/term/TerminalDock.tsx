@@ -4,7 +4,7 @@ import type { BoardData, Project } from "../api";
 import { projectFor } from "./project-for";
 import { appConfirm, EntityIcon, IconButton, MenuRow, Popover, PresenceDot, useLocalStorage } from "../ui/ui";
 import { needsYou } from "./attention";
-import { ChevronIcon, MaximizeIcon, PlusIcon, PopOutIcon, SidebarIcon, SplitDownIcon, SplitRightIcon, TerminalIcon } from "../ui/icons";
+import { ChevronIcon, MaximizeIcon, PinIcon, PlusIcon, PopOutIcon, SidebarIcon, SplitDownIcon, SplitRightIcon, TerminalIcon } from "../ui/icons";
 import { moveIn } from "./move-in";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { TerminalView } from "./TerminalView";
@@ -60,6 +60,14 @@ function TabMark({ project, agent }: { project: Project | null; agent?: string |
 const BoardContext = createContext<BoardData | null>(null);
 
 const HEIGHT_CODEC = { parse: (r: string) => Math.max(120, Number(r) || 300), stringify: String };
+// pinned shells, by terminal id (ids survive restarts; tab ids don't)
+const PINS_CODEC = {
+  parse: (r: string): string[] => {
+    const v: unknown = JSON.parse(r);
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  },
+  stringify: (v: string[]) => JSON.stringify(v),
+};
 
 // the card's project, else the shell's own, else the project of whichever card works in that folder
 const projectOf = (
@@ -118,7 +126,16 @@ export default function TerminalDock(
     if (cards.some(onBoard)) return false;
     return leaves(t.root).every((id) => !projectOf(id));
   };
-  const tabs = scope ? allTabs.filter(inScope) : allTabs;
+  // a pinned tab comes first and shows in every scope
+  const [pins, setPins] = useLocalStorage<string[]>("trame:termPinned", [], PINS_CODEC);
+  const pinned = (t: TermTab) => leaves(t.root).some((id) => pins.includes(id));
+  const togglePin = (t: TermTab) => {
+    const ids = leaves(t.root);
+    const on = pinned(t);
+    setPins((p) => [...p.filter((id) => terms[id] && !ids.includes(id)), ...(on ? [] : ids)]);
+  };
+  const shown = scope ? allTabs.filter((t) => pinned(t) || inScope(t)) : allTabs;
+  const tabs = [...shown.filter(pinned), ...shown.filter((t) => !pinned(t))];
   // the scoped card's Claude runs in a terminal outside Trame: offer to move it here
   const { live } = useAgents();
   const scopeCard = scope?.card ? board?.sessions.find((s) => s.id === scope.card) : undefined;
@@ -327,22 +344,42 @@ export default function TerminalDock(
                   )}
                   {panes.length > 1 && <span className="pl-1 text-[10px] text-ink-faint">{panes.length}</span>}
                 </button>
-                <IconButton
-                  tone="close"
-                  aria-label={`Close ${name}`}
-                  title="close (an agent keeps running, in the sidebar)"
-                  className={`shrink-0 px-1 ${t.id === active && open && !cover ? "" : "opacity-0 group-hover:opacity-100"}`}
-                  onClick={() => void closeTab(t.id)}
-                >
-                  ×
-                </IconButton>
+                {pinned(t) ? (
+                  <IconButton
+                    aria-label={`Unpin ${name}`}
+                    title="pinned: first in the strip, in every project (click to unpin)"
+                    className="shrink-0 px-1 text-copper"
+                    onClick={() => togglePin(t)}
+                  >
+                    <PinIcon size={12} />
+                  </IconButton>
+                ) : (
+                  <IconButton
+                    tone="close"
+                    aria-label={`Close ${name}`}
+                    title="close (an agent keeps running, in the sidebar)"
+                    className={`shrink-0 px-1 ${t.id === active && open && !cover ? "" : "opacity-0 group-hover:opacity-100"}`}
+                    onClick={() => void closeTab(t.id)}
+                  >
+                    ×
+                  </IconButton>
+                )}
                 {tabMenu === t.id && (
                   <Popover portal onClose={() => setTabMenu(null)} className="w-48">
+                    <MenuRow
+                      onClick={() => {
+                        setTabMenu(null);
+                        togglePin(t);
+                      }}
+                    >
+                      {pinned(t) ? "Unpin tab" : "Pin tab"}
+                    </MenuRow>
+                    {/* pinned tabs are left out: unpin one, or Ctrl+Shift+W, to close it */}
                     {([
                       ["Close other tabs", tabs.filter((x) => x.id !== t.id)],
                       ["Close tabs to the left", tabs.slice(0, i)],
                       ["Close tabs to the right", tabs.slice(i + 1)],
-                    ] as const).map(([label, group]) => (
+                    ] as const).map(([label, all]) => [label, all.filter((x) => !pinned(x))] as const).map(([label, group]) => (
                       <MenuRow
                         key={label}
                         disabled={group.length === 0}
