@@ -46,7 +46,8 @@ import { ImportClaudeModal } from "../modals/ImportClaudeModal";
 import { DemoBanner, WelcomeCard } from "./Demo";
 import { NewSessionModal, NewUdbModal } from "../modals/modals";
 import { DbActions, HeaderTitle, PageActions } from "./AppHeader";
-import { BoardToolbar } from "./BoardToolbar";
+import { DEFAULT_SORT, DisplayMenu } from "./DisplayMenu";
+import { Download, RefreshCw } from "lucide-react";
 import { Palette } from "./Palette";
 import { UsageBar } from "../term/UsageBar";
 import { useAgentsPoll, useSelection, useStarred, useSync } from "./app-hooks";
@@ -82,6 +83,10 @@ const post = (path: string, body: unknown) =>
   });
 
 
+// a borderless header action: icon, optional label
+const GHOST =
+  "flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[12px] text-ink-muted hover:bg-hover hover:text-ink";
+
 export function App() {
   const params = new URLSearchParams(location.search);
   const [board, setBoard] = useState<BoardData | null>(null);
@@ -109,7 +114,7 @@ export function App() {
       ? "project"
       : "none";
   });
-  const [sessionSort, setSessionSort] = useState<Sort[]>([{ key: "touched", dir: -1 }]);
+  const [sessionSort, setSessionSort] = useState<Sort[]>(DEFAULT_SORT);
   // `nospecs=1` predates the query's no:specs
   const [sessionQuery, setSessionQuery] = useState(
     [params.get("q"), params.get("nospecs") === "1" && "no:specs"].filter(Boolean).join(" "),
@@ -875,9 +880,11 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setModal("import")}
-                className="shrink-0 whitespace-nowrap rounded-md border border-line px-2.5 py-1 text-[11.5px] text-ink-muted hover:text-ink-soft"
+                title="Import sessions from Claude Code and Codex"
+                className={GHOST}
               >
-                ⇣ Import from Claude Code + Codex
+                <Download size={14} strokeWidth={1.75} />
+                Import
               </button>
             )}
             <div id={TOPBAR_SLOT} className="contents" />
@@ -885,12 +892,12 @@ export function App() {
               type="button"
               onClick={doSync}
               disabled={syncing}
-              title="Pull teammates' changes and push yours to the hub"
-              className="shrink-0 whitespace-nowrap rounded-md border border-line px-2.5 py-1 text-[11.5px] text-ink-muted hover:text-ink-soft disabled:opacity-60"
+              title={syncing ? "Syncing…" : "Sync now: pull teammates' changes and push yours to the hub"}
+              aria-label="Sync now"
+              className={`${GHOST} disabled:opacity-60`}
             >
-              {syncing
-                ? "Syncing…"
-                : syncFlash ?? "Sync now"}
+              <RefreshCw size={14} strokeWidth={1.75} className={syncing ? "animate-spin" : ""} />
+              {syncFlash && <span className="tabular-nums">{syncFlash}</span>}
             </button>
             <PageActions
               view={view}
@@ -923,8 +930,6 @@ export function App() {
               onQuery={setSessionQuery}
               values={sessionQueryValues}
               onClear={() => setSessionQuery("")}
-              sort={sessionSort}
-              onSort={setSessionSort}
               group={group}
               onView={(v) => {
                 setSessionQuery(v.q);
@@ -939,7 +944,7 @@ export function App() {
                 if (failed.length) await appConfirm(`Not resumable on this machine: ${failed.map((c) => c.title).join(", ")}`, "OK");
               }}
             >
-            <BoardToolbar
+            <DisplayMenu
               view={view}
               group={group}
               onGroup={setGroup}
@@ -947,6 +952,8 @@ export function App() {
               onDense={setDense}
               hideEmpty={hideEmpty}
               onHideEmpty={setHideEmpty}
+              sort={sessionSort}
+              onSort={setSessionSort}
               statuses={board?.statuses ?? []}
               onStatusesChanged={refresh}
             />
