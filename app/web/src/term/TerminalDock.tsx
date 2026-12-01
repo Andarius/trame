@@ -6,6 +6,7 @@ import { appConfirm, EntityIcon, IconButton, MenuRow, Popover, PresenceDot, useL
 import { needsYou } from "./attention";
 import { ChevronIcon, MaximizeIcon, PinIcon, PlusIcon, PopOutIcon, SidebarIcon, SplitDownIcon, SplitRightIcon, TerminalIcon } from "../ui/icons";
 import { moveIn } from "./move-in";
+import { keysOf, pressed, showCombo } from "../app/keymap";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { TerminalView } from "./TerminalView";
 import {
@@ -219,41 +220,36 @@ export default function TerminalDock(
     <section
       className={`relative flex flex-col bg-panel ${full ? "min-h-0 flex-1" : "shrink-0 border-t border-line"}`}
       style={open && !full ? { height, maxHeight: "calc(100vh - 120px)" } : undefined}
-      // ⌘⇧P / Ctrl+Shift+P jump to a terminal, ⌘T / Ctrl+T new tab (Ctrl+T no longer reaches the shell), ⌘D / ⌘⇧D split like iTerm and Ghostty, Konsole's defaults (Ctrl+Shift+T/W, Ctrl+( / Ctrl+), Ctrl+Shift+E, Shift+←/→, Ctrl+PgUp/PgDn), before the shell sees the key
+      // the dock's Settings › Keymap actions (iTerm, Ghostty and Konsole defaults), before the shell sees the key
       onKeyDownCapture={(e) => {
-        const ctrl = e.ctrlKey && !e.metaKey && !e.altKey;
         const run = (f: () => void) => {
           e.preventDefault();
           e.stopPropagation();
           f();
         };
-        const plainShift = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
         const step = (by: number) => {
           const at = tabs.findIndex((t) => t.id === active);
           run(() => selectTab(tabs[(at + by + tabs.length) % tabs.length].id));
         };
-        if ((e.metaKey || e.ctrlKey) && !(e.metaKey && e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "t") run(() => void openNew(undefined, true));
-        else if (ctrl && e.shiftKey && e.code === "KeyT") run(() => void openNew());
-        else if (ctrl && e.shiftKey && e.code === "KeyW" && current) run(() => void dismissTerminals([current.focus]));
-        else if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.code === "KeyP") run(() => dispatchEvent(new Event(FIND_TERMINAL)));
-        else if (e.metaKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === "d") run(() => split(e.shiftKey ? "col" : "row"));
-        else if (ctrl && e.key === "(") run(() => split("row"));
-        else if (ctrl && e.key === ")") run(() => split("col"));
-        else if (ctrl && e.shiftKey && e.code === "KeyE" && current) {
+        const on = (id: string) => pressed(id, e);
+        if (on("term.newHere")) run(() => void openNew(undefined, true));
+        else if (on("term.new")) run(() => void openNew());
+        else if (on("term.close") && current) run(() => void dismissTerminals([current.focus]));
+        else if (on("app.findTerminal")) run(() => dispatchEvent(new Event(FIND_TERMINAL)));
+        else if (on("term.splitRight")) run(() => split("row"));
+        else if (on("term.splitDown")) run(() => split("col"));
+        else if (on("term.zoom") && current) {
           run(() =>
             groups(current.root).length > 1
               ? setZoomed(zoomed === current.focus ? null : current.focus)
               : !scope && setDockMax(!full)
           );
-        } else if (tabs.length > 1 && ((ctrl && e.shiftKey) || plainShift) && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-          step(e.key === "ArrowLeft" ? -1 : 1);
-        } else if (tabs.length > 1 && ctrl && !e.shiftKey && (e.key === "PageUp" || e.key === "PageDown")) {
-          step(e.key === "PageUp" ? -1 : 1);
-        }
+        } else if (tabs.length > 1 && on("term.prevTab")) step(-1);
+        else if (tabs.length > 1 && on("term.nextTab")) step(1);
       }}
       // the shell owns the keyboard: Escape, ⌘P, ⌘Enter must not reach the app's window handlers
       onKeyDown={(e) => {
-        if (!(e.ctrlKey && (e.key === "`" || e.key === "~"))) e.stopPropagation();
+        if (!pressed("app.agents", e)) e.stopPropagation();
       }}
     >
       {open && !full && (
@@ -402,7 +398,7 @@ export default function TerminalDock(
           <IconButton
             tone="close"
             className="grid h-7 w-7 place-items-center rounded-md hover:bg-hover"
-            title="new tab: terminal or agent (Ctrl+T, ⌘T on Mac)"
+            title={`new tab: terminal or agent (${keysOf("term.newHere").map((k) => showCombo(k)).join(", ")})`}
             aria-label="New terminal or agent"
             onClick={() => void openNew()}
           >

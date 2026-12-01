@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { pressed } from "./keymap";
 
 // A workspace is a tab: a card opened on purpose (Ctrl/⌘-click) and its last place in the app (URL query).
 // "home" is where everything else happens; it is always first and never closes.
@@ -156,25 +157,28 @@ const inTerminal = (e: Event) => e.target instanceof Element && !!e.target.close
 // Ctrl+Alt+←/→ walks it from anywhere, a focused shell or editor included
 export function workspaceKeys(): () => void {
   const onKey = (e: KeyboardEvent) => {
-    const ctrl = e.ctrlKey && !e.metaKey && !e.altKey;
-    if (ctrl && !e.shiftKey && e.key === "Tab") {
+    if (e.target instanceof Element && e.target.closest("[data-keymap-recorder]")) return; // Settings › Keymap
+    const go = Array.from({ length: 9 }, (_, i) => i).find((i) => pressed(`tabs.go${i + 1}`, e));
+    const walk = pressed("app.back", e) ? -1 : pressed("app.forward", e) ? 1 : 0;
+    if (pressed("tabs.previous", e)) {
       const id = previous(state);
       if (!id) return;
       e.preventDefault();
       e.stopPropagation();
       switchWorkspace(id);
-    } else if (ctrl && !e.shiftKey && /^[1-9]$/.test(e.key) && !inTerminal(e)) {
-      const w = state.list[Number(e.key) - 1];
+    } else if (go !== undefined && !inTerminal(e)) {
+      const w = state.list[go];
       if (!w) return;
       e.preventDefault();
       e.stopPropagation();
       switchWorkspace(w.id);
-    } else if (e.altKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+    } else if (walk) {
+      // a shell or an editor keeps Alt+←/→ (word moves); with Ctrl it walks from there too
       const editing = inTerminal(e) || (e.target instanceof HTMLElement && e.target.isContentEditable);
       if (!e.ctrlKey && editing) return;
       e.preventDefault();
       e.stopPropagation();
-      if (e.key === "ArrowLeft") history.back();
+      if (walk < 0) history.back();
       else history.forward();
     }
   };

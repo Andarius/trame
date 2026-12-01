@@ -69,6 +69,7 @@ import { TermCards } from "../term/TermCards";
 import { openLink } from "../term/open-link";
 import { projectFolders } from "../term/NewTerminalDialog";
 import { FIND_TERMINAL, openTerminal, restoreTerminals, setDockOpen, useTermDock, watchPopouts } from "../term/term-api";
+import { pressed } from "./keymap";
 // d3-force/zoom only load when the graph tab opens
 const Graph = lazy(() => import("../sessions/Graph"));
 const TerminalDock = lazy(() => import("../term/TerminalDock"));
@@ -254,7 +255,7 @@ export function App() {
   // Ctrl+` shows the Agents view (opening a home shell when there is none)
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || (e.key !== "`" && e.key !== "~")) return;
+      if (!pressed("app.agents", e)) return;
       e.preventDefault();
       if (termDock.tabs.length === 0) void openTerminal({ cwd: null });
       else setDockOpen(true);
@@ -266,7 +267,7 @@ export function App() {
   // Ctrl/Cmd+Shift+\\ hides or shows the card details docked right of the terminals
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === "Backslash") {
+      if (pressed("app.details", e)) {
         e.preventDefault();
         setTermDetails((v) => !v);
       }
@@ -279,7 +280,7 @@ export function App() {
   const [sidebarHidden, setSidebarHidden] = useLocalStorage("trame:sidebarHidden", false, BOOL_CODEC);
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "\\") {
+      if (pressed("app.sidebar", e)) {
         e.preventDefault();
         setSidebarHidden((v) => !v);
       }
@@ -292,9 +293,10 @@ export function App() {
   useEffect(() => {
     const toggle = (mode: "all" | "terms") => setPaletteOpen((v) => (v === mode ? false : mode));
     const h = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyP") {
+      const mode = pressed("app.findTerminal", e) ? "terms" : pressed("app.find", e) ? "all" : null;
+      if (mode) {
         e.preventDefault();
-        toggle(e.shiftKey ? "terms" : "all");
+        toggle(mode);
       }
     };
     // the shell keeps its keys, so the dock relays Ctrl+Shift+P as this event
@@ -311,9 +313,7 @@ export function App() {
   useEffect(() => {
     if (!status?.desktop) return;
     const h = (e: KeyboardEvent) => {
-      const reload = e.key === "F5" ||
-        ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "r");
-      if (reload) {
+      if (pressed("app.reload", e)) {
         e.preventDefault();
         location.reload();
       }
