@@ -6,6 +6,7 @@ import { useTermDock, useTermSessions } from "../term/term-api";
 import { BoardIcon, CalendarIcon, ChartIcon, GearIcon, LogoMark, SidebarIcon } from "../ui/icons";
 import type { View } from "./view";
 import { WorkspaceBar } from "./WorkspaceBar";
+import { keysOf, showCombo, useKeymap } from "./keymap";
 
 export const NAV: { key: "sessions" | "agents" | "terminals" | "explore" | "insights"; glyph: ReactNode; label: string; view: View }[] = [
   { key: "sessions", glyph: <BoardIcon />, label: "Sessions", view: "board" },
@@ -94,6 +95,7 @@ export function Rail(
   },
 ) {
   const { live } = useAgents();
+  useKeymap(); // hints follow a remap
   const shells = Object.values(useTermDock().terms).filter((t) => !t.exited).length;
   // asking you something: card agents reporting it, and agents in Trame shells (counted once per card)
   const asking = new Set([
@@ -131,7 +133,7 @@ export function Rail(
       {/* always rendered, so the icons below never shift between views */}
       <RailButton
         label={sidebar === null ? "No sidebar in this view" : sidebar ? "Hide sidebar" : "Show sidebar"}
-        hint={sidebar === null ? undefined : `${navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+"}\\`}
+        hint={sidebar === null ? undefined : keysOf("app.sidebar").map((k) => showCombo(k)).join(", ") || undefined}
         active={false}
         disabled={sidebar === null}
         onClick={onToggleSidebar}

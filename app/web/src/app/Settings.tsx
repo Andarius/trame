@@ -16,6 +16,7 @@ import {
 import { PresencePreview } from "../agents/PresencePreview";
 import { applyScale, getScale, SCALES } from "../ui/scale";
 import { KeyBindingsSettings } from "../term/KeyBindingsSettings";
+import { KeymapSettings } from "./KeymapSettings";
 import { useSelectionBubble } from "../term/selection-bubble";
 import { getPreviewSize, PREVIEW_SIZES, type PreviewSize, setPreviewSize } from "../term/preview-size";
 import { applyTheme, getTheme, type Theme } from "../ui/theme";
@@ -166,6 +167,7 @@ const SECTIONS = [
   ["presence", "Agent presence"],
   ["hub", "Sync hub"],
   ["plugins", "Plugins"],
+  ["keymap", "Keymap"],
   ["embeds", "Embeds"],
   ["explore", "Explore folders"],
 ] as const;
@@ -671,6 +673,16 @@ export function Settings(
             onSubmit={submit}
             disabled={!loaded}
           />
+        </>
+      )}
+      {section === "keymap" && (
+        <>
+          <div className={HEADING}>Keymap</div>
+          <p className="-mt-1 text-[12.5px] text-ink-muted">
+            Every shortcut, by action. Changes apply at once, on this machine. Keys a shell gets as other input are under
+            General › Terminal keys.
+          </p>
+          <KeymapSettings />
         </>
       )}
       {section === "plugins" && <PluginList onOpen={(id) => onSection(`plugin:${id}`)} />}
