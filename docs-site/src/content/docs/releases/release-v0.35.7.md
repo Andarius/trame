@@ -1,13 +1,14 @@
 ---
-title: "v0.35.7 — Pinned tabs"
+title: "v0.35.7 — Keymap and pinned tabs"
 sidebar:
   label: "v0.35.7"
 ---
 
-Pin a terminal tab to keep it first and in every project; closing a tab no longer stops its agent.
+Remap every shortcut in Settings › Keymap, pin terminal tabs, and closing a tab no longer stops its agent.
 
 ## Features
 
+- **Keymap.** Settings › Keymap lists every app, tab and terminal shortcut by action: search by name or by pressing keys, add or remove shortcuts, with a warning when two actions share one (#524).
 - **Pinned tabs.** Right-click a terminal tab to pin it: it comes first, shows in every project, and Close others / left / right leave it alone (#523).
 
 ## Fixes
@@ -18,4 +19,5 @@ Pin a terminal tab to keep it first and in every project; closing a tab no longe
 
 ## Other
 
+- Packages ship third-party licence notices and the AppImage's LGPL source offer (#458).
 - Dependency updates (#513, #514, #518, #519, #520, #521).
