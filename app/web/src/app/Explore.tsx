@@ -402,7 +402,7 @@ export function Explore(
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="Search reports & files…  (↑↓ to browse)"
-            className="min-w-0 flex-1 rounded-md border border-chipline bg-transparent px-2.5 py-1.5 text-xs text-ink outline-none placeholder:text-ink-muted/50 focus:border-copper/60"
+            className="min-w-0 flex-1 rounded-md border border-chipline bg-transparent px-2.5 py-1.5 text-xs text-ink outline-none placeholder:text-ink-faint focus:border-copper/60"
           />
           <button type="button"
             onClick={toggleFilter}

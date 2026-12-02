@@ -11,7 +11,7 @@
   --color-card: #1d2129;
   --color-line: #232633;
   --color-line-soft: #1a1d24;
-  --color-chipline: #2f3542;
+  --color-chipline: #3a4150; /* control borders, switch tracks */
   --color-ink: #e6e9ef;
   --color-ink-soft: #a9b2c3;
   --color-ink-muted: #8b93a3;
@@ -28,7 +28,7 @@
   /* Chrome tokens — not in the Figma variable collection, just naming the
      handful of one-off backgrounds/borders that were previously raw hex. */
   --color-active-row: #1a1d26;
-  --color-hover: #14161c;
+  --color-hover: #1b1e26;
   --color-well: #101219;
   --color-overlay-border: #323649;
   --color-tab-active: #272b37;
@@ -154,6 +154,13 @@ body,
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--color-chipline) transparent;
+  }
+}
+/* one keyboard focus ring for every control; inputs show focus with their border instead */
+@layer base {
+  :where(button, a[href], summary, [role="button"], [role="tab"], [role="switch"], [role="menuitem"], [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline: 2px solid var(--color-copper);
+    outline-offset: 1px;
   }
 }
 /* WebKitGTK paints overlay scrollbars above every layer, popovers included */

@@ -241,7 +241,7 @@ export function AddNote(
       rows={2}
       value={body}
       placeholder="Add a comment… ⏎"
-      className="w-full resize-none rounded-md border border-chipline/70 bg-panel px-2 py-1.5 text-[12px] leading-snug text-ink outline-none placeholder:text-ink-muted/60 focus:border-copper/50"
+      className="w-full resize-none rounded-md border border-chipline/70 bg-panel px-2 py-1.5 text-[12px] leading-snug text-ink outline-none placeholder:text-ink-faint focus:border-copper/50"
       onChange={(e) => setBody(e.target.value)}
       onKeyDown={(e) => {
         if (e.key === "Enter" && !e.shiftKey) {

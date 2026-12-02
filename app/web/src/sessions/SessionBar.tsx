@@ -64,7 +64,7 @@ export function QueryBox(
         placeholder="status:blocked tag:p1 assigner:carlo -has:specs touched:>7d …"
         title={errors.length ? errors.join("\n") : QUERY_SYNTAX}
         spellCheck={false}
-        className="min-w-[120px] flex-1 bg-transparent py-0.5 font-mono text-[11.5px] text-ink outline-none placeholder:text-ink-muted/40"
+        className="min-w-[120px] flex-1 bg-transparent py-0.5 font-mono text-[11.5px] text-ink outline-none placeholder:text-ink-faint"
         onChange={(e) => {
           onQuery(e.target.value);
           setCaret(e.target.selectionStart);
@@ -95,6 +95,9 @@ export function QueryBox(
           if (e.key === "Escape") e.currentTarget.blur();
         }}
       />
+      {errors.length > 0 && (
+        <span role="alert" title={errors.join("\n")} className="max-w-[45%] shrink truncate text-[11px] text-blocked">{errors[0]}</span>
+      )}
       {active
         ? (
           <IconButton tone="close" title="Clear all filters"

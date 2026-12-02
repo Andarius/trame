@@ -297,7 +297,7 @@ export function BlockTextarea(
         opacity: 0,
         pointerEvents: "none",
       }}
-      className={`w-full resize-none overflow-hidden border-none py-1 outline-none placeholder:text-ink-muted/40 ${editCls}`}
+      className={`w-full resize-none overflow-hidden border-none py-1 outline-none placeholder:text-ink-faint ${editCls}`}
       onFocus={() => {
         ctx.setActiveId(bid);
         editStart.current = stripMarks(b.text);

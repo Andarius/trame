@@ -277,7 +277,7 @@ export function Page(
             </div>
             <input
               key={page.id + page.title}
-              className="w-full border-none bg-transparent text-[22px] font-semibold text-ink outline-none placeholder:text-ink-muted/40"
+              className="w-full border-none bg-transparent text-[22px] font-semibold text-ink outline-none placeholder:text-ink-faint"
               defaultValue={page.title}
               placeholder="Untitled"
               onBlur={(e) => {
@@ -438,7 +438,7 @@ export function Page(
             <textarea
               key={page.id + page.brief}
               rows={2}
-              className="resize-none rounded-md border border-transparent bg-transparent px-2 py-1.5 text-xs leading-relaxed text-ink-soft outline-none transition-colors placeholder:italic placeholder:text-ink-muted/50 hover:bg-well focus:border-chipline focus:bg-well"
+              className="resize-none rounded-md border border-transparent bg-transparent px-2 py-1.5 text-xs leading-relaxed text-ink-soft outline-none transition-colors placeholder:italic placeholder:text-ink-faint hover:bg-well focus:border-chipline focus:bg-well"
               defaultValue={page.brief}
               placeholder="add the brief — what are we trying to achieve? (click to edit)"
               onBlur={(e) => {
