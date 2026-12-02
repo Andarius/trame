@@ -251,6 +251,11 @@ fn coalesce(p: &Value, key: &str, default: Value) -> Value {
 }
 
 pub fn resolve_home_project(db: &mut Db, repo_path: &str) -> Result<Value> {
+    resolve_home_project_in(db, repo_path, &crate::sessions::tracker_clients())
+}
+
+/// The project a path belongs to; the `clients` map (`TRACKER_CLIENTS`) is the last resort before Side-projects.
+pub fn resolve_home_project_in(db: &mut Db, repo_path: &str, clients: &Value) -> Result<Value> {
     let path = repo_path.trim_end_matches('/');
     if path.is_empty() {
         return Ok(Value::Null);
@@ -272,7 +277,7 @@ pub fn resolve_home_project(db: &mut Db, repo_path: &str) -> Result<Value> {
     }
     if let Some(row) = db.query("select id from pages where kind='project' and not deleted and position('/' || title || '/' in $1) > 0
      order by length(title) desc limit 1", &[json!(format!("{path}/"))])?.first() { return Ok(row["id"].clone()); }
-    resolve_client(db, "Side-projects")
+    resolve_client(db, &crate::sessions::client_for(path, clients))
 }
 
 pub fn resolve_client(db: &mut Db, name: &str) -> Result<Value> {

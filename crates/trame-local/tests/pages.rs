@@ -145,6 +145,15 @@ fn creates_content_and_resolves_home_projects_and_links() {
     let parent = get(&mut t, &id)["parent_id"].as_str().unwrap().to_owned();
     assert_ne!(parent, project);
     assert_eq!(get(&mut t, &parent)["title"], "Side-projects");
+    // A new checkout with no session yet follows TRACKER_CLIENTS, whatever its repos whitelist
+    let soren = create(&mut t, json!({"title":"Soren","kind":"project"}));
+    let clients = json!({"Work":{"project":"Soren","repos":["sre-config"]}});
+    let home = pages::resolve_home_project_in(
+        &mut t.db,
+        "/home/me/Projects/Work/track-backend-docs",
+        &clients,
+    );
+    assert_eq!(home.unwrap(), json!(soren));
     let id = create(
         &mut t,
         json!({"title":"Cross-project note","parent_id":null,"repo_path":"/repos/acme-api"}),
