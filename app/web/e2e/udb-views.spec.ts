@@ -85,7 +85,7 @@ test("a row added under an active filter still opens in the panel (regression)",
   await page.keyboard.press("Escape");
 
   // add a blank row — it can't match "contains apple", so it's hidden from the grid…
-  await page.getByRole("button", { name: "＋ New row" }).nth(1).click();
+  await page.getByRole("button", { name: "New row" }).nth(1).click();
   // …but the detail panel must still open for it (resolved from data.rows, not the view)
   await expect(page.getByText("auto-saves")).toBeVisible();
   await expect(page.locator("textarea").first()).toBeVisible();
@@ -202,7 +202,7 @@ test("a summary view is a read-only aggregate table (one row per group, live lik
 
   // not modifiable: group labels are text, not editable cells, and there's no add-row affordance
   await expect(page.locator('main input[value="A"]')).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "＋ New row" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "New row" })).toHaveCount(0);
 
   await request.post(`/api/udb/${id}/delete`, { data: {} });
 });
@@ -233,7 +233,7 @@ test("the ＋ menu creates a Summary view (aggregate-only)", async ({ page, requ
   // aggregate-only table: a Count column, and no editable title cells / add-row
   await expect(page.getByText("Count")).toBeVisible();
   await expect(page.locator('main input[value="A"]')).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "＋ New row" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "New row" })).toHaveCount(0);
 
   await request.post(`/api/udb/${id}/delete`, { data: {} });
 });
@@ -314,7 +314,7 @@ test("the ＋ menu creates a Chart view that draws without configuration", async
   await expect(page.getByRole("cell", { name: "Todo" })).toBeVisible();
   await expect(page.getByRole("columnheader", { name: /Count/ })).toBeVisible();
   // a chart view is read-only
-  await expect(page.getByRole("button", { name: "＋ New row" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "New row" })).toHaveCount(0);
 
   await request.post(`/api/udb/${id}/delete`, { data: {} });
 });
