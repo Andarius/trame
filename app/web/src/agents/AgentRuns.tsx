@@ -1,5 +1,5 @@
 import { SECTION_LABEL } from "../ui/ui";
-import { deleteRun, type RunStatus, useAgentDest, useAgentRuns } from "./agent-run";
+import { deleteRun, PROVIDER_LABEL, type RunStatus, useAgentDest, useAgentRuns } from "./agent-run";
 import { AgentIcon } from "./agents";
 
 const MARK: Record<RunStatus, { mark: string; tone: string }> = {
@@ -11,11 +11,13 @@ const MARK: Record<RunStatus, { mark: string; tone: string }> = {
   failed: { mark: "!", tone: "text-blocked" },
 };
 
-// The runs Trame owns in the agent view, above Recent; hidden until the user opts in or one exists.
+// The runs Trame owns in the agent view, above Recent.
 export function AgentRuns({ selected, onSelect }: { selected: string | null; onSelect: (run: string) => void }) {
   const [claude] = useAgentDest("claude");
   const [codex] = useAgentDest("codex");
-  const runs = useAgentRuns(claude === "agent" || codex === "agent" || selected !== null);
+  const [agy] = useAgentDest("agy");
+  const [vibe] = useAgentDest("vibe");
+  const runs = useAgentRuns([claude, codex, agy, vibe].includes("agent") || selected !== null);
   if (!runs.length) return null;
   return (
     <section className="flex flex-col gap-0.5">
@@ -38,11 +40,11 @@ export function AgentRuns({ selected, onSelect }: { selected: string | null; onS
           <span className="flex min-w-0 flex-col">
             <span className="truncate">{r.cwd.split("/").pop()}</span>
             <span className="truncate text-[11px] text-ink-faint">
-              {r.provider === "codex" ? "Codex" : "Claude"} · {r.status}
+              {r.provider && r.provider !== "claude" ? PROVIDER_LABEL[r.provider] : "Claude"} · {r.status}
             </span>
           </span>
         </button>
-        {/* stops the run and drops it; the conversation stays resumable from Recent */}
+        {/* stops and removes the run */}
         <button
           type="button"
           title="close this run"

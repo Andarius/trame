@@ -12,6 +12,9 @@ use tokio::{
     sync::{broadcast, mpsc},
 };
 
+mod acp;
+pub use acp::{ACP_PRESETS, Preset};
+
 use super::claude::{self, Frame, Launch};
 use super::codex::{self, Msg};
 use crate::imports::history::claude_items;
@@ -39,6 +42,7 @@ pub enum Provider {
     Claude,
     /// `codex app-server` speaking JSON-RPC
     Codex,
+    Acp(&'static Preset),
 }
 
 impl Provider {
@@ -46,7 +50,7 @@ impl Provider {
         match name {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
-            _ => None,
+            _ => ACP_PRESETS.iter().find(|p| p.name == name).map(Self::Acp),
         }
     }
 
@@ -54,6 +58,14 @@ impl Provider {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Acp(p) => p.name,
+        }
+    }
+
+    pub(super) fn valid_session(self, id: &str) -> bool {
+        match self {
+            Self::Acp(_) => acp::valid_session(id),
+            _ => uuid::Uuid::parse_str(id).is_ok(),
         }
     }
 
@@ -62,30 +74,39 @@ impl Provider {
         let (var, default) = match self {
             Self::Claude => ("TRAME_CLAUDE_BIN", "claude"),
             Self::Codex => ("TRAME_CODEX_BIN", "codex"),
+            Self::Acp(p) => (p.env, p.bin),
         };
-        std::env::var(var).unwrap_or_else(|_| resolve(default))
+        std::env::var(var)
+            .ok()
+            .or_else(|| resolve(default))
+            .unwrap_or_else(|| default.to_owned())
     }
 
     /// The shell command that resumes `session` in a terminal.
-    pub fn resume_command(self, session: &str) -> String {
-        match self {
+    pub fn resume_command(self, session: &str) -> Option<String> {
+        if session.is_empty() || session.chars().any(char::is_control) {
+            return None;
+        }
+        let session = crate::terminal::shq(session);
+        Some(match self {
             Self::Claude => format!("claude --resume {session}"),
             Self::Codex => format!("codex resume {session}"),
-        }
+            Self::Acp(p) => format!("{} {session}", p.resume?),
+        })
     }
 }
 
 /// `name` as the user's login shell finds it. An app launched from the desktop (a macOS app, a
 /// launchd job) gets a short PATH without `~/.local/bin`, where the agent CLIs install.
-fn resolve(name: &str) -> String {
+fn resolve(name: &str) -> Option<String> {
     static FOUND: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
     if let Some((_, path)) = FOUND.lock().unwrap().iter().find(|(n, _)| n == name) {
-        return path.clone();
+        return Some(path.clone());
     }
     let on_path = std::env::var_os("PATH")
         .is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join(name).is_file()));
     if on_path {
-        return name.to_owned();
+        return Some(name.to_owned());
     }
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let probe = std::process::Command::new(shell)
@@ -95,7 +116,7 @@ fn resolve(name: &str) -> String {
         .stdout(Stdio::piped())
         .spawn();
     let Ok(child) = probe else {
-        return name.to_owned();
+        return None;
     };
     // a slow shell profile must not hold a launch for long
     let (tx, rx) = std::sync::mpsc::channel();
@@ -117,19 +138,20 @@ fn resolve(name: &str) -> String {
     match found {
         Some(path) => {
             FOUND.lock().unwrap().push((name.to_owned(), path.clone()));
-            path
+            Some(path)
         }
-        None => name.to_owned(),
+        None => None,
     }
 }
 
-/// What one of our JSON-RPC requests to Codex was for.
+/// Identifies the operation when a JSON-RPC reply arrives.
 enum Rpc {
     Initialize,
     Thread,
     Models,
     Turn,
     Other,
+    Choice(&'static str, String),
 }
 
 /// One live agent run: its child, its reduced state and the clients following it.
@@ -170,13 +192,14 @@ struct Inner {
     relay: bool,
     /// the bot that started it, if any
     bot: Option<String>,
-    /// Codex: our JSON-RPC requests in flight, the turn running and file changes by item
+    /// Outgoing JSON-RPC requests shared by Codex and ACP
     rpc: HashMap<u64, Rpc>,
     rpc_next: u64,
     codex_turn: Option<String>,
     /// whether this incarnation resumes its thread rather than starting one
-    codex_resume: bool,
+    resuming: bool,
     patches: HashMap<String, String>,
+    acp: acp::Stream,
 }
 
 #[derive(Default)]
@@ -190,6 +213,10 @@ struct State {
     effort: Option<String>,
     /// what the provider offers: `{value, label, description, efforts}`
     models: Vec<Value>,
+    modes: Vec<Value>,
+    commands: Vec<Value>,
+    can_load: Option<bool>,
+    terminal_resume: bool,
     queued: u64,
     relay: bool,
     relay_error: Option<String>,
@@ -204,19 +231,25 @@ struct State {
 }
 
 impl State {
+    fn capabilities(&self) -> Value {
+        let claude = self.provider == "claude";
+        json!({"modes": claude || !self.modes.is_empty(), "effortRestarts": claude,
+            "resume":if self.session.is_empty() { Some(true) } else { self.can_load }, "resumeInTerminal":self.terminal_resume && !self.session.is_empty()})
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "status": self.status,
             "provider": self.provider,
-            // what this provider's view can offer: Codex has no permission modes to switch, and
-            // Claude only takes a new effort at launch, so changing it restarts an idle run
-            "capabilities": {"modes": self.provider == "claude", "effortRestarts": self.provider == "claude"},
+            "capabilities": self.capabilities(),
             "cwd": self.cwd,
             "sessionId": self.session,
             "model": self.model,
             "mode": self.mode,
             "effort": self.effort,
             "models": self.models,
+            "commands": self.commands,
+            "modes": if self.provider == "claude" { None } else { Some(&self.modes) },
             "queued": self.queued,
             "relay": self.relay,
             "relayError": self.relay_error,
@@ -271,7 +304,10 @@ impl Run {
     ) -> Arc<Self> {
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let shown = cwd.display().to_string();
-        let session = resume.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let session = resume.unwrap_or_else(|| match provider {
+            Provider::Acp(_) => String::new(),
+            _ => uuid::Uuid::new_v4().to_string(),
+        });
         let mut items: VecDeque<Value> = history.into();
         let dropped = items.len().saturating_sub(ITEMS);
         items.drain(..dropped);
@@ -287,6 +323,10 @@ impl Run {
                 state: State {
                     status: "stopped",
                     provider: provider.name(),
+                    terminal_resume: match provider {
+                        Provider::Acp(p) => p.has_terminal(),
+                        _ => true,
+                    },
                     cwd: shown,
                     session,
                     mode: launch.mode,
@@ -315,18 +355,26 @@ impl Run {
                 rpc: HashMap::new(),
                 rpc_next: 0,
                 codex_turn: None,
-                codex_resume: false,
+                resuming: false,
                 patches: HashMap::new(),
+                acp: acp::Stream::default(),
             }),
         })
     }
 
     /// Restart a stopped or failed run, resuming its conversation under a new epoch.
     pub fn restart(self: &Arc<Self>) -> Result<(), &'static str> {
-        if self.inner.lock().unwrap().stdin.is_some() {
-            return Err("still running");
-        }
-        self.spawn(true).map_err(|_| "spawn failed")
+        let resume = {
+            let inner = self.inner.lock().unwrap();
+            if inner.stdin.is_some() || inner.child_pid.is_some() {
+                return Err("still running");
+            }
+            if !inner.state.session.is_empty() && inner.state.can_load == Some(false) {
+                return Err("the agent cannot reload this session");
+            }
+            !inner.state.session.is_empty()
+        };
+        self.spawn(resume).map_err(|_| "spawn failed")
     }
 
     fn spawn(self: &Arc<Self>, resume: bool) -> std::io::Result<()> {
@@ -348,6 +396,7 @@ impl Run {
                 &launch,
             )),
             Provider::Codex => cmd.arg("app-server"),
+            Provider::Acp(p) => cmd.args(p.args),
         };
         cmd.current_dir(&self.cwd)
             .stdin(Stdio::piped())
@@ -372,6 +421,12 @@ impl Run {
         let (stdin_tx, stdin_rx) = mpsc::channel(STDIN_QUEUE);
         {
             let mut inner = self.inner.lock().unwrap();
+            if inner.child_pid.is_some() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "agent is still running",
+                ));
+            }
             // a new incarnation: old cursors and commands cannot apply to it
             inner.epoch = uuid::Uuid::new_v4().simple().to_string();
             inner.seq = 0;
@@ -386,7 +441,20 @@ impl Run {
             inner.rpc.clear();
             inner.codex_turn = None;
             // a fresh Codex thread gets its id from Codex; resuming one keeps it
-            inner.codex_resume = resume;
+            inner.resuming = resume;
+            inner.acp = acp::Stream::default();
+            if matches!(self.provider, Provider::Acp(_)) {
+                if resume {
+                    inner.acp.previous =
+                        Some((std::mem::take(&mut inner.state.items), inner.state.dropped));
+                    inner.state.dropped = 0;
+                }
+                inner.state.commands.clear();
+                inner.state.models.clear();
+                inner.state.modes.clear();
+                inner.state.mode = None;
+                inner.state.model = None;
+            }
             let snapshot = snapshot(&inner);
             let _ = self.tx.send(snapshot);
         }
@@ -405,6 +473,11 @@ impl Run {
                     .try_send(codex::request(id, "initialize", &codex::initialize()).to_string());
                 String::new()
             }
+            Provider::Acp(_) => {
+                let id = self.rpc(Rpc::Initialize);
+                let _ = stdin_tx.try_send(acp::initialize(id).to_string());
+                String::new()
+            }
         };
         tokio::spawn(write_stdin(stdin, stdin_rx));
         let errors = tokio::spawn(read_stderr(self.clone(), stderr));
@@ -418,7 +491,7 @@ impl Run {
         format!("trame-{}", inner.requests)
     }
 
-    /// A fresh JSON-RPC id for a Codex request, remembering what it is for.
+    /// Allocate and track an outgoing JSON-RPC request.
     fn rpc(&self, purpose: Rpc) -> u64 {
         let mut inner = self.inner.lock().unwrap();
         inner.rpc_next += 1;
@@ -441,8 +514,11 @@ impl Run {
         }
     }
 
-    fn emit(&self, inner: &mut Inner, kind: &str, payload: Value) {
+    fn emit(&self, inner: &mut Inner, kind: &str, mut payload: Value) {
         apply(&mut inner.state, kind, &payload);
+        if kind == "run.info" && matches!(self.provider, Provider::Acp(_)) {
+            payload["capabilities"] = inner.state.capabilities();
+        }
         inner.seq += 1;
         let mut event = json!({
             "type": "event", "v": 1, "runId": self.id, "epoch": inner.epoch, "seq": inner.seq,
@@ -470,6 +546,15 @@ impl Run {
         };
         let line = match self.provider {
             Provider::Claude => claude::user_message(&said),
+            Provider::Acp(_) => {
+                inner.rpc_next += 1;
+                inner.rpc.insert(inner.rpc_next, Rpc::Turn);
+                acp::request(
+                    inner.rpc_next,
+                    "session/prompt",
+                    json!({"sessionId":inner.state.session,"prompt":[{"type":"text","text":said}]}),
+                )
+            }
             Provider::Codex => {
                 inner.rpc_next += 1;
                 let id = inner.rpc_next;
@@ -481,6 +566,9 @@ impl Run {
             }
         };
         permit.send(line.to_string());
+        if matches!(self.provider, Provider::Acp(_)) {
+            self.acp_flush(inner);
+        }
         self.emit(inner, "turn.started", json!({}));
         self.emit(
             inner,
@@ -655,12 +743,13 @@ impl Run {
     }
 
     fn interrupt_locked(&self, inner: &mut Inner) -> Reply {
-        let stdin = inner.stdin.as_ref().ok_or("not running")?;
+        let stdin = inner.stdin.clone().ok_or("not running")?;
         let permit = stdin.try_reserve().map_err(|_| "input queue full")?;
-        let line = match self.provider {
+        match self.provider {
+            Provider::Acp(_) => self.acp_interrupt(inner, permit),
             Provider::Claude => {
                 inner.requests += 1;
-                claude::interrupt(&format!("trame-{}", inner.requests))
+                permit.send(claude::interrupt(&format!("trame-{}", inner.requests)).to_string());
             }
             Provider::Codex => {
                 let turn = inner
@@ -670,14 +759,14 @@ impl Run {
                 inner.rpc_next += 1;
                 let id = inner.rpc_next;
                 inner.rpc.insert(id, Rpc::Other);
-                codex::request(
+                let line = codex::request(
                     id,
                     "turn/interrupt",
                     &json!({"threadId":inner.state.session,"turnId":turn}),
-                )
+                );
+                permit.send(line.to_string());
             }
-        };
-        permit.send(line.to_string());
+        }
         self.emit(inner, "run.state", json!({"status":"interrupting"}));
         Ok(())
     }
@@ -736,6 +825,9 @@ impl Run {
             Some("answer") => return self.answer(&cmd["payload"]),
             Some("setMode") => {
                 let mode = cmd["payload"]["mode"].as_str().unwrap_or_default();
+                if matches!(self.provider, Provider::Acp(_)) {
+                    return self.acp_choice("mode", mode);
+                }
                 if self.provider == Provider::Codex {
                     return Err("Codex has no permission modes to switch");
                 }
@@ -754,10 +846,9 @@ impl Run {
             }
             Some("setModel") => {
                 let model = cmd["payload"]["model"].as_str().unwrap_or_default();
-                if !valid_choice(model) {
-                    return Err("unknown model");
-                }
                 match self.provider {
+                    Provider::Acp(_) => return self.acp_choice("model", model),
+                    _ if !valid_choice(model) => return Err("unknown model"),
                     Provider::Claude => {
                         let id = self.next_request();
                         self.inner.lock().unwrap().model_reqs.insert(id.clone());
@@ -767,6 +858,9 @@ impl Run {
                     }
                     Provider::Codex => self.publish("run.info", json!({"model":model})),
                 }
+            }
+            Some("setEffort") if matches!(self.provider, Provider::Acp(_)) => {
+                return Err("no effort control");
             }
             Some("setEffort") => {
                 let effort = cmd["payload"]["effort"].as_str().unwrap_or_default();
@@ -792,6 +886,9 @@ impl Run {
     /// Answer a request the CLI is blocked on, once; a withdrawn or answered request is refused.
     fn answer(&self, p: &Value) -> Reply {
         let id = p["requestId"].as_str().ok_or("requestId required")?;
+        if matches!(self.provider, Provider::Acp(_)) {
+            return self.acp_answer(id, &p["decision"]);
+        }
         let request = self
             .inner
             .lock()
@@ -919,8 +1016,21 @@ impl Run {
         let inner = self.inner.lock().unwrap();
         json!({
             "id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"sessionId":inner.state.session,
+            "canLoad":inner.state.can_load,
             "mode":inner.state.mode,"model":inner.state.model,"effort":inner.state.effort,"hook":inner.hook,"relay":inner.relay,"bot":inner.bot,
         })
+    }
+
+    pub(super) fn terminal_command(&self) -> Option<String> {
+        let i = self.inner.lock().unwrap();
+        i.state
+            .terminal_resume
+            .then(|| self.provider.resume_command(&i.state.session))
+            .flatten()
+    }
+
+    pub(super) fn restore_can_load(&self, value: Option<bool>) {
+        self.inner.lock().unwrap().state.can_load = value;
     }
 
     pub fn session(&self) -> String {
@@ -980,6 +1090,7 @@ impl Run {
                         Provider::Claude => {
                             claude::decode(&line).map(|f| self.frame(f, &mut init_id))
                         }
+                        Provider::Acp(_) => codex::decode(&line).map(|m| self.acp_message(m)),
                         Provider::Codex => codex::decode(&line).map(|m| self.codex(m)),
                     };
                     if decoded.is_none() {
@@ -1005,37 +1116,40 @@ impl Run {
                 json!({"requestId":id,"reason":"exited"}),
             );
         }
-        let (stopping, tail) = {
-            let mut inner = self.inner.lock().unwrap();
-            inner.stdin = None;
-            inner.child_pid = None;
-            (
-                inner.stopping,
-                inner
-                    .state
-                    .stderr
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            )
-        };
-        if stopping {
-            self.publish("run.state", json!({"status":"stopped","code":code}));
-        } else {
-            let error = if tail.is_empty() {
-                format!(
-                    "the agent exited (code {})",
-                    code.map_or("none".into(), |c| c.to_string())
-                )
-            } else {
-                tail
-            };
-            self.publish(
-                "run.state",
-                json!({"status":"failed","code":code,"error":error}),
-            );
+        let mut inner = self.inner.lock().unwrap();
+        inner.stdin = None;
+        inner.child_pid = None;
+        if let Some((items, dropped)) = inner.acp.previous.take() {
+            inner.state.items = items;
+            inner.state.dropped = dropped;
+            inner.state.partial.clear();
+            // Reconnecting clients must also see the history restored after a failed load.
+            inner.ring.clear();
+            inner.seq += 1;
+            let _ = self.tx.send(snapshot(&inner));
         }
+        let status = if inner.stopping {
+            json!({"status":"stopped","code":code})
+        } else {
+            let error = inner.state.error.clone().unwrap_or_else(|| {
+                if inner.state.stderr.is_empty() {
+                    format!(
+                        "the agent exited (code {})",
+                        code.map_or("none".into(), |c| c.to_string())
+                    )
+                } else {
+                    inner
+                        .state
+                        .stderr
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+            });
+            json!({"status":"failed","code":code,"error":error})
+        };
+        self.emit(&mut inner, "run.state", status);
     }
 
     fn frame(&self, frame: Frame, init_id: &mut Option<String>) {
@@ -1178,7 +1292,7 @@ impl Run {
                             let inner = self.inner.lock().unwrap();
                             (
                                 inner.state.cwd.clone(),
-                                inner.codex_resume.then(|| inner.state.session.clone()),
+                                inner.resuming.then(|| inner.state.session.clone()),
                             )
                         };
                         let (method, params) = codex::thread(&cwd, resume.as_deref());
@@ -1190,7 +1304,7 @@ impl Run {
                             .unwrap_or_default()
                             .to_owned();
                         let expected = self.session();
-                        if self.inner.lock().unwrap().codex_resume && thread != expected {
+                        if self.inner.lock().unwrap().resuming && thread != expected {
                             self.publish(
                                 "run.warning",
                                 json!({"text":format!("Codex resumed thread {thread} instead of {expected}")}),
@@ -1402,6 +1516,12 @@ fn apply(state: &mut State, kind: &str, p: &Value) {
             state.mode = p["mode"].as_str().map(str::to_owned).or(state.mode.take());
             if let Some(e) = p["effort"].as_str() {
                 state.effort = Some(e.to_owned());
+            }
+            if let Some(commands) = p["commands"].as_array() {
+                commands.clone_into(&mut state.commands);
+            }
+            if let Some(modes) = p["modes"].as_array() {
+                modes.clone_into(&mut state.modes);
             }
             if let Some(models) = p["models"].as_array() {
                 models.clone_into(&mut state.models);

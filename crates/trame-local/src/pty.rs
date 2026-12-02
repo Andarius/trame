@@ -1881,19 +1881,23 @@ fn process_cwd(pid: i32) -> Option<String> {
 }
 
 /// Agent CLIs the launcher offers, as (command, label).
-const AGENTS: [(&str, &str); 6] = [
+const AGENTS: [(&str, &str); 4] = [
     ("claude", "Claude Code"),
     ("codex", "Codex"),
     ("gemini", "Gemini"),
-    ("agy", "Antigravity"),
-    ("vibe", "Mistral Vibe"),
     ("pi", "Pi"),
 ];
 
 /// The agents on the user's login-shell PATH (a GUI app's own PATH misses ~/.local/bin, nvm, …).
 fn installed_agents() -> Vec<Value> {
     let shell = CommandBuilder::new_default_prog().get_shell();
-    let names = AGENTS.map(|(c, _)| c).join(" ");
+    let presets = crate::agent::run::ACP_PRESETS;
+    let names = AGENTS
+        .iter()
+        .map(|(c, _)| *c)
+        .chain(presets.iter().flat_map(|p| [p.name, p.bin]))
+        .collect::<Vec<_>>()
+        .join(" ");
     let script =
         format!("for c in {names}; do command -v \"$c\" >/dev/null 2>&1 && echo \"@@$c\"; done");
     let mut probe = std::process::Command::new(&shell);
@@ -1934,6 +1938,11 @@ fn installed_agents() -> Vec<Value> {
         .iter()
         .filter(|(c, _)| found.contains(c))
         .map(|(c, label)| json!({"command":c,"label":label}))
+        .chain(presets.iter().filter_map(|p|{
+            let terminal = found.contains(&p.name);
+            let acp = found.contains(&p.bin) && crate::agent::enabled();
+            (terminal || acp).then(|| json!({"command":p.name,"label":p.label,"agentProvider":acp.then_some(p.name),"agentOnly":!terminal}))
+        }))
         .collect()
 }
 

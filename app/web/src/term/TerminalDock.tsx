@@ -456,14 +456,14 @@ export default function TerminalDock(
               <button type="button" className="rounded-md border border-line px-3 py-1.5 hover:text-ink" onClick={() => void openNew("shell")}>
                 New terminal
               </button>
-              {agents?.map((a) => (
+              {agents?.filter((a) => onAgent || !a.agentOnly).map((a) => (
                 <button
                   key={a.command}
                   type="button"
                   className="flex items-center gap-1.5 rounded-md border border-line px-3 py-1.5 hover:text-ink"
                   onClick={() => void openNew(a.command)}
                 >
-                  <AgentIcon a={{ harness: a.command, icon: null }} />
+                  <AgentIcon a={{ harness: a.agentProvider ?? a.command, icon: null }} />
                   {a.label}
                 </button>
               ))}
