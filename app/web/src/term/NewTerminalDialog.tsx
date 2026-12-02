@@ -5,7 +5,7 @@ import { BranchIcon, TerminalIcon } from "../ui/icons";
 import { EntityIcon, Modal, SECTION_LABEL, timeAgo, useLocalStorage } from "../ui/ui";
 import { agentCmd } from "../agents/AgentSessions";
 import { useScan } from "../agents/scan";
-import { boardRepos, matches } from "./repo-search";
+import { boardRepos, searchRepos } from "./repo-search";
 import { openTerminal, pickTermFolder, type TermAgent, termAgents, termWorktrees, useTermSessions } from "./term-api";
 
 // the project's folders: its listed repos checked out here, then its cards' other folders, most recent first
@@ -73,12 +73,20 @@ export function NewTerminalDialog(
   const [query, setQuery] = useState("");
   // the choice ↑↓ moved to while typing (focus stays in the search box); null = none yet
   const [cursor, setCursor] = useState<number | null>(null);
-  const repos = boardRepos(board);
+  // past sessions of the last week: their folders are searched too, and some are resumable below
+  const scan = useScan(7);
+  const repos = boardRepos(board, (scan?.groups ?? []).flatMap((g) => g.sessions.flatMap((x) => (x.repoPath ? [x.repoPath] : []))));
   const [worktrees, setWorktrees] = useState<Set<string>>(new Set());
+  // folders deleted since a card or session used them: not offered by search
+  const [missing, setMissing] = useState<Set<string>>(new Set());
   const [showWorktrees, setShowWorktrees] = useState(false);
   useEffect(() => void termAgents().then(setAgents), []);
   const repoKey = [...repos.keys()].join("\n");
-  useEffect(() => void termWorktrees(repoKey ? repoKey.split("\n") : []).then(setWorktrees), [repoKey]);
+  useEffect(() =>
+    void termWorktrees(repoKey ? repoKey.split("\n") : []).then((r) => {
+      setWorktrees(r.worktrees);
+      setMissing(r.missing);
+    }), [repoKey]);
   // the search box takes the keys at once; Enter opens the preselected folder while it is empty
   useEffect(() => search.current?.focus({ preventScroll: true }), []);
   const choices = () => [...(list.current?.querySelectorAll<HTMLButtonElement>("[data-choice]") ?? [])];
@@ -118,12 +126,8 @@ export function NewTerminalDialog(
   const projectRepos = project ? projectFolders(board, project) : [];
   const folders = projectRepos.filter((f) => !worktrees.has(f));
   const projectWorktrees = projectRepos.filter((f) => worktrees.has(f));
-  // search: main checkouts first, then worktrees
-  const found = query.trim()
-    ? [...repos.keys()].filter((f) => matches(f, query)).sort((a, b) => Number(worktrees.has(a)) - Number(worktrees.has(b))).slice(0, 12)
-    : [];
+  const found = query.trim() ? searchRepos([...repos.keys()].filter((f) => !missing.has(f)), query, worktrees) : [];
   // past sessions of the chosen agent in these folders, not running now: picked up with --resume
-  const scan = useScan(7);
   const running = new Set(useTermSessions().map((x) => x.id));
   const source = chosen?.command.split(/\s/)[0].split("/").at(-1);
   const where = new Set([...folders, ...(project === null && here?.cwd ? [here.cwd] : [])].map((f) => f.replace(/\/+$/, "")));
