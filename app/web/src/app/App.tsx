@@ -58,7 +58,7 @@ import { type TreeCards, TreeCardsCtx } from "./sidebar-tree";
 import { ShareModal } from "../modals/ShareModal";
 import { Page } from "../page/Page";
 import { ClientView } from "../sessions/ClientView";
-import { BOOL_CODEC, useLocalStorage, appConfirm, ConfirmHost, ExpandIcon, setStatuses, statusStyle, EmptyState } from "../ui/ui";
+import { BOOL_CODEC, Button, SegToggle, useLocalStorage, appConfirm, ConfirmHost, ExpandIcon, setStatuses, statusStyle, EmptyState } from "../ui/ui";
 import { focusBlock } from "../ui/due";
 import { FRONTEND_PLUGINS, setEnabledPlugins, useCardFaces } from "../plugins";
 import { hasTerm, queryValues, termOf, toggleTerm } from "../query";
@@ -84,8 +84,7 @@ const post = (path: string, body: unknown) =>
 
 
 // a borderless header action: icon, optional label
-const GHOST =
-  "flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[12px] text-ink-muted hover:bg-hover hover:text-ink";
+const VIEW_TABS = (["board", "list", "graph", "timeline"] as const).map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) }));
 
 export function App() {
   const params = new URLSearchParams(location.search);
@@ -858,47 +857,27 @@ export function App() {
               cards={board?.sessions}
             />
             {isSessions && (
-              <div className="flex rounded-[7px] bg-panel p-[3px]">
-                {(["board", "list", "graph", "timeline"] as const).map((v) => (
-                  <button
-                    type="button"
-                    key={v}
-                    onClick={() => setView(v)}
-                    className={`rounded-[5px] px-2.5 py-[3px] text-xs capitalize ${
-                      view === v
-                        ? "bg-tab-active font-medium text-ink"
-                        : "text-ink-muted hover:text-ink-soft"
-                    }`}
-                  >
-                    {v}
-                  </button>
-                ))}
-              </div>
+              <SegToggle size="md" options={VIEW_TABS} value={view} onChange={setView} />
             )}
             <div className="flex-1" />
             {isSessions && (
-              <button
-                type="button"
-                onClick={() => setModal("import")}
-                title="Import sessions from Claude Code and Codex"
-                className={GHOST}
-              >
+              <Button variant="ghost" className="px-2" onClick={() => setModal("import")} title="Import sessions from Claude Code and Codex">
                 <Download size={14} strokeWidth={1.75} />
                 Import
-              </button>
+              </Button>
             )}
             <div id={TOPBAR_SLOT} className="contents" />
-            <button
-              type="button"
-              onClick={doSync}
-              disabled={syncing}
+            <Button
+              variant="ghost"
+              className="px-2"
+              onClick={() => !syncing && doSync()}
+              aria-busy={syncing}
               title={syncing ? "Syncing…" : "Sync now: pull teammates' changes and push yours to the hub"}
               aria-label="Sync now"
-              className={`${GHOST} disabled:opacity-60`}
             >
               <RefreshCw size={14} strokeWidth={1.75} className={syncing ? "animate-spin" : ""} />
               {syncFlash && <span className="tabular-nums">{syncFlash}</span>}
-            </button>
+            </Button>
             <PageActions
               view={view}
               currentPage={currentPage}

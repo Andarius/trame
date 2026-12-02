@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Plus, Star } from "lucide-react";
-import { appConfirm, EntityIcon, ExpandIcon } from "../ui/ui";
+import { appConfirm, Button, EntityIcon, ExpandIcon } from "../ui/ui";
 import { createUdbRow, deleteUdb, type PageMeta, type Session, type UdbMeta, updateUdb } from "../api";
 import { confirmDeletePage } from "../page/Page";
 import { IconPicker } from "../udb/cells";
@@ -265,24 +265,14 @@ export function DbActions(
       )}
     {view === "database" && !dbReadOnly
       ? (
-        <button
-          type="button"
-          onClick={() =>
-            dbId &&
-            createUdbRow(dbId).then(() => setUdbEpoch((e) => e + 1))}
-          className="flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-copper px-3 text-[12.5px] font-medium text-copper-ink hover:brightness-110"
-        >
+        <Button variant="primary" onClick={() => dbId && createUdbRow(dbId).then(() => setUdbEpoch((e) => e + 1))}>
           <Plus size={14} strokeWidth={2} /> New row
-        </button>
+        </Button>
       )
       : isSessions && (
-        <button
-          type="button"
-          onClick={() => setModal("session")}
-          className="flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-copper px-3 text-[12.5px] font-medium text-copper-ink hover:brightness-110"
-        >
+        <Button variant="primary" onClick={() => setModal("session")}>
           <Plus size={14} strokeWidth={2} /> New session
-        </button>
+        </Button>
       )}
     </>
   );
