@@ -117,11 +117,7 @@ fn repo_name(path: &str) -> &str {
         .unwrap_or("unknown")
 }
 fn client_for(path: &str) -> String {
-    let map = std::env::var("TRACKER_CLIENTS")
-        .ok()
-        .and_then(|v| serde_json::from_str::<Value>(&v).ok())
-        .unwrap_or(Value::Null);
-    sessions::client_for(path, &map)
+    sessions::client_for(path, &sessions::tracker_clients())
 }
 /// The `source:id` keys of the transcripts hidden from import (`sessionIgnored`) or starred (`sessionStarred`).
 struct Flags {
@@ -175,7 +171,7 @@ fn codex_files(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
     }
 }
 /// The transcript file of a Claude or Codex session on this machine.
-fn transcript_path(db: &Db, source: &str, id: &str) -> Result<Option<PathBuf>> {
+pub(crate) fn transcript_path(db: &Db, source: &str, id: &str) -> Result<Option<PathBuf>> {
     if !valid_uuid(id) {
         return Ok(None);
     }

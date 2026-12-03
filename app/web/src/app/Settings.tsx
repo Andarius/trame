@@ -1,3 +1,4 @@
+import { AgentViewSettings } from "../agents/AgentViewSettings";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   type AgentPresenceSettings,
@@ -16,6 +17,8 @@ import {
 import { PresencePreview } from "../agents/PresencePreview";
 import { applyScale, getScale, SCALES } from "../ui/scale";
 import { KeyBindingsSettings } from "../term/KeyBindingsSettings";
+import { KeymapSettings } from "./KeymapSettings";
+import { useSelectionBubble } from "../term/selection-bubble";
 import { getPreviewSize, PREVIEW_SIZES, type PreviewSize, setPreviewSize } from "../term/preview-size";
 import { applyTheme, getTheme, type Theme } from "../ui/theme";
 import { CheckRow, Footer, label, pill, seg, segTrack } from "../modals/modal-ui";
@@ -163,8 +166,10 @@ function PathList(
 const SECTIONS = [
   ["general", "General"],
   ["presence", "Agent presence"],
+  ["agentview", "Agent view"],
   ["hub", "Sync hub"],
   ["plugins", "Plugins"],
+  ["keymap", "Keymap"],
   ["embeds", "Embeds"],
   ["explore", "Explore folders"],
 ] as const;
@@ -247,6 +252,7 @@ export function Settings(
   const [loaded, setLoaded] = useState(false);
   const [scale, setScale] = useState(getScale);
   const [previewSize, setPreviewSizeState] = useState(getPreviewSize);
+  const [bubbleOn, setBubbleOn] = useSelectionBubble();
   const [theme, setTheme] = useState(getTheme);
   const [authorName, setAuthorName] = useState("");
   const [authorAvatar, setAuthorAvatar] = useState("");
@@ -451,6 +457,19 @@ export function Settings(
         </div>
 
         <div className="h-px bg-line" />
+        <div className={HEADING}>Terminal selection</div>
+        <div className="flex items-center gap-2">
+          <div className={segTrack}>
+            {([false, true] as const).map((on) => (
+              <button key={String(on)} type="button" aria-pressed={on === bubbleOn} className={seg(on === bubbleOn)} onClick={() => setBubbleOn(on)}>
+                {on ? "Copy / Reply" : "Plain"}
+              </button>
+            ))}
+          </div>
+          <span className="text-[12px] text-ink-muted/70">Copy / Reply shows a bubble over selected text</span>
+        </div>
+
+        <div className="h-px bg-line" />
         <div className={HEADING}>Terminal keys</div>
         <p className="-mt-1 text-[12px] text-ink-muted/70">
           Keys a shell gets as other input, like Konsole: <code>^U</code> is Ctrl+U, <code>\e</code> Escape. Applies instantly.
@@ -525,6 +544,7 @@ export function Settings(
             <DemoLauncher className="self-start" />
         </>
       )}
+      {section === "agentview" && <AgentViewSettings />}
       {section === "presence" && (
         <>
         {presence
@@ -656,6 +676,16 @@ export function Settings(
             onSubmit={submit}
             disabled={!loaded}
           />
+        </>
+      )}
+      {section === "keymap" && (
+        <>
+          <div className={HEADING}>Keymap</div>
+          <p className="-mt-1 text-[12.5px] text-ink-muted">
+            Every shortcut, by action. Changes apply at once, on this machine. Keys a shell gets as other input are under
+            General › Terminal keys.
+          </p>
+          <KeymapSettings />
         </>
       )}
       {section === "plugins" && <PluginList onOpen={(id) => onSection(`plugin:${id}`)} />}

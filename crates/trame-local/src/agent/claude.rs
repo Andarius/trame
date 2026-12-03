@@ -1,7 +1,16 @@
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// How a run starts: each `None` leaves the user's own Claude Code default.
+#[derive(Clone, Debug, Default)]
+pub struct Launch {
+    pub mode: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
 
 /// Arguments for a Claude Code child speaking NDJSON on stdio, resuming `resume` or starting `session`.
-pub(crate) fn args(resume: Option<&str>, session: &str) -> Vec<String> {
+pub(crate) fn args(resume: Option<&str>, session: &str, launch: &Launch) -> Vec<String> {
     let mut out: Vec<String> = [
         "-p",
         "--verbose",
@@ -10,18 +19,42 @@ pub(crate) fn args(resume: Option<&str>, session: &str) -> Vec<String> {
         "--output-format",
         "stream-json",
         "--include-partial-messages",
-        "--permission-mode",
-        "default",
         "--permission-prompt-tool",
         "stdio",
     ]
     .map(str::to_owned)
     .to_vec();
+    // a resumed run states its mode: the CLI does not restore plan mode by itself
+    for (flag, value) in [
+        ("--permission-mode", &launch.mode),
+        ("--model", &launch.model),
+        ("--effort", &launch.effort),
+    ] {
+        if let Some(value) = value {
+            out.extend([flag.into(), value.clone()]);
+        }
+    }
     match resume {
         Some(id) => out.extend(["--resume".into(), id.into()]),
         None => out.extend(["--session-id".into(), session.into()]),
     }
     out
+}
+
+/// The effort Claude Code starts at when none is passed: `effortLevel` from its settings, the folder's winning.
+pub(crate) fn default_effort(cwd: &Path) -> Option<String> {
+    let user = PathBuf::from(std::env::var_os("HOME")?).join(".claude/settings.json");
+    [
+        user,
+        cwd.join(".claude/settings.json"),
+        cwd.join(".claude/settings.local.json"),
+    ]
+    .iter()
+    .rev()
+    .find_map(|p| {
+        let v: Value = serde_json::from_slice(&std::fs::read(p).ok()?).ok()?;
+        v["effortLevel"].as_str().map(str::to_owned)
+    })
 }
 
 pub(crate) fn initialize(request_id: &str) -> Value {
@@ -30,6 +63,14 @@ pub(crate) fn initialize(request_id: &str) -> Value {
 
 pub(crate) fn interrupt(request_id: &str) -> Value {
     json!({"type":"control_request","request_id":request_id,"request":{"subtype":"interrupt"}})
+}
+
+pub(crate) fn set_mode(request_id: &str, mode: &str) -> Value {
+    json!({"type":"control_request","request_id":request_id,"request":{"subtype":"set_permission_mode","mode":mode}})
+}
+
+pub(crate) fn set_model(request_id: &str, model: &str) -> Value {
+    json!({"type":"control_request","request_id":request_id,"request":{"subtype":"set_model","model":model}})
 }
 
 pub(crate) fn user_message(text: &str) -> Value {
@@ -58,6 +99,8 @@ pub(crate) enum Frame {
     },
     /// streamed assistant text, superseded by the completed message
     Delta(String),
+    /// the permission mode the CLI reports it is in now
+    Mode(String),
     /// a completed assistant message or tool results, in transcript shape
     Message(Value),
     Result {
@@ -75,6 +118,7 @@ pub(crate) enum Frame {
     Response {
         id: String,
         error: Option<String>,
+        body: Value,
     },
     Cancel(String),
     /// valid JSON this adapter does not model
@@ -92,6 +136,9 @@ pub(crate) fn decode(line: &str) -> Option<Frame> {
             model: s(&v["model"]),
             mode: s(&v["permissionMode"]),
         },
+        "system" if v["permissionMode"].is_string() => {
+            Frame::Mode(s(&v["permissionMode"]).unwrap_or_default())
+        }
         "stream_event" => {
             let delta = &v["event"]["delta"];
             match (v["event"]["type"].as_str(), delta["type"].as_str()) {
@@ -117,6 +164,7 @@ pub(crate) fn decode(line: &str) -> Option<Frame> {
             Frame::Response {
                 id: s(&r["request_id"]).unwrap_or_default(),
                 error: (r["subtype"] == "error").then(|| s(&r["error"]).unwrap_or_default()),
+                body: r["response"].clone(),
             }
         }
         "control_cancel_request" => Frame::Cancel(s(&v["request_id"]).unwrap_or_default()),
@@ -156,6 +204,7 @@ mod tests {
                 Some(Frame::Response {
                     id: "r1".into(),
                     error: Some("no".into()),
+                    body: Value::Null,
                 }),
             ),
             (

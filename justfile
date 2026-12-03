@@ -89,7 +89,7 @@ wasm-fixture:
 [group('dev')]
 dev: web-build
     bash scripts/rust-package.sh prepare
-    TRAME_ISOLATED=1 TRAME_OFFLINE=1 TRAME_LOCAL_DIR="$PWD/.scratch/dev" TRACKER_PORT=0 TRAME_PG_BIN="$PWD/.scratch/package/pg/usr/lib/postgresql/18/bin" TRAME_WEB_DIR="$PWD/app/web/dist" cargo run -p trame-desktop --locked
+    AGENT_RELAY_HOME="${AGENT_RELAY_HOME:-$PWD/.scratch/dev/relay}" TRAME_ISOLATED=1 TRAME_OFFLINE=1 TRAME_LOCAL_DIR="$PWD/.scratch/dev" TRACKER_PORT=0 TRAME_PG_BIN="$PWD/.scratch/package/pg/usr/lib/postgresql/18/bin" TRAME_WEB_DIR="$PWD/app/web/dist" cargo run -p trame-desktop --locked
 
 # Run the native backend headlessly
 [group('dev')]
@@ -191,10 +191,11 @@ lint: lint-sql
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# Lint the SQL schema (sqlfluff, via uvx — no install needed)
+# Lint the SQL schema: sqlfluff, plus squawk for changes that break older replicas (no install needed)
 [group('dev')]
 lint-sql:
     uvx {{ sqlfluff }} lint db/schema.sql
+    npx -y squawk-cli@2.74.0 db/schema.sql
 
 # Format Rust and SQL schema in place
 [group('dev')]
