@@ -1,9 +1,10 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type { BoardData, ClaudeSession } from "../api";
 import { RecentList } from "../agents/RecentList";
 import { AgentIcon, Elapsed, type Live, useAgents } from "../agents/agents";
 import { GroupMenu } from "../ui/GroupMenu";
 import { CloseIcon, DeviceIcon, FolderIcon, ForkIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, StopIcon } from "../ui/icons";
+import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
 import { appConfirm, BOOL_CODEC, EntityIcon, enumCodec, MenuRow, Popover, SECTION_LABEL, SET_CODEC, useLocalStorage } from "../ui/ui";
 import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
@@ -644,8 +645,8 @@ export function TermCards(
                   <LeftOverMenu
                     xs={leftOver}
                     done={() => setMenu(null)}
-                    onSuspend={(xs) => void Promise.all(xs.map((x) => suspendTerminal(x.term)))}
-                    onResume={(xs) => void Promise.all(xs.map((x) => resumeTerminal(x.term)))}
+                    onSuspend={(ts) => void Promise.all(ts.map(suspendTerminal))}
+                    onResume={(ts) => void Promise.all(ts.map(resumeTerminal))}
                   />
                 </Popover>
               )}
@@ -966,39 +967,13 @@ function ForkState({ state }: { state: string }) {
 // memory in the menu's units: MB below a gigabyte, else GB with one decimal
 export const fmtMem = (bytes: number) => bytes < 1e9 ? `${Math.round(bytes / 1e6)} MB` : `${(bytes / 1e9).toFixed(1)} GB`;
 
-type MenuState = "idle" | "working" | "waiting" | "suspended" | "asleep";
+export type MenuState = "idle" | "working" | "waiting" | "suspended" | "asleep";
 const STATE_LABEL: Record<MenuState, string> = { idle: "Idle", working: "Working", waiting: "Needs you", suspended: "Suspended", asleep: "Not resumed" };
 const STATE_DOT: Record<MenuState, string> = { idle: "bg-ink-faint", working: "bg-live", waiting: "bg-wait", suspended: "border border-dashed border-ink-faint", asleep: "border border-dashed border-ink-faint" };
-const MOD = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
 
-// a menu shortcut: the key, with Shift or Ctrl/⌘ when set
-type Combo = { key: string; shift?: boolean; mod?: boolean; label: string };
-const hits = (c: Combo, e: KeyboardEvent) =>
-  e.key.toLowerCase() === c.key && !!c.shift === e.shiftKey && !!c.mod === (e.ctrlKey || e.metaKey) && !e.altKey;
-
-type MenuItem = {
-  id: string;
-  label: string;
-  icon: ReactNode;
-  combo: Combo;
-  run?: () => void;
-  tone?: "stop" | "resume" | "danger";
-  pill?: { text: string; tone: "live" | "wait" };
-  saves?: string;
-  group: number;
-  title?: string;
-};
-// a toned row's background, and the colour of its icon and label
-const TONE: Record<NonNullable<MenuItem["tone"]>, [string, string]> = {
-  stop: ["bg-wait/10 hover:bg-wait/15", "text-wait"],
-  resume: ["bg-copper/15 hover:bg-copper/20", "text-copper"],
-  danger: ["hover:bg-blocked/10", "text-blocked"],
-};
-const PILL = { live: "border-live/40 text-live", wait: "border-wait/45 text-wait" };
-
-// an agent row's right-click menu: its state and memory, then workspace, conversation and process actions; one key each
-function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onStop, onSuspend, onResume, onClose }: {
-  x: TermSession;
+// an agent row's right-click menu: its state and memory, then workspace, conversation and process actions
+export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onStop, onSuspend, onResume, onClose, keys }: {
+  x: Pick<TermSession, "rss">;
   state: MenuState;
   since: string | null;
   pinned: boolean;
@@ -1010,9 +985,10 @@ function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onSto
   onSuspend: () => void;
   onResume: () => void;
   onClose: () => void;
+  keys?: boolean;
 }) {
   const asleep = state === "suspended" || state === "asleep";
-  const items: MenuItem[] = [
+  const items: ActionItem[] = [
     { id: "pin", label: pinned ? "Unpin" : "Pin to top", icon: <PinIcon />, combo: { key: "p", label: "P" }, run: onPin, group: 0 },
     { id: "link", label: "Link to card…", icon: <LinkIcon />, combo: { key: "l", label: "L" }, run: onLink, group: 0 },
     ...(onFork
@@ -1040,104 +1016,58 @@ function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onSto
       },
     { id: "close", label: "Close shell", icon: <CloseIcon />, combo: { key: "w", mod: true, label: `${MOD}W` }, run: onClose, tone: "danger", group: 2 },
   ];
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const item = items.find((i) => hits(i.combo, e));
-      if (!item?.run) return;
-      e.preventDefault();
-      e.stopPropagation();
-      done();
-      item.run();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  });
   return (
-    <>
-      <div className="flex items-center gap-2 px-2 pb-1.5 pt-1 text-[11px]">
-        <span className={`h-[6px] w-[6px] shrink-0 rounded-full ${STATE_DOT[state]}`} />
-        <span className="flex-1 text-ink-soft">{STATE_LABEL[state]}{since ? ` · ${since}` : ""}</span>
-        <span
-          className={`font-mono text-[10.5px] ${asleep ? "text-live" : "text-ink-muted"}`}
-          title="resident memory of the agent and the processes it started"
-        >
-          {asleep ? "0 MB RAM" : x.rss ? `${fmtMem(x.rss)} RAM` : ""}
-        </span>
-      </div>
-      <div className="mb-1 h-px bg-line" />
-      {items.map((i, n) => (
-        <div key={i.id}>
-          {n > 0 && items[n - 1].group !== i.group && <div className="my-1 h-px bg-line" />}
-          <MenuRow
-            disabled={!i.run}
-            title={i.title}
-            className={`${i.tone ? TONE[i.tone][0] : ""} disabled:cursor-default disabled:text-ink-faint disabled:hover:bg-transparent`}
-            onClick={() => {
-              done();
-              i.run?.();
-            }}
-          >
-            <span className={i.tone ? TONE[i.tone][1] : "text-ink-faint"}>{i.icon}</span>
-            <span className={`flex-1 ${i.tone ? TONE[i.tone][1] : ""}`}>{i.label}</span>
-            {i.pill && <span className={`rounded border px-1 font-mono text-[10px] ${PILL[i.pill.tone]}`}>{i.pill.text}</span>}
-            {i.saves && <span className="rounded border border-live/40 bg-live/10 px-1 font-mono text-[10px] text-live">{i.saves}</span>}
-            {!i.pill && <kbd className="min-w-4 text-right font-mono text-[10.5px] text-ink-faint">{i.combo.label}</kbd>}
-          </MenuRow>
-        </div>
-      ))}
-    </>
+    <ActionMenu
+      keys={keys}
+      done={done}
+      items={items}
+      head={{
+        dot: STATE_DOT[state],
+        label: `${STATE_LABEL[state]}${since ? ` · ${since}` : ""}`,
+        meta: asleep ? "0 MB RAM" : x.rss ? `${fmtMem(x.rss)} RAM` : undefined,
+        metaGood: asleep,
+        metaTitle: "resident memory of the agent and the processes it started",
+      }}
+    />
   );
 }
 
 // the LEFT OVER header menu: their memory, then suspend the idle ones or resume the suspended ones
-function LeftOverMenu({ xs, done, onSuspend, onResume }: {
-  xs: TermSession[];
+export function LeftOverMenu({ xs, done, onSuspend, onResume, keys }: {
+  xs: Pick<TermSession, "asleep" | "rss" | "term">[];
   done: () => void;
-  onSuspend: (xs: TermSession[]) => void;
-  onResume: (xs: TermSession[]) => void;
+  onSuspend: (terms: string[]) => void;
+  onResume: (terms: string[]) => void;
+  keys?: boolean;
 }) {
   const awake = xs.filter((x) => !x.asleep);
   const asleep = xs.filter((x) => x.asleep);
   const rss = awake.reduce((sum, x) => sum + (x.rss ?? 0), 0);
-  const row = (label: string, icon: ReactNode, ys: TermSession[], run: (ys: TermSession[]) => void, right: ReactNode, title: string) => (
-    <MenuRow
-      disabled={!ys.length}
-      title={title}
-      className="disabled:cursor-default disabled:text-ink-faint disabled:hover:bg-transparent"
-      onClick={() => {
-        done();
-        run(ys);
-      }}
-    >
-      <span className="text-ink-faint">{icon}</span>
-      <span className="flex-1">{label}</span>
-      {right}
-    </MenuRow>
-  );
   return (
-    <>
-      <div className="flex items-center gap-2 px-2 pb-1.5 pt-1 text-[11px]">
-        <span className="flex-1 text-ink-soft">Left over · {awake.length} idle</span>
-        <span className="font-mono text-[10.5px] text-ink-muted">{fmtMem(rss)}</span>
-      </div>
-      <div className="mb-1 h-px bg-line" />
-      {row(
-        "Suspend all idle",
-        <MoonIcon />,
-        awake,
-        onSuspend,
-        rss > 0 && <span className="rounded border border-live/40 bg-live/10 px-1 font-mono text-[10px] text-live">−{fmtMem(rss)}</span>,
-        "stop every idle left-over agent to free its memory; each resumes when its tab is opened",
-      )}
-      {row(
-        `Resume suspended${asleep.length ? ` (${asleep.length})` : ""}`,
-        <PlayIcon />,
-        asleep,
-        onResume,
-        null,
-        "start every suspended left-over agent again",
-      )}
-    </>
+    <ActionMenu
+      keys={keys}
+      done={done}
+      head={{ label: `Left over · ${awake.length} idle`, meta: fmtMem(rss) }}
+      items={[
+        {
+          id: "suspend",
+          label: "Suspend all idle",
+          icon: <MoonIcon />,
+          run: awake.length ? () => onSuspend(awake.map((x) => x.term)) : undefined,
+          saves: rss > 0 ? `−${fmtMem(rss)}` : undefined,
+          group: 0,
+          title: "stop every idle left-over agent to free its memory; each resumes when its tab is opened",
+        },
+        {
+          id: "resume",
+          label: `Resume suspended${asleep.length ? ` (${asleep.length})` : ""}`,
+          icon: <PlayIcon />,
+          run: asleep.length ? () => onResume(asleep.map((x) => x.term)) : undefined,
+          group: 0,
+          title: "start every suspended left-over agent again",
+        },
+      ]}
+    />
   );
 }
 
