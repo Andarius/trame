@@ -287,3 +287,23 @@ export function DeviceIcon({ kind, size = 13 }: { kind?: string; size?: number }
     </svg>
   );
 }
+
+// agent menu actions
+export const LinkIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><path d="M6.5 9.5l3-3M7 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M9 11.5l-1 1A2.5 2.5 0 0 1 4.5 9l1-1" /></DockSvg>
+);
+export const ForkIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="11.5" cy="3.5" r="1.5" /><circle cx="8" cy="12.5" r="1.5" /><path d="M4.5 5v1.5c0 1.5 3.5 2 3.5 4.5M11.5 5v1.5c0 1.5-3.5 2-3.5 4.5" /></DockSvg>
+);
+export const MoonIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><path d="M13 9.5A5.5 5.5 0 1 1 6.5 3a4.5 4.5 0 0 0 6.5 6.5z" /></DockSvg>
+);
+export const PlayIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><path d="M5 3.5v9l7-4.5z" /></DockSvg>
+);
+export const StopIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><circle cx="8" cy="8" r="5.5" /><rect x="6" y="6" width="4" height="4" rx=".5" /></DockSvg>
+);
+export const CloseIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><path d="M4 4l8 8M12 4l-8 8" /></DockSvg>
+);
