@@ -1071,10 +1071,12 @@ export function LeftOverMenu({ xs, done, onSuspend, onResume, keys }: {
   );
 }
 
+const asleepTitle = (x: TermSession) =>
+  x.suspended ? "suspended to free memory: opening its tab or typing in it resumes it" : "restored at launch: opening its tab resumes it";
 const asleepLabel = (x: TermSession) =>
   x.suspended
-    ? <span className="inline-flex items-center gap-1" title="suspended to free memory: opening its tab or typing in it resumes it"><MoonIcon size={10} />suspended</span>
-    : <span title="restored at launch: opening its tab resumes it">not resumed</span>;
+    ? <span className="inline-flex items-center gap-1" title={asleepTitle(x)}><MoonIcon size={10} />suspended</span>
+    : <span title={asleepTitle(x)}>not resumed</span>;
 const projectName = (board: BoardData | null, id: string) => board?.projects.find((p) => p.id === id)?.name ?? "";
 const seen = (x: TermSession) => x.updated_at ?? x.started_at ?? 0;
 const LEFT_OVER_MS = 24 * 3600_000;
@@ -1132,7 +1134,7 @@ function AgentLine({ l, x, fu = [], repo }: { l?: Live; x?: TermSession; fu?: Fo
                   isLeftOver(x, openCount(fu)) ? "rounded-full border border-wait/45 px-1.5 text-wait" : "text-ink-soft"
                 }`}
               >
-                {x.asleep && <>{asleepLabel(x)} ·</>}
+                {x.asleep && <span title={asleepTitle(x)}><MoonIcon size={10} /></span>}
                 {openCount(fu) ? `${openCount(fu)} left` : "all done"}
                 {fu.some((f) => f.state !== "todo") && <FollowBar fu={fu} />}
               </span>
