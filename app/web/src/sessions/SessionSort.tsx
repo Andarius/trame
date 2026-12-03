@@ -54,7 +54,6 @@ export const filterSessionBoard = (board: BoardData, query: string, faces: Assig
 export function SessionSort({ sort, onChange }: { sort: Sort[]; onChange: (sort: Sort[]) => void }) {
   return (
     <div aria-label="Session sorting" className="flex shrink-0 flex-wrap items-center gap-1.5 text-[11.5px] text-ink-muted">
-      <span className="text-ink-muted/60">sort</span>
       {sort.map((field, index) => (
         <div key={field.key} className="flex items-center gap-1 rounded-md border border-line px-2 py-1 [&>button]:text-ink-muted/70 [&>button:hover]:text-ink">
           <span>{index + 1}. {SORT_FIELDS[field.key]}</span>
@@ -78,7 +77,7 @@ export function SessionSort({ sort, onChange }: { sort: Sort[]; onChange: (sort:
             const key = e.target.value as SortKey;
             onChange([...sort, { key, dir: key === "touched" ? -1 : 1 }]);
           }}>
-          <option value="" disabled>＋ sort…</option>
+          <option value="" disabled>+ Add sort…</option>
           {Object.entries(SORT_FIELDS).filter(([key]) => !sort.some((s) => s.key === key))
             .map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>

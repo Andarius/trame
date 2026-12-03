@@ -1,16 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { AgentIcon, useAgents } from "../agents/agents";
 import type { BoardData, Project } from "../api";
 import { projectFor } from "./project-for";
 import { appConfirm, EntityIcon, IconButton, MenuRow, Popover, PresenceDot, useLocalStorage } from "../ui/ui";
 import { needsYou } from "./attention";
-import { ChevronIcon, MaximizeIcon, PlusIcon, PopOutIcon, SidebarIcon, SplitDownIcon, SplitRightIcon } from "../ui/icons";
+import { ChevronIcon, MaximizeIcon, PinIcon, PlusIcon, PopOutIcon, SidebarIcon, SplitDownIcon, SplitRightIcon, TerminalIcon } from "../ui/icons";
 import { moveIn } from "./move-in";
+import { keysOf, pressed, showCombo } from "../app/keymap";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { TerminalView } from "./TerminalView";
 import {
   closeTab,
-  closeTerminal,
+  dismissTerminals,
   type DropSide,
   droppedOutside,
   focusPane,
@@ -48,13 +49,26 @@ import {
   useTermDock,
 } from "./term-api";
 
-function ProjectMark({ project }: { project: Project | null }) {
+// a tab's mark: its project's icon (or colour), else the agent running in it, else a plain shell's
+function TabMark({ project, agent }: { project: Project | null; agent?: string | null }) {
   if (project?.icon) return <EntityIcon icon={project.icon} size={14} />;
   if (project?.color) return <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: project.color }} />;
-  return null;
+  if (agent) return <AgentIcon a={{ harness: agent, icon: null }} />;
+  return <span className="shrink-0 text-ink-faint"><TerminalIcon size={13} /></span>;
 }
 
+// the board, for the pane strips' project marks
+const BoardContext = createContext<BoardData | null>(null);
+
 const HEIGHT_CODEC = { parse: (r: string) => Math.max(120, Number(r) || 300), stringify: String };
+// pinned shells, by terminal id (ids survive restarts; tab ids don't)
+const PINS_CODEC = {
+  parse: (r: string): string[] => {
+    const v: unknown = JSON.parse(r);
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  },
+  stringify: (v: string[]) => JSON.stringify(v),
+};
 
 // the card's project, else the shell's own, else the project of whichever card works in that folder
 const projectOf = (
@@ -97,19 +111,33 @@ export default function TerminalDock(
     if (scope!.all) return true;
     if (scope!.term && leaves(t.root).includes(scope!.term)) return true;
     const onBoard = (c: string) => !!board?.sessions.some((s) => s.id === c);
-    const boardProject = (ids: string[]) =>
-      ids.map((id) => terms[id]?.project).find((p) => p && board?.projects.some((x) => x.id === p)) ?? null;
-    // one agent session's shell: the tabs of the sidebar group it sits in, like TermCards lists them
+    const known = (p: string | null | undefined) => (p && board?.projects.some((x) => x.id === p) ? p : null);
+    const cardProject = (c: string | null | undefined) => known(board?.sessions.find((s) => s.id === c)?.client_id);
+    // a shell's project: its card's, else the one it was opened for (as TermCards groups them)
+    const projectOf = (id: string) => cardProject(terms[id]?.card) ?? known(terms[id]?.project);
     const lead = scope!.term ? terms[scope!.term] : undefined;
     const card = lead ? (lead.card && onBoard(lead.card) ? lead.card : null) : scope!.card;
-    const scopeProject = lead ? (card ? null : boardProject([scope!.term!])) : scope!.project;
+    // a project's agent or card: every tab of that project, so projects don't share one strip
+    const project = lead ? projectOf(scope!.term!) : card ? cardProject(card) : known(scope!.project);
+    // a card with no shell yet keeps its own empty strip, with its start buttons
+    const bare = !lead && card !== null && !allTabs.some((x) => tabCards(x, terms).includes(card));
+    if (project && !bare) return leaves(t.root).some((id) => projectOf(id) === project);
+    // no project: the card's tabs, else the shells with no card on this board and no project
     const cards = tabCards(t, terms);
     if (card !== null) return cards.includes(card);
-    // no card: shells whose card isn't on this board, by project like TermCards lists them
     if (cards.some(onBoard)) return false;
-    return boardProject(leaves(t.root)) === scopeProject;
+    return leaves(t.root).every((id) => !projectOf(id));
   };
-  const tabs = scope ? allTabs.filter(inScope) : allTabs;
+  // a pinned tab comes first and shows in every scope
+  const [pins, setPins] = useLocalStorage<string[]>("trame:termPinned", [], PINS_CODEC);
+  const pinned = (t: TermTab) => leaves(t.root).some((id) => pins.includes(id));
+  const togglePin = (t: TermTab) => {
+    const ids = leaves(t.root);
+    const on = pinned(t);
+    setPins((p) => [...p.filter((id) => terms[id] && !ids.includes(id)), ...(on ? [] : ids)]);
+  };
+  const shown = scope ? allTabs.filter((t) => pinned(t) || inScope(t)) : allTabs;
+  const tabs = [...shown.filter(pinned), ...shown.filter((t) => !pinned(t))];
   // the scoped card's Claude runs in a terminal outside Trame: offer to move it here
   const { live } = useAgents();
   const scopeCard = scope?.card ? board?.sessions.find((s) => s.id === scope.card) : undefined;
@@ -149,7 +177,7 @@ export default function TerminalDock(
   const [tabMenu, setTabMenu] = useState<string | null>(null);
   const closeTabs = async (ids: string[]) => {
     const n = ids.length;
-    if (!(await appConfirm(`Close ${n} tab${n === 1 ? "" : "s"}? Agents running in them stop.`, "Close"))) return;
+    if (!(await appConfirm(`Close ${n} tab${n === 1 ? "" : "s"}? Agents keep running, in the sidebar; other shells end.`, "Close"))) return;
     for (const id of ids) await closeTab(id);
   };
   // the tab shown before the current one: dragging the current tab drops it beside that one
@@ -193,34 +221,36 @@ export default function TerminalDock(
     <section
       className={`relative flex flex-col bg-panel ${full ? "min-h-0 flex-1" : "shrink-0 border-t border-line"}`}
       style={open && !full ? { height, maxHeight: "calc(100vh - 120px)" } : undefined}
-      // ⌘⇧P / Ctrl+Shift+P jump to a terminal, ⌘T / Ctrl+T new tab (Ctrl+T no longer reaches the shell), ⌘D / ⌘⇧D split like iTerm and Ghostty, Ctrl+( / Ctrl+), Ctrl+Shift+E and Ctrl+Shift+←/→ (tabs) like Konsole, before the shell sees the key
+      // the dock's Settings › Keymap actions (iTerm, Ghostty and Konsole defaults), before the shell sees the key
       onKeyDownCapture={(e) => {
-        const ctrl = e.ctrlKey && !e.metaKey && !e.altKey;
         const run = (f: () => void) => {
           e.preventDefault();
           e.stopPropagation();
           f();
         };
-        if ((e.metaKey || e.ctrlKey) && !(e.metaKey && e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "t") run(() => void openNew(undefined, true));
-        else if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.code === "KeyP") run(() => dispatchEvent(new Event(FIND_TERMINAL)));
-        else if (e.metaKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === "d") run(() => split(e.shiftKey ? "col" : "row"));
-        else if (ctrl && e.key === "(") run(() => split("row"));
-        else if (ctrl && e.key === ")") run(() => split("col"));
-        else if (ctrl && e.shiftKey && e.code === "KeyE" && current) {
+        const step = (by: number) => {
+          const at = tabs.findIndex((t) => t.id === active);
+          run(() => selectTab(tabs[(at + by + tabs.length) % tabs.length].id));
+        };
+        const on = (id: string) => pressed(id, e);
+        if (on("term.newHere")) run(() => void openNew(undefined, true));
+        else if (on("term.new")) run(() => void openNew());
+        else if (on("term.close") && current) run(() => void dismissTerminals([current.focus]));
+        else if (on("app.findTerminal")) run(() => dispatchEvent(new Event(FIND_TERMINAL)));
+        else if (on("term.splitRight")) run(() => split("row"));
+        else if (on("term.splitDown")) run(() => split("col"));
+        else if (on("term.zoom") && current) {
           run(() =>
             groups(current.root).length > 1
               ? setZoomed(zoomed === current.focus ? null : current.focus)
               : !scope && setDockMax(!full)
           );
-        } else if (ctrl && e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight") && tabs.length > 1) {
-          const at = tabs.findIndex((t) => t.id === active);
-          const next = tabs[(at + (e.key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length];
-          run(() => selectTab(next.id));
-        }
+        } else if (tabs.length > 1 && on("term.prevTab")) step(-1);
+        else if (tabs.length > 1 && on("term.nextTab")) step(1);
       }}
       // the shell owns the keyboard: Escape, ⌘P, ⌘Enter must not reach the app's window handlers
       onKeyDown={(e) => {
-        if (!(e.ctrlKey && (e.key === "`" || e.key === "~"))) e.stopPropagation();
+        if (!pressed("app.agents", e)) e.stopPropagation();
       }}
     >
       {open && !full && (
@@ -238,7 +268,7 @@ export default function TerminalDock(
         <span className="pr-1 text-[11px] font-medium text-ink-muted">{scope ? "Agents" : "Terminal"}</span>
         {/* scrollbar hidden: it overlays the tab labels; the wheel scrolls the strip sideways */}
         <div
-          className="flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          className="flex min-w-0 items-stretch self-stretch border-l border-line overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           onWheel={(e) => {
             if (e.deltaX === 0) e.currentTarget.scrollLeft += e.deltaY;
           }}
@@ -284,29 +314,26 @@ export default function TerminalDock(
                   }
                 }}
                 onDragLeave={() => clearTimeout(hoverTimer.current)}
-                className={`group flex shrink-0 cursor-grab items-center gap-1 rounded-md px-2.5 py-1 text-[13px] ${
-                  why
-                    ? "bg-wait/15 text-wait"
-                    : t.id === active && open && !cover
-                    ? "bg-tab-active text-ink"
-                    : "text-ink-muted hover:text-ink-soft"
+                className={`group flex w-56 min-w-0 shrink-0 cursor-grab items-center gap-1 border-r border-line pl-3 pr-1.5 text-[13px] ${
+                  t.id === active && open && !cover
+                    ? `bg-tab-active ${why ? "text-wait" : "text-ink"}`
+                    : why
+                    ? "bg-wait/10 text-wait"
+                    : "text-ink-muted hover:bg-hover hover:text-ink-soft"
                 } ${drag?.kind === "tab" && drag.id === t.id ? "opacity-50" : ""}`}
               >
                 <button
                   type="button"
                   title={[name, project ? `${project.name} · ${lead?.cwd}` : lead?.cwd].filter(Boolean).join("\n")}
-                  className="flex min-w-0 items-center gap-1.5"
+                  className="flex min-w-0 flex-1 items-center gap-2 self-stretch"
                   onClick={() => {
                     if (cover) onUncover?.(t.focus);
                     if (t.id === active && open && !scope) setDockOpen(false);
                     else selectTab(t.id);
                   }}
                 >
-                  {/* one mark: the project's, else the agent's */}
-                  {project?.icon || project?.color || !agent
-                    ? <ProjectMark project={project} />
-                    : <AgentIcon a={{ harness: agent, icon: null }} />}
-                  <span className={`max-w-56 truncate ${exited ? "opacity-50" : ""}`}>{name}</span>
+                  <TabMark project={project ?? null} agent={agent} />
+                  <span className={`truncate ${exited ? "opacity-50" : ""}`}>{name}</span>
                   {why && (
                     <span title={why} className="flex">
                       <PresenceDot state="waiting" />
@@ -314,22 +341,42 @@ export default function TerminalDock(
                   )}
                   {panes.length > 1 && <span className="pl-1 text-[10px] text-ink-faint">{panes.length}</span>}
                 </button>
-                <IconButton
-                  tone="close"
-                  aria-label={`Close ${name}`}
-                  title={panes.length > 1 ? "close the tab (ends its processes)" : "close (ends the process)"}
-                  className="opacity-0 group-hover:opacity-100"
-                  onClick={() => void closeTab(t.id)}
-                >
-                  ×
-                </IconButton>
+                {pinned(t) ? (
+                  <IconButton
+                    aria-label={`Unpin ${name}`}
+                    title="pinned: first in the strip, in every project (click to unpin)"
+                    className="shrink-0 px-1 text-copper"
+                    onClick={() => togglePin(t)}
+                  >
+                    <PinIcon size={12} />
+                  </IconButton>
+                ) : (
+                  <IconButton
+                    tone="close"
+                    aria-label={`Close ${name}`}
+                    title="close (an agent keeps running, in the sidebar)"
+                    className={`shrink-0 px-1 ${t.id === active && open && !cover ? "" : "opacity-0 group-hover:opacity-100"}`}
+                    onClick={() => void closeTab(t.id)}
+                  >
+                    ×
+                  </IconButton>
+                )}
                 {tabMenu === t.id && (
                   <Popover portal onClose={() => setTabMenu(null)} className="w-48">
+                    <MenuRow
+                      onClick={() => {
+                        setTabMenu(null);
+                        togglePin(t);
+                      }}
+                    >
+                      {pinned(t) ? "Unpin tab" : "Pin tab"}
+                    </MenuRow>
+                    {/* pinned tabs are left out: unpin one, or Ctrl+Shift+W, to close it */}
                     {([
                       ["Close other tabs", tabs.filter((x) => x.id !== t.id)],
                       ["Close tabs to the left", tabs.slice(0, i)],
                       ["Close tabs to the right", tabs.slice(i + 1)],
-                    ] as const).map(([label, group]) => (
+                    ] as const).map(([label, all]) => [label, all.filter((x) => !pinned(x))] as const).map(([label, group]) => (
                       <MenuRow
                         key={label}
                         disabled={group.length === 0}
@@ -352,7 +399,7 @@ export default function TerminalDock(
           <IconButton
             tone="close"
             className="grid h-7 w-7 place-items-center rounded-md hover:bg-hover"
-            title="new tab: terminal or agent"
+            title={`new tab: terminal or agent (${keysOf("term.newHere").map((k) => showCombo(k)).join(", ")})`}
             aria-label="New terminal or agent"
             onClick={() => void openNew()}
           >
@@ -478,6 +525,7 @@ export default function TerminalDock(
           </div>
         )}
         {/* every tab's shells in one list keyed by shell id: hiding or moving a shell to another tab never remounts it */}
+        <BoardContext.Provider value={board ?? null}>
         <Panes
           tabs={allTabs}
           shown={open ? active : null}
@@ -488,6 +536,7 @@ export default function TerminalDock(
           }}
           drag={drag}
         />
+        </BoardContext.Provider>
       </div>
     </section>
     {newTerm && (
@@ -721,7 +770,12 @@ function PaneStrip(
   const icon = "grid h-6 w-6 place-items-center rounded-md hover:bg-hover";
   return (
     <div className="absolute z-10 flex items-center border-b border-line bg-panel pr-1" style={{ ...style, height: STRIP_PX }}>
-      <div className="flex h-full min-w-0 flex-1 items-stretch overflow-x-auto [scrollbar-width:none]">
+      <div
+        className="flex h-full min-w-0 flex-1 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        onWheel={(e) => {
+          if (e.deltaX === 0) e.currentTarget.scrollLeft += e.deltaY;
+        }}
+      >
         {g.terms.map((id) => (
           <ShellTab key={id} id={id} tab={tab.id} shown={id === g.active} focused={focused && id === g.active} />
         ))}
@@ -782,6 +836,9 @@ function ShellTab({ id, tab, shown, focused }: { id: string; tab: string; shown:
   const running = sessions.find((x) => x.term === id);
   const title = [(running?.named && running.name) || folder, shown && now?.process].filter(Boolean).join(" : ");
   const why = needsYou([running], useUnseenTerms());
+  const board = useContext(BoardContext);
+  const t = terms[id];
+  const project = projectOf(board, t?.card, cwd ?? t?.cwd, t?.project) || null;
   return (
     <div
       draggable
@@ -796,12 +853,12 @@ function ShellTab({ id, tab, shown, focused }: { id: string; tab: string; shown:
         if (droppedOutside(e.nativeEvent)) popOut(id);
       }}
       onClick={() => focusPane(tab, id)}
-      className={`group flex max-w-56 shrink-0 cursor-pointer items-center gap-1.5 pl-2.5 pr-1 text-[12px] ${
-        why ? "text-wait" : shown ? "text-ink" : "text-ink-faint hover:text-ink-soft"
-      } ${focused ? "shadow-[inset_0_-2px_0_var(--color-copper)]" : ""}`}
+      className={`group flex w-48 min-w-0 shrink-0 cursor-pointer items-center gap-1.5 border-r border-line pl-2.5 pr-1 text-[12px] ${
+        why ? "text-wait" : shown ? "text-ink" : "text-ink-faint hover:bg-hover hover:text-ink-soft"
+      } ${shown ? "bg-tab-active" : ""} ${focused ? "shadow-[inset_0_-2px_0_var(--color-copper)]" : ""}`}
     >
-      {running?.agent && <AgentIcon a={{ harness: running.agent, icon: null }} />}
-      <span className="truncate">{title}</span>
+      <TabMark project={project} agent={running?.agent} />
+      <span className="flex-1 truncate">{title}</span>
       {why && (
         <span title={why} className="flex">
           <PresenceDot state="waiting" />
@@ -810,11 +867,11 @@ function ShellTab({ id, tab, shown, focused }: { id: string; tab: string; shown:
       <IconButton
         tone="close"
         className={`px-1 ${shown ? "" : "invisible group-hover:visible"}`}
-        title="close (ends the process)"
+        title="close (an agent keeps running, in the sidebar)"
         aria-label={`Close ${title}`}
         onClick={(e) => {
           e.stopPropagation();
-          void closeTerminal(id);
+          void dismissTerminals([id]);
         }}
       >
         ×

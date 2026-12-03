@@ -1,6 +1,6 @@
 export const label = "text-[10px] font-medium tracking-[0.8px] text-ink-muted/80";
 export const input =
-  "w-full bg-transparent outline-none placeholder:text-ink-muted/50 border-none p-0 text-ink";
+  "w-full bg-transparent outline-none placeholder:text-ink-faint border-none p-0 text-ink";
 export const STORY_PLACEHOLDER = "The brief — why this matters.\n\nDone when:\n·  …\n·  …";
 export const pill =
   "appearance-none rounded-md border border-chipline bg-transparent px-2 py-1 text-[11.5px] text-ink-soft outline-none";
