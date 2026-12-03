@@ -13,9 +13,10 @@ import sys
 args = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as log:
     leaked = sorted(k for k in os.environ if k.startswith(("CLAUDE", "ANTHROPIC_")))
-    log.write(json.dumps({"args": args, "leaked": leaked}) + "\n")
+    log.write(json.dumps({"args": args, "leaked": leaked, "run": os.environ.get("TRAME_AGENT_RUN"), "cwd": os.getcwd()}) + "\n")
 flag = "--resume" if "--resume" in args else "--session-id"
 session = args[args.index(flag) + 1]
+mode = args[args.index("--permission-mode") + 1] if "--permission-mode" in args else "default"
 pending = {}
 
 QUESTION = {"questions": [{"question": "Which db?", "header": "DB", "multiSelect": False,
@@ -49,7 +50,9 @@ def answered(tool, response):
     if tool == "AskUserQuestion":
         return reply("answered " + json.dumps(response["updatedInput"]["answers"], sort_keys=True))
     if tool == "ExitPlanMode":
-        out({"type": "system", "subtype": "status", "permissionMode": "default"})
+        global mode
+        mode = "default"
+        out({"type": "system", "subtype": "status", "permissionMode": mode})
     reply(f"{tool} allow")
 
 
@@ -57,7 +60,16 @@ for line in sys.stdin:
     msg = json.loads(line)
     if msg["type"] == "control_request":
         kind = msg["request"]["subtype"]
-        ok(msg["request_id"], {"commands": []} if kind == "initialize" else None)
+        if kind == "set_permission_mode":
+            mode = msg["request"]["mode"]
+        if kind == "initialize":
+            ok(msg["request_id"], {"commands": [], "current_permission_mode": mode, "models": [
+                {"value": "default", "displayName": "Default (recommended)", "description": "Opus", "supportedEffortLevels": ["low", "high", "max"]},
+                {"value": "sonnet", "displayName": "Sonnet", "description": "Fast", "supportedEffortLevels": ["low", "high"]}]})
+        elif kind == "set_model":
+            ok(msg["request_id"], {"model": "claude-" + msg["request"]["model"]})
+        else:
+            ok(msg["request_id"])
         if kind == "interrupt":
             for request_id in list(pending):
                 out({"type": "control_cancel_request", "request_id": request_id})
@@ -70,7 +82,7 @@ for line in sys.stdin:
         answered(tool, response.get("response", {}))
         continue
     text = msg["message"]["content"][0]["text"]
-    out({"type": "system", "subtype": "init", "session_id": session, "model": "fake-model", "permissionMode": "default"})
+    out({"type": "system", "subtype": "init", "session_id": session, "model": "fake-model", "permissionMode": mode})
     if text in ASKS:
         tool, tool_input = ASKS[text]
         request_id = f"perm-{len(pending)}-{text}"
@@ -81,7 +93,7 @@ for line in sys.stdin:
             out({"type": "control_cancel_request", "request_id": request_id})
             pending.pop(request_id)
             reply("withdrawn")
-    elif text == "hang":
+    elif text == "hang" or text.endswith(":\n\nhang"):
         pass
     elif text == "crash":
         sys.stderr.write("boom: model unavailable\n")

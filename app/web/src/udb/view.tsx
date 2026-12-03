@@ -2,31 +2,12 @@
 // (Notion-style views). All client-side over the fetched rows (the stored sort_key order is
 // untouched) and persisted per-database in localStorage — see load/saveView. AND-combined filters.
 // The data half lives in view-core.ts (pure, unit-tested); it is re-exported here.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { ChartColumn, Plus, Sigma, Table2, X } from "lucide-react";
 import type { UdbProp } from "../api";
-import { EntityIcon, MenuRow, Popover, Select, IconButton } from "../ui/ui";
-import { TYPE_GLYPH } from "./PropertyEditor";
-import {
-  CHART_AGGS,
-  CHART_COLORS,
-  CHART_KINDS,
-  type ChartConfig,
-  type ChartSeries,
-  KIND_LABEL,
-  MAX_SERIES,
-  seriesColor,
-  sanitizeChart,
-} from "./chart.ts";
-import {
-  type Agg,
-  AGGREGATABLE,
-  type Filter,
-  type FilterOp,
-  NO_VALUE,
-  OP_LABEL,
-  opsFor,
-  type ViewConfig,
-} from "./view-core.ts";
+import { Button, IconButton, MenuRow, Popover } from "../ui/ui";
+import { sanitizeChart } from "./chart.ts";
+import type { ViewConfig } from "./view-core.ts";
 import { readStore, writeStore } from "../ui/storage";
 
 export * from "./view-core.ts";
@@ -140,6 +121,17 @@ export function ViewTabsBar(
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [adding, setAdding] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const track = strip.current;
+    const active = track?.querySelector('[aria-pressed="true"]')?.parentElement;
+    if (!track || !active) return;
+    const bounds = track.getBoundingClientRect();
+    const tab = active.getBoundingClientRect();
+    if (tab.left < bounds.left) track.scrollLeft += tab.left - bounds.left;
+    else if (tab.right > bounds.right) track.scrollLeft += tab.right - bounds.right;
+  }, [state.active]);
 
   const rename = (id: string) => {
     const name = draft.trim();
@@ -174,95 +166,87 @@ export function ViewTabsBar(
   };
 
   return (
-    <div className="flex items-center gap-1">
-      {state.tabs.map((t) =>
-        renaming === t.id
-          ? (
-            <input
-              key={t.id}
-              autoFocus
-              className="h-6 w-[104px] rounded-md border border-copper/50 bg-panel px-2 text-[11.5px] text-ink outline-none"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onFocus={(e) => e.target.select()}
-              onBlur={() => rename(t.id)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") rename(t.id);
-                if (e.key === "Escape") setRenaming(null);
-              }}
-            />
-          )
-          : (
-            // pill with the delete ✕ inside it, space reserved so hover doesn't shift tabs
-            <div
-              key={t.id}
-              className={`group/tab flex h-6 items-center rounded-md transition-colors ${
-                t.id === state.active
-                  ? "bg-panel text-ink"
-                  : "text-ink-muted hover:bg-panel/50 hover:text-ink-soft"
-              }`}
-            >
-              <button
-                type="button"
-                className={`pl-2 text-[11.5px] ${
-                  t.id === state.active ? "font-medium" : ""
-                } ${state.tabs.length > 1 && !readOnly ? "pr-0.5" : "pr-2"}`}
-                title={readOnly ? undefined : "double-click to rename"}
-                onClick={() =>
-                  t.id !== state.active && onChange({ ...state, active: t.id })}
-                onDoubleClick={() => {
-                  if (readOnly) return;
-                  setRenaming(t.id);
-                  setDraft(t.name);
+    <div className="flex min-w-0 items-center gap-1">
+      <div ref={strip} className="flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-[7px] bg-panel p-[3px]">
+        {state.tabs.map((t) =>
+          renaming === t.id
+            ? (
+              <input
+                key={t.id}
+                autoFocus
+                className="h-6 w-[104px] shrink-0 rounded-md border border-copper/50 bg-panel px-2 text-[11.5px] text-ink outline-none"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onFocus={(e) => e.target.select()}
+                onBlur={() => rename(t.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") rename(t.id);
+                  if (e.key === "Escape") setRenaming(null);
                 }}
+              />
+            )
+            : (
+              <div
+                key={t.id}
+                className={`group/tab flex shrink-0 items-center rounded-[5px] ${t.id === state.active ? "bg-tab-active" : ""}`}
               >
-                {t.config.summary && (
-                  <span className="mr-1 text-[10px] text-copper">Σ</span>
-                )}
-                {t.config.chart && (
-                  <span className="mr-1 text-[10px] text-copper">▂▅</span>
-                )}
-                {t.name}
-              </button>
-              {state.tabs.length > 1 && !readOnly && (
-                <IconButton tone="danger" className="w-5 self-stretch text-[13px] opacity-0 transition-opacity group-hover/tab:opacity-70 hover:!opacity-100"
-                  title="delete view tab"
-                  onClick={() => remove(t.id)}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className={t.id === state.active ? "font-medium text-ink" : ""}
+                  aria-pressed={t.id === state.active}
+                  aria-label={`${t.config.summary ? "Σ " : ""}${t.config.chart ? "▂▅ " : ""}${t.name}`}
+                  title={readOnly ? undefined : "double-click to rename"}
+                  onClick={() =>
+                    t.id !== state.active && onChange({ ...state, active: t.id })}
+                  onDoubleClick={() => {
+                    if (readOnly) return;
+                    setRenaming(t.id);
+                    setDraft(t.name);
+                  }}
                 >
-                  ✕
-                </IconButton>
-              )}
-            </div>
-          )
-      )}
-      <div className={readOnly ? "hidden" : "relative"}>
-        <button
-          type="button"
-          className="flex h-6 w-6 items-center justify-center rounded-md text-[12px] text-ink-muted/60 transition-colors hover:bg-panel/50 hover:text-ink-soft"
+                  {t.config.summary && <Sigma size={12} aria-hidden="true" />}
+                  {t.config.chart && <ChartColumn size={12} aria-hidden="true" />}
+                  {t.name}
+                </Button>
+                {state.tabs.length > 1 && !readOnly && (
+                  <IconButton tone="danger" className="mr-1 p-0.5 opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100"
+                    title="delete view tab" aria-label="✕"
+                    onClick={() => remove(t.id)}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </IconButton>
+                )}
+              </div>
+            )
+        )}
+      </div>
+      {!readOnly && <div className="relative shrink-0">
+        <Button
+          variant="ghost"
+          size="sm"
+          ref={addButton}
           title="new view"
+          aria-label="＋"
+          aria-expanded={adding}
+          onMouseDown={adding ? (e) => e.stopPropagation() : undefined}
           onClick={() => setAdding((a) => !a)}
         >
-          ＋
-        </button>
+          <Plus size={14} aria-hidden="true" />
+        </Button>
         {adding && (
-          <Popover onClose={() => setAdding(false)} className="w-[168px] p-1">
-            <MenuRow
-              className="text-[11.5px]"
-              onClick={add}
-            >
-              <span className="text-[11px] text-ink-muted">▦</span> Table view
+          <Popover portal focusOnOpen className="w-[168px] p-1" onClose={() => {
+            setAdding(false);
+            addButton.current?.focus({ preventScroll: true });
+          }}>
+            <MenuRow aria-label="▦ Table view" onClick={add}>
+              <Table2 size={14} aria-hidden="true" /> Table view
             </MenuRow>
-            <MenuRow
-              className="text-[11.5px]"
-              onClick={addSummary}
-            >
-              <span className="text-[11px] text-copper">Σ</span> Summary view
+            <MenuRow aria-label="Σ Summary view" onClick={addSummary}>
+              <Sigma size={14} aria-hidden="true" /> Summary view
             </MenuRow>
-            <MenuRow
-              className="text-[11.5px]"
-              onClick={addChart}
-            >
-              <span className="text-[11px] text-copper">▂▅</span> Chart view
+            <MenuRow aria-label="▂▅ Chart view" onClick={addChart}>
+              <ChartColumn size={14} aria-hidden="true" /> Chart view
             </MenuRow>
             <p className="px-2 pt-1 text-[10px] text-ink-muted/60">
               Summary = one row per group, aggregates only. Chart = the same
@@ -270,636 +254,7 @@ export function ViewTabsBar(
             </p>
           </Popover>
         )}
-      </div>
-    </div>
-  );
-}
-
-const chip = (active: boolean) =>
-  `flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11.5px] transition-colors ${
-    active
-      ? "border-copper/50 text-copper"
-      : "border-line text-ink-muted hover:text-ink-soft"
-  }`;
-const propOpts = (props: UdbProp[]) =>
-  props.map((p) => ({
-    value: p.id,
-    label: `${TYPE_GLYPH[p.type] ?? "?"}  ${p.name}`,
-  }));
-
-// value editor for one filter rule (option dropdown / date / text), or nothing
-function FilterValue(
-  { prop, filter, onChange }: {
-    prop: UdbProp;
-    filter: Filter;
-    onChange: (v: string) => void;
-  },
-) {
-  if (NO_VALUE.has(filter.op)) return null;
-  const cls =
-    "w-full rounded-md border border-chipline bg-transparent px-2 py-1 text-[11px] text-ink outline-none focus:border-copper/60";
-  if (prop.type === "select" || prop.type === "multi_select") {
-    const opts = prop.config.options ?? [];
-    return (
-      <Select
-        value={filter.value ?? ""}
-        placeholder="choose…"
-        options={opts.map((o) => ({
-          value: o.id,
-          label: o.name,
-          dot: o.color,
-        }))}
-        onChange={onChange}
-      />
-    );
-  }
-  if (prop.type === "date") {
-    return (
-      <input
-        type="date"
-        className={cls}
-        value={filter.value ?? ""}
-        onChange={(e) => onChange(e.target.value)}
-      />
-    );
-  }
-  return (
-    <input
-      className={cls}
-      placeholder="value…"
-      value={filter.value ?? ""}
-      onChange={(e) => onChange(e.target.value)}
-    />
-  );
-}
-
-export function ViewToolbar(
-  { props, view, onChange }: {
-    props: UdbProp[];
-    view: ViewConfig;
-    onChange: (v: ViewConfig) => void;
-  },
-) {
-  const [open, setOpen] = useState<
-    "sort" | "filter" | "group" | "columns" | "chart" | null
-  >(null);
-  const sortable = props;
-  const byId = new Map(props.map((p) => [p.id, p]));
-  const groupProp = view.groupBy ? byId.get(view.groupBy) : undefined;
-  const aggProps = props.filter((p) => AGGREGATABLE.has(p.type));
-  const hidden = new Set(view.hidden ?? []);
-  const hideable = props.filter((p) => p.type !== "title"); // title stays visible
-  const toggleHidden = (id: string) => {
-    const next = new Set(hidden);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    onChange({ ...view, hidden: next.size ? [...next] : undefined });
-  };
-
-  const addSort = () => {
-    const used = new Set(view.sorts.map((s) => s.propId));
-    const p = sortable.find((x) => !used.has(x.id)) ?? sortable[0];
-    if (p) {
-      onChange({ ...view, sorts: [...view.sorts, { propId: p.id, dir: 1 }] });
-    }
-  };
-  const cfg = view.chart;
-  const setChart = (patch: Partial<ChartConfig>) =>
-    cfg && onChange({ ...view, chart: { ...cfg, ...patch } });
-  const setSeries = (i: number, patch: Partial<ChartSeries>) =>
-    setChart({
-      series: cfg!.series.map((s, j) => (j === i ? { ...s, ...patch } : s)),
-    });
-  // a pie is one measure; the extras are kept but ignored until the kind changes
-  const onePie = cfg?.kind === "pie";
-
-  const addFilter = () => {
-    const p = props[0];
-    if (p) {
-      onChange({
-        ...view,
-        filters: [...view.filters, {
-          propId: p.id,
-          op: opsFor(p)[0],
-          value: "",
-        }],
-      });
-    }
-  };
-
-  return (
-    <div className="flex items-center gap-2">
-      <div className="relative">
-        <button
-          type="button"
-          className={chip(view.filters.length > 0)}
-          onClick={() => setOpen((o) => (o === "filter" ? null : "filter"))}
-        >
-          ▽ Filter{view.filters.length > 0 && ` · ${view.filters.length}`}
-        </button>
-        {open === "filter" && (
-          <Popover
-            onClose={() => setOpen(null)}
-            className="w-[420px] max-w-[92vw] p-2"
-          >
-            {view.filters.length === 0 && (
-              <p className="px-1 py-1.5 text-[11px] text-ink-muted/70">
-                No filters — rows matching every rule are shown.
-              </p>
-            )}
-            <div className="flex flex-col gap-1.5">
-              {view.filters.map((f, i) => {
-                const p = byId.get(f.propId) ?? props[0];
-                const set = (patch: Partial<Filter>) =>
-                  onChange({
-                    ...view,
-                    filters: view.filters.map((
-                      x,
-                      j,
-                    ) => (j === i ? { ...x, ...patch } : x)),
-                  });
-                return (
-                  // flex-wrap + min-widths: controls shrink to fit, then wrap to a new
-                  // line rather than overflowing the popover and overlapping each other
-                  <div key={i} className="flex flex-wrap items-center gap-1">
-                    <span className="w-9 shrink-0 text-[10px] text-ink-muted/60">
-                      {i === 0 ? "Where" : "and"}
-                    </span>
-                    <div className="min-w-[92px] flex-[1.4]">
-                      <Select
-                        value={f.propId}
-                        options={propOpts(props)}
-                        onChange={(v) => {
-                          const np = byId.get(v)!;
-                          set({ propId: v, op: opsFor(np)[0], value: "" });
-                        }}
-                      />
-                    </div>
-                    <div className="min-w-[84px] flex-1">
-                      <Select
-                        value={f.op}
-                        options={opsFor(p).map((o) => ({
-                          value: o,
-                          label: OP_LABEL[o],
-                        }))}
-                        onChange={(v) => set({ op: v as FilterOp })}
-                      />
-                    </div>
-                    {!NO_VALUE.has(f.op) && (
-                      <div className="min-w-[80px] flex-1">
-                        <FilterValue
-                          prop={p}
-                          filter={f}
-                          onChange={(v) => set({ value: v })}
-                        />
-                      </div>
-                    )}
-                    <IconButton tone="danger" className="shrink-0 px-1"
-                      title="remove"
-                      onClick={() =>
-                        onChange({
-                          ...view,
-                          filters: view.filters.filter((_, j) => j !== i),
-                        })}
-                    >
-                      ✕
-                    </IconButton>
-                  </div>
-                );
-              })}
-            </div>
-            <div className="mt-1.5 flex items-center gap-3 border-t border-line-soft pt-1.5">
-              <button
-                type="button"
-                className="text-[11px] text-ink-muted hover:text-copper"
-                onClick={addFilter}
-              >
-                ＋ Add filter
-              </button>
-              {view.filters.length > 0 && (
-                <button
-                  type="button"
-                  className="text-[11px] text-ink-muted hover:text-blocked"
-                  onClick={() => onChange({ ...view, filters: [] })}
-                >
-                  Clear all
-                </button>
-              )}
-            </div>
-          </Popover>
-        )}
-      </div>
-
-      <div className="relative">
-        <button
-          type="button"
-          className={chip(view.sorts.length > 0)}
-          onClick={() => setOpen((o) => (o === "sort" ? null : "sort"))}
-        >
-          ⇅ Sort{view.sorts.length > 0 && ` · ${view.sorts.length}`}
-        </button>
-        {open === "sort" && (
-          <Popover
-            onClose={() => setOpen(null)}
-            className="w-[300px] max-w-[92vw] p-2"
-          >
-            {view.sorts.length === 0 && (
-              <p className="px-1 py-1.5 text-[11px] text-ink-muted/70">
-                No sorts — rows keep their manual order.
-              </p>
-            )}
-            <div className="flex flex-col gap-1.5">
-              {view.sorts.map((s, i) => {
-                const move = (dir: -1 | 1) => {
-                  const j = i + dir;
-                  if (j < 0 || j >= view.sorts.length) return;
-                  const next = [...view.sorts];
-                  [next[i], next[j]] = [next[j], next[i]];
-                  onChange({ ...view, sorts: next });
-                };
-                return (
-                  <div key={i} className="flex items-center gap-1">
-                    <div className="flex flex-col leading-none">
-                      <button
-                        type="button"
-                        disabled={i === 0}
-                        className="text-[7px] text-ink-muted hover:text-ink disabled:opacity-25"
-                        onClick={() => move(-1)}
-                      >
-                        ▲
-                      </button>
-                      <button
-                        type="button"
-                        disabled={i === view.sorts.length - 1}
-                        className="text-[7px] text-ink-muted hover:text-ink disabled:opacity-25"
-                        onClick={() => move(1)}
-                      >
-                        ▼
-                      </button>
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <Select
-                        value={s.propId}
-                        options={propOpts(props)}
-                        onChange={(v) =>
-                          onChange({
-                            ...view,
-                            sorts: view.sorts.map((
-                              x,
-                              j,
-                            ) => (j === i ? { ...x, propId: v } : x)),
-                          })}
-                      />
-                    </div>
-                    <div className="flex shrink-0 rounded-md bg-panel p-[2px]">
-                      {([[1, "↑ Asc"], [-1, "↓ Desc"]] as const).map((
-                        [d, lbl],
-                      ) => (
-                        <button
-                          type="button"
-                          key={d}
-                          className={`rounded px-1.5 py-0.5 text-[10px] ${
-                            s.dir === d
-                              ? "bg-tab-active text-ink"
-                              : "text-ink-muted hover:text-ink-soft"
-                          }`}
-                          onClick={() =>
-                            onChange({
-                              ...view,
-                              sorts: view.sorts.map((
-                                x,
-                                j,
-                              ) => (j === i ? { ...x, dir: d } : x)),
-                            })}
-                        >
-                          {lbl}
-                        </button>
-                      ))}
-                    </div>
-                    <IconButton tone="danger" className="shrink-0 px-1"
-                      title="remove"
-                      onClick={() =>
-                        onChange({
-                          ...view,
-                          sorts: view.sorts.filter((_, j) => j !== i),
-                        })}
-                    >
-                      ✕
-                    </IconButton>
-                  </div>
-                );
-              })}
-            </div>
-            <div className="mt-1.5 flex items-center gap-3 border-t border-line-soft pt-1.5">
-              <button
-                type="button"
-                className="text-[11px] text-ink-muted hover:text-copper"
-                onClick={addSort}
-              >
-                ＋ Add sort
-              </button>
-              {view.sorts.length > 0 && (
-                <button
-                  type="button"
-                  className="text-[11px] text-ink-muted hover:text-blocked"
-                  onClick={() => onChange({ ...view, sorts: [] })}
-                >
-                  Clear all
-                </button>
-              )}
-            </div>
-          </Popover>
-        )}
-      </div>
-
-      <div className="relative">
-        <button
-          type="button"
-          className={chip(!!groupProp)}
-          onClick={() => setOpen((o) => (o === "group" ? null : "group"))}
-        >
-          ▤ Group{groupProp && ` · ${groupProp.name}`}
-        </button>
-        {open === "group" && (
-          <Popover
-            onClose={() => setOpen(null)}
-            className="w-[300px] max-w-[92vw] p-2"
-          >
-            <div className="flex items-center gap-1">
-              <span className="w-14 shrink-0 text-[10px] text-ink-muted/60">
-                Group by
-              </span>
-              <div className="min-w-0 flex-1">
-                <Select
-                  value={view.groupBy ?? ""}
-                  placeholder="none"
-                  options={[
-                    { value: "", label: "— none —" },
-                    ...propOpts(props),
-                  ]}
-                  onChange={(v) => onChange({ ...view, groupBy: v || null })}
-                />
-              </div>
-            </div>
-            {groupProp && (
-              <label className="mt-1.5 flex cursor-pointer items-center gap-2 px-1 text-[11px] text-ink-soft">
-                <input
-                  type="checkbox"
-                  checked={!!view.summary}
-                  onChange={(e) =>
-                    onChange({ ...view, summary: e.target.checked })}
-                />
-                Summary table — one read-only row per group (like a DB view)
-              </label>
-            )}
-            {groupProp && aggProps.length > 0 && (
-              <div className="mt-1.5 border-t border-line-soft pt-1.5">
-                <p className="px-1 pb-1 text-[10px] text-ink-muted/60">
-                  Aggregates shown on each group (count is always shown)
-                </p>
-                <div className="flex flex-col gap-1">
-                  {aggProps.map((p) => (
-                    <div key={p.id} className="flex items-center gap-1">
-                      <span className="min-w-0 flex-1 truncate px-1 text-[11px] text-ink-soft">
-                        {TYPE_GLYPH[p.type] ?? "?"} {p.name}
-                      </span>
-                      <div className="w-[112px] shrink-0">
-                        <Select
-                          value={view.aggs?.[p.id] ?? ""}
-                          placeholder="none"
-                          options={[
-                            { value: "", label: "— none —" },
-                            ...(["sum", "avg", "min", "max"] as const).map((
-                              a,
-                            ) => ({ value: a, label: a })),
-                          ]}
-                          onChange={(v) =>
-                            onChange({
-                              ...view,
-                              aggs: {
-                                ...view.aggs,
-                                [p.id]: (v || null) as Agg | null,
-                              },
-                            })}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </Popover>
-        )}
-      </div>
-
-      {cfg && (
-        <div className="relative">
-          <button
-            type="button"
-            className={chip(true)}
-            onClick={() => setOpen((o) => (o === "chart" ? null : "chart"))}
-          >
-            ▂▅ Chart · {KIND_LABEL[cfg.kind]}
-          </button>
-          {open === "chart" && (
-            <Popover
-              onClose={() => setOpen(null)}
-              className="w-[300px] max-w-[92vw] p-2"
-            >
-              <div className="flex items-center gap-1">
-                <span className="w-14 shrink-0 text-[10px] text-ink-muted/60">
-                  Chart
-                </span>
-                <div className="min-w-0 flex-1">
-                  <Select
-                    value={cfg.kind}
-                    options={CHART_KINDS.map((k) => ({
-                      value: k,
-                      label: KIND_LABEL[k],
-                    }))}
-                    onChange={(v) =>
-                      setChart({ kind: v as ChartConfig["kind"] })}
-                  />
-                </div>
-              </div>
-              <div className="mt-1.5 flex items-center gap-1">
-                <span className="w-14 shrink-0 text-[10px] text-ink-muted/60">
-                  {cfg.kind === "pie" ? "Slices" : "X axis"}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <Select
-                    value={cfg.x ?? ""}
-                    placeholder="pick a property"
-                    options={propOpts(props)}
-                    onChange={(v) => setChart({ x: v || null })}
-                  />
-                </div>
-              </div>
-              <div className="mt-1.5 border-t border-line-soft pt-1.5">
-                <p className="px-1 pb-1 text-[10px] text-ink-muted/60">
-                  {onePie ? "Measure (a pie draws one)" : "Measures"}
-                </p>
-                <div className="flex flex-col gap-1">
-                  {cfg.series.map((s, i) => (
-                    <div key={i} className="flex items-center gap-1">
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-[2px]"
-                        style={{
-                          background: seriesColor(
-                            s,
-                            props.find((p) => p.id === s.propId),
-                          ) ?? CHART_COLORS[i],
-                        }}
-                      />
-                      <div className="min-w-0 flex-[1.3]">
-                        <Select
-                          value={s.propId ?? ""}
-                          options={[
-                            { value: "", label: "# Count of rows" },
-                            ...propOpts(aggProps),
-                          ]}
-                          onChange={(v) =>
-                            setSeries(i, {
-                              propId: v || null,
-                              agg: v && s.agg === "count" ? "sum" : s.agg,
-                            })}
-                        />
-                      </div>
-                      {s.propId && (
-                        <div className="w-[84px] shrink-0">
-                          <Select
-                            value={s.agg === "count" ? "sum" : s.agg}
-                            options={CHART_AGGS.map((a) => ({
-                              value: a,
-                              label: a,
-                            }))}
-                            onChange={(v) =>
-                              setSeries(i, { agg: v as ChartSeries["agg"] })}
-                          />
-                        </div>
-                      )}
-                      {cfg.series.length > 1 && (
-                        <IconButton tone="danger" className="w-5 shrink-0 text-[13px]"
-                          title="remove this measure"
-                          onClick={() =>
-                            setChart({
-                              series: cfg.series.filter((_, j) => j !== i),
-                            })}
-                        >
-                          ✕
-                        </IconButton>
-                      )}
-                    </div>
-                  ))}
-                </div>
-                {!onePie && cfg.series.length < MAX_SERIES && (
-                  <button
-                    type="button"
-                    className="mt-1 px-1 text-[11px] text-ink-muted hover:text-copper"
-                    onClick={() =>
-                      setChart({
-                        series: [...cfg.series, {
-                          propId: aggProps[0]?.id ?? null,
-                          agg: aggProps[0] ? "sum" : "count",
-                        }],
-                      })}
-                  >
-                    ＋ Add measure
-                  </button>
-                )}
-              </div>
-              <div className="mt-1.5 flex flex-col gap-1 border-t border-line-soft pt-1.5">
-                {cfg.kind === "bar" && cfg.series.length > 1 && (
-                  <label className="flex cursor-pointer items-center gap-2 px-1 text-[11px] text-ink-soft">
-                    <input
-                      type="checkbox"
-                      checked={!!cfg.stacked}
-                      onChange={(e) => setChart({ stacked: e.target.checked })}
-                    />
-                    Stack the series
-                  </label>
-                )}
-                {cfg.kind === "pie" && (
-                  <label className="flex cursor-pointer items-center gap-2 px-1 text-[11px] text-ink-soft">
-                    <input
-                      type="checkbox"
-                      checked={!!cfg.donut}
-                      onChange={(e) => setChart({ donut: e.target.checked })}
-                    />
-                    Donut
-                  </label>
-                )}
-                <label className="flex cursor-pointer items-center gap-2 px-1 text-[11px] text-ink-soft">
-                  <input
-                    type="checkbox"
-                    checked={!!cfg.labels}
-                    onChange={(e) => setChart({ labels: e.target.checked })}
-                  />
-                  Value labels on the marks
-                </label>
-              </div>
-            </Popover>
-          )}
-        </div>
-      )}
-
-      <div className="relative">
-        <button
-          type="button"
-          className={chip(hidden.size > 0)}
-          onClick={() => setOpen((o) => (o === "columns" ? null : "columns"))}
-        >
-          ⊟ Columns{hidden.size > 0 && ` · ${hidden.size} hidden`}
-        </button>
-        {open === "columns" && (
-          <Popover
-            onClose={() => setOpen(null)}
-            className="w-[240px] max-w-[92vw] p-2"
-          >
-            <div className="flex flex-col gap-0.5">
-              {hideable.map((p) => (
-                <label
-                  key={p.id}
-                  className="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 text-[11px] text-ink-soft hover:bg-panel/70"
-                >
-                  <input
-                    type="checkbox"
-                    checked={!hidden.has(p.id)}
-                    onChange={() => toggleHidden(p.id)}
-                  />
-                  <span className="inline-flex w-4 shrink-0 justify-center text-[10px] opacity-60">
-                    {p.config.icon
-                      ? (
-                        <EntityIcon
-                          icon={p.config.icon}
-                          className="text-[11px]"
-                        />
-                      )
-                      : TYPE_GLYPH[p.type] ?? "?"}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                </label>
-              ))}
-              {hideable.length === 0 && (
-                <p className="px-1 py-1.5 text-[11px] text-ink-muted/70">
-                  Only the title column — nothing to hide.
-                </p>
-              )}
-            </div>
-            {hidden.size > 0 && (
-              <div className="mt-1.5 border-t border-line-soft pt-1.5">
-                <button
-                  type="button"
-                  className="text-[11px] text-ink-muted hover:text-copper"
-                  onClick={() => onChange({ ...view, hidden: undefined })}
-                >
-                  Show all
-                </button>
-              </div>
-            )}
-          </Popover>
-        )}
-      </div>
+      </div>}
     </div>
   );
 }

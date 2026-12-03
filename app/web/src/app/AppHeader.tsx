@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { appConfirm, EntityIcon, ExpandIcon } from "../ui/ui";
+import { Plus, Star } from "lucide-react";
+import { appConfirm, Button, EntityIcon, ExpandIcon } from "../ui/ui";
 import { createUdbRow, deleteUdb, type PageMeta, type Session, type UdbMeta, updateUdb } from "../api";
 import { confirmDeletePage } from "../page/Page";
 import { IconPicker } from "../udb/cells";
@@ -91,13 +92,13 @@ export function HeaderTitle(
           </span>
           <button
             type="button"
-            className={`ml-1 shrink-0 text-[13px] hover:text-copper ${
+            className={`ml-1 shrink-0 hover:text-copper ${
               starred.has(currentPage.id) ? "text-copper" : "text-ink-muted/40"
             }`}
             title={starred.has(currentPage.id) ? "unstar" : "star — pin this page in the sidebar"}
             onClick={() => onToggleStar(currentPage.id)}
           >
-            ★
+            <Star size={14} strokeWidth={1.75} fill={starred.has(currentPage.id) ? "currentColor" : "none"} />
           </button>
         </div>
       )
@@ -264,24 +265,14 @@ export function DbActions(
       )}
     {view === "database" && !dbReadOnly
       ? (
-        <button
-          type="button"
-          onClick={() =>
-            dbId &&
-            createUdbRow(dbId).then(() => setUdbEpoch((e) => e + 1))}
-          className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-copper px-3 py-1.5 text-[12.5px] font-medium text-copper-ink hover:brightness-110"
-        >
-          <span>＋</span> New row
-        </button>
+        <Button variant="primary" onClick={() => dbId && createUdbRow(dbId).then(() => setUdbEpoch((e) => e + 1))}>
+          <Plus size={14} strokeWidth={2} /> New row
+        </Button>
       )
       : isSessions && (
-        <button
-          type="button"
-          onClick={() => setModal("session")}
-          className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-copper px-3 py-1.5 text-[12.5px] font-medium text-copper-ink hover:brightness-110"
-        >
-          <span>＋</span> New session
-        </button>
+        <Button variant="primary" onClick={() => setModal("session")}>
+          <Plus size={14} strokeWidth={2} /> New session
+        </Button>
       )}
     </>
   );

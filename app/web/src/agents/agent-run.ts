@@ -14,18 +14,29 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = await termToken();
   const r = await fetch(path, { ...init, headers: { "content-type": "application/json", "x-trame-term": token } });
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error((body as { error?: string }).error ?? `agent: ${r.status}`);
+  // the body rides along: a refused resume names the run that already holds the conversation
+  if (!r.ok) throw Object.assign(new Error((body as { error?: string }).error ?? `agent: ${r.status}`), { body });
   return body as T;
 }
 export const listRuns = () => call<RunSummary[]>("/api/agent/runs");
 export const startRun = (body: { cwd: string; resume?: string; mode?: string; provider?: Provider }) =>
   call<RunSummary>("/api/agent/runs", { method: "POST", body: JSON.stringify(body) });
 export const restartRun = (id: string) => call<{ ok: boolean }>(`/api/agent/runs/${id}/restart`, { method: "POST" });
+// an idle run continues in a Trame shell, and an idle shell's Claude in the agent view
+export const runToTerminal = (id: string) => call<{ term: string }>(`/api/agent/runs/${id}/handoff`, { method: "POST" });
+export const terminalToRun = (term: string) =>
+  call<RunSummary>("/api/agent/handoff", { method: "POST", body: JSON.stringify({ term }) });
+// the run already holding a conversation, from a refused start
+export const heldBy = (e: unknown) => ((e as { body?: { run?: string } }).body?.run) ?? null;
+// how a hook posts into a run's inbox: its URL and the run's own secret
+export const runHook = (id: string) => call<{ url: string; token: string; header: string }>(`/api/agent/runs/${id}/hook`);
+export const listenOnRelay = (id: string, on: boolean) =>
+  call<{ on: boolean }>(`/api/agent/runs/${id}/relay`, { method: "POST", body: JSON.stringify({ on }) });
 export const deleteRun = (id: string) => call<{ ok: boolean }>(`/api/agent/runs/${id}`, { method: "DELETE" });
 
 type Frame =
   | { type: "attached"; lease: number }
-  | { type: "snapshot"; epoch: string; seq: number; state: RunState }
+  | { type: "snapshot"; epoch: string; seq: number; writer: number; state: RunState }
   | { type: "event"; epoch: string; seq: number; kind: string; payload: P }
   | { type: "lease"; writer: number }
   | { type: "reply"; commandId: string; accepted: boolean; reason?: string };
@@ -91,6 +102,7 @@ export function useAgentRun(id: string): RunView {
           c.writer = f.lease > 0;
         } else if (f.type === "lease") c.writer = c.lease > 0 && f.writer === c.lease;
         else if (f.type === "snapshot") {
+          c.writer = c.lease > 0 && f.writer === c.lease;
           c.state = f.state;
           c.epoch = f.epoch;
           c.seq = f.seq;

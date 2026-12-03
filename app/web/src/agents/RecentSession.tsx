@@ -8,7 +8,7 @@ import { agentCmd, ResumeButton, resumeCmd } from "./AgentSessions";
 import { agentLabel, useResumeMode } from "./resume-modes";
 import { ReplayTerminal } from "../term/ReplayTerminal";
 import { AgentHistory } from "./AgentHistory";
-import { startRun, useAgentDest } from "./agent-run";
+import { heldBy, startRun, useAgentDest } from "./agent-run";
 
 const VIEW_CODEC = enumCodec<"summary" | "history">(["summary", "history"]);
 
@@ -65,12 +65,14 @@ export function RecentSession(
   };
   const [dest] = useAgentDest(agent);
   // the agent view continues a conversation nobody else is writing to
-  const viaAgent = dest === "agent" && agent === "claude" && !!session.repoPath && !session.live;
+  const viaAgent = dest === "agent" && !!session.repoPath && !session.live;
   const openAgent = async () => {
     try {
-      const r = await startRun({ cwd: session.repoPath!, resume: session.claudeId });
+      const r = await startRun({ cwd: session.repoPath!, resume: session.claudeId, provider: agent });
       onAgent(r.id);
     } catch (e) {
+      const run = heldBy(e);
+      if (run) return onAgent(run);
       setError(e instanceof Error ? e.message : String(e));
     }
   };

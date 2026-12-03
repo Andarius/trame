@@ -1,7 +1,12 @@
 #![allow(
     unsafe_code,
-    reason = "signals a terminal's process groups through libc::kill"
+    reason = "Unix process identity, permissions and PTY job control"
 )]
+
+mod osc7577;
+mod resume;
+
+pub use resume::helper_args;
 
 use crate::routes::json_response;
 use axum::{
@@ -14,11 +19,14 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
+use osc7577::Record;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use resume::ResumeRecord;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
     io::{Read, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
@@ -27,7 +35,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{Notify, broadcast, oneshot};
 
 /// Scrollback kept per terminal for re-attaching.
 const RING: usize = 1 << 20;
@@ -75,8 +83,29 @@ pub struct Term {
     buf: Mutex<Buf>,
     tx: broadcast::Sender<Event>,
     kick: Mutex<Option<oneshot::Sender<()>>>,
-    /// A restored agent not resumed yet: it starts when the shell is first shown.
-    asleep: Mutex<Option<SavedAgent>>,
+    /// Live and sleeping programs registered for this terminal.
+    resume: Mutex<ResumeState>,
+    /// Opened to run a command or resume an agent: once that ends, the shell is a leftover.
+    task: AtomicBool,
+}
+
+#[derive(Default)]
+struct ResumeState {
+    asleep: Option<SavedAgent>,
+    live: Option<LiveRecord>,
+    handoff: Option<resume::Handoff>,
+    suspending: bool,
+}
+
+struct LiveRecord {
+    record: Record,
+    started: String,
+}
+
+impl LiveRecord {
+    fn alive(&self) -> bool {
+        owner_start(self.record.pid).as_ref() == Some(&self.started)
+    }
 }
 
 /// What a new attachment replays before streaming live output.
@@ -130,6 +159,14 @@ impl Term {
         process_name(leader)
     }
 
+    /// Its task is over: the shell is back in the foreground with no agent left to resume.
+    fn task_done(&self) -> bool {
+        self.task.load(Ordering::SeqCst)
+            && self.resume.lock().unwrap().asleep.is_none()
+            && self.pid.is_some()
+            && self.master.lock().unwrap().process_group_leader() == self.pid
+    }
+
     /// Snapshot and subscribe under one lock so no output falls between replay and live.
     fn attach(&self, from: Option<u64>) -> Attach {
         let buf = self.buf.lock().unwrap();
@@ -177,16 +214,93 @@ impl Term {
         }
     }
 
-    /// Resumes a restored agent, sized to the pane that just attached; a no-op once done.
-    fn wake(&self) {
-        let agent = self.asleep.lock().unwrap().take();
-        // a leading space keeps it out of the shell's history (HIST_IGNORE_SPACE)
-        if let Some(command) = agent.as_ref().and_then(resume_command) {
-            self.write(format!(" {command}\r").as_bytes());
+    fn report(&self, pid: i32, record: Option<Record>) -> bool {
+        let mut state = self.resume.lock().unwrap();
+        if let Some(record) = record {
+            // Each pty shell leads its own session; only its jobs may own a record.
+            if self.pid == Some(pid) || self.pid != Some(unsafe { libc::getsid(pid) }) {
+                return false;
+            }
+            let Some(started) = owner_start(pid) else {
+                return false;
+            };
+            if state
+                .live
+                .as_ref()
+                .is_some_and(|l| l.record == record && l.started == started)
+            {
+                return false;
+            }
+            state.live = Some(LiveRecord { record, started });
+            true
+        } else {
+            let cleared_live = state.live.take_if(|l| l.record.pid == pid);
+            let cleared_asleep = state
+                .asleep
+                .take_if(|a| a.osc.as_ref().is_some_and(|osc| osc.record.pid == pid));
+            cleared_live.is_some() || cleared_asleep.is_some()
         }
     }
 
-    fn summary(&self) -> Value {
+    fn foreground_record<'a>(&self, state: &'a ResumeState) -> Option<&'a Record> {
+        let live = state.live.as_ref()?;
+        let fg = self.master.lock().unwrap().process_group_leader()?;
+        (unsafe { libc::getpgid(live.record.pid) } == fg && live.alive()).then_some(&live.record)
+    }
+
+    /// Takes the saved command once, including when its working directory disappeared.
+    async fn wake(self: &Arc<Self>) -> bool {
+        if self
+            .resume
+            .try_lock()
+            .is_ok_and(|state| state.asleep.is_none())
+        {
+            return false;
+        }
+        let term = self.clone();
+        crate::blocking::spawn(move || term.wake_blocking())
+            .await
+            .unwrap_or(false)
+    }
+
+    fn shell_in_foreground(&self) -> bool {
+        self.pid.is_some() && self.master.lock().unwrap().process_group_leader() == self.pid
+    }
+
+    fn wake_blocking(&self) -> bool {
+        let mut state = self.resume.lock().unwrap();
+        let Some(agent) = state.asleep.take() else {
+            return false;
+        };
+        let command = if let Some(osc) = &agent.osc {
+            if !self.shell_in_foreground() {
+                state.asleep = Some(agent);
+                return false;
+            }
+            if let Ok((file, command)) = resume::handoff(osc) {
+                state.handoff = Some(file);
+                Some(command)
+            } else {
+                self.push(
+                    b"\r\n\x1b[2m[trame] could not prepare the saved program for resume\x1b[0m\r\n",
+                );
+                None
+            }
+        } else {
+            resume_command(&agent)
+        };
+        drop(state);
+        if agent.osc.is_some() {
+            save_now(false);
+        }
+        if let Some(command) = command {
+            self.task.store(true, Ordering::SeqCst);
+            self.write(format!(" {command}\r").as_bytes());
+        }
+        true
+    }
+
+    pub(crate) fn summary(&self) -> Value {
         json!({"id":self.id,"title":self.title,"cwd":self.cwd,"card":*self.card.lock().unwrap(),"project":self.project,"exited":self.exited()})
     }
 }
@@ -256,6 +370,11 @@ pub fn spawn(
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "trame");
+    let mut random = [0; 24];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    let token = crate::assets::hex(&random);
+    cmd.env_remove("OSC7577_TOKEN");
+    cmd.env("OSC7577_TOKEN", &token);
     let mut child = pair.slave.spawn_command(cmd)?;
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader()?;
@@ -289,17 +408,34 @@ pub fn spawn(
         }),
         tx,
         kick: Mutex::new(None),
-        asleep: Mutex::new(None),
+        resume: Mutex::new(ResumeState::default()),
+        task: AtomicBool::new(command.is_some()),
     });
     let (drained_tx, drained) = mpsc::channel::<()>();
+    registry()
+        .terms
+        .lock()
+        .unwrap()
+        .insert(term.id.clone(), term.clone());
     let out = term.clone();
     std::thread::spawn(move || {
+        let mut parser = osc7577::Parser::new(token);
         let mut chunk = vec![0u8; 1 << 16];
         while let Ok(n) = reader.read(&mut chunk) {
             if n == 0 {
                 break;
             }
+            let mut changed = false;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            parser.feed(&chunk[..n], now.as_secs(), |pid, record| {
+                changed |= out.report(pid, record);
+            });
             out.push(&chunk[..n]);
+            if changed {
+                RECORD_CHANGED.notify_one();
+            }
         }
         let _ = drained_tx.send(());
     });
@@ -310,11 +446,6 @@ pub fn spawn(
         let _ = drained.recv_timeout(Duration::from_millis(500));
         waiter.finish(code);
     });
-    registry()
-        .terms
-        .lock()
-        .unwrap()
-        .insert(term.id.clone(), term.clone());
     Ok(term)
 }
 
@@ -394,9 +525,16 @@ fn save_folder(root: &Path, from: &str, to: &str) -> std::io::Result<()> {
 
 /// Variables an agent harness sets for its own children (Claude Code, Codex, Anthropic SDK).
 pub(crate) fn agent_host_var(key: &str) -> bool {
-    ["CLAUDE", "ANTHROPIC_", "CODEX_", "OPENAI_"]
-        .iter()
-        .any(|prefix| key.starts_with(prefix))
+    [
+        "CLAUDE",
+        "ANTHROPIC_",
+        "CODEX_",
+        "OPENAI_",
+        "TRAME_SLACK_",
+        "TRAME_RELAY_TOKEN",
+    ]
+    .iter()
+    .any(|prefix| key.starts_with(prefix))
 }
 
 /// Hang up the terminal, then force it after a grace period.
@@ -405,6 +543,7 @@ pub fn kill(id: &str) -> bool {
         return false;
     };
     term.signal(libc::SIGHUP);
+    save_now(false);
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(2));
         if !term.exited() {
@@ -748,6 +887,26 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             term.write(b"\x1b");
             json_response(200, json!({"ok":true}))
         }
+        // stop an idle agent to free its memory; the tab sleeps and resumes the same conversation
+        (Method::POST, ["", "api", "term", id, "suspend"]) => {
+            let Some(term) = get(id) else {
+                return json_response(404, json!({"error":"not found"}));
+            };
+            match crate::blocking::spawn(move || suspend(&term)).await {
+                Ok(Ok(())) => json_response(200, json!({"ok":true})),
+                Ok(Err(e)) => json_response(409, json!({"error":e})),
+                Err(_) => json_response(500, json!({"error":"suspend failed"})),
+            }
+        }
+        (Method::POST, ["", "api", "term", id, "resume"]) => {
+            let Some(term) = get(id) else {
+                return json_response(404, json!({"error":"not found"}));
+            };
+            if !term.wake().await && term.resume.lock().unwrap().asleep.is_some() {
+                return json_response(409, json!({"error":"another job is in the foreground"}));
+            }
+            json_response(200, json!({"ok":true}))
+        }
         (Method::DELETE, ["", "api", "term", id]) => {
             let id = (*id).to_owned();
             let found = crate::blocking::spawn(move || kill(&id))
@@ -757,6 +916,51 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
         }
         _ => json_response(404, json!({"error":"not found"})),
     }
+}
+
+/// Stops the idle agent in `term` and leaves the tab asleep on its session.
+fn suspend(term: &Term) -> Result<(), &'static str> {
+    let shell = term
+        .pid
+        .and_then(|pid| u32::try_from(pid).ok())
+        .ok_or("the shell has exited")?;
+    let dir = claude_dir();
+    let running = running_agents(
+        &crate::diagnostics::processes(),
+        &[(term.id.clone(), shell)],
+        |pid| claude_session(dir.as_deref()?, pid),
+    );
+    let mut state = term.resume.lock().unwrap();
+    if state.suspending || state.asleep.is_some() {
+        return Err("already suspended");
+    }
+    let osc = term.foreground_record(&state);
+    let (pid, mut agent, known) =
+        active_agent(term, osc, &running).ok_or("no agent to suspend in this shell")?;
+    if known.is_some_and(|r| r.session.busy || r.session.waiting.is_some()) {
+        return Err("the agent is working or waiting on you");
+    }
+    state.suspending = true;
+    drop(state);
+    let stopped = stop_process(pid);
+    let mut state = term.resume.lock().unwrap();
+    state.suspending = false;
+    if !stopped {
+        return Err("the agent did not stop");
+    }
+    if let Some(osc) = &mut agent.osc {
+        let latest = state
+            .live
+            .take_if(|l| l.record.pid == osc.record.pid)
+            .ok_or("the program withdrew its resume record")?;
+        osc.record = latest.record;
+    }
+    agent.suspended = true;
+    state.asleep = Some(agent);
+    drop(state);
+    term.push(b"\r\n\x1b[2m[trame] suspended to free memory: press any key here, or choose Resume, to bring it back\x1b[0m\r\n");
+    save_now(false);
+    Ok(())
 }
 
 /// A request's `card`: absent or null for none, else a card id.
@@ -1104,6 +1308,9 @@ struct AgentSession {
     updated_at: Option<u64>, // epoch ms of its last status change, Claude only
     done: bool,              // idle, and its last reply ended with "Follow-ups: none"
     follow_ups: Option<Vec<String>>, // idle: the items of its last reply's follow-ups list
+    /// the model of its latest reply, Claude only
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
 }
 
 #[derive(Debug, PartialEq, serde::Serialize)]
@@ -1117,6 +1324,50 @@ struct Running {
     /// Restored but not resumed yet: it starts when its shell is first shown.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     asleep: bool,
+    /// Asleep because the user suspended it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    suspended: bool,
+    /// Resident memory of the agent and the processes below it, in bytes; what suspending frees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rss: Option<u64>,
+    /// Headless agents it started (`codex exec`), listed under it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    workers: Vec<Worker>,
+}
+
+/// A headless agent run started by another agent, such as `codex exec` from a Claude script.
+#[derive(Debug, PartialEq, serde::Serialize)]
+struct Worker {
+    pid: u32,
+    agent: &'static str,
+    model: Option<String>,
+    cwd: Option<String>,
+}
+
+/// `codex exec …` (not its sandbox helpers), run directly or through node: a worker with the model it was given.
+fn codex_worker(p: &crate::diagnostics::Process) -> Option<Worker> {
+    let rest = if p.name == "codex" {
+        &p.args[..]
+    } else {
+        p.args
+            .first()
+            .filter(|a| a.rsplit('/').next() == Some("codex"))?;
+        &p.args[1..]
+    };
+    rest.first().filter(|a| *a == "exec")?;
+    let model = rest
+        .windows(2)
+        .find(|w| w[0] == "-m" || w[0] == "--model")
+        .map(|w| w[1].clone());
+    let cwd = std::fs::read_link(format!("/proc/{}/cwd", p.pid))
+        .ok()
+        .map(|c| c.to_string_lossy().into_owned());
+    Some(Worker {
+        pid: p.pid,
+        agent: "codex",
+        model,
+        cwd,
+    })
 }
 
 /// Claude sessions alive now anywhere on this machine (a terminal, the background daemon), by transcript id:
@@ -1153,6 +1404,30 @@ fn proc_start(pid: u32) -> Option<String> {
     // the command name can hold spaces: fields count from its closing paren
     let rest = &stat[stat.rfind(')')? + 2..];
     rest.split(' ').nth(19).map(str::to_owned)
+}
+
+#[cfg(target_os = "linux")]
+fn owner_start(pid: i32) -> Option<String> {
+    proc_start(u32::try_from(pid).ok()?)
+}
+
+#[cfg(target_os = "macos")]
+fn owner_start(pid: i32) -> Option<String> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = i32::try_from(std::mem::size_of_val(&info)).ok()?;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    (read == size).then(|| {
+        let info = unsafe { info.assume_init() };
+        format!("{}:{}", info.pbi_start_tvsec, info.pbi_start_tvusec)
+    })
 }
 
 #[derive(Debug, PartialEq)]
@@ -1228,6 +1503,7 @@ fn claude_session(dir: &Path, pid: u32) -> Option<AgentSession> {
         return None;
     }
     let mut session = parse_claude_session(&file)?;
+    session.model = transcript_tail(dir, &session.id, 64 * 1024).and_then(|t| last_model(&t));
     if !session.busy && session.waiting.is_none() {
         session.follow_ups = last_reply(dir, &session.id).and_then(|text| follow_ups(&text));
         session.done = session.follow_ups.as_ref().is_some_and(Vec::is_empty);
@@ -1236,21 +1512,39 @@ fn claude_session(dir: &Path, pid: u32) -> Option<AgentSession> {
 }
 
 /// The text of the last assistant message in a Claude transcript, read from its tail.
-fn last_reply(dir: &Path, id: &str) -> Option<String> {
+/// The last `bytes` of session `id`'s transcript.
+fn transcript_tail(dir: &Path, id: &str, bytes: u64) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(transcript_path(dir, id)?).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(bytes))).ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    Some(String::from_utf8_lossy(&tail).into_owned())
+}
+
+/// Session `id`'s transcript, in whichever project folder holds it.
+fn transcript_path(dir: &Path, id: &str) -> Option<PathBuf> {
     let name = format!("{id}.jsonl");
-    let path = std::fs::read_dir(dir.join("projects"))
+    std::fs::read_dir(dir.join("projects"))
         .ok()?
         .flatten()
         .map(|p| p.path().join(&name))
-        .find(|p| p.is_file())?;
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(256 * 1024)))
-        .ok()?;
-    let mut tail = Vec::new();
-    file.read_to_end(&mut tail).ok()?;
-    String::from_utf8_lossy(&tail)
+        .find(|p| p.is_file())
+}
+
+/// The model of the session's latest reply (`claude-opus-5-5`, …).
+fn last_model(tail: &str) -> Option<String> {
+    tail.lines().rev().find_map(|line| {
+        let entry: Value = serde_json::from_str(line).ok()?;
+        let model = entry["message"]["model"].as_str()?;
+        // Claude Code's own notices carry `<synthetic>`
+        (entry["type"] == "assistant" && !model.starts_with('<')).then(|| model.to_owned())
+    })
+}
+
+fn last_reply(dir: &Path, id: &str) -> Option<String> {
+    transcript_tail(dir, id, 256 * 1024)?
         .lines()
         .rev()
         .find_map(|line| {
@@ -1325,39 +1619,125 @@ fn parse_claude_session(file: &Value) -> Option<AgentSession> {
         updated_at: file["updatedAt"].as_u64(),
         done: false,
         follow_ups: None,
+        model: None,
     })
 }
 
+/// The Claude conversation running in a Trame shell, as a handoff needs it.
+pub(crate) struct ShellAgent {
+    pub id: String,
+    pub cwd: Option<String>,
+    pub pid: u32,
+    /// neither working on a turn nor waiting on the user
+    pub idle: bool,
+}
+
+pub(crate) async fn claude_in_shell(term: &str) -> Option<ShellAgent> {
+    let r = running_in_shells()
+        .await
+        .into_iter()
+        .find(|r| r.term == term && r.agent == "claude" && !r.asleep)?;
+    Some(ShellAgent {
+        cwd: i32::try_from(r.pid).ok().and_then(process_cwd),
+        pid: r.pid,
+        idle: !r.session.busy && r.session.waiting.is_none(),
+        id: r.session.id,
+    })
+}
+
+/// Type `data` into shell `term`, as its keyboard would.
+pub(crate) fn type_into(term: &str, data: &[u8]) -> bool {
+    get(term).map(|t| t.write(data)).is_some()
+}
+
+/// This device's running agents with their shell's title, card and project, for the other devices.
+pub(crate) async fn fleet_snapshot() -> Vec<Value> {
+    running_in_shells()
+        .await
+        .into_iter()
+        .filter_map(|r| {
+            let t = get(&r.term)?;
+            let mut v = serde_json::to_value(&r).ok()?;
+            v["title"] = json!(t.title);
+            v["card"] = json!(*t.card.lock().unwrap());
+            v["project"] = json!(t.project);
+            Some(v)
+        })
+        .collect()
+}
+
 async fn running_in_shells() -> Vec<Running> {
-    let (shells, asleep): (Vec<(String, u32)>, Vec<Running>) = {
-        let terms = registry().terms.lock().unwrap();
-        let live = || terms.values().filter(|t| !t.exited());
-        let shells = live()
+    let terms: Vec<_> = registry()
+        .terms
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|t| !t.exited())
+        .cloned()
+        .collect();
+    crate::blocking::spawn(move || {
+        let shells: Vec<_> = terms
+            .iter()
             .filter_map(|t| Some((t.id.clone(), u32::try_from(t.pid?).ok()?)))
             .collect();
-        let asleep = live()
-            .filter_map(|t| asleep_agent(&t.id, t.asleep.lock().unwrap().as_ref()?))
-            .collect();
-        (shells, asleep)
-    };
-    let mut running = crate::blocking::spawn(move || {
         let dir = claude_dir();
-        running_agents(&crate::diagnostics::processes(), &shells, |pid| {
+        let mut running = running_agents(&crate::diagnostics::processes(), &shells, |pid| {
             claude_session(dir.as_deref()?, pid)
-        })
+        });
+        for term in terms {
+            let state = term.resume.lock().unwrap();
+            let item = if let Some(agent) = &state.asleep {
+                let Some(mut item) = asleep_agent(&term.id, agent) else {
+                    continue;
+                };
+                if let Some(dir) = dir.as_deref().filter(|_| item.agent == "claude") {
+                    asleep_details(dir, &mut item.session);
+                }
+                item
+            } else if state.live.is_some() {
+                let Some((pid, agent, None)) =
+                    active_agent(&term, term.foreground_record(&state), &running)
+                else {
+                    continue;
+                };
+                let Some(mut item) = asleep_agent(&term.id, &agent) else {
+                    continue;
+                };
+                item.asleep = false;
+                item.pid = pid;
+                item
+            } else {
+                continue;
+            };
+            running.push(item);
+        }
+        running
     })
     .await
-    .unwrap_or_default();
-    running.extend(asleep);
-    running
+    .unwrap_or_default()
+}
+
+/// What an asleep Claude agent's transcript still tells: its model, follow-ups and last activity.
+fn asleep_details(dir: &Path, session: &mut AgentSession) {
+    session.model = transcript_tail(dir, &session.id, 64 * 1024).and_then(|t| last_model(&t));
+    session.follow_ups = last_reply(dir, &session.id).and_then(|text| follow_ups(&text));
+    session.done = session.follow_ups.as_ref().is_some_and(Vec::is_empty);
+    session.updated_at = transcript_path(dir, &session.id)
+        .and_then(|p| p.metadata().ok()?.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| u64::try_from(d.as_millis()).ok());
 }
 
 /// A restored agent waiting for its shell to be shown, listed like a running one.
 fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
-    let kind = match agent.kind.as_str() {
-        "claude" => "claude",
-        "codex" => "codex",
-        _ => return None,
+    let kind = if let Some(osc) = &agent.osc {
+        osc.record.program()?
+    } else {
+        match agent.kind.as_str() {
+            "claude" => "claude",
+            "codex" => "codex",
+            _ => return None,
+        }
     };
     Some(Running {
         term: term.to_owned(),
@@ -1373,20 +1753,35 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
             updated_at: None,
             done: false,
             follow_ups: None,
+            model: None,
         },
         asleep: true,
+        suspended: agent.suspended,
+        rss: None,
+        workers: Vec::new(),
     })
 }
 
-/// The Claude (by `session_of`) and `codex resume` runs under each shell.
+/// The Claude (by `session_of`) and `codex resume` runs under each shell; not what an agent started
+/// itself (Claude runs a `/fork` in a daemon below it): those are listed as its forks.
 fn running_agents(
     all: &[crate::diagnostics::Process],
     shells: &[(String, u32)],
     session_of: impl Fn(u32) -> Option<AgentSession>,
 ) -> Vec<Running> {
-    let mut out = Vec::new();
+    let mut out: Vec<Running> = Vec::new();
     for (term, pid) in shells {
+        // the tree lists parents first: an agent's descendants belong to it, its `codex exec` runs listed as workers
+        let mut below_agent: HashMap<u32, usize> = HashMap::new();
         for p in crate::diagnostics::tree(all, *pid) {
+            if let Some(&owner) = below_agent.get(&p.ppid) {
+                below_agent.insert(p.pid, owner);
+                *out[owner].rss.get_or_insert(0) += p.rss;
+                if let Some(w) = codex_worker(&p) {
+                    out[owner].workers.push(w);
+                }
+                continue;
+            }
             let codex = || {
                 let at = p.args.iter().position(|a| a == "resume")?;
                 let exe = if at == 0 { &p.name } else { &p.args[at - 1] };
@@ -1402,18 +1797,23 @@ fn running_agents(
                     updated_at: None,
                     done: false,
                     follow_ups: None,
+                    model: None,
                 })
             };
             let found = session_of(p.pid)
                 .map(|s| ("claude", s))
                 .or_else(|| codex().map(|s| ("codex", s)));
             if let Some((agent, session)) = found {
+                below_agent.insert(p.pid, out.len());
                 out.push(Running {
                     term: term.clone(),
                     pid: p.pid,
                     agent,
                     session,
                     asleep: false,
+                    suspended: false,
+                    rss: Some(p.rss),
+                    workers: Vec::new(),
                 });
             }
         }
@@ -1423,6 +1823,7 @@ fn running_agents(
 
 // Saved shells: reopened at the next launch, the agent in each resumed (a kill -9 included)
 
+static RECORD_CHANGED: Notify = Notify::const_new();
 const SAVE_EVERY: Duration = Duration::from_secs(10);
 // set while a workspace saves its shells (never the demo's), cleared once Trame stops it
 static SAVED_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -1455,6 +1856,42 @@ struct SavedAgent {
     name: Option<String>,
     #[serde(default)]
     named: bool,
+    /// Stopped by the user to free memory, rather than restored at launch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    suspended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    osc: Option<ResumeRecord>,
+}
+
+fn active_agent<'a>(
+    term: &Term,
+    osc: Option<&Record>,
+    running: &'a [Running],
+) -> Option<(u32, SavedAgent, Option<&'a Running>)> {
+    let group = osc.map(|record| unsafe { libc::getpgid(record.pid) });
+    let known = running.iter().find(|r| {
+        r.term == term.id
+            && group.is_none_or(|group| {
+                group > 0
+                    && i32::try_from(r.pid).is_ok_and(|pid| unsafe { libc::getpgid(pid) == group })
+            })
+    });
+    let (pid, kind) = match osc {
+        Some(record) => (u32::try_from(record.pid).ok()?, record.program()?),
+        None => (known?.pid, known?.agent),
+    };
+    Some((
+        pid,
+        SavedAgent {
+            kind: kind.to_owned(),
+            session: known.map_or_else(|| term.id.clone(), |r| r.session.id.clone()),
+            name: known.and_then(|r| r.session.name.clone()),
+            named: known.is_some_and(|r| r.session.named),
+            suspended: false,
+            osc: osc.map(ResumeRecord::capture),
+        },
+        known,
+    ))
 }
 
 /// What the live shells would reopen as.
@@ -1477,27 +1914,35 @@ fn snapshot() -> Vec<Saved> {
     });
     terms
         .iter()
-        .map(|t| {
-            let agent = running.iter().find(|r| r.term == t.id);
-            let cwd = agent
-                .and_then(|r| process_cwd(i32::try_from(r.pid).ok()?))
+        .filter_map(|t| {
+            let state = t.resume.lock().unwrap();
+            let osc = state
+                .live
+                .as_ref()
+                .filter(|l| state.suspending || l.alive())
+                .map(|l| &l.record);
+            let active = active_agent(t, osc, &running);
+            let agent = state
+                .asleep
+                .clone()
+                .or_else(|| active.as_ref().map(|(_, agent, _)| agent.clone()));
+            drop(state);
+            if agent.is_none() && t.task_done() {
+                return None;
+            }
+            let cwd = active
+                .filter(|(_, agent, _)| agent.osc.is_none())
+                .and_then(|(pid, _, _)| process_cwd(i32::try_from(pid).ok()?))
                 .or_else(|| t.live_cwd())
                 .unwrap_or_else(|| t.cwd.clone());
-            Saved {
+            Some(Saved {
                 id: t.id.clone(),
                 title: t.title.clone(),
                 cwd,
                 card: t.card.lock().unwrap().clone(),
                 project: t.project.clone(),
-                agent: agent
-                    .map(|r| SavedAgent {
-                        kind: r.agent.to_owned(),
-                        session: r.session.id.clone(),
-                        name: r.session.name.clone(),
-                        named: r.session.named,
-                    })
-                    .or_else(|| t.asleep.lock().unwrap().clone()),
-            }
+                agent,
+            })
         })
         .collect()
 }
@@ -1519,12 +1964,23 @@ fn save_now(last: bool) {
     if written.as_deref() == Some(text.as_str()) {
         return;
     }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, &text)
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+    else {
+        return;
+    };
+    if file
+        .write_all(text.as_bytes())
         .and_then(|()| std::fs::rename(&tmp, &path))
         .is_ok()
     {
         *written = Some(text);
+    } else {
+        let _ = std::fs::remove_file(tmp);
     }
 }
 
@@ -1535,12 +1991,35 @@ pub async fn keep_saved(root: PathBuf) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     STOPPED.store(false, Ordering::SeqCst);
+    let mut last_save = Instant::now();
     loop {
-        tokio::time::sleep(SAVE_EVERY).await;
+        let changed = tokio::select! {
+            () = RECORD_CHANGED.notified() => true,
+            () = tokio::time::sleep(Duration::from_secs(1)) => false,
+        };
         if STOPPED.load(Ordering::SeqCst) {
             return;
         }
-        let _ = crate::blocking::spawn(|| save_now(false)).await;
+        let periodic = last_save.elapsed() >= SAVE_EVERY;
+        if crate::blocking::spawn(move || {
+            let terms: Vec<_> = registry().terms.lock().unwrap().values().cloned().collect();
+            let mut dirty = changed || periodic;
+            for term in terms {
+                let mut state = term.resume.lock().unwrap();
+                if !state.suspending {
+                    dirty |= state.live.take_if(|l| !l.alive()).is_some();
+                }
+            }
+            if dirty {
+                save_now(false);
+            }
+            dirty
+        })
+        .await
+        .unwrap_or(false)
+        {
+            last_save = Instant::now();
+        }
     }
 }
 
@@ -1574,8 +2053,22 @@ fn reopen_plan(saved: Vec<Saved>, home: &Path, folders: &[(String, String)]) -> 
         .into_iter()
         .take(MAX_TERMS)
         .filter_map(|s| {
-            let cwd = resolve_cwd(&s.cwd, home, folders)?;
-            let agent = s.agent.filter(|a| resume_command(a).is_some());
+            let agent = s.agent.filter(|a| {
+                a.osc
+                    .as_ref()
+                    .map_or_else(|| resume_command(a).is_some(), |osc| osc.record.valid())
+            });
+            let cwd = resolve_cwd(&s.cwd, home, folders).or_else(|| {
+                let osc = agent.as_ref()?.osc.as_ref()?;
+                osc.record
+                    .cwd
+                    .as_deref()
+                    .map(Path::new)
+                    .filter(|path| path.is_dir())
+                    .or_else(|| home.is_dir().then_some(home))
+                    .and_then(Path::to_str)
+                    .map(str::to_owned)
+            })?;
             Some((
                 uuid(Some(s.id)),
                 cwd,
@@ -1590,10 +2083,21 @@ fn reopen_plan(saved: Vec<Saved>, home: &Path, folders: &[(String, String)]) -> 
 
 /// Reopens the shells `terms.json` saved; each agent resumes once its shell is first shown.
 pub fn restore(root: &Path) -> usize {
-    let Ok(raw) = std::fs::read(saved_file(root)) else {
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(saved_file(root))
+    else {
         return 0;
     };
-    let saved: Vec<Saved> = serde_json::from_slice(&raw).unwrap_or_default();
+    if file
+        .set_permissions(std::fs::Permissions::from_mode(0o600))
+        .is_err()
+    {
+        return 0;
+    }
+    let saved: Vec<Saved> =
+        serde_json::from_reader(std::io::BufReader::new(file)).unwrap_or_default();
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
@@ -1601,7 +2105,7 @@ pub fn restore(root: &Path) -> usize {
         .into_iter()
         .filter_map(|(id, cwd, agent, title, card, project)| {
             let t = spawn(id, &cwd, None, &title, card, project).ok()?;
-            *t.asleep.lock().unwrap() = agent;
+            t.resume.lock().unwrap().asleep = agent;
             Some(())
         })
         .count()
@@ -1743,7 +2247,7 @@ async fn session(mut ws: WebSocket, id: String) {
             .unwrap_or(0)
     };
     term.resize(dim("cols"), dim("rows"));
-    term.wake();
+    term.wake().await;
     let (kick_tx, mut kicked) = oneshot::channel();
     if let Some(previous) = term.kick.lock().unwrap().replace(kick_tx) {
         let _ = previous.send(());
@@ -1790,7 +2294,11 @@ async fn session(mut ws: WebSocket, id: String) {
             },
             message = ws.recv() => match message {
                 Some(Ok(Message::Binary(data))) => {
-                    term.write(&data);
+                    // a key typed into a suspended agent's tab resumes it (terminal replies start with ESC)
+                    let woke = data.first().is_some_and(|b| *b != 0x1b) && term.wake().await;
+                    if !woke {
+                        term.write(&data);
+                    }
                 }
                 Some(Ok(Message::Text(text))) => {
                     let msg = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
@@ -1847,19 +2355,23 @@ fn process_cwd(pid: i32) -> Option<String> {
 }
 
 /// Agent CLIs the launcher offers, as (command, label).
-const AGENTS: [(&str, &str); 6] = [
+const AGENTS: [(&str, &str); 4] = [
     ("claude", "Claude Code"),
     ("codex", "Codex"),
     ("gemini", "Gemini"),
-    ("agy", "Antigravity"),
-    ("vibe", "Mistral Vibe"),
     ("pi", "Pi"),
 ];
 
 /// The agents on the user's login-shell PATH (a GUI app's own PATH misses ~/.local/bin, nvm, …).
 fn installed_agents() -> Vec<Value> {
     let shell = CommandBuilder::new_default_prog().get_shell();
-    let names = AGENTS.map(|(c, _)| c).join(" ");
+    let presets = crate::agent::run::ACP_PRESETS;
+    let names = AGENTS
+        .iter()
+        .map(|(c, _)| *c)
+        .chain(presets.iter().flat_map(|p| [p.name, p.bin]))
+        .collect::<Vec<_>>()
+        .join(" ");
     let script =
         format!("for c in {names}; do command -v \"$c\" >/dev/null 2>&1 && echo \"@@$c\"; done");
     let mut probe = std::process::Command::new(&shell);
@@ -1900,6 +2412,11 @@ fn installed_agents() -> Vec<Value> {
         .iter()
         .filter(|(c, _)| found.contains(c))
         .map(|(c, label)| json!({"command":c,"label":label}))
+        .chain(presets.iter().filter_map(|p|{
+            let terminal = found.contains(&p.name);
+            let acp = found.contains(&p.bin) && crate::agent::enabled();
+            (terminal || acp).then(|| json!({"command":p.name,"label":p.label,"agentProvider":acp.then_some(p.name),"agentOnly":!terminal}))
+        }))
         .collect()
 }
 
@@ -2000,8 +2517,8 @@ fn parse_ghostty(config: &str) -> Option<Value> {
 mod tests {
     use super::{
         AgentSession, Outside, Saved, SavedAgent, advice_runs, card_id, find_outside, follow_ups,
-        parse_claude_session, parse_ghostty, preview_image, process_cwd, process_name, reopen_plan,
-        repo_root, resolve_cwd, running_agents, usage_rows,
+        last_model, parse_claude_session, parse_ghostty, preview_image, process_cwd, process_name,
+        reopen_plan, repo_root, resolve_cwd, running_agents, usage_rows,
     };
     use crate::diagnostics::Process;
     use serde_json::{Value, json};
@@ -2014,7 +2531,7 @@ mod tests {
             name: name.to_owned(),
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             cpu_seconds: 0.0,
-            rss: 0,
+            rss: u64::from(pid) * 1000, // distinct per process, so sums show what was counted
             swap: None,
             threads: None,
             fds: None,
@@ -2046,6 +2563,18 @@ mod tests {
         let all = [
             proc(10, 1, "zsh", &[]),
             proc(11, 10, "claude", &["--resume", "c-1"]),
+            // its `/fork`: a daemon below it runs the forked session
+            proc(
+                12,
+                11,
+                "claude",
+                &["daemon", "run", "--origin", "transient"],
+            ),
+            proc(13, 12, "2.1.332", &["bg-spare"]),
+            // a script it ran started headless Codex workers
+            proc(14, 11, "zsh", &["-c", "run-worker.sh"]),
+            proc(15, 14, "codex", &["exec", "-m", "gpt-6.2-astra", "-c"]),
+            proc(16, 15, "codex-linux-sandbox", &["--sandbox-policy-cwd"]),
             proc(20, 1, "zsh", &[]),
             proc(
                 21,
@@ -2068,19 +2597,40 @@ mod tests {
             updated_at: Some(2),
             done: false,
             follow_ups: None,
+            model: None,
         };
         let session = |pid| match pid {
             11 => Some(claude("c-1")),
+            13 => Some(claude("c-fork")),
             40 => Some(claude("c-out")),
             _ => None,
         };
         assert_eq!(
             json!(running_agents(&all, &shells, session)),
             json!([
-                {"term":"t1","agent":"claude","id":"c-1","name":"test","named":true,"busy":true,"waiting":null,"started_at":1,"updated_at":2,"done":false,"follow_ups":null},
-                {"term":"t2","agent":"codex","id":"x-2","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null},
+                {"term":"t1","agent":"claude","id":"c-1","name":"test","named":true,"busy":true,"waiting":null,"started_at":1,"updated_at":2,"done":false,"follow_ups":null,
+                 // the agent and every process below it: its fork daemon, scripts and workers (pids 11 to 16)
+                 "rss":81000,
+                 "workers":[{"pid":15,"agent":"codex","model":"gpt-6.2-astra","cwd":null}]},
+                {"term":"t2","agent":"codex","id":"x-2","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":21000},
             ])
         );
+    }
+
+    #[test]
+    fn last_model_is_the_latest_real_reply() {
+        let line =
+            |kind: &str, model: &str| json!({"type":kind,"message":{"model":model}}).to_string();
+        let tail = [
+            line("assistant", "claude-sonnet-5-5"),
+            line("assistant", "claude-opus-5-5"),
+            line("assistant", "<synthetic>"),
+            line("user", "x"),
+            "{\"partial".to_owned(), // a line cut by the tail read
+        ]
+        .join("\n");
+        assert_eq!(last_model(&tail).as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(last_model(""), None);
     }
 
     #[test]
@@ -2213,6 +2763,22 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_whose_task_ended_is_a_leftover_and_a_plain_one_is_not() {
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let task = super::spawn(None, &cwd, Some("true"), "task", None, None).unwrap();
+        let plain = super::spawn(None, &cwd, None, "plain", None, None).unwrap();
+        let done = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            task.task_done()
+        });
+        assert!(done);
+        assert!(!plain.task_done());
+        for t in [task, plain] {
+            t.signal(libc::SIGKILL);
+        }
+    }
+
+    #[test]
     fn saved_shells_reopen_with_their_agent_resumed() {
         let dir =
             std::env::temp_dir().join(format!("trame-reopen-{}", uuid::Uuid::new_v4().simple()));
@@ -2234,6 +2800,8 @@ mod tests {
                 session: session.into(),
                 name: None,
                 named: false,
+                suspended: false,
+                osc: None,
             }),
         };
         let plan = reopen_plan(
@@ -2253,6 +2821,8 @@ mod tests {
                 session: s1.into(),
                 name: None,
                 named: false,
+                suspended: false,
+                osc: None,
             })
         };
         let shell = |id: Option<&str>, agent: Option<SavedAgent>, card: Option<&str>| {

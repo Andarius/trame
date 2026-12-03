@@ -12,7 +12,11 @@ export type TermSession = {
   updated_at: number | null; // epoch ms of its last status change, Claude only
   done: boolean; // idle, and its last reply ended with "Follow-ups: none"
   follow_ups?: string[] | null; // idle: the items of its last reply's follow-ups list
+  model?: string | null; // its latest reply's model (`claude-opus-5-5`), Claude only
+  workers?: { pid: number; agent: string; model: string | null; cwd: string | null }[]; // headless runs it started (`codex exec`)
   asleep?: boolean; // restored at launch, resumes when its shell is first shown
+  suspended?: boolean; // asleep because the user suspended it to free memory
+  rss?: number; // bytes of memory the agent and its processes hold: what suspending frees
 };
 
 // shells to flag as finished: an agent going from busy to idle joins, one busy again or gone leaves
@@ -30,3 +34,9 @@ export function needsYou(shells: (TermSession | undefined)[], unseen: ReadonlySe
   if (asking) return `needs you: ${asking}`;
   return shells.some((s) => s && unseen.has(s.term)) ? "finished" : null;
 }
+
+// the shells among `ids` that outlive their tab being closed: those an agent runs in
+export const keptOnClose = (ids: string[], sessions: TermSession[]): ReadonlySet<string> => {
+  const agents = new Set(sessions.map((s) => s.term));
+  return new Set(ids.filter((id) => agents.has(id)));
+};

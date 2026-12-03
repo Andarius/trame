@@ -41,7 +41,7 @@ jobs:
         run: cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked
 
       - name: Dependency licenses are on the allow list
-        uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check licenses
 
@@ -138,6 +138,9 @@ jobs:
       - name: Check SQL schema formatting
         run: pipx run sqlfluff==4.2.2 format - < db/schema.sql | diff -u db/schema.sql - && echo "schema.sql formatted"
 
+      - name: Schema changes stay replica-safe (squawk, pinned)
+        run: npx -y squawk-cli@2.74.0 db/schema.sql
+
   # releases build their own packages; PRs skip this
   package:
     if: github.event_name == 'push'
@@ -192,7 +195,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - name: PostgreSQL 18 resources
+      - name: Prepare PostgreSQL and agent relay resources
         run: bash scripts/rust-package.sh prepare
 
       - name: Rust clippy and tests

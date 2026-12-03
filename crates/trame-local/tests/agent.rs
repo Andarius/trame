@@ -60,6 +60,23 @@ async fn send(ws: &mut Ws, id: &str, epoch: &str, kind: &str, payload: Value) ->
     frames.last().unwrap().clone()
 }
 
+/// The runs saved in `agent_runs`, once `want` holds on them or after 5 s (the writer is asynchronous).
+fn saved_runs(t: &mut TestDb, want: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let runs: Vec<Value> =
+            t.db.query("select record from agent_runs order by id", &[])
+                .unwrap()
+                .into_iter()
+                .map(|mut r| r["record"].take())
+                .collect();
+        if want(&runs) || std::time::Instant::now() > deadline {
+            return runs;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn assistant_texts(frames: &[Value]) -> Vec<String> {
     frames
         .iter()
@@ -116,6 +133,12 @@ fn supervisor_runs_turns_denies_decisions_and_reconnects() {
         let created: Value = created.json().await.unwrap();
         let run = created["id"].as_str().unwrap().to_owned();
         let epoch = created["epoch"].as_str().unwrap().to_owned();
+
+        let landing = http.get(format!("{base}/open-agent/{run}")).send().await.unwrap().text().await.unwrap();
+        assert!(landing.contains(&format!("trame://agent/{run}")));
+        let opened: Value = http.post(format!("{base}/api/open")).json(&json!({"agent_id":run})).send().await.unwrap().json().await.unwrap();
+        assert_eq!(opened["query"], format!("view=terminals&term=agent:{run}"));
+        assert_eq!(opened["opened"], false);
 
         let bad = attach(&base, &run, json!({"type":"attach","token":"nope","role":"writer"})).await;
         drop(bad);
@@ -246,7 +269,10 @@ async fn ready_run(base: &str, token: &str, body: Value) -> (String, String, Ws)
         json!({"type":"attach","token":token,"role":"writer"}),
     )
     .await;
-    until(&mut ws, status("ready")).await;
+    until(&mut ws, |frame| {
+        status("ready")(frame) || frame["state"]["status"] == "ready"
+    })
+    .await;
     (run, epoch, ws)
 }
 
@@ -323,6 +349,32 @@ fn decisions_reach_the_cli_once_and_expire_with_it() {
         until(&mut w, |v| v["kind"] == "run.info" && v["payload"]["mode"] == "acceptEdits").await;
         assert_eq!(send(&mut w, "m2", &epoch, "setMode", json!({"mode":"bypassPermissions"})).await["reason"], "unknown mode");
 
+        // the CLI's models arrive with initialize; a switch waits for its answer
+        let snap: Value = reqwest::Client::new()
+            .get(format!("{base}/api/agent/runs/{run}"))
+            .header(TOKEN_HEADER, &token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(snap["state"]["models"][1]["value"], "sonnet");
+        assert_eq!(snap["state"]["models"][0]["efforts"], json!(["low", "high", "max"]));
+        send(&mut w, "md1", &epoch, "setModel", json!({"model":"sonnet"})).await;
+        until(&mut w, |v| v["kind"] == "run.info" && v["payload"]["model"] == "claude-sonnet").await;
+        assert_eq!(send(&mut w, "md2", &epoch, "setModel", json!({"model":"a b"})).await["reason"], "unknown model");
+
+        // effort is a launch flag: setting it resumes the same conversation with it
+        assert_eq!(send(&mut w, "e1", &epoch, "setEffort", json!({"effort":"high"})).await["accepted"], true);
+        let restarted = until(&mut w, |v| v["type"] == "snapshot").await;
+        let epoch = restarted.last().unwrap()["epoch"].as_str().unwrap().to_owned();
+        until(&mut w, status("ready")).await;
+        let last = std::fs::read_to_string(&log).unwrap().lines().last().unwrap().to_owned();
+        for flag in [r#""--effort", "high""#, r#""--model", "claude-sonnet""#, r#""--resume""#] {
+            assert!(last.contains(flag), "{flag} in {last}");
+        }
+
         // a withdrawn request can't be answered late
         command(&mut w, "p5", &epoch, "prompt", "cancelme").await;
         let turn = until(&mut w, kind("turn.finished")).await;
@@ -358,4 +410,1532 @@ fn decisions_reach_the_cli_once_and_expire_with_it() {
         assert!(end.iter().any(|v| v["kind"] == "interaction.cancelled" && v["payload"]["reason"] == "exited"));
     });
     let _ = std::fs::remove_file(&log);
+}
+
+#[test]
+fn runs_come_back_stopped_with_their_history_and_hand_off_to_a_terminal() {
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-claude.py");
+    let log = trame_local::workspace().join(format!(
+        ".scratch/agent-argv-{}.log",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let session = "5f1c2b9a-7d3e-4c1a-9b2f-0e8d6a4c3b21";
+    let cwd = trame_local::workspace().join(".scratch");
+    let records =
+        json!([{"id":"r1","provider":"claude","cwd":cwd,"sessionId":session,"mode":"plan"}])
+            .to_string();
+    let transcript = [
+        json!({"type":"user","timestamp":"2026-11-25T10:00:00Z","message":{"role":"user","content":"fix the cart"}}),
+        json!({"type":"assistant","timestamp":"2026-11-25T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"Fixed."}]}}),
+    ]
+    .map(|l| l.to_string())
+    .join("\n")
+        + "\n";
+    let transcript_path = format!("claude-projects/-work-acme/{session}.jsonl");
+    let mut t = TestDb::with_files(
+        &[
+            ("TRAME_CLAUDE_BIN", fake),
+            ("FAKE_LOG", log.to_str().unwrap()),
+            ("SHELL", "/bin/sh"),
+        ],
+        &[
+            ("agent-runs.json", records.as_bytes()),
+            (transcript_path.as_str(), transcript.as_bytes()),
+        ],
+    );
+    let base = t.base_url();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let http = reqwest::Client::new();
+        let token = reqwest::get(format!("{base}/api/term/token"))
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let get = |path: String| {
+            http.get(format!("{base}{path}"))
+                .header(TOKEN_HEADER, &token)
+                .send()
+        };
+        let post = |path: String, body: Value| {
+            http.post(format!("{base}{path}"))
+                .header(TOKEN_HEADER, &token)
+                .json(&body)
+                .send()
+        };
+
+        // restored, not restarted: stopped, with the transcript's history and nothing spawned
+        let listed: Value = get("/api/agent/runs".into())
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(listed[0]["status"], "stopped");
+        let snap: Value = get("/api/agent/runs/r1".into())
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let texts: Vec<&str> = snap["state"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["text"].as_str())
+            .collect();
+        assert_eq!(texts, ["fix the cart", "Fixed."]);
+        assert!(!log.exists(), "nothing runs until the user resumes");
+
+        // resuming restores its mode, and a second writer for the same conversation is refused
+        assert_eq!(
+            post("/api/agent/runs/r1/restart".into(), json!({}))
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        let mut w = attach(
+            &base,
+            "r1",
+            json!({"type":"attach","token":token,"role":"writer"}),
+        )
+        .await;
+        let hello = until(&mut w, status("ready")).await;
+        let epoch = hello.iter().find(|v| v["type"] == "snapshot").unwrap()["epoch"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let argv = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            argv.contains(&format!(r#""--resume", "{session}""#))
+                && argv.contains(r#""--permission-mode", "plan""#),
+            "{argv}"
+        );
+        let twice = post(
+            "/api/agent/runs".into(),
+            json!({"cwd":cwd,"resume":session}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(twice.status(), 409);
+        assert_eq!(twice.json::<Value>().await.unwrap()["run"], "r1");
+
+        // a busy run stays; an idle one moves to a Trame shell running the same conversation
+        command(&mut w, "h1", &epoch, "prompt", "hang").await;
+        assert_eq!(
+            post("/api/agent/runs/r1/handoff".into(), json!({}))
+                .await
+                .unwrap()
+                .status(),
+            409
+        );
+        send(&mut w, "h2", &epoch, "interrupt", json!({})).await;
+        until(&mut w, kind("turn.finished")).await;
+        let moved = post("/api/agent/runs/r1/handoff".into(), json!({}))
+            .await
+            .unwrap();
+        assert_eq!(moved.status(), 200);
+        let term = moved.json::<Value>().await.unwrap()["term"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_ne!(term, "");
+        assert_eq!(
+            get("/api/agent/runs/r1".into()).await.unwrap().status(),
+            404
+        );
+        // a shell without Claude in it has nothing to hand over
+        let none = post("/api/agent/handoff".into(), json!({"term":term}))
+            .await
+            .unwrap();
+        assert_eq!(none.status(), 404);
+    });
+    // the old JSON file was taken over once, and the handed-off run is no longer saved
+    assert!(!t.root.join("agent-runs.json").exists());
+    assert_eq!(saved_runs(&mut t, <[Value]>::is_empty), Vec::<Value>::new());
+    let _ = std::fs::remove_file(&log);
+}
+
+#[test]
+fn codex_runs_turns_approvals_questions_and_resumes_its_thread() {
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-codex.py");
+    let log = trame_local::workspace().join(format!(
+        ".scratch/agent-codex-{}.log",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let t = TestDb::with_env(&[
+        ("TRAME_CODEX_BIN", fake),
+        ("FAKE_LOG", log.to_str().unwrap()),
+    ]);
+    let base = t.base_url();
+    let cwd = t.root.to_str().unwrap().to_owned();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let token = reqwest::get(format!("{base}/api/term/token"))
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let bad = reqwest::Client::new()
+            .post(format!("{base}/api/agent/runs"))
+            .header(TOKEN_HEADER, &token)
+            .json(&json!({"cwd":cwd,"provider":"codex","mode":"plan"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), 400, "Codex has no permission modes");
+        let created: Value = reqwest::Client::new()
+            .post(format!("{base}/api/agent/runs"))
+            .header(TOKEN_HEADER, &token)
+            .json(&json!({"cwd":cwd,"provider":"codex"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let run = created["id"].as_str().unwrap().to_owned();
+        assert_eq!(created["provider"], "codex");
+        let mut w = attach(
+            &base,
+            &run,
+            json!({"type":"attach","token":token,"role":"writer"}),
+        )
+        .await;
+        let hello = until(&mut w, status("ready")).await;
+        let epoch = hello.iter().find(|v| v["type"] == "snapshot").unwrap()["epoch"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let thread =
+            hello.iter().find(|v| v["kind"] == "run.info").unwrap()["payload"]["sessionId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        assert_eq!(hello[1]["state"]["capabilities"]["modes"], false);
+
+        command(&mut w, "c1", &epoch, "prompt", "hello").await;
+        let turn = until(&mut w, kind("turn.finished")).await;
+        assert!(turn.iter().any(|v| v["kind"] == "item.delta"));
+        assert_eq!(assistant_texts(&turn), ["echo: hello"]);
+
+        // a command approval, allowed: its output lands as a tool result
+        let req = ask(&mut w, &epoch, "c2", "run", "permission").await;
+        send(
+            &mut w,
+            "a1",
+            &epoch,
+            "answer",
+            json!({"requestId":req,"decision":"allow"}),
+        )
+        .await;
+        let turn = until(&mut w, kind("turn.finished")).await;
+        let result = turn
+            .iter()
+            .find(|v| v["payload"]["kind"] == "result")
+            .unwrap();
+        assert_eq!(result["payload"]["text"], "PASS 14 tests");
+        assert_eq!(assistant_texts(&turn), ["ran tests"]);
+
+        // a file change shows its diff in the approval; declined
+        command(&mut w, "c3", &epoch, "prompt", "edit").await;
+        let asked = until(&mut w, kind("interaction.requested")).await;
+        let p = &asked.last().unwrap()["payload"];
+        assert_eq!(
+            p["input"]["input"],
+            "*** Update File: src/a.ts\n-old\n+new\n"
+        );
+        send(
+            &mut w,
+            "a2",
+            &epoch,
+            "answer",
+            json!({"requestId":p["requestId"],"decision":"deny"}),
+        )
+        .await;
+        assert_eq!(
+            assistant_texts(&until(&mut w, kind("turn.finished")).await),
+            ["declined decline"]
+        );
+
+        // questions are answered by their Codex ids
+        let req = ask(&mut w, &epoch, "c4", "ask", "question").await;
+        send(
+            &mut w,
+            "a3",
+            &epoch,
+            "answer",
+            json!({"requestId":req,"decision":"answer","answers":{"Which db?":"pg"}}),
+        )
+        .await;
+        assert_eq!(
+            assistant_texts(&until(&mut w, kind("turn.finished")).await),
+            [r#"answered {"q1": {"answers": ["pg"]}}"#]
+        );
+
+        // interrupt names the running turn; there are no modes to switch
+        command(&mut w, "c5", &epoch, "prompt", "hang").await;
+        until(&mut w, kind("turn.started")).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            send(&mut w, "i1", &epoch, "interrupt", json!({})).await["accepted"],
+            true
+        );
+        assert_eq!(
+            until(&mut w, kind("turn.finished")).await.last().unwrap()["payload"]["outcome"],
+            "interrupted"
+        );
+        let r = send(&mut w, "m1", &epoch, "setMode", json!({"mode":"plan"})).await;
+        assert_eq!(r["reason"], "Codex has no permission modes to switch");
+
+        // models come from model/list (hidden ones left out); a pick applies from the next turn
+        let snap: Value = reqwest::Client::new()
+            .get(format!("{base}/api/agent/runs/{run}"))
+            .header(TOKEN_HEADER, &token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                snap["state"]["models"].as_array().unwrap().len(),
+                snap["state"]["effort"].clone()
+            ),
+            (1, json!("low"))
+        );
+        assert_eq!(
+            send(
+                &mut w,
+                "md1",
+                &epoch,
+                "setModel",
+                json!({"model":"gpt-other"})
+            )
+            .await["accepted"],
+            true
+        );
+        assert_eq!(
+            send(&mut w, "e1", &epoch, "setEffort", json!({"effort":"high"})).await["accepted"],
+            true
+        );
+        command(&mut w, "c6", &epoch, "prompt", "again").await;
+        until(&mut w, kind("turn.finished")).await;
+
+        // stopped and resumed: the same thread, through thread/resume
+        send(&mut w, "s1", &epoch, "stop", json!({})).await;
+        until(&mut w, status("stopped")).await;
+        let restarted = reqwest::Client::new()
+            .post(format!("{base}/api/agent/runs/{run}/restart"))
+            .header(TOKEN_HEADER, &token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(restarted.status(), 200);
+        until(&mut w, status("ready")).await;
+        let calls: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let resumed = calls
+            .iter()
+            .find(|c| c["method"] == "thread/resume")
+            .unwrap();
+        assert_eq!(resumed["params"]["threadId"], thread);
+        let last_turn = calls
+            .iter()
+            .rev()
+            .find(|c| c["method"] == "turn/start")
+            .unwrap();
+        assert_eq!(
+            (
+                last_turn["params"]["model"].clone(),
+                last_turn["params"]["effort"].clone()
+            ),
+            (json!("gpt-other"), json!("high"))
+        );
+        let interrupt = calls
+            .iter()
+            .find(|c| c["method"] == "turn/interrupt")
+            .unwrap();
+        assert_eq!(interrupt["params"]["turnId"], "turn-5");
+    });
+    let _ = std::fs::remove_file(&log);
+}
+
+async fn agent_token(base: &str) -> String {
+    reqwest::get(format!("{base}/api/term/token"))
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn run_snapshot(base: &str, token: &str, run: &str) -> Value {
+    reqwest::Client::new()
+        .get(format!("{base}/api/agent/runs/{run}"))
+        .header(TOKEN_HEADER, token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+#[test]
+fn acp_runs_tool_permissions_cancels_approval_and_reloads_the_session() {
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-acp.py");
+    let t = TestDb::with_env(&[("TRAME_AGY_BIN", fake)]);
+    let base = t.base_url();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let token = agent_token(&base).await;
+        let (run, epoch, mut ws) =
+            ready_run(&base, &token, json!({"cwd":t.root,"provider":"agy"})).await;
+        let snapshot = run_snapshot(&base, &token, &run).await;
+        let state = &snapshot["state"];
+        assert_eq!(state["provider"], "agy");
+        assert_eq!(state["sessionId"], "fake-acp-session");
+        assert_eq!(state["mode"], "review");
+        assert_eq!(state["modes"][0]["label"], "Review");
+        assert_eq!(state["model"], "test-model");
+        assert_eq!(state["models"][0]["label"], "Test model");
+        let mode = send(
+            &mut ws,
+            "m1",
+            &epoch,
+            "setMode",
+            json!({"mode":"interactive"}),
+        )
+        .await;
+        assert_eq!(mode["accepted"], true, "{mode}");
+        until(&mut ws, |frame| {
+            frame["kind"] == "run.info" && frame["payload"]["mode"] == "interactive"
+        })
+        .await;
+
+        let prompt = command(&mut ws, "p1", &epoch, "prompt", "run").await;
+        assert_eq!(prompt["accepted"], true, "{prompt}");
+        let asked = until(&mut ws, kind("interaction.requested")).await;
+        let permission = &asked.last().unwrap()["payload"];
+        assert_eq!(permission["kind"], "permission");
+        let decisions = permission["decisions"].as_array().unwrap();
+        for decision in ["allow", "allowSession", "deny"] {
+            assert!(decisions.contains(&json!(decision)), "{permission}");
+        }
+        let answer = send(
+            &mut ws,
+            "a1",
+            &epoch,
+            "answer",
+            json!({"requestId":permission["requestId"],"decision":"allowSession"}),
+        )
+        .await;
+        assert_eq!(answer["accepted"], true, "{answer}");
+        let turn = until(&mut ws, kind("turn.finished")).await;
+        assert_eq!(turn.last().unwrap()["payload"]["outcome"], "success");
+        assert_eq!(assistant_texts(&turn), ["ran tests"]);
+        assert!(asked.iter().chain(&turn).any(|frame| {
+            frame["payload"]["kind"] == "tool" && frame["payload"]["id"] == "test-tool"
+        }));
+        let result = turn
+            .iter()
+            .find(|frame| frame["payload"]["kind"] == "result")
+            .unwrap();
+        assert_eq!(result["payload"]["toolId"], "test-tool");
+        assert_eq!(result["payload"]["text"], "PASS 14 tests");
+
+        let pending = ask(&mut ws, &epoch, "p2", "hold", "permission").await;
+        let interrupt = send(&mut ws, "i1", &epoch, "interrupt", json!({})).await;
+        assert_eq!(interrupt["accepted"], true, "{interrupt}");
+        let cancelled = until(&mut ws, kind("turn.finished")).await;
+        assert_eq!(
+            cancelled.last().unwrap()["payload"]["outcome"],
+            "interrupted"
+        );
+        assert!(
+            cancelled
+                .iter()
+                .any(|frame| frame["kind"] == "interaction.cancelled"
+                    && frame["payload"]["requestId"] == pending)
+        );
+        let late = send(
+            &mut ws,
+            "a2",
+            &epoch,
+            "answer",
+            json!({"requestId":pending,"decision":"allow"}),
+        )
+        .await;
+        assert_eq!(late["accepted"], false, "{late}");
+        assert_eq!(late["reason"], "no such request");
+
+        send(&mut ws, "s1", &epoch, "stop", json!({})).await;
+        until(&mut ws, status("stopped")).await;
+        let restarted = reqwest::Client::new()
+            .post(format!("{base}/api/agent/runs/{run}/restart"))
+            .header(TOKEN_HEADER, &token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(restarted.status(), 200);
+        until(&mut ws, status("ready")).await;
+        let restored = run_snapshot(&base, &token, &run).await;
+        assert_eq!(restored["state"]["sessionId"], state["sessionId"]);
+        let items = restored["state"]["items"].as_array().unwrap();
+        let texts = |kind: &str| {
+            items
+                .iter()
+                .filter(|item| item["kind"] == kind)
+                .filter_map(|item| item["text"].as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts("user"), ["run", "hold"]);
+        assert_eq!(texts("thinking"), ["Tests ran successfully"]);
+        assert_eq!(texts("assistant"), ["ran tests"]);
+    });
+}
+
+#[test]
+fn acp_uses_advertised_vibe_config_and_refuses_unsupported_restart() {
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-acp.py");
+    let t = TestDb::with_env(&[("TRAME_VIBE_BIN", fake)]);
+    let base = t.base_url();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let token = agent_token(&base).await;
+        let (run, epoch, mut ws) =
+            ready_run(&base, &token, json!({"cwd":t.root,"provider":"vibe"})).await;
+        let snapshot = run_snapshot(&base, &token, &run).await;
+        assert_eq!(snapshot["state"]["model"], "test-model");
+        assert_eq!(snapshot["state"]["models"][1]["value"], "next-model");
+        let reply = send(
+            &mut ws,
+            "m1",
+            &epoch,
+            "setModel",
+            json!({"model":"next-model"}),
+        )
+        .await;
+        assert_eq!(reply["accepted"], true, "{reply}");
+        until(&mut ws, |frame| {
+            frame["kind"] == "run.info" && frame["payload"]["model"] == "next-model"
+        })
+        .await;
+
+        send(&mut ws, "s1", &epoch, "stop", json!({})).await;
+        until(&mut ws, status("stopped")).await;
+        let response = reqwest::Client::new()
+            .post(format!("{base}/api/agent/runs/{run}/restart"))
+            .header(TOKEN_HEADER, &token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 409);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "the agent cannot reload this session"
+        );
+    });
+}
+
+#[test]
+fn inbox_takes_hooks_and_other_runs_and_waits_for_an_idle_moment() {
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-claude.py");
+    let log = trame_local::workspace().join(format!(
+        ".scratch/agent-inbox-{}.log",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let t = TestDb::with_env(&[
+        ("TRAME_CLAUDE_BIN", fake),
+        ("FAKE_LOG", log.to_str().unwrap()),
+    ]);
+    let base = t.base_url();
+    let cwd = t.root.to_str().unwrap().to_owned();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let http = reqwest::Client::new();
+        let token = reqwest::get(format!("{base}/api/term/token"))
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (run, epoch, mut w) = ready_run(&base, &token, json!({"cwd":cwd})).await;
+        let inbox = format!("{base}/api/agent/runs/{run}/inbox");
+        let hook: Value = http
+            .get(format!("{base}/api/agent/runs/{run}/hook?token={token}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let secret = hook["token"].as_str().unwrap().to_owned();
+
+        // only the app token or this run's own hook secret opens its inbox
+        for (headers, want) in [(vec![], 401), (vec![("x-trame-hook", "wrong")], 401)] {
+            let mut req = http.post(&inbox).json(&json!({"text":"ping"}));
+            for (k, v) in headers {
+                req = req.header(k, v);
+            }
+            assert_eq!(req.send().await.unwrap().status(), want);
+        }
+
+        // idle: a hook's message starts a turn at once, labelled with its sender
+        let sent = http
+            .post(&inbox)
+            .header("x-trame-hook", &secret)
+            .json(&json!({"text":"ping"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sent.status(), 202);
+        let turn = until(&mut w, kind("turn.finished")).await;
+        let user = turn
+            .iter()
+            .find(|v| v["payload"]["kind"] == "user")
+            .unwrap();
+        assert_eq!(
+            (
+                user["payload"]["text"].clone(),
+                user["payload"]["from"].clone()
+            ),
+            (json!("ping"), json!("a hook"))
+        );
+        assert_eq!(
+            assistant_texts(&turn),
+            ["echo: Message from a hook:\n\nping"]
+        );
+
+        // busy: messages wait, then go one per idle moment, in order
+        command(&mut w, "h1", &epoch, "prompt", "hang").await;
+        until(&mut w, kind("turn.started")).await;
+        let (other, _, _) = ready_run(&base, &token, json!({"cwd":cwd})).await;
+        for (text, from) in [("first", other.as_str()), ("second", "ci")] {
+            let r = http
+                .post(&inbox)
+                .json(&json!({"token":token,"text":text,"from":from}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 202);
+        }
+        let snap: Value = http
+            .get(format!("{base}/api/agent/runs/{run}?token={token}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(snap["state"]["queued"], 2);
+        send(&mut w, "i1", &epoch, "interrupt", json!({})).await;
+        until(&mut w, kind("turn.finished")).await;
+        let first = until(&mut w, kind("turn.finished")).await;
+        let from = first
+            .iter()
+            .find(|v| v["payload"]["kind"] == "user")
+            .unwrap()["payload"]["from"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(from.starts_with(&format!("run {other} (")), "{from}");
+        let second = until(&mut w, kind("turn.finished")).await;
+        assert_eq!(
+            assistant_texts(&second),
+            ["echo: Message from ci:\n\nsecond"]
+        );
+
+        // a full inbox refuses more rather than growing without bound
+        command(&mut w, "h2", &epoch, "prompt", "hang").await;
+        until(&mut w, kind("turn.started")).await;
+        let mut statuses = Vec::new();
+        for n in 0..21 {
+            let r = http
+                .post(&inbox)
+                .json(&json!({"token":token,"text":format!("m{n}")}))
+                .send()
+                .await
+                .unwrap();
+            statuses.push(r.status().as_u16());
+        }
+        assert_eq!((statuses[19], statuses[20]), (202, 429));
+
+        // the agent knows its own run, to sign what it sends
+        let runs: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(runs[0]["run"], json!(run));
+    });
+    let _ = std::fs::remove_file(&log);
+}
+
+#[test]
+fn the_listening_run_takes_relayed_messages_and_only_it() {
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-claude.py");
+    let relay = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-relay.py");
+    let dir = trame_local::workspace().join(format!(
+        ".scratch/agent-relay-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (port_file, queue) = (dir.join("port"), dir.join("queue.jsonl"));
+    std::fs::write(&queue, "").unwrap();
+    let mut fake_relay = std::process::Command::new(relay)
+        .args([
+            port_file.to_str().unwrap(),
+            queue.to_str().unwrap(),
+            "secret",
+        ])
+        .spawn()
+        .unwrap();
+    while !port_file.exists() || std::fs::read_to_string(&port_file).unwrap().is_empty() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let url = format!(
+        "http://127.0.0.1:{}/mcp",
+        std::fs::read_to_string(&port_file).unwrap()
+    );
+    let log = dir.join("argv.log");
+    let t = TestDb::with_env(&[
+        ("TRAME_CLAUDE_BIN", fake),
+        ("FAKE_LOG", log.to_str().unwrap()),
+        ("TRAME_RELAY_URL", &url),
+        ("TRAME_RELAY_TOKEN", "secret"),
+        ("TRAME_RELAY_POLL_MS", "100"),
+    ]);
+    let base = t.base_url();
+    let cwd = t.root.to_str().unwrap().to_owned();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let http = reqwest::Client::new();
+        let token = reqwest::get(format!("{base}/api/term/token"))
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (a, _, mut wa) = ready_run(&base, &token, json!({"cwd":cwd})).await;
+        let (b, _, mut wb) = ready_run(&base, &token, json!({"cwd":cwd})).await;
+        let send_to_peer = |auth: &str, peer: &str| {
+            http.post(format!("{base}/api/agent/relay/send"))
+                .header(TOKEN_HEADER, auth)
+                .json(&json!({"peer":peer,"text":"a reply","from":a}))
+                .send()
+        };
+        let sent = queue.with_extension("sent.jsonl");
+        assert_eq!(
+            send_to_peer("wrong-token", "bob").await.unwrap().status(),
+            401
+        );
+        assert!(!sent.exists());
+        let sent_reply = send_to_peer(&token, "bob").await.unwrap();
+        assert_eq!(sent_reply.status(), 200);
+        assert_eq!(
+            sent_reply.json::<Value>().await.unwrap()["id"],
+            "9ac1307d-d127-4331-b2d9-20d6cdbdd803",
+        );
+        let delivered: Value =
+            serde_json::from_str(&std::fs::read_to_string(sent).unwrap()).unwrap();
+        assert_eq!(
+            delivered,
+            json!({"to":"bob","body":format!("Message from Trame run {a}:\n\na reply")})
+        );
+        let refused = send_to_peer(&token, "carol").await.unwrap();
+        assert_eq!(refused.status(), 502);
+        assert_eq!(
+            refused.json::<Value>().await.unwrap()["error"],
+            "relay peer carol refused the message (HTTP 403)"
+        );
+
+        let listen = |run: String, on: bool| {
+            http.post(format!("{base}/api/agent/runs/{run}/relay"))
+                .json(&json!({"token":token,"on":on}))
+                .send()
+        };
+
+        // nobody listens: the relay keeps its messages
+        std::fs::write(
+            &queue,
+            "{\"id\":\"1\",\"from\":\"bob\",\"body\":\"ping\"}\n",
+        )
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_ne!(std::fs::read_to_string(&queue).unwrap(), "");
+
+        // A listens: the message becomes a turn from the peer, framed as another agent's
+        assert_eq!(listen(a.clone(), true).await.unwrap().status(), 200);
+        let turn = until(&mut wa, kind("turn.finished")).await;
+        let user = turn
+            .iter()
+            .find(|v| v["payload"]["kind"] == "user")
+            .unwrap();
+        assert_eq!(user["payload"]["from"], "relay peer bob");
+        let said = &assistant_texts(&turn)[0];
+        assert!(
+            said.starts_with("echo: Message from relay peer bob:\n\nping")
+                && said.contains("tramecli agent send --peer bob"),
+            "{said}"
+        );
+
+        // B takes over: one listener at a time
+        listen(b.clone(), true).await.unwrap();
+        until(&mut wa, |v| {
+            v["kind"] == "relay.state" && v["payload"]["on"] == false
+        })
+        .await;
+        std::fs::write(
+            &queue,
+            "{\"id\":\"2\",\"from\":\"carol\",\"body\":\"hello\"}\n",
+        )
+        .unwrap();
+        let turn = until(&mut wb, kind("turn.finished")).await;
+        assert_eq!(
+            turn.iter()
+                .find(|v| v["payload"]["kind"] == "user")
+                .unwrap()["payload"]["from"],
+            "relay peer carol"
+        );
+        let _ = b;
+    });
+    let _ = fake_relay.kill();
+    let _ = fake_relay.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_agent_missing_from_the_app_path_is_found_through_the_login_shell() {
+    let shell = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/fake-login-shell.sh"
+    );
+    let log = trame_local::workspace().join(format!(
+        ".scratch/agent-shell-{}.log",
+        uuid::Uuid::new_v4().simple()
+    ));
+    // no TRAME_CLAUDE_BIN, and the server's PATH (/usr/bin:/bin) has no claude: as for a macOS app
+    let t = TestDb::with_env(&[("SHELL", shell), ("FAKE_LOG", log.to_str().unwrap())]);
+    let base = t.base_url();
+    let cwd = t.root.to_str().unwrap().to_owned();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let token = reqwest::get(format!("{base}/api/term/token"))
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (_, epoch, mut w) = ready_run(&base, &token, json!({"cwd":cwd})).await;
+        command(&mut w, "p1", &epoch, "prompt", "hello").await;
+        assert_eq!(
+            assistant_texts(&until(&mut w, kind("turn.finished")).await),
+            ["echo: hello"]
+        );
+    });
+    let _ = std::fs::remove_file(&log);
+}
+
+#[test]
+fn a_bots_hook_starts_its_runs_up_to_a_cap_and_only_with_its_secret() {
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-claude.py");
+    let log = trame_local::workspace().join(format!(
+        ".scratch/agent-bots-{}.log",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mut t = TestDb::with_env(&[
+        ("TRAME_CLAUDE_BIN", fake),
+        ("FAKE_LOG", log.to_str().unwrap()),
+    ]);
+    let base = t.base_url();
+    let cwd = t.root.to_str().unwrap().to_owned();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let http = reqwest::Client::new();
+        let token = reqwest::get(format!("{base}/api/term/token"))
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let app = |req: reqwest::RequestBuilder| req.header(TOKEN_HEADER, &token).send();
+        let bots = format!("{base}/api/agent/bots");
+
+        for (body, want) in [
+            (json!({"name":"CI bot","cwd":cwd}), 400),
+            (json!({"name":"ci","cwd":"/no/such/folder"}), 400),
+            (json!({"name":"ci","cwd":cwd,"mode":"yolo"}), 400),
+        ] {
+            assert_eq!(
+                app(http.post(&bots).json(&body)).await.unwrap().status(),
+                want,
+                "{body}"
+            );
+        }
+        let bot: Value = app(http.post(&bots).json(&json!({"name":"ci","cwd":cwd})))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            (bot["mode"].clone(), bot["slack"].clone()),
+            (json!("auto"), json!(false))
+        );
+        assert!(bot.get("hook").is_none(), "the list never shows the secret");
+        let same = app(http.post(&bots).json(&json!({"name":"ci","cwd":cwd})))
+            .await
+            .unwrap();
+        assert_eq!(same.status(), 400);
+        let id = bot["id"].as_str().unwrap().to_owned();
+        let hook: Value = app(http.get(format!("{bots}/{id}/hook")))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let secret = hook["token"].as_str().unwrap().to_owned();
+        let trigger = |secret: &str, text: &str| {
+            http.post(format!("{bots}/{id}/runs"))
+                .header("x-trame-hook", secret)
+                .json(&json!({"text":text,"from":"ci"}))
+                .send()
+        };
+
+        // only this bot's secret (or the app) starts it
+        assert_eq!(trigger("wrong", "ping").await.unwrap().status(), 401);
+        let started = trigger(&secret, "ping").await.unwrap();
+        assert_eq!(started.status(), 201);
+        let run: Value = started.json().await.unwrap();
+        assert_eq!(run["bot"], json!(id));
+        let mut ws = attach(
+            &base,
+            run["id"].as_str().unwrap(),
+            json!({"type":"attach","token":token}),
+        )
+        .await;
+        assert_eq!(
+            assistant_texts(&until(&mut ws, kind("turn.finished")).await),
+            ["echo: Message from a hook (ci):\n\nping"]
+        );
+
+        // four live runs at most; the fifth trigger is refused rather than queued
+        for _ in 0..3 {
+            assert_eq!(trigger(&secret, "hang").await.unwrap().status(), 201);
+        }
+        assert_eq!(trigger(&secret, "hang").await.unwrap().status(), 429);
+        let listed: Value = app(http.get(&bots)).await.unwrap().json().await.unwrap();
+        assert_eq!(listed[0]["live"], 4);
+
+        // a new secret retires the old one at once
+        let rotated: Value = app(http.post(format!("{bots}/{id}/hook")))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_ne!(rotated["token"], json!(secret));
+        assert_eq!(trigger(&secret, "ping").await.unwrap().status(), 401);
+
+        // an update keeps what it leaves out; a run's record keeps its bot for the next launch
+        let patched: Value = app(http
+            .patch(format!("{bots}/{id}"))
+            .json(&json!({"slack":true})))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(
+            (patched["name"].clone(), patched["slack"].clone()),
+            (json!("ci"), json!(true))
+        );
+        let owned = |runs: &[Value]| runs.len() == 4 && runs.iter().all(|r| r["bot"] == json!(id));
+        // off the runtime: the blocking postgres client can't run on it
+        let saved = std::thread::scope(|s| s.spawn(|| saved_runs(&mut t, owned)).join().unwrap());
+        assert!(owned(&saved));
+
+        // deleting the bot keeps its runs, ownerless
+        assert_eq!(
+            app(http.delete(format!("{bots}/{id}")))
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        let runs: Vec<Value> = app(http.get(format!("{base}/api/agent/runs")))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 4);
+        assert!(runs.iter().all(|r| r["bot"].is_null()));
+    });
+    let ownerless = |runs: &[Value]| runs.len() == 4 && runs.iter().all(|r| r["bot"].is_null());
+    assert!(ownerless(&saved_runs(&mut t, ownerless)));
+    let _ = std::fs::remove_file(&log);
+}
+
+#[test]
+fn a_bot_start_picks_its_folder_and_agent() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+    let (claude, codex) = (
+        format!("{dir}/fake-claude.py"),
+        format!("{dir}/fake-codex.py"),
+    );
+    let log = trame_local::workspace().join(format!(
+        ".scratch/agent-bot-start-{}.log",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let t = TestDb::with_env(&[
+        ("TRAME_CLAUDE_BIN", &claude),
+        ("TRAME_CODEX_BIN", &codex),
+        ("FAKE_LOG", log.to_str().unwrap()),
+    ]);
+    let base = t.base_url();
+    let elsewhere = t.root.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let http = reqwest::Client::new();
+        let token = reqwest::get(format!("{base}/api/term/token"))
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let app = |req: reqwest::RequestBuilder| req.header(TOKEN_HEADER, &token).send();
+        let bots = format!("{base}/api/agent/bots");
+
+        // no folder: its runs get a private workspace under the data root
+        let bot: Value = app(http.post(&bots).json(&json!({"name":"ws"})))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let id = bot["id"].as_str().unwrap().to_owned();
+        let workspace = t.root.join("bots").join(&id);
+        assert_eq!(
+            (&bot["cwd"], &bot["workspace"]),
+            (&Value::Null, &json!(workspace))
+        );
+        for (body, want) in [
+            (json!({"cwd":elsewhere}), json!(elsewhere)),
+            (json!({"cwd":""}), Value::Null),
+        ] {
+            let patched: Value = app(http.patch(format!("{bots}/{id}")).json(&body))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(patched["cwd"], want, "{body}");
+        }
+        let hook: Value = app(http.get(format!("{bots}/{id}/hook")))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let secret = hook["token"].as_str().unwrap().to_owned();
+        let runs = format!("{bots}/{id}/runs");
+        let by_hook = |body: Value| {
+            http.post(&runs)
+                .header("x-trame-hook", &secret)
+                .json(&body)
+                .send()
+        };
+
+        // a hook may pick the agent and mode, never the folder
+        for (body, want, error) in [
+            (
+                json!({"text":"ping","cwd":elsewhere}),
+                403,
+                "a hook can't choose the folder",
+            ),
+            (
+                json!({"text":"ping","agent":"codex","mode":"plan"}),
+                400,
+                "Codex has no permission modes",
+            ),
+            (json!({"text":"ping","agent":"gpt"}), 400, "unknown agent"),
+            (
+                json!({"text":"ping","mode":"yolo"}),
+                400,
+                "unknown permission mode",
+            ),
+        ] {
+            let res = by_hook(body.clone()).await.unwrap();
+            assert_eq!(res.status(), want, "{body}");
+            assert_eq!(res.json::<Value>().await.unwrap()["error"], error, "{body}");
+        }
+        let mut started = Vec::new();
+        for res in [
+            by_hook(json!({"text":"ping"})).await,
+            app(http
+                .post(&runs)
+                .json(&json!({"text":"ping","cwd":elsewhere})))
+            .await,
+            by_hook(json!({"text":"ping","agent":"codex"})).await,
+        ] {
+            let res = res.unwrap();
+            assert_eq!(res.status(), 201);
+            started.push(res.json::<Value>().await.unwrap()["id"].clone());
+        }
+        let mode = std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::metadata(&workspace).unwrap().permissions(),
+        );
+        assert_eq!(mode & 0o777, 0o700);
+
+        // the history keeps where each run worked and with which agent
+        let history: Value = app(http.get(format!("{runs}?limit=10")))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let recorded: Vec<(Value, Value)> = started
+            .iter()
+            .map(|id| {
+                let row = history
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r["id"] == *id)
+                    .unwrap();
+                (row["cwd"].clone(), row["agent"].clone())
+            })
+            .collect();
+        assert_eq!(
+            recorded,
+            [
+                (json!(workspace), json!("claude")),
+                (json!(elsewhere), json!("claude")),
+                (json!(workspace), json!("codex")),
+            ]
+        );
+
+        // and the agent itself ran there
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let cwds = loop {
+            let lines: Vec<Value> = std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            let cwds: Vec<Value> = started[..2]
+                .iter()
+                .filter_map(|id| lines.iter().find(|l| l["run"] == *id))
+                .map(|l| l["cwd"].clone())
+                .collect();
+            if cwds.len() == 2 || tokio::time::Instant::now() > deadline {
+                break cwds;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert_eq!(cwds, [json!(workspace), json!(elsewhere)]);
+    });
+    let _ = std::fs::remove_file(&log);
+}
+
+#[test]
+fn a_bots_page_keeps_its_look_history_stats_and_image() {
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-claude.py");
+    let log = trame_local::workspace().join(format!(
+        ".scratch/agent-bot-page-{}.log",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let t = TestDb::with_env(&[
+        ("TRAME_CLAUDE_BIN", fake),
+        ("FAKE_LOG", log.to_str().unwrap()),
+    ]);
+    let base = t.base_url();
+    let cwd = t.root.to_str().unwrap().to_owned();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let http = reqwest::Client::new();
+        let token = reqwest::get(format!("{base}/api/term/token"))
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let app = |req: reqwest::RequestBuilder| req.header(TOKEN_HEADER, &token).send();
+        let bots = format!("{base}/api/agent/bots");
+        let bot: Value = app(http.post(&bots).json(&json!({"name":"ci","cwd":cwd})))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let id = bot["id"].as_str().unwrap().to_owned();
+        assert!(bot["hue"].is_u64(), "a hue even when none was chosen");
+        assert_eq!(
+            (&bot["role"], &bot["hasImage"]),
+            (&Value::Null, &json!(false))
+        );
+
+        // look: role, face and hue round-trip; a bad one is refused
+        for (body, want) in [
+            (json!({"face":"f9"}), 400),
+            (json!({"hue":360}), 400),
+            (json!({"hue":"red"}), 400),
+            (json!({"role":"two\nlines"}), 400),
+            (json!({"role":"r".repeat(121)}), 400),
+            (json!({"role":"  Reviews CI  ","face":"f3","hue":200}), 200),
+        ] {
+            let res = app(http.patch(format!("{bots}/{id}")).json(&body))
+                .await
+                .unwrap();
+            assert_eq!(res.status(), want, "{body}");
+        }
+        let listed: Value = app(http.get(&bots)).await.unwrap().json().await.unwrap();
+        assert_eq!(
+            (&listed[0]["role"], &listed[0]["face"], &listed[0]["hue"]),
+            (&json!("Reviews CI"), &json!("f3"), &json!(200))
+        );
+
+        // a hook-started run is recorded, then its first turn's outcome
+        let hook: Value = app(http.get(format!("{bots}/{id}/hook")))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let started: Value = http
+            .post(format!("{bots}/{id}/runs"))
+            .header("x-trame-hook", hook["token"].as_str().unwrap())
+            .json(&json!({"text":"ping","from":"ci"}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let runs = loop {
+            let runs: Value = app(http.get(format!("{bots}/{id}/runs?limit=5")))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if runs[0]["outcome"].is_string() || tokio::time::Instant::now() > deadline {
+                break runs;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert_eq!(runs.as_array().unwrap().len(), 1);
+        let row = &runs[0];
+        assert_eq!(
+            (
+                &row["id"],
+                &row["source"],
+                &row["requester"],
+                &row["summary"]
+            ),
+            (
+                &started["id"],
+                &json!("hook"),
+                &json!("a hook (ci)"),
+                &json!("ping")
+            )
+        );
+        assert_eq!(
+            (&row["outcome"], &row["needsYou"]),
+            (&json!("success"), &json!(false))
+        );
+        assert!(row["endedAt"].is_string() && row["live"].is_boolean());
+
+        // stats and activity: `days` zero-filled entries, today last
+        let stats: Value = app(http.get(format!("{bots}/{id}/stats?days=7")))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let daily = stats["daily"].as_array().unwrap();
+        assert_eq!(daily.len(), 7);
+        assert_eq!(
+            (&daily[6]["runs"], &daily[0]["runs"]),
+            (&json!(1), &json!(0))
+        );
+        assert_eq!(
+            (&stats["runs"], &stats["success"], &stats["sources"]["hook"]),
+            (&json!(1), &json!(1), &json!(1))
+        );
+        assert!(stats["medianSeconds"].is_i64() && stats["lastStartedAt"].is_string());
+        let activity: Value = app(http.get(format!("{bots}/activity?days=28")))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            (&activity[0]["bot"], &activity[0]["runs"]),
+            (&json!(id), &json!(1))
+        );
+        assert_eq!(activity[0]["daily"].as_array().unwrap().len(), 28);
+
+        // image: only real PNG/JPEG/WebP bytes up to 256 KiB; GET takes the token in the query
+        let image = format!("{bots}/{id}/image");
+        let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0; 32]].concat();
+        let put = |kind: &'static str, bytes: Vec<u8>| {
+            app(http.put(&image).header("content-type", kind).body(bytes))
+        };
+        for (kind, bytes, want) in [
+            ("image/gif", png.clone(), 415),
+            ("image/jpeg", png.clone(), 415),
+            ("image/png", vec![0; 300 << 10], 413),
+            ("image/png", png.clone(), 200),
+        ] {
+            assert_eq!(put(kind, bytes).await.unwrap().status(), want, "{kind}");
+        }
+        let got = http
+            .get(format!("{image}?token={token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                got.status().as_u16(),
+                got.headers()["content-type"].to_str().unwrap()
+            ),
+            (200, "image/png")
+        );
+        assert_eq!(got.bytes().await.unwrap().as_ref(), png.as_slice());
+        let wrong = http
+            .get(format!("{image}?token=wrong"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), 401);
+        let listed: Value = app(http.get(&bots)).await.unwrap().json().await.unwrap();
+        assert_eq!(listed[0]["hasImage"], true);
+        assert_eq!(app(http.delete(&image)).await.unwrap().status(), 200);
+        assert_eq!(app(http.get(&image)).await.unwrap().status(), 404);
+    });
+    let _ = std::fs::remove_file(&log);
+}
+
+/// A fake Slack Web API: `xoxb-good` and `xapp-1-A0FIX-1-good` are the only tokens it accepts.
+async fn fake_slack_api() -> std::net::SocketAddr {
+    use axum::{Json, Router, extract::Path, http::HeaderMap, routing::post};
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = tcp.local_addr().unwrap();
+    let router = Router::new().route(
+        "/api/{method}",
+        post(|Path(method): Path<String>, headers: HeaderMap| async move {
+            let token = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            Json(match (method.as_str(), token.as_str()) {
+                ("auth.test", "Bearer xoxb-good") => {
+                    json!({"ok":true,"team_id":"T0FIX","team":"Fixture","user":"ada","user_id":"U0FIX","bot_id":"B0FIX"})
+                }
+                ("apps.connections.open", "Bearer xapp-1-A0FIX-1-good") => {
+                    json!({"ok":true,"url":"wss://wss.slack.com/link/?ticket=fixture"})
+                }
+                _ => json!({"ok":false,"error":"invalid_auth"}),
+            })
+        }),
+    );
+    tokio::spawn(async move { axum::serve(tcp, router).await.unwrap() });
+    addr
+}
+
+#[test]
+fn a_bot_gets_its_own_slack_app_without_its_tokens_leaking() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let slack = rt.block_on(fake_slack_api());
+    let url = format!("http://{slack}/api/");
+    let mut t = TestDb::with_env(&[("TRAME_SLACK_API_URL", &url)]);
+    let base = t.base_url();
+    rt.block_on(async {
+        let http = reqwest::Client::new();
+        let token = reqwest::get(format!("{base}/api/term/token"))
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let app = |req: reqwest::RequestBuilder| req.header(TOKEN_HEADER, &token).send();
+        let bots = format!("{base}/api/agent/bots");
+        let mut ids = Vec::new();
+        for name in ["ada", "bob"] {
+            let bot: Value = app(http.post(&bots).json(&json!({"name":name})))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            ids.push(bot["id"].as_str().unwrap().to_owned());
+        }
+        let slack = format!("{bots}/{}/slack", ids[0]);
+        let good =
+            json!({"appToken":"xapp-1-A0FIX-1-good","botToken":"xoxb-good","allowed":["U1"]});
+        let with = |patch: Value| {
+            let mut body = good.clone();
+            body.as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            body
+        };
+
+        let shared: Value = app(http.get(format!("{base}/api/agent/slack")))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(shared, json!({"shared":null}));
+        assert_eq!(
+            http.get(&slack).send().await.unwrap().status(),
+            401,
+            "the app token is required"
+        );
+
+        // shapes, who may ask, then Slack itself vet the tokens
+        for (body, status, error) in [
+            (with(json!({"appToken":"xoxb-good"})), 400, "xapp-"),
+            (with(json!({"botToken":"xoxp-good"})), 400, "xoxb-"),
+            (with(json!({"botToken":"xoxb-bad token"})), 400, "xoxb-"),
+            (with(json!({"allowed":[]})), 400, "who may ask"),
+            (with(json!({"allowed":["julien"]})), 400, "member ID"),
+            (
+                with(json!({"botToken":"xoxb-bad"})),
+                400,
+                "bot token: invalid_auth",
+            ),
+            (
+                with(json!({"appToken":"xapp-1-A0FIX-1-bad"})),
+                400,
+                "app token: invalid_auth",
+            ),
+        ] {
+            let res = app(http.put(&slack).json(&body)).await.unwrap();
+            assert_eq!(res.status(), status, "{body}");
+            let reply: Value = res.json().await.unwrap();
+            assert!(reply["error"].as_str().unwrap().contains(error), "{reply}");
+        }
+        let res = app(http
+            .put(format!("{bots}/{}/slack", uuid::Uuid::new_v4()))
+            .json(&good))
+        .await
+        .unwrap();
+        assert_eq!(res.status(), 404);
+
+        let connected = app(http.put(&slack).json(&good)).await.unwrap();
+        assert_eq!(connected.status(), 200);
+        let shown = app(http.get(&slack)).await.unwrap().text().await.unwrap();
+        for leaked in ["xoxb-good", "xapp-1-A0FIX-1-good"] {
+            assert!(!shown.contains(leaked), "{shown}");
+        }
+        let shown: Value = serde_json::from_str(&shown).unwrap();
+        assert_eq!(
+            (
+                &shown["connected"],
+                &shown["botUser"],
+                &shown["teamName"],
+                &shown["appId"],
+                &shown["allowed"],
+                &shown["botToken"],
+            ),
+            (
+                &json!(true),
+                &json!("U0FIX"),
+                &json!("Fixture"),
+                &json!("A0FIX"),
+                &json!(["U1"]),
+                &json!("xoxb-…good"),
+            )
+        );
+        assert!(
+            shown["manifestUrl"]
+                .as_str()
+                .unwrap()
+                .starts_with("https://api.slack.com/apps?new_app=1&manifest_yaml=")
+        );
+        let listed: Value = app(http.get(&bots)).await.unwrap().json().await.unwrap();
+        assert_eq!(
+            listed[0]["slackApp"],
+            json!({"connected":true,"botUser":"U0FIX","botName":"ada","teamName":"Fixture"})
+        );
+        // the sync client runs its own runtime: off this one
+        let stored: Vec<Value> = std::thread::scope(|s| {
+            s.spawn(|| t.db.query("select bot_token from agent_bot_slack", &[]))
+                .join()
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(stored[0]["bot_token"], "xoxb-good");
+
+        // one Slack app answers for one bot
+        let taken = app(http.put(format!("{bots}/{}/slack", ids[1])).json(&good))
+            .await
+            .unwrap();
+        assert_eq!(taken.status(), 409);
+
+        let patched: Value = app(http
+            .patch(&slack)
+            .json(&json!({"anyone":true,"allowed":[]})))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(
+            (&patched["anyone"], &patched["allowed"]),
+            (&json!(true), &json!([]))
+        );
+
+        assert_eq!(app(http.delete(&slack)).await.unwrap().status(), 200);
+        let shown: Value = app(http.get(&slack)).await.unwrap().json().await.unwrap();
+        assert_eq!(shown["connected"], false);
+        let listed: Value = app(http.get(&bots)).await.unwrap().json().await.unwrap();
+        assert_eq!(listed[0]["slackApp"], Value::Null);
+    });
 }
