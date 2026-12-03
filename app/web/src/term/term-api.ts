@@ -1,8 +1,9 @@
 // Embedded terminals: the backend owns the shells (crates/trame-local/src/pty.rs); this module
 // holds the per-launch token in memory and the dock's tab list.
 import { useSyncExternalStore } from "react";
+import type { Provider } from "../agents/agent-run-state";
 import { readStore, writeStore } from "../ui/storage";
-import { nextUnseen, type TermSession } from "./attention";
+import { keptOnClose, nextUnseen, type TermSession } from "./attention";
 import { activate, addTerms, type DropSide, group, groupOf, groups, insertAt, isGroup, leaves, type PaneNode, prune, type SplitDir, splitAt } from "./pane-tree";
 export { type DropSide, groups, isGroup, leaves, type PaneGroup, type PaneNode, type SplitDir } from "./pane-tree";
 
@@ -56,7 +57,7 @@ export const termTheme = () =>
   (theme ??= call("/api/term/theme").then((t) => (t as TermTheme | null), () => null));
 
 // agent CLIs installed for the user (pty.rs asks their login shell), for the + menu
-export type TermAgent = { command: string; label: string };
+export type TermAgent = { command: string; label: string; agentProvider?: Provider | null; agentOnly?: boolean };
 let agents: Promise<TermAgent[]> | null = null;
 export const termAgents = () =>
   (agents ??= call("/api/term/agents").then((a) => a as TermAgent[], () => {
@@ -135,11 +136,12 @@ type DockState = {
 type Origin = { tab: string; near: string | null; group?: string };
 let state: DockState = { terms: {}, out: {}, tabs: [], active: null, open: false, max: false, drag: null };
 const listeners = new Set<() => void>();
-const LAYOUT_KEY = "trame:termLayout";
+// a group window saves its own layout (adoptTerminals), never over the dock's
+let layoutKey = "trame:termLayout";
 const set = (next: Partial<DockState>) => {
   if (next.tabs) next = { ...next, tabs: next.tabs.map((t) => ({ ...t, root: activate(t.root, t.focus) })) };
   state = { ...state, ...next };
-  if (next.tabs) writeStore(LAYOUT_KEY, JSON.stringify(state.tabs.map((t) => t.root)));
+  if (next.tabs) writeStore(layoutKey, JSON.stringify(state.tabs.map((t) => t.root)));
   listeners.forEach((l) => l());
 };
 const subscribe = (l: () => void) => {
@@ -179,18 +181,63 @@ export async function restoreTerminals() {
   const out = Object.fromEntries(
     [...await openPopouts()].filter(([id]) => terms[id]).map(([id, group]) => [id, { tab: "", near: null, group }]),
   );
+  const away = parked().filter((id) => terms[id] && !out[id]);
+  setParked(away);
+  const tabs = savedTabs(list.filter((t) => !out[t.id] && !away.includes(t.id)).map((t) => t.id));
+  set({ terms, out, tabs, active: tabs[0]?.id ?? null });
+}
+
+// shells whose tab was closed while an agent ran in them: alive without a tab, until revealed again
+const PARKED_KEY = "trame:termParked";
+function parked(): string[] {
+  try {
+    const ids = JSON.parse(readStore(PARKED_KEY) ?? "[]");
+    return Array.isArray(ids) ? ids : [];
+  } catch {
+    return [];
+  }
+}
+const setParked = (ids: string[]) => writeStore(PARKED_KEY, ids.length ? JSON.stringify(ids) : null);
+const unpark = (id: string) => parked().includes(id) && setParked(parked().filter((x) => x !== id));
+
+// `ids` laid out as the saved layout left them, a tab each for the others
+function savedTabs(ids: string[]) {
   let saved: PaneNode[] = [];
   try {
-    saved = JSON.parse(readStore(LAYOUT_KEY) ?? "[]");
+    saved = JSON.parse(readStore(layoutKey) ?? "[]");
   } catch { /* corrupt layout: one tab per shell */ }
   const placed = new Set<string>();
   const tabs: TermTab[] = [];
   for (const root of Array.isArray(saved) ? saved : []) {
-    const kept = prune(root, (id) => !!terms[id] && !out[id] && !placed.has(id) && !!placed.add(id));
+    const kept = prune(root, (id) => ids.includes(id) && !placed.has(id) && !!placed.add(id));
     if (kept) tabs.push(tab(kept));
   }
-  for (const t of list) if (!placed.has(t.id) && !out[t.id]) tabs.push(tab(group([t.id])));
-  set({ terms, out, tabs, active: tabs[0]?.id ?? null });
+  for (const id of ids) if (!placed.has(id)) tabs.push(tab(group([id])));
+  return tabs;
+}
+
+// the shells a layout saved under `key` holds
+export function savedShells(key: string) {
+  try {
+    const saved = JSON.parse(readStore(key) ?? "[]");
+    return Array.isArray(saved) ? saved.flatMap((root: PaneNode) => leaves(root)) : [];
+  } catch {
+    return [];
+  }
+}
+
+// a group window's dock: its shells in the layout it saved under `key`, later ones in tabs of their own
+export function adoptTerminals(key: string, list: TermInfo[]) {
+  layoutKey = key;
+  const fresh = list.filter((t) => !state.terms[t.id]);
+  if (!fresh.length) return;
+  const terms = { ...state.terms, ...Object.fromEntries(fresh.map((t) => [t.id, t])) };
+  if (!state.tabs.length) {
+    const tabs = savedTabs(fresh.map((t) => t.id));
+    return set({ terms, tabs, active: tabs[0]?.id ?? null });
+  }
+  const own = fresh.map((t) => tab(group([t.id])));
+  set({ terms, tabs: [...state.tabs, ...own], active: state.active ?? own[0]?.id ?? null });
 }
 
 const create = async (opts: TermOpts) => {
@@ -305,7 +352,21 @@ export async function closeTerminal(id: string) {
   const { [id]: _, ...terms } = state.terms;
   const { [id]: _o, ...out } = state.out;
   set({ ...unplace(id), terms, out });
+  unpark(id);
   await kill(id);
+}
+
+// closes shells from their tab or pane: one an agent runs in stays alive (the sidebar lists it), the others end
+export async function dismissTerminals(ids: string[]) {
+  const live = await (call("/api/term/sessions") as Promise<TermSession[]>).catch(() => sessions);
+  const kept = keptOnClose(ids, live);
+  for (const id of ids) {
+    if (!kept.has(id)) await closeTerminal(id);
+    else if (state.tabs.some((t) => leaves(t.root).includes(id))) {
+      setParked([...parked().filter((x) => x !== id), id]);
+      set(unplace(id));
+    }
+  }
 }
 
 // a background session `/fork` started, by the session it was forked from
@@ -355,10 +416,13 @@ export type UsageBar = {
 export const termUsage = () => call("/api/term/usage") as Promise<UsageBar>;
 
 export const interruptTerminal = (id: string) => call(`/api/term/${id}/interrupt`, { method: "POST" });
+// stop an idle agent to free its memory; the tab sleeps and resume reopens the same conversation
+export const suspendTerminal = (id: string) => call(`/api/term/${id}/suspend`, { method: "POST" });
+export const resumeTerminal = (id: string) => call(`/api/term/${id}/resume`, { method: "POST" });
 
 export async function closeTab(tabId: string) {
   const t = state.tabs.find((x) => x.id === tabId);
-  for (const id of t ? leaves(t.root) : []) await closeTerminal(id);
+  if (t) await dismissTerminals(leaves(t.root));
 }
 
 // window event: open the palette on the terminals (the shell swallows Ctrl+Shift+P otherwise)
@@ -418,6 +482,7 @@ export async function revealTerminal(term: string) {
   const info = ((await call("/api/term")) as TermInfo[]).find((x) => x.id === term && !x.exited);
   if (!info) return false;
   const own = tab(group([term]));
+  unpark(term);
   set({ terms: { ...state.terms, [term]: info }, tabs: [...state.tabs, own], active: own.id, open: true });
   return true;
 }
@@ -593,6 +658,15 @@ export function watchPopouts() {
     else if ("open" in m && !state.out[m.open] && state.terms[m.open]) {
       const t = state.tabs.find((x) => leaves(x.root).includes(m.open));
       set({ ...unplace(m.open), out: { ...state.out, [m.open]: { tab: t?.id ?? "", near: null, group: m.group } } });
+    } else if ("open" in m && m.group && !state.terms[m.open]) {
+      // opened in a group window: known here, so closing that window brings it to the dock
+      const id = m.open, group = m.group;
+      void listTerms().then((l) => {
+        const info = l.find((t) => t.id === id && !t.exited);
+        if (info && !state.terms[id]) {
+          set({ terms: { ...state.terms, [id]: info }, out: { ...state.out, [id]: { tab: "", near: null, group } } });
+        }
+      }, () => {});
     }
   };
   return () => ch.close();

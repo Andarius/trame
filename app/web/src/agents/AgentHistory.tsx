@@ -1,6 +1,6 @@
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type HistoryPage, transcriptHistory } from "../api";
-import { SECTION_LABEL } from "../ui/ui";
+import { BOOL_CODEC, SECTION_LABEL, useLocalStorage } from "../ui/ui";
 import {
   type FileDiff,
   fileChanges,
@@ -39,26 +39,36 @@ export function AgentHistory(
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const keepFrom = useRef<number | null>(null);
+  const generation = useRef({ value: 0 });
+
+  const replace = useCallback((p: HistoryPage) => {
+    generation.current.value++;
+    keys.current = { low: 0, high: p.items.length };
+    pinned.current = true;
+    keepFrom.current = null;
+    setItems(p.items.map((item, key) => ({ key, item })));
+    setRange({ start: p.start, end: p.end, more: p.more });
+    setLoading(false);
+    setError(null);
+  }, []);
 
   useEffect(() => {
     let alive = true;
+    const epoch = generation.current;
+    epoch.value++;
     setItems([]);
     setRange(null);
     setError(null);
     pinned.current = true;
     transcriptHistory(source, id).then(
-      (p) => {
-        if (!alive) return;
-        keys.current = { low: 0, high: p.items.length };
-        setItems(p.items.map((item, key) => ({ key, item })));
-        setRange({ start: p.start, end: p.end, more: p.more });
-      },
+      (p) => alive && replace(p),
       (e: Error) => alive && setError(e.message),
     );
     return () => {
       alive = false;
+      epoch.value++;
     };
-  }, [source, id]);
+  }, [source, id, replace]);
 
   // follow appended lines; a failed poll just waits for the next one
   const end = useRef<number | null>(null);
@@ -66,11 +76,17 @@ export function AgentHistory(
   const following = range !== null;
   useEffect(() => {
     if (!following) return;
+    let alive = true;
     let busy = false;
     const timer = setInterval(() => {
       if (busy || end.current === null) return;
       busy = true;
       transcriptHistory(source, id, { after: end.current }).then((p: HistoryPage) => {
+        if (!alive) return;
+        if (p.reset) {
+          replace(p);
+          return;
+        }
         if (p.items.length) {
           const from = keys.current.high;
           keys.current.high += p.items.length;
@@ -81,23 +97,28 @@ export function AgentHistory(
         busy = false;
       });
     }, FOLLOW_MS);
-    return () => clearInterval(timer);
-  }, [source, id, following]);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [source, id, following, replace]);
 
   const earlier = async () => {
     if (!range?.more || loading) return;
+    const requested = generation.current.value;
     setLoading(true);
     try {
       const p = await transcriptHistory(source, id, { before: range.start });
+      if (requested !== generation.current.value) return;
       keepFrom.current = scroller.current ? scroller.current.scrollHeight - scroller.current.scrollTop : null;
       const from = keys.current.low - p.items.length;
       keys.current.low = from;
       setItems((prev) => [...p.items.map((item, i) => ({ key: from + i, item })), ...prev]);
       setRange((r) => r && { ...r, start: p.start, more: p.more });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (requested === generation.current.value) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (requested === generation.current.value) setLoading(false);
     }
   };
 
@@ -111,50 +132,14 @@ export function AgentHistory(
     } else if (pinned.current) el.scrollTop = el.scrollHeight;
   }, [items]);
 
-  const results = useMemo(() => {
-    const out = new Map<string, Result>();
-    for (const { item } of items) if (item.kind === "result") out.set(item.toolId, item);
-    return out;
-  }, [items]);
+  const results = useMemo(() => resultsOf(items), [items]);
   const turns = useMemo(() => toTurns(items), [items]);
-  const changes = useMemo(() => fileChanges(items), [items]);
-  const prompts = turns.filter((t) => t.prompt);
   const jump = (key: number) => {
     pinned.current = false;
     scroller.current?.querySelector(`[data-turn="${key}"]`)?.scrollIntoView({ block: "start" });
   };
 
-  const rail = (
-    <aside className="flex w-60 shrink-0 flex-col gap-5 overflow-y-auto border-l border-line px-4 py-4 text-[12px]">
-      {side}
-      <section className="flex flex-col gap-1.5">
-        <div className={SECTION_LABEL}>CHANGES{range?.more ? " · LOADED" : ""}</div>
-        {!changes.length && <p className="text-ink-faint">No edits yet.</p>}
-        {changes.map((c) => (
-          <div key={c.file} className="flex gap-2 font-mono text-[11px]" title={c.file}>
-            <span className="min-w-0 flex-1 truncate text-ink-soft">{c.file.split("/").pop()}</span>
-            <span className="text-active">+{c.add}</span>
-            {c.del > 0 && <span className="text-blocked">−{c.del}</span>}
-          </div>
-        ))}
-      </section>
-      <section className="flex flex-col gap-0.5">
-        <div className={`${SECTION_LABEL} mb-1`}>PROMPTS</div>
-        {range?.more && <p className="px-1.5 text-ink-faint">earlier ones above ↑</p>}
-        {prompts.map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            className="rounded-md px-1.5 py-1 text-left text-ink-soft hover:bg-hover hover:text-ink"
-            onClick={() => jump(t.key)}
-          >
-            <span className="mr-1.5 font-mono text-[10.5px] text-ink-faint">{hhmm(t.prompt!.item.ts)}</span>
-            <span className="line-clamp-2">{t.prompt!.item.kind === "user" ? t.prompt!.item.text : ""}</span>
-          </button>
-        ))}
-      </section>
-    </aside>
-  );
+  const rail = <HistoryRail side={side} items={items} turns={turns} more={!!range?.more} onJump={jump} />;
 
   let body: ReactNode;
   if (error) body = <p className="text-[12.5px] text-ink-muted">{error}</p>;
@@ -196,7 +181,16 @@ export function AgentHistory(
   );
 }
 
-function TurnView({ turn, results, working }: { turn: Turn; results: Map<string, Result>; working: boolean }) {
+type TurnProps = { turn: Turn; results: Map<string, Result>; working: boolean };
+
+// A turn re-renders only when its own items or the results of its calls change: streaming
+// elsewhere in the conversation, or a new turn below it, leaves it alone
+const sameTurn = (a: TurnProps, b: TurnProps) =>
+  a.working === b.working && a.turn.key === b.turn.key && a.turn.prompt?.item === b.turn.prompt?.item &&
+  a.turn.body.length === b.turn.body.length && a.turn.body.every((k, i) => k.item === b.turn.body[i].item) &&
+  a.turn.body.every(({ item }) => item.kind !== "tool" || a.results.get(item.id) === b.results.get(item.id));
+
+export const TurnView = memo(function TurnView({ turn, results, working }: TurnProps) {
   const reply = finalReply(turn);
   const work = turn.body.filter((k) => k !== reply);
   const tools = work.flatMap((k) => (k.item.kind === "tool" ? [k.item] : []));
@@ -207,10 +201,12 @@ function TurnView({ turn, results, working }: { turn: Turn; results: Map<string,
   const span = turnSpan(turn, working ? Date.now() : undefined);
   const prompt = turn.prompt?.item;
   return (
-    <div data-turn={turn.key} className="flex flex-col gap-1 pb-3">
+    // off-screen turns skip layout and paint: long conversations scroll without laying everything out
+    <div data-turn={turn.key} className="flex flex-col gap-1 pb-3 [contain-intrinsic-size:auto_80px] [content-visibility:auto]">
       {prompt?.kind === "user" && (
-        <div className="whitespace-pre-wrap rounded bg-card px-2 py-1 text-ink">
+        <div className="-mx-2 whitespace-pre-wrap rounded bg-card px-2 py-1 text-ink">
           <span className="mr-2 text-copper">&gt;</span>
+          {prompt.from && <span className="mr-2 font-sans text-[11px] text-ink-faint">↘ {prompt.from}</span>}
           {prompt.text}
           {prompt.truncated && <span className="text-ink-faint"> …</span>}
         </div>
@@ -242,7 +238,7 @@ function TurnView({ turn, results, working }: { turn: Turn; results: Map<string,
       {reply?.item.kind === "assistant" && <Reply text={reply.item.text} truncated={reply.item.truncated} strong />}
     </div>
   );
-}
+}, sameTurn);
 
 // a turn's work in order; reads and searches in a row fold into one line
 function Body({ items, results }: { items: Keyed[]; results: Map<string, Result> }) {
@@ -276,6 +272,7 @@ function Body({ items, results }: { items: Keyed[]; results: Map<string, Result>
     flush();
     if (item.kind === "tool") out.push(<ToolLine key={key} tool={item} result={results.get(item.id)} diffOpen />);
     else if (item.kind === "assistant") out.push(<Reply key={key} text={item.text} truncated={item.truncated} />);
+    else if (item.kind === "compaction") out.push(<div key={key} className="text-ink-faint">· context compacted</div>);
     else if (item.kind === "thinking") {
       out.push(
         <details key={key} className="text-ink-faint">
@@ -289,7 +286,7 @@ function Body({ items, results }: { items: Keyed[]; results: Map<string, Result>
   return <>{out}</>;
 }
 
-function Reply({ text, truncated, strong }: { text: string; truncated: boolean; strong?: boolean }) {
+export function Reply({ text, truncated, strong }: { text: string; truncated: boolean; strong?: boolean }) {
   return (
     <div className={`whitespace-pre-wrap ${strong ? "text-ink" : ""}`}>
       <span className="text-ink">● </span>
@@ -300,7 +297,7 @@ function Reply({ text, truncated, strong }: { text: string; truncated: boolean; 
 }
 
 // `● Edit(total.ts)` with a one-line gist under it; the whole call opens on click
-function ToolLine({ tool, result, diffOpen }: { tool: Tool; result?: Result; diffOpen?: boolean }) {
+export function ToolLine({ tool, result, diffOpen }: { tool: Tool; result?: Result; diffOpen?: boolean }) {
   const diffs = toolDiffs(tool);
   const arg = toolArg(tool);
   const tone = !result ? "text-wait" : result.error ? "text-blocked" : "text-active";
@@ -342,7 +339,7 @@ function ToolLine({ tool, result, diffOpen }: { tool: Tool; result?: Result; dif
   );
 }
 
-function Diffs({ diffs }: { diffs: FileDiff[] }) {
+export function Diffs({ diffs }: { diffs: FileDiff[] }) {
   return (
     <div className="max-h-72 overflow-auto text-[11px]">
       {diffs.map((d, i) => (
@@ -359,9 +356,69 @@ function Diffs({ diffs }: { diffs: FileDiff[] }) {
   );
 }
 
-function ToolInput({ tool }: { tool: Tool }) {
+export function ToolInput({ tool }: { tool: Tool }) {
   const { input } = tool;
   const s = (v: unknown) => (typeof v === "string" ? v : undefined);
   const body = s(input.command) ?? s(input.content) ?? s(input.input) ?? JSON.stringify(input, null, 2);
   return <pre className="max-h-64 overflow-auto whitespace-pre-wrap text-[11px] text-ink-muted">{body}</pre>;
+}
+
+export function resultsOf(items: Keyed[]) {
+  const out = new Map<string, Result>();
+  for (const { item } of items) if (item.kind === "result") out.set(item.toolId, item);
+  return out;
+}
+
+// the right rail: the caller's own section, files changed and a prompt index to jump between turns
+export function HistoryRail(
+  { side, items, turns, more, onJump }: { side?: ReactNode; items: Keyed[]; turns: Turn[]; more: boolean; onJump: (key: number) => void },
+) {
+  const changes = useMemo(() => fileChanges(items), [items]);
+  const prompts = turns.filter((t) => t.prompt);
+  // hidden to a thin strip, for more room; remembered across views
+  const [shown, setShown] = useLocalStorage("trame:historyRail", true, BOOL_CODEC);
+  const toggle = (
+    <button
+      type="button"
+      title={shown ? "hide the side panel" : "show the side panel"}
+      className="grid h-6 w-6 place-items-center rounded-md text-ink-faint hover:bg-hover hover:text-ink"
+      onClick={() => setShown(!shown)}
+    >
+      {shown ? "»" : "«"}
+    </button>
+  );
+  if (!shown) return <aside className="flex w-9 shrink-0 flex-col items-center border-l border-line py-3">{toggle}</aside>;
+  return (
+    <aside className="relative flex w-60 shrink-0 flex-col gap-5 overflow-y-auto border-l border-line px-4 py-4 text-[12px]">
+      <div className="absolute right-2 top-2.5">{toggle}</div>
+      {side}
+      {changes.length > 0 && (
+      <section className="flex flex-col gap-1.5">
+        <div className={SECTION_LABEL}>CHANGES{more ? " · LOADED" : ""}</div>
+        {changes.map((c) => (
+          <div key={c.file} className="flex gap-2 font-mono text-[11px]" title={c.file}>
+            <span className="min-w-0 flex-1 truncate text-ink-soft">{c.file.split("/").pop()}</span>
+            <span className="text-active">+{c.add}</span>
+            {c.del > 0 && <span className="text-blocked">−{c.del}</span>}
+          </div>
+        ))}
+      </section>
+      )}
+      <section className="flex flex-col gap-0.5">
+        <div className={`${SECTION_LABEL} mb-1`}>PROMPTS</div>
+        {more && <p className="px-1.5 text-ink-faint">earlier ones above ↑</p>}
+        {prompts.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            className="rounded-md px-1.5 py-1 text-left text-ink-soft hover:bg-hover hover:text-ink"
+            onClick={() => onJump(t.key)}
+          >
+            <span className="mr-1.5 font-mono text-[10.5px] text-ink-faint">{hhmm(t.prompt!.item.ts)}</span>
+            <span className="line-clamp-2">{t.prompt!.item.kind === "user" ? t.prompt!.item.text : ""}</span>
+          </button>
+        ))}
+      </section>
+    </aside>
+  );
 }

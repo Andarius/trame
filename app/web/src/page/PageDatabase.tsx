@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { UdbMeta } from "../api";
 import { FRONTEND_PLUGINS } from "../plugins";
 import { DatabaseView } from "../udb/DatabaseTable";
-import { EntityIcon } from "../ui/ui";
+import { Button, EntityIcon } from "../ui/ui";
 
 // typing in a field (cell, tab rename, popover search) keeps Esc for itself
 const typing = (t: EventTarget) =>
@@ -49,19 +49,20 @@ export function PageDatabase({ dbId, udbs, fallback, placed = false, onDragIn, c
         )}
         <EntityIcon icon={meta?.icon ?? null} fallback="⌗" className="text-ink-muted" />
         {meta?.name ?? "Database"}
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="sm"
           aria-pressed={editing}
           title={editing ? "Back to view (Esc)" : "Edit: filters, sorts, columns, new rows"}
           onClick={() => setEditing((v) => !v)}
-          className={`ml-1 rounded-md px-1.5 py-0.5 text-[11px] font-normal transition-colors ${
+          className={`ml-1 font-normal transition-colors ${
             editing
-              ? "bg-copper/15 text-copper"
-              : "text-ink-muted opacity-0 hover:bg-panel hover:text-ink-soft focus-visible:opacity-100 group-hover/db:opacity-100"
+              ? "bg-copper/15 text-copper hover:text-copper"
+              : "opacity-0 focus-visible:opacity-100 group-hover/db:opacity-100"
           }`}
         >
           {editing ? "Done" : "Edit"}
-        </button>
+        </Button>
         {editing && (
           <span className="ml-auto flex items-center gap-1.5 font-normal">
             {FRONTEND_PLUGINS.map((p) =>

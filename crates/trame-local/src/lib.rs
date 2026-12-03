@@ -4,6 +4,7 @@
     reason = "CLI output is the product; stderr is the app log"
 )]
 
+pub mod agent;
 pub mod assets;
 pub mod blocking;
 pub mod cli;
@@ -12,11 +13,13 @@ pub mod db;
 pub mod demo;
 pub mod diagnostics;
 pub mod files;
+pub mod fleet;
 pub mod forge;
 pub mod host_env;
 pub mod imports;
 pub mod json;
 pub mod local;
+mod managed_relay;
 pub mod notify;
 pub mod open;
 pub mod pages;
@@ -36,6 +39,7 @@ pub mod startup;
 pub mod stats;
 pub mod sync;
 pub mod terminal;
+pub mod token;
 pub mod udb;
 pub mod update;
 pub mod web;
@@ -294,6 +298,7 @@ pub async fn run(
     );
     let background = tokio::spawn(sync.clone().background());
     let realtime = tokio::spawn(sync.clone().realtime());
+    let fleet = tokio::spawn(sync.clone().fleet());
     diagnostics::start();
     let native = routes::Native {
         root: config.root.clone(),
@@ -328,8 +333,30 @@ pub async fn run(
             eprintln!("terminals: reopened {n}");
         }
     }
+    // agent-view runs come back stopped: resumed only when the user asks
+    if !config.demo {
+        let n = agent::restore(&native).await;
+        if n > 0 {
+            eprintln!("agent view: restored {n} runs");
+        }
+    }
+    let relay_bridge = (!config.demo && agent::enabled()).then(|| tokio::spawn(agent::bridge()));
+    let slack_bridge = (!offline && !isolated_mode() && agent::enabled()).then(|| {
+        let native = native.clone();
+        tokio::spawn(async move { agent::connector::bridge(native).await })
+    });
+    let relay = std::sync::Arc::new(managed_relay::Service::new(
+        native.settings.clone(),
+        &native.root,
+        config.demo,
+    ));
+    relay.start().await;
     let term_saver = (!config.demo).then(|| tokio::spawn(pty::keep_saved(native.root.clone())));
-    let router = proxy::router(proxy::Proxy { port, native });
+    let router = proxy::router(proxy::Proxy {
+        port,
+        native,
+        relay: relay.clone(),
+    });
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let mut server = tokio::spawn(async move {
         use axum::serve::ListenerExt as _;
@@ -357,6 +384,12 @@ pub async fn run(
     let _ = shutdown_tx.send(());
     // open terminals hold WebSocket connections the graceful shutdown would wait on
     let _ = blocking::spawn(pty::shutdown).await;
+    for task in [slack_bridge, relay_bridge].into_iter().flatten() {
+        task.abort();
+        let _ = task.await;
+    }
+    agent::shutdown();
+    relay.shutdown().await;
     let _ = blocking::spawn(plugins::stop_all).await;
     for task in plugin_tasks.into_iter().chain(
         [updater, notifier, seeder, term_saver]
@@ -368,6 +401,7 @@ pub async fn run(
     }
     background.abort();
     realtime.abort();
+    fleet.abort();
     let _ = background.await;
     let _ = realtime.await;
     if !server_done {
