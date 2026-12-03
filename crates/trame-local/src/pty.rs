@@ -755,6 +755,24 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             term.write(b"\x1b");
             json_response(200, json!({"ok":true}))
         }
+        // stop an idle agent to free its memory; the tab sleeps and resumes the same conversation
+        (Method::POST, ["", "api", "term", id, "suspend"]) => {
+            let Some(term) = get(id) else {
+                return json_response(404, json!({"error":"not found"}));
+            };
+            match crate::blocking::spawn(move || suspend(&term)).await {
+                Ok(Ok(())) => json_response(200, json!({"ok":true})),
+                Ok(Err(e)) => json_response(409, json!({"error":e})),
+                Err(_) => json_response(500, json!({"error":"suspend failed"})),
+            }
+        }
+        (Method::POST, ["", "api", "term", id, "resume"]) => {
+            let Some(term) = get(id) else {
+                return json_response(404, json!({"error":"not found"}));
+            };
+            term.wake();
+            json_response(200, json!({"ok":true}))
+        }
         (Method::DELETE, ["", "api", "term", id]) => {
             let id = (*id).to_owned();
             let found = crate::blocking::spawn(move || kill(&id))
@@ -764,6 +782,42 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
         }
         _ => json_response(404, json!({"error":"not found"})),
     }
+}
+
+/// Stops the idle agent in `term` and leaves the tab asleep on its session.
+fn suspend(term: &Term) -> Result<(), &'static str> {
+    if term.asleep.lock().unwrap().is_some() {
+        return Err("already suspended");
+    }
+    let shell = term
+        .pid
+        .and_then(|p| u32::try_from(p).ok())
+        .ok_or("the shell has exited")?;
+    let dir = claude_dir();
+    let agent = running_agents(
+        &crate::diagnostics::processes(),
+        &[(term.id.clone(), shell)],
+        |pid| claude_session(dir.as_deref()?, pid),
+    )
+    .into_iter()
+    .next()
+    .ok_or("no agent to suspend in this shell")?;
+    if agent.session.busy || agent.session.waiting.is_some() {
+        return Err("the agent is working or waiting on you");
+    }
+    if !stop_process(agent.pid) {
+        return Err("the agent did not stop");
+    }
+    *term.asleep.lock().unwrap() = Some(SavedAgent {
+        kind: agent.agent.to_owned(),
+        session: agent.session.id,
+        name: agent.session.name,
+        named: agent.session.named,
+        suspended: true,
+    });
+    term.push(b"\r\n\x1b[2m[trame] suspended to free memory: press any key here, or choose Resume, to bring it back\x1b[0m\r\n");
+    save_now(false);
+    Ok(())
 }
 
 /// A request's `card`: absent or null for none, else a card id.
@@ -1127,6 +1181,12 @@ struct Running {
     /// Restored but not resumed yet: it starts when its shell is first shown.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     asleep: bool,
+    /// Asleep because the user suspended it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    suspended: bool,
+    /// Resident memory of the agent and the processes below it, in bytes; what suspending frees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rss: Option<u64>,
     /// Headless agents it started (`codex exec`), listed under it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     workers: Vec<Worker>,
@@ -1288,18 +1348,22 @@ fn claude_session(dir: &Path, pid: u32) -> Option<AgentSession> {
 /// The last `bytes` of session `id`'s transcript.
 fn transcript_tail(dir: &Path, id: &str, bytes: u64) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
-    let name = format!("{id}.jsonl");
-    let path = std::fs::read_dir(dir.join("projects"))
-        .ok()?
-        .flatten()
-        .map(|p| p.path().join(&name))
-        .find(|p| p.is_file())?;
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = std::fs::File::open(transcript_path(dir, id)?).ok()?;
     let len = file.metadata().ok()?.len();
     file.seek(SeekFrom::Start(len.saturating_sub(bytes))).ok()?;
     let mut tail = Vec::new();
     file.read_to_end(&mut tail).ok()?;
     Some(String::from_utf8_lossy(&tail).into_owned())
+}
+
+/// Session `id`'s transcript, in whichever project folder holds it.
+fn transcript_path(dir: &Path, id: &str) -> Option<PathBuf> {
+    let name = format!("{id}.jsonl");
+    std::fs::read_dir(dir.join("projects"))
+        .ok()?
+        .flatten()
+        .map(|p| p.path().join(&name))
+        .find(|p| p.is_file())
 }
 
 /// The model of the session's latest reply (`claude-opus-5-5`, …).
@@ -1420,16 +1484,32 @@ async fn running_in_shells() -> Vec<Running> {
             .collect();
         (shells, asleep)
     };
-    let mut running = crate::blocking::spawn(move || {
+    crate::blocking::spawn(move || {
         let dir = claude_dir();
-        running_agents(&crate::diagnostics::processes(), &shells, |pid| {
+        let mut running = running_agents(&crate::diagnostics::processes(), &shells, |pid| {
             claude_session(dir.as_deref()?, pid)
-        })
+        });
+        running.extend(asleep.into_iter().map(|mut r| {
+            if let Some(dir) = dir.as_deref().filter(|_| r.agent == "claude") {
+                asleep_details(dir, &mut r.session);
+            }
+            r
+        }));
+        running
     })
     .await
-    .unwrap_or_default();
-    running.extend(asleep);
-    running
+    .unwrap_or_default()
+}
+
+/// What an asleep Claude agent's transcript still tells: its model, follow-ups and last activity.
+fn asleep_details(dir: &Path, session: &mut AgentSession) {
+    session.model = transcript_tail(dir, &session.id, 64 * 1024).and_then(|t| last_model(&t));
+    session.follow_ups = last_reply(dir, &session.id).and_then(|text| follow_ups(&text));
+    session.done = session.follow_ups.as_ref().is_some_and(Vec::is_empty);
+    session.updated_at = transcript_path(dir, &session.id)
+        .and_then(|p| p.metadata().ok()?.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| u64::try_from(d.as_millis()).ok());
 }
 
 /// A restored agent waiting for its shell to be shown, listed like a running one.
@@ -1456,6 +1536,8 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
             model: None,
         },
         asleep: true,
+        suspended: agent.suspended,
+        rss: None,
         workers: Vec::new(),
     })
 }
@@ -1474,6 +1556,7 @@ fn running_agents(
         for p in crate::diagnostics::tree(all, *pid) {
             if let Some(&owner) = below_agent.get(&p.ppid) {
                 below_agent.insert(p.pid, owner);
+                *out[owner].rss.get_or_insert(0) += p.rss;
                 if let Some(w) = codex_worker(&p) {
                     out[owner].workers.push(w);
                 }
@@ -1508,6 +1591,8 @@ fn running_agents(
                     agent,
                     session,
                     asleep: false,
+                    suspended: false,
+                    rss: Some(p.rss),
                     workers: Vec::new(),
                 });
             }
@@ -1550,6 +1635,9 @@ struct SavedAgent {
     name: Option<String>,
     #[serde(default)]
     named: bool,
+    /// Stopped by the user to free memory, rather than restored at launch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    suspended: bool,
 }
 
 /// What the live shells would reopen as.
@@ -1594,6 +1682,7 @@ fn snapshot() -> Vec<Saved> {
                         session: r.session.id.clone(),
                         name: r.session.name.clone(),
                         named: r.session.named,
+                        suspended: false,
                     })
                     .or_else(|| t.asleep.lock().unwrap().clone()),
             })
@@ -1889,7 +1978,12 @@ async fn session(mut ws: WebSocket, id: String) {
             },
             message = ws.recv() => match message {
                 Some(Ok(Message::Binary(data))) => {
-                    term.write(&data);
+                    // a key typed into a suspended agent's tab resumes it (terminal replies start with ESC)
+                    if data.first().is_some_and(|b| *b != 0x1b) && term.asleep.lock().unwrap().is_some() {
+                        term.wake();
+                    } else {
+                        term.write(&data);
+                    }
                 }
                 Some(Ok(Message::Text(text))) => {
                     let msg = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
@@ -2113,7 +2207,7 @@ mod tests {
             name: name.to_owned(),
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             cpu_seconds: 0.0,
-            rss: 0,
+            rss: u64::from(pid) * 1000, // distinct per process, so sums show what was counted
             swap: None,
             threads: None,
             fds: None,
@@ -2191,8 +2285,10 @@ mod tests {
             json!(running_agents(&all, &shells, session)),
             json!([
                 {"term":"t1","agent":"claude","id":"c-1","name":"test","named":true,"busy":true,"waiting":null,"started_at":1,"updated_at":2,"done":false,"follow_ups":null,
+                 // the agent and every process below it: its fork daemon, scripts and workers (pids 11 to 16)
+                 "rss":81000,
                  "workers":[{"pid":15,"agent":"codex","model":"gpt-6.2-astra","cwd":null}]},
-                {"term":"t2","agent":"codex","id":"x-2","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null},
+                {"term":"t2","agent":"codex","id":"x-2","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":21000},
             ])
         );
     }
@@ -2380,6 +2476,7 @@ mod tests {
                 session: session.into(),
                 name: None,
                 named: false,
+                suspended: false,
             }),
         };
         let plan = reopen_plan(
@@ -2399,6 +2496,7 @@ mod tests {
                 session: s1.into(),
                 name: None,
                 named: false,
+                suspended: false,
             })
         };
         let shell = |id: Option<&str>, agent: Option<SavedAgent>, card: Option<&str>| {
