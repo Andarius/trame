@@ -1,9 +1,10 @@
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { pickTermFolder } from "../term/term-api";
 import { appConfirm, Button, Popover, EmptyState, ErrorNote, Field, MenuRow, SegToggle, TextArea, TextInput, timeAgo } from "../ui/ui";
-import { MODES, modeOf, type Provider, useAgentRuns } from "./agent-run";
+import { MODES, modeOf, PROVIDER_LABEL, useAgentRuns } from "./agent-run";
 import { AgentIcon } from "./agents";
 import {
+  type Agent,
   type Bot,
   BOT_IMAGE_MAX,
   BOT_IMAGE_TYPES,
@@ -39,6 +40,7 @@ import {
   runSeconds,
   startOptions,
 } from "./bot-stats";
+import { BotSlackSetup } from "./BotSlack";
 import { BotWiring } from "./BotWiring";
 
 type Tab = "overview" | "wiring" | "settings";
@@ -47,7 +49,6 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "wiring", label: "Wiring" },
   { value: "settings", label: "Settings" },
 ];
-export const PROVIDER_LABEL: Record<Provider, string> = { claude: "Claude Code", codex: "Codex" };
 export const SOURCE: Record<RunSource, { glyph: "slack" | "hook" | "relay" | "hand"; label: string }> = {
   slack: { glyph: "slack", label: "Slack" },
   hook: { glyph: "hook", label: "Hook" },
@@ -293,7 +294,7 @@ function BotView(
 function RunComposer({ bot, onRun, onCancel }: { bot: Bot; onRun: (run: string) => void; onCancel: () => void }) {
   const defaults = { agent: bot.provider, mode: modeOf(bot.mode)?.mode ?? "auto" };
   const [task, setTask] = useState("");
-  const [agent, setAgent] = useState<Provider>(bot.provider);
+  const [agent, setAgent] = useState<Agent>(bot.provider);
   const [mode, setMode] = useState<string>(defaults.mode);
   const [cwd, setCwd] = useState<string | null>(null); // null: the bot's folder
   const [busy, setBusy] = useState(false);
@@ -304,7 +305,7 @@ function RunComposer({ bot, onRun, onCancel }: { bot: Bot; onRun: (run: string) 
     runBot(bot.id, task.trim(), startOptions(defaults, { agent, mode, cwd }))
       .then((r) => onRun(r.id), (e) => (setBusy(false), fail(setError)(e)));
   };
-  const pickAgent = (a: Provider) => {
+  const pickAgent = (a: Agent) => {
     setAgent(a);
     setMode(a === bot.provider ? defaults.mode : "auto");
   };
@@ -481,7 +482,9 @@ function Overview(
           )}
           {runs && !runs.length && !filter && (
             <p className="px-3.5 py-5 text-center text-[12px] text-ink-faint">
-              No runs yet. Start one with Run now{bot.slack ? `, a Slack mention (@Trame ${bot.name}: …)` : ""} or its hook.
+              No runs yet. Start one with Run now
+              {bot.slack ? `, a Slack mention (${bot.slackApp ? `@${bot.slackApp.botName || bot.name} …` : `@Trame ${bot.name}: …`})` : ""}{" "}
+              or its hook.
             </p>
           )}
           {shown.map((r) => {
@@ -569,10 +572,10 @@ function StartedBy({ bot, runs, reload }: { bot: Bot; runs: BotRun[] | null; rel
       <TriggerRow
         glyph="slack"
         title="Slack"
-        off={!bot.slack}
+        off={!bot.slack && !!bot.slackApp?.connected}
         aside={<Switch on={bot.slack} label={bot.slack ? "stop Slack mentions" : "start on Slack mentions"} onChange={toggleSlack} />}
       >
-        <span className="font-mono">@Trame {bot.name}: …</span> in any channel Trame is in
+        <BotSlackSetup bot={bot} reload={reload} />
       </TriggerRow>
       <TriggerRow glyph="hook" title="Hook">
         cron, CI or a script · {lastHook ? `last call ${timeAgo(lastHook.startedAt)}` : "never called"}
@@ -603,7 +606,7 @@ function StartedBy({ bot, runs, reload }: { bot: Bot; runs: BotRun[] | null; rel
   );
 }
 
-const PROVIDERS: { value: Provider; label: ReactNode }[] = (["claude", "codex"] as const).map((p) => ({
+const PROVIDERS: { value: Agent; label: ReactNode }[] = (["claude", "codex"] as const).map((p) => ({
   value: p,
   label: (
     <span className="inline-flex items-center gap-1.5">
@@ -630,7 +633,7 @@ function Settings(
 ) {
   const [name, setName] = useState(bot?.name ?? "");
   const [cwd, setCwd] = useState(bot?.cwd ?? "");
-  const [provider, setProvider] = useState<Provider>(bot?.provider ?? "claude");
+  const [provider, setProvider] = useState<Agent>(bot?.provider ?? "claude");
   const [mode, setMode] = useState<string>(modeOf(bot?.mode ?? "auto")?.mode ?? "auto");
   const [role, setRole] = useState(bot?.role ?? "");
   const [face, setFace] = useState<Face>(bot?.face ?? "f1");

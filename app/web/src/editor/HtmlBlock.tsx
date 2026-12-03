@@ -270,7 +270,7 @@ export function HtmlBlock(
                   setErr(null);
                 }
               }}
-              className="h-[260px] w-full resize-y rounded-md border border-line-soft bg-well p-2 font-mono text-[11.5px] leading-relaxed text-ink-soft outline-none placeholder:text-ink-muted/40 focus:border-copper/50"
+              className="h-[260px] w-full resize-y rounded-md border border-line-soft bg-well p-2 font-mono text-[11.5px] leading-relaxed text-ink-soft outline-none placeholder:text-ink-faint focus:border-copper/50"
             />
             {err && <span className="text-[11.5px] text-blocked">⚠ {err}</span>}
             <div className="flex items-center gap-2">
