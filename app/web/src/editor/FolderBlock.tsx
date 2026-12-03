@@ -106,7 +106,7 @@ export function FolderBlock(
                 }
               }}
               placeholder="~/chemin/vers/le/dossier"
-              className="min-w-0 flex-1 border-none bg-transparent font-mono text-[11.5px] text-ink-soft outline-none placeholder:text-ink-muted/40"
+              className="min-w-0 flex-1 border-none bg-transparent font-mono text-[11.5px] text-ink-soft outline-none placeholder:text-ink-faint"
             />
           )
           : (

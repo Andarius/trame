@@ -721,7 +721,7 @@ export function Drawer(
           <textarea
             ref={nsRef}
             autoFocus
-            className="w-full resize-none overflow-hidden bg-transparent font-mono text-[12.5px] leading-snug text-ink outline-none placeholder:font-sans placeholder:text-ink-muted/70"
+            className="w-full resize-none overflow-hidden bg-transparent font-mono text-[12.5px] leading-snug text-ink outline-none placeholder:font-sans placeholder:text-ink-faint"
             rows={1}
             value={nextStep}
             onChange={(e) => {
@@ -749,7 +749,7 @@ export function Drawer(
 
   const activityInput = (
     <input
-      className="rounded-lg border border-chipline/70 bg-panel px-2.5 py-[7px] text-xs text-ink outline-none transition-colors placeholder:text-ink-muted/60 focus:border-copper/50"
+      className="rounded-lg border border-chipline/70 bg-panel px-2.5 py-[7px] text-xs text-ink outline-none transition-colors placeholder:text-ink-faint focus:border-copper/50"
       value={log}
       onChange={(e) => setLog(e.target.value)}
       onKeyDown={(e) => e.key === "Enter" && submitLog()}

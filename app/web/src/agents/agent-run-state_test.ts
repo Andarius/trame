@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { applyEvent, type RunState } from "./agent-run-state";
+import { applyEvent, modeFor, modelOf, modesFor, type RunState } from "./agent-run-state";
 
 const empty: RunState = {
   status: "ready",
@@ -39,8 +39,26 @@ test("applyEvent replays a turn the way the server reduces it", () => {
   expect(applyEvent(empty, "run.state", { status: "nonsense" }).status).toBe("starting");
 });
 
-test("modelOf names the model a run uses, the CLI default before its first turn", async () => {
-  const { modelOf } = await import("./agent-run-state");
+test("ACP replay uses advertised choices and retains them across partial updates", () => {
+  const active = applyEvent({ ...empty, provider: "vibe" }, "run.info", {
+    mode: "default",
+    modes: [{ value: "default", label: "Ask" }, { value: "plan", label: "Plan first" }],
+    model: "mistral-dev",
+    models: [{ value: "mistral-dev", label: "Mistral Dev" }],
+    commands: [{ name: "review", description: "Review the changes" }],
+    capabilities: { modes: true, resume: false, resumeInTerminal: false },
+  });
+  expect(modeFor(active, modesFor(active))?.label).toBe("Ask");
+
+  const changed = applyEvent(active, "run.info", { mode: "plan" });
+  expect(modeFor(changed, modesFor(changed))?.label).toBe("Plan first");
+  expect(modelOf(changed)?.label).toBe("Mistral Dev");
+  expect(changed.capabilities?.resumeInTerminal).toBe(false);
+  expect(changed.commands?.map(({ name }) => name)).toEqual(["review"]);
+  expect(applyEvent(changed, "run.info", { commands: [] }).commands).toEqual([]);
+});
+
+test("modelOf names the model a run uses, the CLI default before its first turn", () => {
   const models = [
     { value: "default", resolved: "claude-opus-5-5", label: "Default (recommended)" },
     { value: "opus", resolved: "claude-opus-5-5", label: "Opus 5.5" },
