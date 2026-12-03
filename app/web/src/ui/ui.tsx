@@ -193,12 +193,13 @@ export function Modal(
 const popoverStack: symbol[] = [];
 
 export function Popover(
-  { onClose, children, className, style, portal = false, point }: {
+  { onClose, children, className, style, portal = false, focusOnOpen, point }: {
     onClose: () => void;
     children: ReactNode;
     className?: string;
     style?: CSSProperties;
     portal?: boolean; // rendered on body, below its anchor: escapes a scrolling (clipping) parent
+    focusOnOpen?: boolean;
     point?: { x: number; y: number }; // with portal: open there (a right-click), not below the anchor
   },
 ) {
@@ -226,6 +227,10 @@ export function Popover(
       removeEventListener("resize", place);
     };
   }, [portal, px, py]);
+  const visible = !portal || at !== null;
+  useEffect(() => {
+    if (visible && focusOnOpen) ref.current?.querySelector<HTMLElement>("input, button:not(:disabled)")?.focus();
+  }, [visible, focusOnOpen]);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useEffect(() => {
@@ -285,7 +290,7 @@ const MENU_MIN = 320; // width a searchable list needs: title + project pill
 // Custom <select> replacement — native selects render with the platform theme (a light
 // GTK dropdown in the desktop webview) and can't be styled.
 export function Select(
-  { value, options, onChange, placeholder, className, triggerStyle }: {
+  { value, options, onChange, placeholder, className, triggerStyle, portal = false }: {
     value: string;
     // dot = color swatch, icon = logo/emoji (project chips), chip = the owning project's pill
     options: {
@@ -299,6 +304,7 @@ export function Select(
     placeholder?: string;
     className?: string; // trigger styling; defaults to the app's field look
     triggerStyle?: CSSProperties; // dynamic colors (e.g. status pill tint)
+    portal?: boolean; // keep the list outside a scrollable panel
   },
 ) {
   const [open, setOpen] = useState(false);
@@ -311,9 +317,13 @@ export function Select(
   const haystack = (o: { label: string; chip?: { name: string } }) =>
     (o.chip ? `${o.label} ${o.chip.name}` : o.label).toLowerCase();
   const shown = needle ? options.filter((o) => haystack(o).includes(needle)) : options;
+  const close = () => {
+    setOpen(false);
+    if (portal) wrap.current?.querySelector("button")?.focus({ preventScroll: true });
+  };
   const pick = (v: string) => {
     onChange(v);
-    setOpen(false);
+    close();
   };
   const dot = (color?: string) =>
     color && <span className="h-[7px] w-[7px] shrink-0 rounded-full" style={{ background: color }} />;
@@ -354,9 +364,14 @@ export function Select(
       </button>
       {open && (
         <Popover
-          onClose={() => setOpen(false)}
+          portal={portal}
+          focusOnOpen={portal}
+          onClose={close}
           className="w-full"
-          style={{
+          style={portal ? {
+            width: Math.max(rect?.width ?? 0, searchable ? MENU_MIN : 210),
+            maxWidth: "calc(100vw - 16px)",
+          } : {
             ...(searchable ? { minWidth: MENU_MIN } : {}),
             ...(flip ? { left: "auto", right: 0 } : {}),
           }}

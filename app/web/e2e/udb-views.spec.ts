@@ -63,12 +63,13 @@ test("sorting the title column orders the rows", async ({ page }) => {
 test("filtering hides non-matching rows and shows the count", async ({ page }) => {
   await page.goto("/?view=database");
   await page.getByRole("button", { name: DB }).click();
+  await page.getByRole("button", { name: /^Display/ }).click();
   await page.getByRole("button", { name: /Filter/ }).click();
   await page.getByRole("button", { name: "＋ Add filter" }).click();
   // default rule is Name · contains · "" (a no-op); narrow it to "apple"
   await page.getByPlaceholder("value…").fill("apple");
   await expect(page.getByText("1 of 3")).toBeVisible();
-  await page.keyboard.press("Escape"); // close the filter popover
+  await page.keyboard.press("Escape"); // close Display
   await expect(page.locator("main div.group\\/row input").first()).toHaveValue(
     "apple",
   );
@@ -78,6 +79,7 @@ test("a row added under an active filter still opens in the panel (regression)",
   await page.goto("/?view=database");
   await page.getByRole("button", { name: DB }).click();
   // re-apply the "contains apple" filter
+  await page.getByRole("button", { name: /^Display/ }).click();
   await page.getByRole("button", { name: /Filter/ }).click();
   await page.getByRole("button", { name: "＋ Add filter" }).click();
   await page.getByPlaceholder("value…").fill("apple");
@@ -146,6 +148,7 @@ test("a view edited in the UI is written back to the hub", async ({ page, reques
     has: page.getByRole("button", { name: /Name/ }),
   }).first();
   await nameHeader.getByTitle(/sort by this column|cycle sort/).click();
+  await page.getByRole("button", { name: /^Display/ }).click();
   await expect(page.getByRole("button", { name: /Sort · 1/ })).toBeVisible();
 
   // the hub now carries the sort (poll past the 500ms debounce)

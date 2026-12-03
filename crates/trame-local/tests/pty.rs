@@ -1,4 +1,5 @@
 mod common;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use common::TestDb;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -215,8 +216,14 @@ fn restored_agent_resumes_only_once_its_shell_is_shown() {
             .unwrap();
     }
     let path = format!("{}:/usr/bin:/bin", bin.display());
-    let saved = json!([{"id":term,"title":"api","cwd":dir,"card":null,"project":null,
-        "agent":{"kind":"claude","session":session,"name":"billing-docs","named":true}}]);
+    let osc_term = "6f0a2c1e-0000-4000-8000-000000000002";
+    let saved = json!([
+        {"id":term,"title":"api","cwd":dir,"card":null,"project":null,
+         "agent":{"kind":"claude","session":session,"name":"billing-docs","named":true}},
+        {"id":osc_term,"title":"osc","cwd":bin.join("gone"),"card":null,"project":null,
+         "agent":{"kind":"claude","session":session,"osc":{
+             "pid":111,"argv":["claude","from-osc","two words"],"cwd":bin}}}
+    ]);
     let t = TestDb::with_files(
         &[
             ("SHELL", "/bin/sh"),
@@ -252,14 +259,21 @@ fn restored_agent_resumes_only_once_its_shell_is_shown() {
         };
         // listed under its name, not started
         let before = sessions().await;
-        assert_eq!(before[0]["term"], term);
-        assert_eq!(before[0]["id"], session);
-        assert_eq!(before[0]["name"], "billing-docs");
-        assert_eq!(before[0]["asleep"], true);
+        let before = before.as_array().unwrap();
+        assert_eq!(before.len(), 2);
+        assert!(before.iter().all(|r| r["asleep"] == true));
+        let legacy = before.iter().find(|r| r["term"] == term).unwrap();
+        assert_eq!(legacy["id"], session);
+        assert_eq!(legacy["name"], "billing-docs");
 
-        let mut ws = attach(&base, term, &token, None).await;
-        let resumed = format!("resumed:--resume:{session}");
-        read_until(&mut ws, |f| has(f, &resumed)).await;
+        for (id, expected) in [
+            (term, format!("resumed:--resume:{session}")),
+            (osc_term, "resumed:from-osc:two words".to_owned()),
+        ] {
+            let mut ws = attach(&base, id, &token, None).await;
+            let output = read_until(&mut ws, |f| has(f, &expected)).await;
+            assert!(has(&output, &expected));
+        }
         assert_eq!(sessions().await, json!([]));
     });
     let _ = std::fs::remove_dir_all(&bin);
@@ -381,4 +395,191 @@ fn suspended_agent_stops_and_resumes_on_a_key() {
         read_until(&mut ws, |f| has(f, &resumed)).await;
     });
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn osc_program_suspends_and_resumes_only_with_a_signed_report() {
+    let t = TestDb::with_env(&[
+        ("SHELL", "/bin/sh"),
+        ("OSC7577_TOKEN", "inherited-test-token-123"),
+    ]);
+    let program = t.root.join("lazygit");
+    let resume_cwd = t.root.join("resume dir");
+    std::fs::create_dir(&resume_cwd).unwrap();
+    std::fs::write(resume_cwd.join("resume-marker"), []).unwrap();
+    let literal = r#"$(printf wrong); * "quote""#;
+    let args = [program.to_str().unwrap(), "two words", "", literal];
+    let argv = args.map(|arg| STANDARD.encode(arg)).join(",");
+    let cwd = STANDARD.encode(resume_cwd.to_str().unwrap());
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+case "$OSC7577_TOKEN" in
+    inherited-test-token-123|*[!A-Za-z0-9_-]*) exit 1 ;;
+esac
+[ "${{#OSC7577_TOKEN}}" -ge 22 ] && [ "${{#OSC7577_TOKEN}}" -le 64 ] || exit 1
+printf 'osc-arg=<%s>\n' "$@"
+if [ "${{OSC_TEST_MODE:-}}" = "" ]; then
+    [ ! -f resume-marker ] || printf 'osc-resume-cwd\n'
+    printf 'osc-resumed\n'
+    exit 0
+fi
+body="pid=$$:time=$(date +%s):argv={argv}:cwd={cwd}"
+if [ "$OSC_TEST_MODE" != forged ]; then
+    if command -v sha256sum >/dev/null; then
+        digest=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | sha256sum)
+    else
+        digest=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | shasum -a 256)
+    fi
+    mac=${{digest%% *}}
+else
+    mac=$(printf '%064d' 0)
+fi
+printf 'osc-owner=%s\n\033]7577;%s:mac=%s\033\\osc-ready\n' "$$" "$body" "$mac"
+exec sleep 600
+"#
+    );
+    std::fs::write(&program, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let base = t.base_url();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let client = reqwest::Client::new();
+        let token = client
+            .get(format!("{base}/api/term/token"))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let terms_file = t.root.join("terms.json");
+        let saved_terms = || serde_json::from_slice::<Vec<Value>>(&std::fs::read(&terms_file).unwrap()).unwrap();
+        let sessions = || async {
+            client
+                .get(format!("{base}/api/term/sessions"))
+                .header(TOKEN_HEADER, &token)
+                .send()
+                .await
+                .unwrap()
+                .json::<Vec<Value>>()
+                .await
+                .unwrap()
+        };
+        let expected_args =
+            format!("osc-arg=<two words>\r\nosc-arg=<>\r\nosc-arg=<{literal}>\r\n");
+        for (mode, expected_status) in [("forged", 409), ("key", 200), ("close", 200), ("missing-cwd", 200)] {
+            let command =
+                format!(r#"OSC_TEST_MODE={mode} "$PWD/lazygit" 'two words' '' '{literal}'"#);
+            let opened = client
+                .post(format!("{base}/api/term"))
+                .header(TOKEN_HEADER, &token)
+                .json(&json!({"cwd":t.root,"command":command}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            let term = opened["id"].as_str().unwrap();
+            let mut ws = attach(&base, term, &token, None).await;
+            let ready = read_until(&mut ws, |f| has(f, "osc-ready\r\n")).await;
+            assert!(has(&ready, "osc-ready\r\n"));
+            assert!(has(&ready, &expected_args));
+
+            let response = client
+                .post(format!("{base}/api/term/{term}/suspend"))
+                .header(TOKEN_HEADER, &token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                expected_status,
+                "{}",
+                response.text().await.unwrap()
+            );
+            if expected_status == 200 {
+                let sessions = sessions().await;
+                let suspended = sessions
+                    .iter()
+                    .find(|r| r["term"] == term)
+                    .unwrap();
+                assert_eq!(suspended["asleep"], true);
+                assert_eq!(suspended["suspended"], true);
+                let saved = saved_terms().into_iter().find(|r| r["id"] == term).unwrap();
+                let record = &saved["agent"]["osc"];
+                let owner: u32 = String::from_utf8_lossy(&ready.output)
+                    .split_once("osc-owner=")
+                    .unwrap()
+                    .1
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                assert_eq!(record["pid"], owner);
+                assert_eq!(record["argv"], json!(args));
+                assert_eq!(record["cwd"], json!(resume_cwd));
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let permissions = std::fs::metadata(&terms_file)
+                        .unwrap()
+                        .permissions();
+                    assert_eq!(permissions.mode() & 0o777, 0o600);
+                }
+            }
+
+            if mode == "key" {
+                ws.send(Message::Binary(b"x".to_vec().into()))
+                    .await
+                    .unwrap();
+                let resumed = read_until(&mut ws, |f| has(f, "osc-resumed\r\n")).await;
+                assert!(has(
+                    &resumed,
+                    &format!("{expected_args}osc-resume-cwd\r\nosc-resumed\r\n")
+                ));
+            } else if mode == "missing-cwd" {
+                std::fs::remove_dir_all(&resume_cwd).unwrap();
+                let response = client
+                    .post(format!("{base}/api/term/{term}/resume"))
+                    .header(TOKEN_HEADER, &token)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 200);
+                let notice = "\x1b[2m[trame] cannot resume: the saved working directory is unavailable\x1b[0m\r\n";
+                let failed = read_until(&mut ws, |f| has(f, notice)).await;
+                assert!(has(&failed, notice));
+                assert!(sessions().await.iter().all(|r| r["term"] != term || r["asleep"] == false));
+
+                ws.send(Message::Binary(b"printf 'osc-shell-%d\\n' 17\r".to_vec().into()))
+                    .await
+                    .unwrap();
+                let shell = read_until(&mut ws, |f| has(f, "osc-shell-17\r\n")).await;
+                assert!(has(&shell, "osc-shell-17\r\n"));
+                assert!(!has(&failed, "osc-resumed") && !has(&shell, "osc-resumed"));
+            }
+
+            let closed = client
+                .delete(format!("{base}/api/term/{term}"))
+                .header(TOKEN_HEADER, &token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(closed.status(), 200);
+            assert!(saved_terms().iter().all(|r| r["id"] != term));
+        }
+    });
 }

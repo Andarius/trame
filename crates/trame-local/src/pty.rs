@@ -1,7 +1,12 @@
 #![allow(
     unsafe_code,
-    reason = "signals a terminal's process groups through libc::kill"
+    reason = "Unix process identity, permissions and PTY job control"
 )]
+
+mod osc7577;
+mod resume;
+
+pub use resume::helper_args;
 
 use crate::routes::json_response;
 use axum::{
@@ -14,11 +19,14 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
+use osc7577::Record;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use resume::ResumeRecord;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
     io::{Read, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
@@ -27,7 +35,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{Notify, broadcast, oneshot};
 
 /// Scrollback kept per terminal for re-attaching.
 const RING: usize = 1 << 20;
@@ -75,10 +83,29 @@ pub struct Term {
     buf: Mutex<Buf>,
     tx: broadcast::Sender<Event>,
     kick: Mutex<Option<oneshot::Sender<()>>>,
-    /// A restored agent not resumed yet: it starts when the shell is first shown.
-    asleep: Mutex<Option<SavedAgent>>,
+    /// Live and sleeping programs registered for this terminal.
+    resume: Mutex<ResumeState>,
     /// Opened to run a command or resume an agent: once that ends, the shell is a leftover.
     task: AtomicBool,
+}
+
+#[derive(Default)]
+struct ResumeState {
+    asleep: Option<SavedAgent>,
+    live: Option<LiveRecord>,
+    handoff: Option<resume::Handoff>,
+    suspending: bool,
+}
+
+struct LiveRecord {
+    record: Record,
+    started: String,
+}
+
+impl LiveRecord {
+    fn alive(&self) -> bool {
+        owner_start(self.record.pid).as_ref() == Some(&self.started)
+    }
 }
 
 /// What a new attachment replays before streaming live output.
@@ -135,7 +162,7 @@ impl Term {
     /// Its task is over: the shell is back in the foreground with no agent left to resume.
     fn task_done(&self) -> bool {
         self.task.load(Ordering::SeqCst)
-            && self.asleep.lock().unwrap().is_none()
+            && self.resume.lock().unwrap().asleep.is_none()
             && self.pid.is_some()
             && self.master.lock().unwrap().process_group_leader() == self.pid
     }
@@ -187,14 +214,90 @@ impl Term {
         }
     }
 
-    /// Resumes a restored agent, sized to the pane that just attached; a no-op once done.
-    fn wake(&self) {
-        let agent = self.asleep.lock().unwrap().take();
-        // a leading space keeps it out of the shell's history (HIST_IGNORE_SPACE)
-        if let Some(command) = agent.as_ref().and_then(resume_command) {
+    fn report(&self, pid: i32, record: Option<Record>) -> bool {
+        let mut state = self.resume.lock().unwrap();
+        if let Some(record) = record {
+            // Each pty shell leads its own session; only its jobs may own a record.
+            if self.pid == Some(pid) || self.pid != Some(unsafe { libc::getsid(pid) }) {
+                return false;
+            }
+            let Some(started) = owner_start(pid) else {
+                return false;
+            };
+            if state
+                .live
+                .as_ref()
+                .is_some_and(|l| l.record == record && l.started == started)
+            {
+                return false;
+            }
+            state.live = Some(LiveRecord { record, started });
+            true
+        } else {
+            let cleared_live = state.live.take_if(|l| l.record.pid == pid);
+            let cleared_asleep = state
+                .asleep
+                .take_if(|a| a.osc.as_ref().is_some_and(|osc| osc.record.pid == pid));
+            cleared_live.is_some() || cleared_asleep.is_some()
+        }
+    }
+
+    fn foreground_record<'a>(&self, state: &'a ResumeState) -> Option<&'a Record> {
+        let live = state.live.as_ref()?;
+        let fg = self.master.lock().unwrap().process_group_leader()?;
+        (unsafe { libc::getpgid(live.record.pid) } == fg && live.alive()).then_some(&live.record)
+    }
+
+    /// Takes the saved command once, including when its working directory disappeared.
+    async fn wake(self: &Arc<Self>) -> bool {
+        if self
+            .resume
+            .try_lock()
+            .is_ok_and(|state| state.asleep.is_none())
+        {
+            return false;
+        }
+        let term = self.clone();
+        crate::blocking::spawn(move || term.wake_blocking())
+            .await
+            .unwrap_or(false)
+    }
+
+    fn shell_in_foreground(&self) -> bool {
+        self.pid.is_some() && self.master.lock().unwrap().process_group_leader() == self.pid
+    }
+
+    fn wake_blocking(&self) -> bool {
+        let mut state = self.resume.lock().unwrap();
+        let Some(agent) = state.asleep.take() else {
+            return false;
+        };
+        let command = if let Some(osc) = &agent.osc {
+            if !self.shell_in_foreground() {
+                state.asleep = Some(agent);
+                return false;
+            }
+            if let Ok((file, command)) = resume::handoff(osc) {
+                state.handoff = Some(file);
+                Some(command)
+            } else {
+                self.push(
+                    b"\r\n\x1b[2m[trame] could not prepare the saved program for resume\x1b[0m\r\n",
+                );
+                None
+            }
+        } else {
+            resume_command(&agent)
+        };
+        drop(state);
+        if agent.osc.is_some() {
+            save_now(false);
+        }
+        if let Some(command) = command {
             self.task.store(true, Ordering::SeqCst);
             self.write(format!(" {command}\r").as_bytes());
         }
+        true
     }
 
     pub(crate) fn summary(&self) -> Value {
@@ -267,6 +370,11 @@ pub fn spawn(
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "trame");
+    let mut random = [0; 24];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    let token = crate::assets::hex(&random);
+    cmd.env_remove("OSC7577_TOKEN");
+    cmd.env("OSC7577_TOKEN", &token);
     let mut child = pair.slave.spawn_command(cmd)?;
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader()?;
@@ -300,18 +408,34 @@ pub fn spawn(
         }),
         tx,
         kick: Mutex::new(None),
-        asleep: Mutex::new(None),
+        resume: Mutex::new(ResumeState::default()),
         task: AtomicBool::new(command.is_some()),
     });
     let (drained_tx, drained) = mpsc::channel::<()>();
+    registry()
+        .terms
+        .lock()
+        .unwrap()
+        .insert(term.id.clone(), term.clone());
     let out = term.clone();
     std::thread::spawn(move || {
+        let mut parser = osc7577::Parser::new(token);
         let mut chunk = vec![0u8; 1 << 16];
         while let Ok(n) = reader.read(&mut chunk) {
             if n == 0 {
                 break;
             }
+            let mut changed = false;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            parser.feed(&chunk[..n], now.as_secs(), |pid, record| {
+                changed |= out.report(pid, record);
+            });
             out.push(&chunk[..n]);
+            if changed {
+                RECORD_CHANGED.notify_one();
+            }
         }
         let _ = drained_tx.send(());
     });
@@ -322,11 +446,6 @@ pub fn spawn(
         let _ = drained.recv_timeout(Duration::from_millis(500));
         waiter.finish(code);
     });
-    registry()
-        .terms
-        .lock()
-        .unwrap()
-        .insert(term.id.clone(), term.clone());
     Ok(term)
 }
 
@@ -424,6 +543,7 @@ pub fn kill(id: &str) -> bool {
         return false;
     };
     term.signal(libc::SIGHUP);
+    save_now(false);
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(2));
         if !term.exited() {
@@ -782,7 +902,9 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             let Some(term) = get(id) else {
                 return json_response(404, json!({"error":"not found"}));
             };
-            term.wake();
+            if !term.wake().await && term.resume.lock().unwrap().asleep.is_some() {
+                return json_response(409, json!({"error":"another job is in the foreground"}));
+            }
             json_response(200, json!({"ok":true}))
         }
         (Method::DELETE, ["", "api", "term", id]) => {
@@ -798,35 +920,44 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
 
 /// Stops the idle agent in `term` and leaves the tab asleep on its session.
 fn suspend(term: &Term) -> Result<(), &'static str> {
-    if term.asleep.lock().unwrap().is_some() {
-        return Err("already suspended");
-    }
     let shell = term
         .pid
-        .and_then(|p| u32::try_from(p).ok())
+        .and_then(|pid| u32::try_from(pid).ok())
         .ok_or("the shell has exited")?;
     let dir = claude_dir();
-    let agent = running_agents(
+    let running = running_agents(
         &crate::diagnostics::processes(),
         &[(term.id.clone(), shell)],
         |pid| claude_session(dir.as_deref()?, pid),
-    )
-    .into_iter()
-    .next()
-    .ok_or("no agent to suspend in this shell")?;
-    if agent.session.busy || agent.session.waiting.is_some() {
+    );
+    let mut state = term.resume.lock().unwrap();
+    if state.suspending || state.asleep.is_some() {
+        return Err("already suspended");
+    }
+    let osc = term.foreground_record(&state);
+    let (pid, mut agent, known) =
+        active_agent(term, osc, &running).ok_or("no agent to suspend in this shell")?;
+    if known.is_some_and(|r| r.session.busy || r.session.waiting.is_some()) {
         return Err("the agent is working or waiting on you");
     }
-    if !stop_process(agent.pid) {
+    state.suspending = true;
+    drop(state);
+    let stopped = stop_process(pid);
+    let mut state = term.resume.lock().unwrap();
+    state.suspending = false;
+    if !stopped {
         return Err("the agent did not stop");
     }
-    *term.asleep.lock().unwrap() = Some(SavedAgent {
-        kind: agent.agent.to_owned(),
-        session: agent.session.id,
-        name: agent.session.name,
-        named: agent.session.named,
-        suspended: true,
-    });
+    if let Some(osc) = &mut agent.osc {
+        let latest = state
+            .live
+            .take_if(|l| l.record.pid == osc.record.pid)
+            .ok_or("the program withdrew its resume record")?;
+        osc.record = latest.record;
+    }
+    agent.suspended = true;
+    state.asleep = Some(agent);
+    drop(state);
     term.push(b"\r\n\x1b[2m[trame] suspended to free memory: press any key here, or choose Resume, to bring it back\x1b[0m\r\n");
     save_now(false);
     Ok(())
@@ -1275,6 +1406,30 @@ fn proc_start(pid: u32) -> Option<String> {
     rest.split(' ').nth(19).map(str::to_owned)
 }
 
+#[cfg(target_os = "linux")]
+fn owner_start(pid: i32) -> Option<String> {
+    proc_start(u32::try_from(pid).ok()?)
+}
+
+#[cfg(target_os = "macos")]
+fn owner_start(pid: i32) -> Option<String> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = i32::try_from(std::mem::size_of_val(&info)).ok()?;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    (read == size).then(|| {
+        let info = unsafe { info.assume_init() };
+        format!("{}:{}", info.pbi_start_tvsec, info.pbi_start_tvusec)
+    })
+}
+
 #[derive(Debug, PartialEq)]
 struct Outside {
     pid: u32,
@@ -1512,28 +1667,50 @@ pub(crate) async fn fleet_snapshot() -> Vec<Value> {
 }
 
 async fn running_in_shells() -> Vec<Running> {
-    let (shells, asleep): (Vec<(String, u32)>, Vec<Running>) = {
-        let terms = registry().terms.lock().unwrap();
-        let live = || terms.values().filter(|t| !t.exited());
-        let shells = live()
+    let terms: Vec<_> = registry()
+        .terms
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|t| !t.exited())
+        .cloned()
+        .collect();
+    crate::blocking::spawn(move || {
+        let shells: Vec<_> = terms
+            .iter()
             .filter_map(|t| Some((t.id.clone(), u32::try_from(t.pid?).ok()?)))
             .collect();
-        let asleep = live()
-            .filter_map(|t| asleep_agent(&t.id, t.asleep.lock().unwrap().as_ref()?))
-            .collect();
-        (shells, asleep)
-    };
-    crate::blocking::spawn(move || {
         let dir = claude_dir();
         let mut running = running_agents(&crate::diagnostics::processes(), &shells, |pid| {
             claude_session(dir.as_deref()?, pid)
         });
-        running.extend(asleep.into_iter().map(|mut r| {
-            if let Some(dir) = dir.as_deref().filter(|_| r.agent == "claude") {
-                asleep_details(dir, &mut r.session);
-            }
-            r
-        }));
+        for term in terms {
+            let state = term.resume.lock().unwrap();
+            let item = if let Some(agent) = &state.asleep {
+                let Some(mut item) = asleep_agent(&term.id, agent) else {
+                    continue;
+                };
+                if let Some(dir) = dir.as_deref().filter(|_| item.agent == "claude") {
+                    asleep_details(dir, &mut item.session);
+                }
+                item
+            } else if state.live.is_some() {
+                let Some((pid, agent, None)) =
+                    active_agent(&term, term.foreground_record(&state), &running)
+                else {
+                    continue;
+                };
+                let Some(mut item) = asleep_agent(&term.id, &agent) else {
+                    continue;
+                };
+                item.asleep = false;
+                item.pid = pid;
+                item
+            } else {
+                continue;
+            };
+            running.push(item);
+        }
         running
     })
     .await
@@ -1553,10 +1730,14 @@ fn asleep_details(dir: &Path, session: &mut AgentSession) {
 
 /// A restored agent waiting for its shell to be shown, listed like a running one.
 fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
-    let kind = match agent.kind.as_str() {
-        "claude" => "claude",
-        "codex" => "codex",
-        _ => return None,
+    let kind = if let Some(osc) = &agent.osc {
+        osc.record.program()?
+    } else {
+        match agent.kind.as_str() {
+            "claude" => "claude",
+            "codex" => "codex",
+            _ => return None,
+        }
     };
     Some(Running {
         term: term.to_owned(),
@@ -1642,6 +1823,7 @@ fn running_agents(
 
 // Saved shells: reopened at the next launch, the agent in each resumed (a kill -9 included)
 
+static RECORD_CHANGED: Notify = Notify::const_new();
 const SAVE_EVERY: Duration = Duration::from_secs(10);
 // set while a workspace saves its shells (never the demo's), cleared once Trame stops it
 static SAVED_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -1677,6 +1859,39 @@ struct SavedAgent {
     /// Stopped by the user to free memory, rather than restored at launch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     suspended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    osc: Option<ResumeRecord>,
+}
+
+fn active_agent<'a>(
+    term: &Term,
+    osc: Option<&Record>,
+    running: &'a [Running],
+) -> Option<(u32, SavedAgent, Option<&'a Running>)> {
+    let group = osc.map(|record| unsafe { libc::getpgid(record.pid) });
+    let known = running.iter().find(|r| {
+        r.term == term.id
+            && group.is_none_or(|group| {
+                group > 0
+                    && i32::try_from(r.pid).is_ok_and(|pid| unsafe { libc::getpgid(pid) == group })
+            })
+    });
+    let (pid, kind) = match osc {
+        Some(record) => (u32::try_from(record.pid).ok()?, record.program()?),
+        None => (known?.pid, known?.agent),
+    };
+    Some((
+        pid,
+        SavedAgent {
+            kind: kind.to_owned(),
+            session: known.map_or_else(|| term.id.clone(), |r| r.session.id.clone()),
+            name: known.and_then(|r| r.session.name.clone()),
+            named: known.is_some_and(|r| r.session.named),
+            suspended: false,
+            osc: osc.map(ResumeRecord::capture),
+        },
+        known,
+    ))
 }
 
 /// What the live shells would reopen as.
@@ -1700,13 +1915,24 @@ fn snapshot() -> Vec<Saved> {
     terms
         .iter()
         .filter_map(|t| {
-            let agent = running.iter().find(|r| r.term == t.id);
-            // a finished agent's shell is not reopened under that agent's title
+            let state = t.resume.lock().unwrap();
+            let osc = state
+                .live
+                .as_ref()
+                .filter(|l| state.suspending || l.alive())
+                .map(|l| &l.record);
+            let active = active_agent(t, osc, &running);
+            let agent = state
+                .asleep
+                .clone()
+                .or_else(|| active.as_ref().map(|(_, agent, _)| agent.clone()));
+            drop(state);
             if agent.is_none() && t.task_done() {
                 return None;
             }
-            let cwd = agent
-                .and_then(|r| process_cwd(i32::try_from(r.pid).ok()?))
+            let cwd = active
+                .filter(|(_, agent, _)| agent.osc.is_none())
+                .and_then(|(pid, _, _)| process_cwd(i32::try_from(pid).ok()?))
                 .or_else(|| t.live_cwd())
                 .unwrap_or_else(|| t.cwd.clone());
             Some(Saved {
@@ -1715,15 +1941,7 @@ fn snapshot() -> Vec<Saved> {
                 cwd,
                 card: t.card.lock().unwrap().clone(),
                 project: t.project.clone(),
-                agent: agent
-                    .map(|r| SavedAgent {
-                        kind: r.agent.to_owned(),
-                        session: r.session.id.clone(),
-                        name: r.session.name.clone(),
-                        named: r.session.named,
-                        suspended: false,
-                    })
-                    .or_else(|| t.asleep.lock().unwrap().clone()),
+                agent,
             })
         })
         .collect()
@@ -1746,12 +1964,23 @@ fn save_now(last: bool) {
     if written.as_deref() == Some(text.as_str()) {
         return;
     }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, &text)
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+    else {
+        return;
+    };
+    if file
+        .write_all(text.as_bytes())
         .and_then(|()| std::fs::rename(&tmp, &path))
         .is_ok()
     {
         *written = Some(text);
+    } else {
+        let _ = std::fs::remove_file(tmp);
     }
 }
 
@@ -1762,12 +1991,35 @@ pub async fn keep_saved(root: PathBuf) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     STOPPED.store(false, Ordering::SeqCst);
+    let mut last_save = Instant::now();
     loop {
-        tokio::time::sleep(SAVE_EVERY).await;
+        let changed = tokio::select! {
+            () = RECORD_CHANGED.notified() => true,
+            () = tokio::time::sleep(Duration::from_secs(1)) => false,
+        };
         if STOPPED.load(Ordering::SeqCst) {
             return;
         }
-        let _ = crate::blocking::spawn(|| save_now(false)).await;
+        let periodic = last_save.elapsed() >= SAVE_EVERY;
+        if crate::blocking::spawn(move || {
+            let terms: Vec<_> = registry().terms.lock().unwrap().values().cloned().collect();
+            let mut dirty = changed || periodic;
+            for term in terms {
+                let mut state = term.resume.lock().unwrap();
+                if !state.suspending {
+                    dirty |= state.live.take_if(|l| !l.alive()).is_some();
+                }
+            }
+            if dirty {
+                save_now(false);
+            }
+            dirty
+        })
+        .await
+        .unwrap_or(false)
+        {
+            last_save = Instant::now();
+        }
     }
 }
 
@@ -1801,8 +2053,22 @@ fn reopen_plan(saved: Vec<Saved>, home: &Path, folders: &[(String, String)]) -> 
         .into_iter()
         .take(MAX_TERMS)
         .filter_map(|s| {
-            let cwd = resolve_cwd(&s.cwd, home, folders)?;
-            let agent = s.agent.filter(|a| resume_command(a).is_some());
+            let agent = s.agent.filter(|a| {
+                a.osc
+                    .as_ref()
+                    .map_or_else(|| resume_command(a).is_some(), |osc| osc.record.valid())
+            });
+            let cwd = resolve_cwd(&s.cwd, home, folders).or_else(|| {
+                let osc = agent.as_ref()?.osc.as_ref()?;
+                osc.record
+                    .cwd
+                    .as_deref()
+                    .map(Path::new)
+                    .filter(|path| path.is_dir())
+                    .or_else(|| home.is_dir().then_some(home))
+                    .and_then(Path::to_str)
+                    .map(str::to_owned)
+            })?;
             Some((
                 uuid(Some(s.id)),
                 cwd,
@@ -1817,10 +2083,21 @@ fn reopen_plan(saved: Vec<Saved>, home: &Path, folders: &[(String, String)]) -> 
 
 /// Reopens the shells `terms.json` saved; each agent resumes once its shell is first shown.
 pub fn restore(root: &Path) -> usize {
-    let Ok(raw) = std::fs::read(saved_file(root)) else {
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(saved_file(root))
+    else {
         return 0;
     };
-    let saved: Vec<Saved> = serde_json::from_slice(&raw).unwrap_or_default();
+    if file
+        .set_permissions(std::fs::Permissions::from_mode(0o600))
+        .is_err()
+    {
+        return 0;
+    }
+    let saved: Vec<Saved> =
+        serde_json::from_reader(std::io::BufReader::new(file)).unwrap_or_default();
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
@@ -1828,7 +2105,7 @@ pub fn restore(root: &Path) -> usize {
         .into_iter()
         .filter_map(|(id, cwd, agent, title, card, project)| {
             let t = spawn(id, &cwd, None, &title, card, project).ok()?;
-            *t.asleep.lock().unwrap() = agent;
+            t.resume.lock().unwrap().asleep = agent;
             Some(())
         })
         .count()
@@ -1970,7 +2247,7 @@ async fn session(mut ws: WebSocket, id: String) {
             .unwrap_or(0)
     };
     term.resize(dim("cols"), dim("rows"));
-    term.wake();
+    term.wake().await;
     let (kick_tx, mut kicked) = oneshot::channel();
     if let Some(previous) = term.kick.lock().unwrap().replace(kick_tx) {
         let _ = previous.send(());
@@ -2018,9 +2295,8 @@ async fn session(mut ws: WebSocket, id: String) {
             message = ws.recv() => match message {
                 Some(Ok(Message::Binary(data))) => {
                     // a key typed into a suspended agent's tab resumes it (terminal replies start with ESC)
-                    if data.first().is_some_and(|b| *b != 0x1b) && term.asleep.lock().unwrap().is_some() {
-                        term.wake();
-                    } else {
+                    let woke = data.first().is_some_and(|b| *b != 0x1b) && term.wake().await;
+                    if !woke {
                         term.write(&data);
                     }
                 }
@@ -2525,6 +2801,7 @@ mod tests {
                 name: None,
                 named: false,
                 suspended: false,
+                osc: None,
             }),
         };
         let plan = reopen_plan(
@@ -2545,6 +2822,7 @@ mod tests {
                 name: None,
                 named: false,
                 suspended: false,
+                osc: None,
             })
         };
         let shell = |id: Option<&str>, agent: Option<SavedAgent>, card: Option<&str>| {
