@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
     process::Stdio,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -12,11 +12,16 @@ use tokio::{
     sync::{broadcast, mpsc},
 };
 
-use super::claude::{self, Frame};
+mod acp;
+pub use acp::{ACP_PRESETS, Preset};
+
+use super::claude::{self, Frame, Launch};
+use super::codex::{self, Msg};
 use crate::imports::history::claude_items;
 
 /// Events kept for a reconnecting client; an older cursor gets a snapshot instead.
 const RING: usize = 512;
+const BROADCAST_CAPACITY: usize = 1024;
 /// Completed items kept in the snapshot; older ones stay in the provider's transcript.
 const ITEMS: usize = 2000;
 /// A longer stdout line is dropped and reported, not buffered.
@@ -24,14 +29,136 @@ const MAX_LINE: usize = 16 << 20;
 const STDERR_LINES: usize = 40;
 const SEEN_COMMANDS: usize = 256;
 const STDIN_QUEUE: usize = 64;
+/// Messages a run holds for its next idle moment; more are refused.
+const INBOX: usize = 20;
+const MESSAGES_PER_MINUTE: usize = 30;
 /// Permission modes a client may switch to; bypassing every check is left to the terminal.
-const MODES: &[&str] = &["default", "acceptEdits", "plan"];
+const MODES: &[&str] = &["auto", "manual", "default", "acceptEdits", "plan"];
+
+/// The agent CLI a run drives, each with its own protocol on stdio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provider {
+    /// `claude -p` speaking stream-json, with control requests for decisions
+    Claude,
+    /// `codex app-server` speaking JSON-RPC
+    Codex,
+    Acp(&'static Preset),
+}
+
+impl Provider {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            _ => ACP_PRESETS.iter().find(|p| p.name == name).map(Self::Acp),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Acp(p) => p.name,
+        }
+    }
+
+    pub(super) fn valid_session(self, id: &str) -> bool {
+        match self {
+            Self::Acp(_) => acp::valid_session(id),
+            _ => uuid::Uuid::parse_str(id).is_ok(),
+        }
+    }
+
+    /// The installed CLI, or a stand-in for tests.
+    fn bin(self) -> String {
+        let (var, default) = match self {
+            Self::Claude => ("TRAME_CLAUDE_BIN", "claude"),
+            Self::Codex => ("TRAME_CODEX_BIN", "codex"),
+            Self::Acp(p) => (p.env, p.bin),
+        };
+        std::env::var(var)
+            .ok()
+            .or_else(|| resolve(default))
+            .unwrap_or_else(|| default.to_owned())
+    }
+
+    /// The shell command that resumes `session` in a terminal.
+    pub fn resume_command(self, session: &str) -> Option<String> {
+        if session.is_empty() || session.chars().any(char::is_control) {
+            return None;
+        }
+        let session = crate::terminal::shq(session);
+        Some(match self {
+            Self::Claude => format!("claude --resume {session}"),
+            Self::Codex => format!("codex resume {session}"),
+            Self::Acp(p) => format!("{} {session}", p.resume?),
+        })
+    }
+}
+
+/// `name` as the user's login shell finds it. An app launched from the desktop (a macOS app, a
+/// launchd job) gets a short PATH without `~/.local/bin`, where the agent CLIs install.
+fn resolve(name: &str) -> Option<String> {
+    static FOUND: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    if let Some((_, path)) = FOUND.lock().unwrap().iter().find(|(n, _)| n == name) {
+        return Some(path.clone());
+    }
+    let on_path = std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join(name).is_file()));
+    if on_path {
+        return Some(name.to_owned());
+    }
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let probe = std::process::Command::new(shell)
+        .args(["-l", "-i", "-c", &format!("command -v {name}")])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn();
+    let Ok(child) = probe else {
+        return None;
+    };
+    // a slow shell profile must not hold a launch for long
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    let found = rx
+        .recv_timeout(Duration::from_secs(5))
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .and_then(|out| {
+            out.lines()
+                .rev()
+                .map(str::trim)
+                .find(|line| line.starts_with('/'))
+                .map(str::to_owned)
+        });
+    match found {
+        Some(path) => {
+            FOUND.lock().unwrap().push((name.to_owned(), path.clone()));
+            Some(path)
+        }
+        None => None,
+    }
+}
+
+/// Identifies the operation when a JSON-RPC reply arrives.
+enum Rpc {
+    Initialize,
+    Thread,
+    Models,
+    Turn,
+    Other,
+    Choice(&'static str, String),
+}
 
 /// One live agent run: its child, its reduced state and the clients following it.
 pub struct Run {
     pub id: String,
     pub cwd: PathBuf,
-    bin: String,
+    pub provider: Provider,
     inner: Mutex<Inner>,
     tx: broadcast::Sender<Value>,
 }
@@ -54,16 +181,47 @@ struct Inner {
     pending: HashMap<String, Value>,
     /// our own control requests still waiting for the CLI's answer: the mode asked for
     modes: HashMap<String, String>,
+    /// our `set_model` requests still waiting for the CLI's answer
+    model_reqs: HashSet<String>,
+    /// messages from outside waiting for an idle moment, and the secret hooks post them with
+    inbox: VecDeque<(String, String)>,
+    recent_messages: VecDeque<(Instant, String)>,
+    relay_slots: usize,
+    hook: String,
+    /// this run takes the messages other machines' agents send over the agent relay
+    relay: bool,
+    /// the bot that started it, if any
+    bot: Option<String>,
+    /// Outgoing JSON-RPC requests shared by Codex and ACP
+    rpc: HashMap<u64, Rpc>,
+    rpc_next: u64,
+    codex_turn: Option<String>,
+    /// whether this incarnation resumes its thread rather than starting one
+    resuming: bool,
+    patches: HashMap<String, String>,
+    acp: acp::Stream,
 }
 
 #[derive(Default)]
 struct State {
     status: &'static str,
+    provider: &'static str,
     cwd: String,
     session: String,
     model: Option<String>,
     mode: Option<String>,
+    effort: Option<String>,
+    /// what the provider offers: `{value, label, description, efforts}`
+    models: Vec<Value>,
+    modes: Vec<Value>,
+    commands: Vec<Value>,
+    can_load: Option<bool>,
+    terminal_resume: bool,
+    queued: u64,
+    relay: bool,
+    relay_error: Option<String>,
     turn: u64,
+    outcome: Option<String>,
     items: VecDeque<Value>,
     dropped: u64,
     partial: String,
@@ -73,14 +231,30 @@ struct State {
 }
 
 impl State {
+    fn capabilities(&self) -> Value {
+        let claude = self.provider == "claude";
+        json!({"modes": claude || !self.modes.is_empty(), "effortRestarts": claude,
+            "resume":if self.session.is_empty() { Some(true) } else { self.can_load }, "resumeInTerminal":self.terminal_resume && !self.session.is_empty()})
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "status": self.status,
+            "provider": self.provider,
+            "capabilities": self.capabilities(),
             "cwd": self.cwd,
             "sessionId": self.session,
             "model": self.model,
             "mode": self.mode,
+            "effort": self.effort,
+            "models": self.models,
+            "commands": self.commands,
+            "modes": if self.provider == "claude" { None } else { Some(&self.modes) },
+            "queued": self.queued,
+            "relay": self.relay,
+            "relayError": self.relay_error,
             "turn": self.turn,
+            "outcome": self.outcome,
             "items": self.items,
             "droppedItems": self.dropped,
             "partial": self.partial,
@@ -106,13 +280,14 @@ impl Run {
     pub fn start(
         id: String,
         cwd: PathBuf,
-        bin: String,
+        provider: Provider,
         resume: Option<String>,
-        mode: Option<String>,
+        launch: Launch,
+        hook: Option<String>,
         history: Vec<Value>,
     ) -> std::io::Result<Arc<Self>> {
         let resumed = resume.is_some();
-        let run = Self::new(id, cwd, bin, resume, mode, history);
+        let run = Self::new(id, cwd, provider, resume, launch, hook, history);
         run.spawn(resumed)?;
         Ok(run)
     }
@@ -121,21 +296,25 @@ impl Run {
     pub fn new(
         id: String,
         cwd: PathBuf,
-        bin: String,
+        provider: Provider,
         resume: Option<String>,
-        mode: Option<String>,
+        launch: Launch,
+        hook: Option<String>,
         history: Vec<Value>,
     ) -> Arc<Self> {
-        let (tx, _) = broadcast::channel(1024);
+        let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let shown = cwd.display().to_string();
-        let session = resume.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let session = resume.unwrap_or_else(|| match provider {
+            Provider::Acp(_) => String::new(),
+            _ => uuid::Uuid::new_v4().to_string(),
+        });
         let mut items: VecDeque<Value> = history.into();
         let dropped = items.len().saturating_sub(ITEMS);
         items.drain(..dropped);
         Arc::new(Self {
             id,
             cwd,
-            bin,
+            provider,
             tx,
             inner: Mutex::new(Inner {
                 epoch: String::new(),
@@ -143,9 +322,16 @@ impl Run {
                 ring: VecDeque::new(),
                 state: State {
                     status: "stopped",
+                    provider: provider.name(),
+                    terminal_resume: match provider {
+                        Provider::Acp(p) => p.has_terminal(),
+                        _ => true,
+                    },
                     cwd: shown,
                     session,
-                    mode,
+                    mode: launch.mode,
+                    model: launch.model,
+                    effort: launch.effort,
                     items,
                     ..State::default()
                 },
@@ -159,35 +345,65 @@ impl Run {
                 stopping: false,
                 pending: HashMap::new(),
                 modes: HashMap::new(),
+                model_reqs: HashSet::new(),
+                inbox: VecDeque::new(),
+                recent_messages: VecDeque::new(),
+                relay_slots: 0,
+                hook: hook.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()),
+                relay: false,
+                bot: None,
+                rpc: HashMap::new(),
+                rpc_next: 0,
+                codex_turn: None,
+                resuming: false,
+                patches: HashMap::new(),
+                acp: acp::Stream::default(),
             }),
         })
     }
 
     /// Restart a stopped or failed run, resuming its conversation under a new epoch.
     pub fn restart(self: &Arc<Self>) -> Result<(), &'static str> {
-        if self.inner.lock().unwrap().stdin.is_some() {
-            return Err("still running");
-        }
-        self.spawn(true).map_err(|_| "spawn failed")
+        let resume = {
+            let inner = self.inner.lock().unwrap();
+            if inner.stdin.is_some() || inner.child_pid.is_some() {
+                return Err("still running");
+            }
+            if !inner.state.session.is_empty() && inner.state.can_load == Some(false) {
+                return Err("the agent cannot reload this session");
+            }
+            !inner.state.session.is_empty()
+        };
+        self.spawn(resume).map_err(|_| "spawn failed")
     }
 
     fn spawn(self: &Arc<Self>, resume: bool) -> std::io::Result<()> {
-        let (session, mode) = {
+        let (session, launch) = {
             let inner = self.inner.lock().unwrap();
-            (inner.state.session.clone(), inner.state.mode.clone())
+            let st = &inner.state;
+            let launch = Launch {
+                mode: st.mode.clone(),
+                model: st.model.clone(),
+                effort: st.effort.clone(),
+            };
+            (st.session.clone(), launch)
         };
-        let mut cmd = Command::new(&self.bin);
-        cmd.args(claude::args(
-            resume.then_some(session.as_str()),
-            &session,
-            mode.as_deref(),
-        ))
-        .current_dir(&self.cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .process_group(0);
+        let mut cmd = Command::new(self.provider.bin());
+        match self.provider {
+            Provider::Claude => cmd.args(claude::args(
+                resume.then_some(session.as_str()),
+                &session,
+                &launch,
+            )),
+            Provider::Codex => cmd.arg("app-server"),
+            Provider::Acp(p) => cmd.args(p.args),
+        };
+        cmd.current_dir(&self.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .process_group(0);
         for (key, _) in std::env::vars_os() {
             if key.to_str().is_some_and(crate::pty::agent_host_var) {
                 cmd.env_remove(&key);
@@ -199,10 +415,18 @@ impl Run {
                 None => cmd.env_remove(key),
             };
         }
+        // lets the agent name itself when it messages another run (`tramecli agent send`)
+        cmd.env("TRAME_AGENT_RUN", &self.id);
         let mut child = cmd.spawn()?;
         let (stdin_tx, stdin_rx) = mpsc::channel(STDIN_QUEUE);
         {
             let mut inner = self.inner.lock().unwrap();
+            if inner.child_pid.is_some() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "agent is still running",
+                ));
+            }
             // a new incarnation: old cursors and commands cannot apply to it
             inner.epoch = uuid::Uuid::new_v4().simple().to_string();
             inner.seq = 0;
@@ -214,14 +438,47 @@ impl Run {
             inner.state.error = None;
             inner.state.partial.clear();
             inner.state.stderr.clear();
+            inner.rpc.clear();
+            inner.codex_turn = None;
+            // a fresh Codex thread gets its id from Codex; resuming one keeps it
+            inner.resuming = resume;
+            inner.acp = acp::Stream::default();
+            if matches!(self.provider, Provider::Acp(_)) {
+                if resume {
+                    inner.acp.previous =
+                        Some((std::mem::take(&mut inner.state.items), inner.state.dropped));
+                    inner.state.dropped = 0;
+                }
+                inner.state.commands.clear();
+                inner.state.models.clear();
+                inner.state.modes.clear();
+                inner.state.mode = None;
+                inner.state.model = None;
+            }
             let snapshot = snapshot(&inner);
             let _ = self.tx.send(snapshot);
         }
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
-        let init = self.next_request();
-        let _ = stdin_tx.try_send(claude::initialize(&init).to_string());
+        let init = match self.provider {
+            Provider::Claude => {
+                let init = self.next_request();
+                let _ = stdin_tx.try_send(claude::initialize(&init).to_string());
+                init
+            }
+            Provider::Codex => {
+                let id = self.rpc(Rpc::Initialize);
+                let _ = stdin_tx
+                    .try_send(codex::request(id, "initialize", &codex::initialize()).to_string());
+                String::new()
+            }
+            Provider::Acp(_) => {
+                let id = self.rpc(Rpc::Initialize);
+                let _ = stdin_tx.try_send(acp::initialize(id).to_string());
+                String::new()
+            }
+        };
         tokio::spawn(write_stdin(stdin, stdin_rx));
         let errors = tokio::spawn(read_stderr(self.clone(), stderr));
         tokio::spawn(self.clone().supervise(child, stdout, errors, init));
@@ -234,6 +491,15 @@ impl Run {
         format!("trame-{}", inner.requests)
     }
 
+    /// Allocate and track an outgoing JSON-RPC request.
+    fn rpc(&self, purpose: Rpc) -> u64 {
+        let mut inner = self.inner.lock().unwrap();
+        inner.rpc_next += 1;
+        let id = inner.rpc_next;
+        inner.rpc.insert(id, purpose);
+        id
+    }
+
     fn send(&self, line: &Value) -> bool {
         let stdin = self.inner.lock().unwrap().stdin.clone();
         stdin.is_some_and(|s| s.try_send(line.to_string()).is_ok())
@@ -242,7 +508,17 @@ impl Run {
     /// Apply an event to the state and hand it to every client, in one step under the lock.
     fn publish(&self, kind: &str, payload: Value) {
         let mut inner = self.inner.lock().unwrap();
+        self.emit(&mut inner, kind, payload);
+        if kind == "turn.finished" || (kind == "run.state" && inner.state.status == "ready") {
+            self.pump(&mut inner);
+        }
+    }
+
+    fn emit(&self, inner: &mut Inner, kind: &str, mut payload: Value) {
         apply(&mut inner.state, kind, &payload);
+        if kind == "run.info" && matches!(self.provider, Provider::Acp(_)) {
+            payload["capabilities"] = inner.state.capabilities();
+        }
         inner.seq += 1;
         let mut event = json!({
             "type": "event", "v": 1, "runId": self.id, "epoch": inner.epoch, "seq": inner.seq,
@@ -254,6 +530,152 @@ impl Run {
             inner.ring.pop_front();
         }
         let _ = self.tx.send(event);
+    }
+
+    /// Start a turn with `text`; `from` names who sent it when it came through the inbox.
+    fn send_prompt(&self, inner: &mut Inner, text: &str, from: Option<&str>) -> Reply {
+        if inner.state.status != "ready" || !inner.pending.is_empty() || inner.stopping {
+            return Err("busy");
+        }
+        let stdin = inner.stdin.as_ref().ok_or("not running")?;
+        let permit = stdin.try_reserve().map_err(|_| "input queue full")?;
+        // the agent sees who wrote: a hook, another run, a relayed agent
+        let said = match from {
+            Some(from) => format!("Message from {from}:\n\n{text}"),
+            None => text.to_owned(),
+        };
+        let line = match self.provider {
+            Provider::Claude => claude::user_message(&said),
+            Provider::Acp(_) => {
+                inner.rpc_next += 1;
+                inner.rpc.insert(inner.rpc_next, Rpc::Turn);
+                acp::request(
+                    inner.rpc_next,
+                    "session/prompt",
+                    json!({"sessionId":inner.state.session,"prompt":[{"type":"text","text":said}]}),
+                )
+            }
+            Provider::Codex => {
+                inner.rpc_next += 1;
+                let id = inner.rpc_next;
+                inner.rpc.insert(id, Rpc::Turn);
+                let params = json!({
+                    "threadId":inner.state.session,"input":codex::user_input(&said),"model":inner.state.model,"effort":inner.state.effort,
+                });
+                codex::request(id, "turn/start", &params)
+            }
+        };
+        permit.send(line.to_string());
+        if matches!(self.provider, Provider::Acp(_)) {
+            self.acp_flush(inner);
+        }
+        self.emit(inner, "turn.started", json!({}));
+        self.emit(
+            inner,
+            "item.completed",
+            json!({"kind":"user","text":text,"truncated":false,"ts":now(),"from":from}),
+        );
+        Ok(())
+    }
+
+    /// Queue a message from outside (a hook, another run, the relay) for this run's next idle moment.
+    pub fn deliver(
+        &self,
+        from: &str,
+        text: &str,
+        sender: Option<&str>,
+    ) -> Result<usize, &'static str> {
+        let mut inner = self.inner.lock().unwrap();
+        if sender.is_some() && inner.inbox.len() + inner.relay_slots >= INBOX {
+            return Err("inbox full");
+        }
+        if sender.is_none() {
+            if inner.relay_slots == 0 {
+                return Err("no reserved relay slot");
+            }
+            inner.relay_slots -= 1;
+        }
+        if let Some(sender) = sender {
+            let now = Instant::now();
+            while inner
+                .recent_messages
+                .front()
+                .is_some_and(|(t, _)| now.duration_since(*t) >= Duration::from_secs(60))
+            {
+                inner.recent_messages.pop_front();
+            }
+            if inner
+                .recent_messages
+                .iter()
+                .filter(|(_, key)| key == sender)
+                .count()
+                >= MESSAGES_PER_MINUTE
+            {
+                return Err("sender rate limit");
+            }
+            inner.recent_messages.push_back((now, sender.to_owned()));
+        }
+        inner.inbox.push_back((from.to_owned(), text.to_owned()));
+        let queued = inner.inbox.len();
+        self.emit(&mut inner, "inbox.queued", json!({"from":from,"text":text}));
+        self.pump(&mut inner);
+        Ok(queued)
+    }
+
+    fn pump(&self, inner: &mut Inner) {
+        if let Some((from, text)) = inner.inbox.pop_front() {
+            if self.send_prompt(inner, &text, Some(&from)).is_ok() {
+                self.emit(inner, "inbox.delivered", json!({"from":from}));
+            } else {
+                inner.inbox.push_front((from, text));
+            }
+        }
+    }
+
+    /// Take or give up the agent relay's incoming messages.
+    pub fn set_relay(&self, on: bool) {
+        self.inner.lock().unwrap().relay = on;
+        self.publish("relay.state", json!({"on":on}));
+    }
+
+    pub fn set_bot(&self, bot: Option<&str>) {
+        self.inner.lock().unwrap().bot = bot.map(str::to_owned);
+    }
+
+    pub fn bot(&self) -> Option<String> {
+        self.inner.lock().unwrap().bot.clone()
+    }
+
+    pub fn relay(&self) -> bool {
+        self.inner.lock().unwrap().relay
+    }
+
+    /// Show why the relay can't be read, once per change.
+    pub fn relay_error(&self, error: Option<&str>) {
+        let changed = self.inner.lock().unwrap().state.relay_error.as_deref() != error;
+        if changed {
+            self.publish("relay.state", json!({"on":self.relay(),"error":error}));
+        }
+    }
+
+    /// Reserve inbox slots before the relay marks its records read.
+    pub fn reserve_relay_slots(&self) -> usize {
+        let mut inner = self.inner.lock().unwrap();
+        inner.relay_slots = if inner.stdin.is_some() && inner.relay {
+            INBOX.saturating_sub(inner.inbox.len()).min(INBOX / 2)
+        } else {
+            0
+        };
+        inner.relay_slots
+    }
+
+    pub fn release_relay_slots(&self) {
+        self.inner.lock().unwrap().relay_slots = 0;
+    }
+
+    /// The secret a hook presents to post into this run's inbox.
+    pub fn hook_token(&self) -> String {
+        self.inner.lock().unwrap().hook.clone()
     }
 
     fn status(&self, status: &'static str) {
@@ -279,7 +701,7 @@ impl Run {
             .map_or(inner.seq + 1, |e| e["seq"].as_u64().unwrap_or(0));
         let first = match (epoch, after) {
             (Some(e), Some(after))
-                if e == inner.epoch && after + 1 >= oldest && after <= inner.seq =>
+                if e == inner.epoch && after >= oldest.saturating_sub(1) && after <= inner.seq =>
             {
                 inner
                     .ring
@@ -293,13 +715,64 @@ impl Run {
         Attached { lease, first, rx }
     }
 
+    /// Replace an overrun subscription at the same watermark as its recovery snapshot.
+    pub async fn next_event(&self, rx: &mut broadcast::Receiver<Value>) -> Option<Value> {
+        match rx.recv().await {
+            Ok(event) => Some(event),
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                let inner = self.inner.lock().unwrap();
+                *rx = self.tx.subscribe();
+                Some(snapshot(&inner))
+            }
+            Err(broadcast::error::RecvError::Closed) => None,
+        }
+    }
+
     /// The state now, for a client that fell behind the live stream.
     pub fn snapshot(&self) -> Value {
         snapshot(&self.inner.lock().unwrap())
     }
 
+    /// Interrupt only the incarnation and turn named by an external Stop button.
+    pub(super) fn interrupt_turn(&self, epoch: &str, turn: u64) -> Reply {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.epoch != epoch || inner.state.turn != turn || inner.state.status != "busy" {
+            return Err("this turn is no longer running");
+        }
+        self.interrupt_locked(&mut inner)
+    }
+
+    fn interrupt_locked(&self, inner: &mut Inner) -> Reply {
+        let stdin = inner.stdin.clone().ok_or("not running")?;
+        let permit = stdin.try_reserve().map_err(|_| "input queue full")?;
+        match self.provider {
+            Provider::Acp(_) => self.acp_interrupt(inner, permit),
+            Provider::Claude => {
+                inner.requests += 1;
+                permit.send(claude::interrupt(&format!("trame-{}", inner.requests)).to_string());
+            }
+            Provider::Codex => {
+                let turn = inner
+                    .codex_turn
+                    .as_ref()
+                    .ok_or("the turn hasn't started yet")?;
+                inner.rpc_next += 1;
+                let id = inner.rpc_next;
+                inner.rpc.insert(id, Rpc::Other);
+                let line = codex::request(
+                    id,
+                    "turn/interrupt",
+                    &json!({"threadId":inner.state.session,"turnId":turn}),
+                );
+                permit.send(line.to_string());
+            }
+        }
+        self.emit(inner, "run.state", json!({"status":"interrupting"}));
+        Ok(())
+    }
+
     /// Check and run one client command; `lease` is the sender's writer lease.
-    pub fn command(&self, lease: u64, cmd: &Value) -> Reply {
+    pub fn command(self: &Arc<Self>, lease: u64, cmd: &Value) -> Reply {
         let id = cmd["commandId"]
             .as_str()
             .ok_or("commandId required")?
@@ -328,11 +801,13 @@ impl Run {
             match (cmd["kind"].as_str(), inner.state.status) {
                 (Some("prompt"), "ready") => {}
                 (Some("prompt"), _) => return Err("busy"),
-                (Some("interrupt"), "busy") => {}
+                (Some("interrupt"), "busy") => return self.interrupt_locked(&mut inner),
                 (Some("interrupt"), _) => return Err("nothing to interrupt"),
                 (Some("stop" | "answer"), _) => {}
-                (Some("setMode"), "ready" | "busy") => {}
-                (Some("setMode"), _) => return Err("not ready"),
+                (Some("setMode" | "setModel"), "ready" | "busy") => {}
+                (Some("setMode" | "setModel"), _) => return Err("not ready"),
+                (Some("setEffort"), "ready") => {}
+                (Some("setEffort"), _) => return Err("finish the turn first"),
                 _ => return Err("unknown command"),
             }
             text = cmd["payload"]["text"]
@@ -345,25 +820,17 @@ impl Run {
                 if text.trim().is_empty() {
                     return Err("empty prompt");
                 }
-                if !self.send(&claude::user_message(&text)) {
-                    return Err("input queue full");
-                }
-                self.publish("turn.started", json!({}));
-                self.publish(
-                    "item.completed",
-                    json!({"kind":"user","text":text,"truncated":false,"ts":now()}),
-                );
-            }
-            Some("interrupt") => {
-                let id = self.next_request();
-                if !self.send(&claude::interrupt(&id)) {
-                    return Err("input queue full");
-                }
-                self.status("interrupting");
+                self.send_prompt(&mut self.inner.lock().unwrap(), &text, None)?;
             }
             Some("answer") => return self.answer(&cmd["payload"]),
             Some("setMode") => {
                 let mode = cmd["payload"]["mode"].as_str().unwrap_or_default();
+                if matches!(self.provider, Provider::Acp(_)) {
+                    return self.acp_choice("mode", mode);
+                }
+                if self.provider == Provider::Codex {
+                    return Err("Codex has no permission modes to switch");
+                }
                 if !MODES.contains(&mode) {
                     return Err("unknown mode");
                 }
@@ -377,6 +844,40 @@ impl Run {
                     return Err("input queue full");
                 }
             }
+            Some("setModel") => {
+                let model = cmd["payload"]["model"].as_str().unwrap_or_default();
+                match self.provider {
+                    Provider::Acp(_) => return self.acp_choice("model", model),
+                    _ if !valid_choice(model) => return Err("unknown model"),
+                    Provider::Claude => {
+                        let id = self.next_request();
+                        self.inner.lock().unwrap().model_reqs.insert(id.clone());
+                        if !self.send(&claude::set_model(&id, model)) {
+                            return Err("input queue full");
+                        }
+                    }
+                    Provider::Codex => self.publish("run.info", json!({"model":model})),
+                }
+            }
+            Some("setEffort") if matches!(self.provider, Provider::Acp(_)) => {
+                return Err("no effort control");
+            }
+            Some("setEffort") => {
+                let effort = cmd["payload"]["effort"].as_str().unwrap_or_default();
+                if !valid_choice(effort) {
+                    return Err("unknown effort");
+                }
+                self.publish("run.info", json!({"effort":effort}));
+                // Claude takes effort only at launch: resume the same conversation with it
+                if self.provider == Provider::Claude {
+                    let run = self.clone();
+                    tokio::spawn(async move {
+                        if run.stop_and_wait(Duration::from_secs(6)).await {
+                            let _ = run.spawn(true);
+                        }
+                    });
+                }
+            }
             _ => self.stop(),
         }
         Ok(())
@@ -385,6 +886,9 @@ impl Run {
     /// Answer a request the CLI is blocked on, once; a withdrawn or answered request is refused.
     fn answer(&self, p: &Value) -> Reply {
         let id = p["requestId"].as_str().ok_or("requestId required")?;
+        if matches!(self.provider, Provider::Acp(_)) {
+            return self.acp_answer(id, &p["decision"]);
+        }
         let request = self
             .inner
             .lock()
@@ -395,6 +899,9 @@ impl Run {
         let input = &request["input"];
         let decision = p["decision"].as_str().unwrap_or_default();
         let message = p["message"].as_str().filter(|m| !m.trim().is_empty());
+        if self.provider == Provider::Codex {
+            return self.answer_codex(id, request, decision, p);
+        }
         let allow = |updated: &Value| json!({"behavior":"allow","updatedInput":updated});
         let deny = |text: &str| json!({"behavior":"deny","message":text});
         let response = match (request["kind"].as_str(), decision) {
@@ -439,6 +946,43 @@ impl Run {
         Ok(())
     }
 
+    /// Codex's answers: `accept`/`decline` for approvals, answers keyed by question id.
+    fn answer_codex(&self, id: &str, request: Value, decision: &str, p: &Value) -> Reply {
+        let result = match (request["kind"].as_str(), decision) {
+            (Some("permission"), "allow") => json!({"decision":"accept"}),
+            (Some("permission"), "deny") => json!({"decision":"decline"}),
+            (Some("question"), "answer" | "deny") => {
+                let given = p["answers"].as_object().cloned().unwrap_or_default();
+                let answers: serde_json::Map<String, Value> = request["input"]["questions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|q| {
+                        let text = given.get(q["question"].as_str()?)?.as_str()?;
+                        Some((q["id"].as_str()?.to_owned(), json!({"answers":[text]})))
+                    })
+                    .collect();
+                json!({"answers":answers})
+            }
+            _ => {
+                self.inner
+                    .lock()
+                    .unwrap()
+                    .pending
+                    .insert(id.to_owned(), request);
+                return Err("unknown decision");
+            }
+        };
+        if !self.send(&codex::respond(&request["rpcId"], &result)) {
+            return Err("input queue full");
+        }
+        self.publish(
+            "interaction.resolved",
+            json!({"requestId":id,"decision":decision}),
+        );
+        Ok(())
+    }
+
     /// End the child: close its input, then signal its process group if it lingers.
     pub fn stop(&self) {
         let pid = {
@@ -470,7 +1014,23 @@ impl Run {
     /// What survives a restart: enough to resume the conversation in its folder and mode.
     pub fn record(&self) -> Value {
         let inner = self.inner.lock().unwrap();
-        json!({"id":self.id,"provider":"claude","cwd":self.cwd,"sessionId":inner.state.session,"mode":inner.state.mode})
+        json!({
+            "id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"sessionId":inner.state.session,
+            "canLoad":inner.state.can_load,
+            "mode":inner.state.mode,"model":inner.state.model,"effort":inner.state.effort,"hook":inner.hook,"relay":inner.relay,"bot":inner.bot,
+        })
+    }
+
+    pub(super) fn terminal_command(&self) -> Option<String> {
+        let i = self.inner.lock().unwrap();
+        i.state
+            .terminal_resume
+            .then(|| self.provider.resume_command(&i.state.session))
+            .flatten()
+    }
+
+    pub(super) fn restore_can_load(&self, value: Option<bool>) {
+        self.inner.lock().unwrap().state.can_load = value;
     }
 
     pub fn session(&self) -> String {
@@ -502,7 +1062,7 @@ impl Run {
 
     pub fn summary(&self) -> Value {
         let inner = self.inner.lock().unwrap();
-        json!({"id":self.id,"cwd":self.cwd,"epoch":inner.epoch,"status":inner.state.status,"sessionId":inner.state.session})
+        json!({"id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"epoch":inner.epoch,"status":inner.state.status,"sessionId":inner.state.session,"bot":inner.bot})
     }
 
     async fn supervise(
@@ -526,14 +1086,15 @@ impl Run {
                     if line.trim().is_empty() {
                         continue;
                     }
-                    match claude::decode(&line) {
-                        None => {
-                            self.publish(
-                                "run.warning",
-                                json!({"text":"skipped a malformed frame"}),
-                            );
+                    let decoded = match self.provider {
+                        Provider::Claude => {
+                            claude::decode(&line).map(|f| self.frame(f, &mut init_id))
                         }
-                        Some(frame) => self.frame(frame, &mut init_id),
+                        Provider::Acp(_) => codex::decode(&line).map(|m| self.acp_message(m)),
+                        Provider::Codex => codex::decode(&line).map(|m| self.codex(m)),
+                    };
+                    if decoded.is_none() {
+                        self.publish("run.warning", json!({"text":"skipped a malformed frame"}));
                     }
                 }
             }
@@ -555,37 +1116,40 @@ impl Run {
                 json!({"requestId":id,"reason":"exited"}),
             );
         }
-        let (stopping, tail) = {
-            let mut inner = self.inner.lock().unwrap();
-            inner.stdin = None;
-            inner.child_pid = None;
-            (
-                inner.stopping,
-                inner
-                    .state
-                    .stderr
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            )
-        };
-        if stopping {
-            self.publish("run.state", json!({"status":"stopped","code":code}));
-        } else {
-            let error = if tail.is_empty() {
-                format!(
-                    "the agent exited (code {})",
-                    code.map_or("none".into(), |c| c.to_string())
-                )
-            } else {
-                tail
-            };
-            self.publish(
-                "run.state",
-                json!({"status":"failed","code":code,"error":error}),
-            );
+        let mut inner = self.inner.lock().unwrap();
+        inner.stdin = None;
+        inner.child_pid = None;
+        if let Some((items, dropped)) = inner.acp.previous.take() {
+            inner.state.items = items;
+            inner.state.dropped = dropped;
+            inner.state.partial.clear();
+            // Reconnecting clients must also see the history restored after a failed load.
+            inner.ring.clear();
+            inner.seq += 1;
+            let _ = self.tx.send(snapshot(&inner));
         }
+        let status = if inner.stopping {
+            json!({"status":"stopped","code":code})
+        } else {
+            let error = inner.state.error.clone().unwrap_or_else(|| {
+                if inner.state.stderr.is_empty() {
+                    format!(
+                        "the agent exited (code {})",
+                        code.map_or("none".into(), |c| c.to_string())
+                    )
+                } else {
+                    inner
+                        .state
+                        .stderr
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+            });
+            json!({"status":"failed","code":code,"error":error})
+        };
+        self.emit(&mut inner, "run.state", status);
     }
 
     fn frame(&self, frame: Frame, init_id: &mut Option<String>) {
@@ -663,17 +1227,41 @@ impl Run {
                     json!({"requestId":id,"subtype":subtype,"tool":body["tool_name"]}),
                 );
             }
-            Frame::Response { id, error } => {
+            Frame::Response { id, error, body } => {
                 // taken out of the lock first: publish locks it again
-                let mode = self.inner.lock().unwrap().modes.remove(&id);
+                let (mode, model) = {
+                    let mut inner = self.inner.lock().unwrap();
+                    (inner.modes.remove(&id), inner.model_reqs.remove(&id))
+                };
                 if init_id.as_deref() == Some(id.as_str()) {
                     *init_id = None;
                     match error {
-                        None => self.status("ready"),
+                        None => {
+                            // the CLI says which mode it starts in and which models it offers
+                            let models: Vec<Value> = body["models"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|m| json!({
+                                    "value": m["value"], "resolved": m["resolvedModel"], "label": m["displayName"], "description": m["description"],
+                                    "efforts": m["supportedEffortLevels"],
+                                }))
+                                .collect();
+                            // the CLI doesn't say its effort: it starts at the one its settings give
+                            let effort = self.inner.lock().unwrap().state.effort.clone();
+                            let effort = effort.or_else(|| claude::default_effort(&self.cwd));
+                            self.publish(
+                                "run.info",
+                                json!({"mode":body["current_permission_mode"],"models":models,"effort":effort}),
+                            );
+                            self.status("ready");
+                        }
                         Some(e) => self.publish("run.state", json!({"status":"failed","error":e})),
                     }
                 } else if let Some(mode) = mode.filter(|_| error.is_none()) {
                     self.publish("run.info", json!({"mode":mode}));
+                } else if model && error.is_none() {
+                    self.publish("run.info", json!({"model":body["model"]}));
                 } else if let Some(e) = error {
                     self.publish("run.warning", json!({"text":e,"requestId":id}));
                 }
@@ -688,6 +1276,207 @@ impl Run {
             Frame::Other(_) => {}
         }
     }
+}
+
+impl Run {
+    fn codex(&self, msg: Msg) {
+        match msg {
+            Msg::Response { id, result, error } => {
+                let purpose = id
+                    .as_u64()
+                    .and_then(|id| self.inner.lock().unwrap().rpc.remove(&id));
+                match (purpose, error) {
+                    (Some(Rpc::Initialize), None) => {
+                        self.send(&codex::notify("initialized"));
+                        let (cwd, resume) = {
+                            let inner = self.inner.lock().unwrap();
+                            (
+                                inner.state.cwd.clone(),
+                                inner.resuming.then(|| inner.state.session.clone()),
+                            )
+                        };
+                        let (method, params) = codex::thread(&cwd, resume.as_deref());
+                        self.send(&codex::request(self.rpc(Rpc::Thread), method, &params));
+                    }
+                    (Some(Rpc::Thread), None) => {
+                        let thread = result["thread"]["id"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
+                        let expected = self.session();
+                        if self.inner.lock().unwrap().resuming && thread != expected {
+                            self.publish(
+                                "run.warning",
+                                json!({"text":format!("Codex resumed thread {thread} instead of {expected}")}),
+                            );
+                        }
+                        self.publish(
+                            "run.info",
+                            json!({"sessionId":thread,"model":result["model"],"effort":result["reasoningEffort"]}),
+                        );
+                        self.status("ready");
+                        // the models and efforts offered, for the pickers
+                        self.send(&codex::request(
+                            self.rpc(Rpc::Models),
+                            "model/list",
+                            &json!({}),
+                        ));
+                    }
+                    (Some(Rpc::Models), None) => {
+                        let models: Vec<Value> = result["data"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|m| m["hidden"] != true)
+                            .map(|m| {
+                                let efforts: Vec<Value> = m["supportedReasoningEfforts"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .map(|e| e["reasoningEffort"].clone())
+                                    .collect();
+                                json!({"value":m["model"],"label":m["displayName"],"description":m["description"],"efforts":efforts})
+                            })
+                            .collect();
+                        self.publish("run.info", json!({"models":models}));
+                    }
+                    (Some(Rpc::Initialize | Rpc::Thread), Some(e)) => {
+                        self.publish("run.state", json!({"status":"failed","error":e}));
+                    }
+                    (Some(Rpc::Turn), Some(e)) => {
+                        self.publish("run.warning", json!({"text":e}));
+                        self.publish(
+                            "turn.finished",
+                            json!({"outcome":"error","subtype":"rejected"}),
+                        );
+                    }
+                    (Some(Rpc::Turn), None) => {
+                        self.inner.lock().unwrap().codex_turn =
+                            result["turn"]["id"].as_str().map(str::to_owned);
+                    }
+                    (_, Some(e)) => self.publish("run.warning", json!({"text":e})),
+                    _ => {}
+                }
+            }
+            Msg::Notification { method, params } => match method.as_str() {
+                "item/agentMessage/delta" => {
+                    self.publish("item.delta", json!({"text":params["delta"]}));
+                }
+                // a file change is shown in its approval before it completes
+                "item/started" if params["item"]["type"] == "fileChange" => {
+                    let id = params["item"]["id"].as_str().unwrap_or_default().to_owned();
+                    let patch = codex::patch(&params["item"]["changes"]);
+                    self.inner.lock().unwrap().patches.insert(id, patch);
+                }
+                "item/completed" => {
+                    for mut item in codex::items(&params["item"]) {
+                        item["ts"] = now().into();
+                        self.publish("item.completed", item);
+                    }
+                }
+                "turn/started" => {
+                    self.inner.lock().unwrap().codex_turn =
+                        params["turn"]["id"].as_str().map(str::to_owned);
+                }
+                "turn/completed" => {
+                    self.inner.lock().unwrap().codex_turn = None;
+                    let outcome = match params["turn"]["status"].as_str() {
+                        Some("completed") => "success",
+                        Some("interrupted") => "interrupted",
+                        _ => "error",
+                    };
+                    self.publish(
+                        "turn.finished",
+                        json!({"outcome":outcome,"subtype":params["turn"]["status"]}),
+                    );
+                }
+                "error" if params["willRetry"] != true => {
+                    self.publish("run.warning", json!({"text":params["error"]["message"]}));
+                }
+                // answered elsewhere or withdrawn: a late answer must not reach Codex
+                "serverRequest/resolved" => {
+                    let id = request_key(&params["requestId"]);
+                    if self.inner.lock().unwrap().pending.remove(&id).is_some() {
+                        self.publish("interaction.cancelled", json!({"requestId":id}));
+                    }
+                }
+                _ => {}
+            },
+            Msg::Request { id, method, params } => {
+                let key = request_key(&id);
+                let request = match method.as_str() {
+                    "item/commandExecution/requestApproval" => Some(json!({
+                        "kind": "permission", "tool": "Bash",
+                        "input": {"command": params["command"], "cwd": params["cwd"], "description": params["reason"]},
+                    })),
+                    "item/fileChange/requestApproval" => {
+                        let item = params["itemId"].as_str().unwrap_or_default();
+                        let patch = self
+                            .inner
+                            .lock()
+                            .unwrap()
+                            .patches
+                            .get(item)
+                            .cloned()
+                            .unwrap_or_default();
+                        Some(
+                            json!({"kind":"permission","tool":"apply_patch","input":{"input":patch,"description":params["reason"]}}),
+                        )
+                    }
+                    "item/tool/requestUserInput" => {
+                        let questions: Vec<Value> = params["questions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|q| {
+                                json!({
+                                    "id": q["id"], "question": q["question"], "header": q["header"], "multiSelect": false,
+                                    "options": q["options"].as_array().map(|o| o.iter().map(|o| json!({"label":o["label"],"description":o["description"]})).collect::<Vec<_>>()),
+                                })
+                            })
+                            .collect();
+                        Some(
+                            json!({"kind":"question","tool":"request_user_input","input":{"questions":questions}}),
+                        )
+                    }
+                    _ => None,
+                };
+                if let Some(mut request) = request {
+                    request["requestId"] = key.clone().into();
+                    request["rpcId"] = id;
+                    self.inner
+                        .lock()
+                        .unwrap()
+                        .pending
+                        .insert(key, request.clone());
+                    self.publish("interaction.requested", request);
+                } else {
+                    // a blocking request with no UI must fail, not leave the turn hanging
+                    self.send(&codex::refuse(
+                        &id,
+                        "Trame's agent view can't answer this request",
+                    ));
+                    self.publish(
+                        "interaction.denied",
+                        json!({"requestId":key,"subtype":method}),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A model or effort name as the CLIs spell them: `claude-opus-5-5`, `gpt-6.2`, `xhigh`.
+pub(crate) fn valid_choice(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 80
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.:[]".contains(c))
+}
+
+/// A JSON-RPC id as the string key clients answer by.
+fn request_key(id: &Value) -> String {
+    id.as_str().map_or_else(|| id.to_string(), str::to_owned)
 }
 
 fn now() -> String {
@@ -725,17 +1514,37 @@ fn apply(state: &mut State, kind: &str, p: &Value) {
                 .map(str::to_owned)
                 .or(state.model.take());
             state.mode = p["mode"].as_str().map(str::to_owned).or(state.mode.take());
+            if let Some(e) = p["effort"].as_str() {
+                state.effort = Some(e.to_owned());
+            }
+            if let Some(commands) = p["commands"].as_array() {
+                commands.clone_into(&mut state.commands);
+            }
+            if let Some(modes) = p["modes"].as_array() {
+                modes.clone_into(&mut state.modes);
+            }
+            if let Some(models) = p["models"].as_array() {
+                models.clone_into(&mut state.models);
+            }
         }
         "turn.started" => {
             state.turn += 1;
+            state.outcome = None;
             state.status = "busy";
             state.partial.clear();
         }
         "turn.finished" => {
+            state.outcome = p["outcome"].as_str().map(str::to_owned);
             state.status = "ready";
             state.partial.clear();
         }
         "interaction.requested" => state.interactions.push(p.clone()),
+        "inbox.queued" => state.queued += 1,
+        "relay.state" => {
+            state.relay = p["on"] == true;
+            state.relay_error = p["error"].as_str().map(str::to_owned);
+        }
+        "inbox.delivered" => state.queued = state.queued.saturating_sub(1),
         "interaction.resolved" | "interaction.cancelled" => {
             state
                 .interactions
@@ -828,6 +1637,88 @@ fn signal_group(pid: i32, sig: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inbox_preserves_claimed_slots_and_limits_each_sender() {
+        let run = Run::new(
+            "test".into(),
+            PathBuf::new(),
+            Provider::Claude,
+            None,
+            Launch::default(),
+            None,
+            vec![],
+        );
+        let (stdin, mut reader) = mpsc::channel(1);
+        {
+            let mut inner = run.inner.lock().unwrap();
+            inner.stdin = Some(stdin);
+            inner.relay = true;
+        }
+        let slots = run.reserve_relay_slots();
+        for _ in 0..(INBOX - slots) {
+            run.deliver("ci", "ping", Some("hook")).unwrap();
+        }
+        assert_eq!(run.deliver("ci", "extra", Some("hook")), Err("inbox full"));
+        for _ in 0..slots {
+            run.deliver("peer", "relay", None).unwrap();
+        }
+        run.release_relay_slots();
+        run.status("ready");
+        for _ in 0..INBOX {
+            let _ = reader.try_recv().unwrap();
+            run.publish("turn.finished", json!({"outcome":"success"}));
+        }
+        for _ in (INBOX - slots)..MESSAGES_PER_MINUTE {
+            run.deliver("ci", "ping", Some("hook")).unwrap();
+            let _ = reader.try_recv().unwrap();
+            run.publish("turn.finished", json!({"outcome":"success"}));
+        }
+        assert_eq!(
+            run.deliver("another label", "extra", Some("hook")),
+            Err("sender rate limit")
+        );
+        assert!(run.deliver("local", "turn", Some("app")).is_ok());
+        assert_eq!(
+            run.interrupt_turn("old", 1),
+            Err("this turn is no longer running")
+        );
+    }
+
+    #[tokio::test]
+    async fn lagging_writer_recovers_at_the_snapshot_watermark() {
+        let run = Run::new(
+            "test".into(),
+            PathBuf::new(),
+            Provider::Claude,
+            None,
+            Launch::default(),
+            None,
+            vec![],
+        );
+        let mut slow = run.attach(None, None, true);
+        let current = run.attach(None, None, true);
+        let count = BROADCAST_CAPACITY + 1;
+        for _ in 0..count {
+            run.publish("item.delta", json!({"text":"x"}));
+        }
+        run.publish("interaction.requested", json!({"requestId":"pending"}));
+
+        let recovered = run.next_event(&mut slow.rx).await.unwrap();
+        assert_eq!(recovered["type"], "snapshot");
+        assert_eq!(recovered["writer"], current.lease);
+        assert_eq!(recovered["seq"], count + 1);
+        assert_eq!(recovered["state"]["partial"], "x".repeat(count));
+        assert_eq!(
+            recovered["state"]["interactions"][0]["requestId"],
+            "pending"
+        );
+
+        run.publish("interaction.resolved", json!({"requestId":"pending"}));
+        let next = run.next_event(&mut slow.rx).await.unwrap();
+        assert_eq!(next["seq"], count + 2);
+        assert_eq!(next["kind"], "interaction.resolved");
+    }
 
     #[tokio::test]
     async fn next_line_splits_caps_and_keeps_a_last_unterminated_line() {

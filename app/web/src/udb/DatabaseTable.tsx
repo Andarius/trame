@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { Plus } from "lucide-react";
 import {
   createUdbRow,
   getUdb,
@@ -22,8 +23,9 @@ import {
   updateUdb,
   updateUdbProp,
 } from "../api";
+import { DatabaseDisplay } from "./DatabaseDisplay";
 import { useRowComments } from "./row-comments";
-import { EmptyState, EntityIcon, numberCodec, Select, useLocalStorage } from "../ui/ui";
+import { Button, EmptyState, EntityIcon, numberCodec, Select, useLocalStorage } from "../ui/ui";
 import { Cell, ColumnRanges, IconPicker, TableProps } from "./cells";
 import { PropertyEditor, TYPE_GLYPH } from "./PropertyEditor";
 import { RowPanel } from "./RowPanel";
@@ -43,7 +45,6 @@ import {
   type ViewConfig,
   type ViewTabs,
   ViewTabsBar,
-  ViewToolbar,
 } from "./view";
 
 const DEFAULT_WIDTH: Record<string, number> = {
@@ -255,7 +256,7 @@ function SummaryBody(
       ))}
       {aggProps.length === 0 && (
         <EmptyState block className="px-2 pt-4 text-[12px]">
-          Pick an aggregate in ▤ Group (avg, sum, …) to fill the columns.
+          Pick an aggregate in Display › Group (avg, sum, …) to fill the columns.
         </EmptyState>
       )}
     </>
@@ -577,16 +578,17 @@ export const DatabaseView = memo(function DatabaseView(
     <TableProps.Provider value={props}>
     <div className="flex min-h-0 flex-1">
       <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex items-center gap-2 px-6 pt-2">
+        <div className={`flex min-w-0 items-center gap-2 px-6 ${compact ? "pt-2" : "border-b border-line-soft py-2"}`}>
           <ViewTabsBar state={tabState} props={props} onChange={changeTabs} readOnly={compact} />
-        </div>
-        <div className={`${compact ? "hidden" : "flex"} items-center gap-2 border-b border-line-soft px-6 py-2`}>
-          <ViewToolbar props={props} view={view} onChange={changeView} />
-          <span className="flex-1" />
-          {(view.filters.length > 0 || view.sorts.length > 0) && (
-            <span className="text-[11px] text-ink-muted/70">
-              {rows.length} of {data.rows.length}
-            </span>
+          {!compact && (
+            <div className="ml-auto flex shrink-0 items-center gap-2">
+              {(view.filters.length > 0 || view.sorts.length > 0) && (
+                <span className="whitespace-nowrap text-[11px] text-ink-muted/70">
+                  {rows.length} of {data.rows.length}
+                </span>
+              )}
+              <DatabaseDisplay props={props} view={view} onChange={changeView} />
+            </div>
           )}
         </div>
         <div className={`min-w-0 flex-1 overflow-auto px-6 ${compact ? "pb-1 pt-1.5" : "py-4"}`}>
@@ -611,8 +613,8 @@ export const DatabaseView = memo(function DatabaseView(
                     This is a summary view — one row per group with aggregates.
                   </p>
                   <p className="m-0 text-ink-muted/70">
-                    Open <span className="text-ink-soft">▤ Group</span>{" "}
-                    in the toolbar and pick a property to group by.
+                    {compact ? "Select Edit, then open " : "Open "}
+                    <span className="text-ink-soft">Display › Group</span> and pick a property to group by.
                   </p>
                 </div>
               )
@@ -755,14 +757,17 @@ export const DatabaseView = memo(function DatabaseView(
                     })
                     : pageRows.map(renderRow)}
                   {/* footer */}
-                  <button
-                    type="button"
-                    hidden={compact}
-                    className="w-full px-2 py-1.5 text-left text-xs text-ink-muted/70 transition-colors hover:bg-panel/40 hover:text-ink-soft"
-                    onClick={addRow}
-                  >
-                    ＋ New row
-                  </button>
+                  {!compact && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label="＋ New row"
+                      className="w-full justify-start transition-colors"
+                      onClick={addRow}
+                    >
+                      <Plus size={12} aria-hidden="true" /> New row
+                    </Button>
+                  )}
                   {data.rows.length === 0 && (
                     compact
                       ? (

@@ -615,7 +615,7 @@ export function AgentSessions(
           ))}
         </div>
         <input
-          className="ml-1 min-w-0 flex-1 rounded-md border border-chipline bg-transparent px-2 py-1 text-[11.5px] text-ink outline-none placeholder:text-ink-muted/60 focus:border-copper/50"
+          className="ml-1 min-w-0 flex-1 rounded-md border border-chipline bg-transparent px-2 py-1 text-[11.5px] text-ink outline-none placeholder:text-ink-faint focus:border-copper/50"
           placeholder={scan ? `filter ${scan.total} sessions… (-word hides)` : "scanning…"}
           value={q}
           onChange={(e) => setQ(e.target.value)}

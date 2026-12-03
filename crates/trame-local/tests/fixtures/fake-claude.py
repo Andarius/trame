@@ -13,7 +13,7 @@ import sys
 args = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as log:
     leaked = sorted(k for k in os.environ if k.startswith(("CLAUDE", "ANTHROPIC_")))
-    log.write(json.dumps({"args": args, "leaked": leaked}) + "\n")
+    log.write(json.dumps({"args": args, "leaked": leaked, "run": os.environ.get("TRAME_AGENT_RUN"), "cwd": os.getcwd()}) + "\n")
 flag = "--resume" if "--resume" in args else "--session-id"
 session = args[args.index(flag) + 1]
 mode = args[args.index("--permission-mode") + 1] if "--permission-mode" in args else "default"
@@ -62,7 +62,14 @@ for line in sys.stdin:
         kind = msg["request"]["subtype"]
         if kind == "set_permission_mode":
             mode = msg["request"]["mode"]
-        ok(msg["request_id"], {"commands": []} if kind == "initialize" else None)
+        if kind == "initialize":
+            ok(msg["request_id"], {"commands": [], "current_permission_mode": mode, "models": [
+                {"value": "default", "displayName": "Default (recommended)", "description": "Opus", "supportedEffortLevels": ["low", "high", "max"]},
+                {"value": "sonnet", "displayName": "Sonnet", "description": "Fast", "supportedEffortLevels": ["low", "high"]}]})
+        elif kind == "set_model":
+            ok(msg["request_id"], {"model": "claude-" + msg["request"]["model"]})
+        else:
+            ok(msg["request_id"])
         if kind == "interrupt":
             for request_id in list(pending):
                 out({"type": "control_cancel_request", "request_id": request_id})
@@ -86,7 +93,7 @@ for line in sys.stdin:
             out({"type": "control_cancel_request", "request_id": request_id})
             pending.pop(request_id)
             reply("withdrawn")
-    elif text == "hang":
+    elif text == "hang" or text.endswith(":\n\nhang"):
         pass
     elif text == "crash":
         sys.stderr.write("boom: model unavailable\n")
