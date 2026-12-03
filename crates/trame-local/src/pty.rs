@@ -300,7 +300,7 @@ impl Term {
         true
     }
 
-    fn summary(&self) -> Value {
+    pub(crate) fn summary(&self) -> Value {
         json!({"id":self.id,"title":self.title,"cwd":self.cwd,"card":*self.card.lock().unwrap(),"project":self.project,"exited":self.exited()})
     }
 }
@@ -316,6 +316,11 @@ fn registry() -> &'static Registry {
         token: uuid::Uuid::new_v4().simple().to_string(),
         terms: Mutex::new(HashMap::new()),
     })
+}
+
+/// The local capability token terminals and agent runs require.
+pub fn token() -> &'static str {
+    &registry().token
 }
 
 pub fn get(id: &str) -> Option<Arc<Term>> {
@@ -519,10 +524,17 @@ fn save_folder(root: &Path, from: &str, to: &str) -> std::io::Result<()> {
 }
 
 /// Variables an agent harness sets for its own children (Claude Code, Codex, Anthropic SDK).
-fn agent_host_var(key: &str) -> bool {
-    ["CLAUDE", "ANTHROPIC_", "CODEX_", "OPENAI_"]
-        .iter()
-        .any(|prefix| key.starts_with(prefix))
+pub(crate) fn agent_host_var(key: &str) -> bool {
+    [
+        "CLAUDE",
+        "ANTHROPIC_",
+        "CODEX_",
+        "OPENAI_",
+        "TRAME_SLACK_",
+        "TRAME_RELAY_TOKEN",
+    ]
+    .iter()
+    .any(|prefix| key.starts_with(prefix))
 }
 
 /// Hang up the terminal, then force it after a grace period.
@@ -1611,6 +1623,33 @@ fn parse_claude_session(file: &Value) -> Option<AgentSession> {
     })
 }
 
+/// The Claude conversation running in a Trame shell, as a handoff needs it.
+pub(crate) struct ShellAgent {
+    pub id: String,
+    pub cwd: Option<String>,
+    pub pid: u32,
+    /// neither working on a turn nor waiting on the user
+    pub idle: bool,
+}
+
+pub(crate) async fn claude_in_shell(term: &str) -> Option<ShellAgent> {
+    let r = running_in_shells()
+        .await
+        .into_iter()
+        .find(|r| r.term == term && r.agent == "claude" && !r.asleep)?;
+    Some(ShellAgent {
+        cwd: i32::try_from(r.pid).ok().and_then(process_cwd),
+        pid: r.pid,
+        idle: !r.session.busy && r.session.waiting.is_none(),
+        id: r.session.id,
+    })
+}
+
+/// Type `data` into shell `term`, as its keyboard would.
+pub(crate) fn type_into(term: &str, data: &[u8]) -> bool {
+    get(term).map(|t| t.write(data)).is_some()
+}
+
 /// This device's running agents with their shell's title, card and project, for the other devices.
 pub(crate) async fn fleet_snapshot() -> Vec<Value> {
     running_in_shells()
@@ -2316,19 +2355,23 @@ fn process_cwd(pid: i32) -> Option<String> {
 }
 
 /// Agent CLIs the launcher offers, as (command, label).
-const AGENTS: [(&str, &str); 6] = [
+const AGENTS: [(&str, &str); 4] = [
     ("claude", "Claude Code"),
     ("codex", "Codex"),
     ("gemini", "Gemini"),
-    ("agy", "Antigravity"),
-    ("vibe", "Mistral Vibe"),
     ("pi", "Pi"),
 ];
 
 /// The agents on the user's login-shell PATH (a GUI app's own PATH misses ~/.local/bin, nvm, …).
 fn installed_agents() -> Vec<Value> {
     let shell = CommandBuilder::new_default_prog().get_shell();
-    let names = AGENTS.map(|(c, _)| c).join(" ");
+    let presets = crate::agent::run::ACP_PRESETS;
+    let names = AGENTS
+        .iter()
+        .map(|(c, _)| *c)
+        .chain(presets.iter().flat_map(|p| [p.name, p.bin]))
+        .collect::<Vec<_>>()
+        .join(" ");
     let script =
         format!("for c in {names}; do command -v \"$c\" >/dev/null 2>&1 && echo \"@@$c\"; done");
     let mut probe = std::process::Command::new(&shell);
@@ -2369,6 +2412,11 @@ fn installed_agents() -> Vec<Value> {
         .iter()
         .filter(|(c, _)| found.contains(c))
         .map(|(c, label)| json!({"command":c,"label":label}))
+        .chain(presets.iter().filter_map(|p|{
+            let terminal = found.contains(&p.name);
+            let acp = found.contains(&p.bin) && crate::agent::enabled();
+            (terminal || acp).then(|| json!({"command":p.name,"label":p.label,"agentProvider":acp.then_some(p.name),"agentOnly":!terminal}))
+        }))
         .collect()
 }
 

@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import type { BoardData, ClaudeSession } from "../api";
 import { RecentList } from "../agents/RecentList";
+import { AgentRuns } from "../agents/AgentRuns";
+import { Bots } from "../agents/Bots";
+import { terminalToRun } from "../agents/agent-run";
 import { AgentIcon, Elapsed, type Live, useAgents } from "../agents/agents";
 import { GroupMenu } from "../ui/GroupMenu";
-import { CloseIcon, DeviceIcon, FolderIcon, ForkIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, StopIcon } from "../ui/icons";
+import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, StopIcon } from "../ui/icons";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
 import { appConfirm, BOOL_CODEC, EntityIcon, enumCodec, MenuRow, Popover, SECTION_LABEL, SET_CODEC, useLocalStorage } from "../ui/ui";
 import { LinkCardDialog } from "./LinkCardDialog";
@@ -55,6 +58,10 @@ export function TermCards(
     onSelectProject,
     onSelectRecent,
     onSelectHistory,
+    agentRun,
+    onSelectAgent,
+    bot,
+    onSelectBot,
   }: {
     board: BoardData | null;
     selected: string | null;
@@ -69,6 +76,10 @@ export function TermCards(
     history: boolean; // All sessions is shown
     onSelectRecent: (s: ClaudeSession) => void;
     onSelectHistory: () => void;
+    agentRun: string | null; // the agent-view run shown
+    onSelectAgent: (run: string) => void;
+    bot: string | null; // the bot selection shown: "bots", "bot:<id>" or "bot:new"
+    onSelectBot: (sel: string) => void;
   },
 ) {
   const { terms: dockTerms, out } = useTermDock();
@@ -97,6 +108,7 @@ export function TermCards(
   const [linkFor, setLinkFor] = useState<string | null>(null); // the shell to link to a card
   const [menu, setMenu] = useState<string | null>(null); // the agent row right-clicked
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | undefined>(); // where it was right-clicked
+  const [handoffError, setHandoffError] = useState<string | null>(null);
   const { live } = useAgents();
   const agentOf = new Map<string, Live>(live.map((l) => [l.a.session_id, l]));
   const cardOf = new Map(board?.sessions.map((s) => [s.id, s]));
@@ -301,6 +313,9 @@ export function TermCards(
                     command: `claude --resume ${x.id} --fork-session`,
                   });
                 }
+                : undefined}
+              onAgentView={x.agent === "claude"
+                ? () => terminalToRun(x.term).then((r) => onSelectAgent(r.id), (e: Error) => setHandoffError(e.message))
                 : undefined}
               onStop={() => void interruptTerminal(x.term)}
               onSuspend={() => void suspendTerminal(x.term)}
@@ -655,6 +670,7 @@ export function TermCards(
           {leftOver.map((x) => agentRow(x, true))}
         </section>
       )}
+      <Bots selected={bot} onSelect={onSelectBot} />
       <div className="-mb-1 flex items-center px-2">
         <button
           type="button"
@@ -708,6 +724,7 @@ export function TermCards(
             project={selectedProject ?? undefined}
             onClose={() => setNewOpen(false)}
             onOpened={(card, project) => (card ? onSelect(card) : project ? onSelectProject(project) : onSelect(null))}
+            onAgent={onSelectAgent}
           />
         )}
       </div>
@@ -787,6 +804,7 @@ export function TermCards(
                   project={project}
                   onClose={() => setMenuFor(null)}
                   onOpened={(card, project) => (card ? onSelect(card) : project ? onSelectProject(project) : onSelect(null))}
+            onAgent={onSelectAgent}
                 />
               )}
             </div>
@@ -867,6 +885,12 @@ export function TermCards(
           {shellsOpen && plain.map(shellRow)}
         </section>
       )}
+      {handoffError && (
+        <button type="button" className="px-2 text-left text-[11.5px] text-blocked" onClick={() => setHandoffError(null)}>
+          {handoffError} ✕
+        </button>
+      )}
+      <AgentRuns selected={agentRun} onSelect={onSelectAgent} />
       <RecentList board={board} selected={recent} history={history} onSelect={onSelectRecent} onHistory={onSelectHistory} />
       {linkFor && (
         <LinkCardDialog
@@ -972,7 +996,7 @@ const STATE_LABEL: Record<MenuState, string> = { idle: "Idle", working: "Working
 const STATE_DOT: Record<MenuState, string> = { idle: "bg-ink-faint", working: "bg-live", waiting: "bg-wait", suspended: "border border-dashed border-ink-faint", asleep: "border border-dashed border-ink-faint" };
 
 // an agent row's right-click menu: its state and memory, then workspace, conversation and process actions
-export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onStop, onSuspend, onResume, onClose, keys }: {
+export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onAgentView, onStop, onSuspend, onResume, onClose, keys }: {
   x: Pick<TermSession, "rss">;
   state: MenuState;
   since: string | null;
@@ -981,6 +1005,7 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
   onPin: () => void;
   onLink: () => void;
   onFork?: () => void;
+  onAgentView?: () => void;
   onStop: () => void;
   onSuspend: () => void;
   onResume: () => void;
@@ -993,6 +1018,20 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
     { id: "link", label: "Link to card…", icon: <LinkIcon />, combo: { key: "l", label: "L" }, run: onLink, group: 0 },
     ...(onFork
       ? [{ id: "fork", label: "Fork", icon: <ForkIcon />, combo: { key: "f", shift: true, label: "⇧F" }, run: onFork, group: 1, title: "a new agent in a new shell that starts from this conversation" }]
+      : []),
+    ...(onAgentView && !asleep
+      ? [{
+        id: "agentview",
+        label: "Open in agent view",
+        icon: <AgentViewIcon />,
+        combo: { key: "m", label: "M" },
+        run: state === "idle" ? onAgentView : undefined,
+        pill: state === "working" ? { text: "Working", tone: "live" as const } : state === "waiting" ? { text: "Needs you", tone: "wait" as const } : undefined,
+        group: 1,
+        title: state === "idle"
+          ? "the agent exits in this shell and the same conversation continues in Trame's agent view"
+          : "let it finish first",
+      }]
       : []),
     ...(state === "working"
       ? [{ id: "stop", label: "Stop turn", icon: <StopIcon />, combo: { key: ".", mod: true, label: `${MOD}.` }, run: onStop, tone: "stop" as const, group: 2, title: "stop its current turn, as Esc would; the shell stays" }]
