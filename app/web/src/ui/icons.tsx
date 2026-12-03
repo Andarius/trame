@@ -307,3 +307,6 @@ export const StopIcon = ({ size = 14 }: { size?: number }) => (
 export const CloseIcon = ({ size = 14 }: { size?: number }) => (
   <DockSvg size={size}><path d="M4 4l8 8M12 4l-8 8" /></DockSvg>
 );
+export const AgentViewIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><path d="M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5v-2.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z" /><path d="M5 6.5h6M5 8.5h4" /></DockSvg>
+);
