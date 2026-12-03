@@ -36,6 +36,9 @@ fn allowed(url: &Url, port: u16) -> bool {
     reason = "tauri::generate_context! expands to process::exit"
 )]
 fn main() -> anyhow::Result<()> {
+    if let Some(result) = trame_local::pty::helper_args() {
+        return result;
+    }
     #[cfg(target_os = "linux")]
     webkit::avoid_scale_flicker();
     trame_local::tune_allocator();
