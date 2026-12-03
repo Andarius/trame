@@ -12,7 +12,10 @@ pub use presence::{list_agent_presence, list_presence, touch_agent_presence, tou
 pub use stories::similar as similar_stories;
 pub use stories::{find_similar_stories, resolve_story};
 pub use write::upsert;
-pub use write::{client_for, default_tags, default_tags_for, split_tag_label, tag_color, tag_key};
+pub use write::{
+    client_for, default_tags, default_tags_for, split_tag_label, tag_color, tag_key,
+    tracker_clients,
+};
 pub(crate) use write::{ensure_specs_page, ensure_tag};
 
 pub use trame_core::due::{days_until, shown_due};

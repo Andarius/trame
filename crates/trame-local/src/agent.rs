@@ -222,6 +222,7 @@ pub async fn restore(native: &Native) -> usize {
             text("hook"),
             history,
         );
+        run.restore_can_load(r["canLoad"].as_bool());
         if r["relay"] == true {
             run.set_relay(true);
         }
@@ -234,6 +235,9 @@ pub async fn restore(native: &Native) -> usize {
 
 /// The latest page of a conversation's transcript, shown above what a resumed run adds.
 async fn history(native: &Native, provider: Provider, session: &str) -> Vec<Value> {
+    if matches!(provider, Provider::Acp(_)) {
+        return Vec::new();
+    }
     let (native, session) = (native.clone(), session.to_owned());
     crate::blocking::spawn(move || {
         let db = Db::connect(
@@ -305,12 +309,9 @@ pub fn shutdown() {
 
 /// Who else is writing to conversation `session`, if anyone: one writer per conversation.
 fn owner(provider: Provider, session: &str) -> Option<Value> {
-    if let Some(run) = runs()
-        .lock()
-        .unwrap()
-        .values()
-        .find(|r| r.running() && r.session() == session)
-    {
+    if let Some(run) = runs().lock().unwrap().values().find(|r| {
+        !session.is_empty() && r.provider == provider && r.running() && r.session() == session
+    }) {
         return Some(
             json!({"error":"this conversation is already open in the agent view","run":run.id}),
         );
@@ -441,6 +442,12 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
     }
     match (method, parts.as_slice()) {
         (Method::POST, ["", "api", "agent", "relay", "send"]) => send_peer(&body).await,
+        // the shared @Trame app this machine holds, if any
+        (Method::GET, ["", "api", "agent", "slack"]) => {
+            let shared = connector::shared_channel()
+                .map(|channel| json!({"connected":true,"channel":channel}));
+            json_response(200, json!({"shared":shared}))
+        }
         (Method::GET, ["", "api", "agent", "runs"]) => {
             let list: Vec<Value> = runs()
                 .lock()
@@ -547,8 +554,7 @@ async fn send_peer(body: &Value) -> Response {
     }
 }
 
-/// `{cwd, provider?, resume?, mode?}`: start Claude Code or Codex in an existing directory, fresh or
-/// resuming a conversation.
+/// Start or resume the selected provider in an existing directory.
 async fn start(native: &Native, body: &Value) -> Response {
     let Some(provider) = Provider::parse(body["provider"].as_str().unwrap_or("claude")) else {
         return json_response(400, json!({"error":"unknown provider"}));
@@ -566,21 +572,27 @@ async fn start(native: &Native, body: &Value) -> Response {
     let resume = body["resume"].as_str().map(str::to_owned);
     if resume
         .as_deref()
-        .is_some_and(|r| uuid::Uuid::parse_str(r).is_err())
+        .is_some_and(|r| !provider.valid_session(r))
     {
         return json_response(400, json!({"error":"resume must be a session id"}));
     }
     let mode = body["mode"].as_str().map(str::to_owned);
-    // Codex has no permission modes to start in
+    // Only Claude accepts a permission mode before session setup.
     if mode
         .as_deref()
-        .is_some_and(|m| !MODES.contains(&m) || provider == Provider::Codex)
+        .is_some_and(|m| !MODES.contains(&m) || provider != Provider::Claude)
     {
         return json_response(400, json!({"error":"unknown permission mode"}));
     }
     let (model, effort) = (body["model"].as_str(), body["effort"].as_str());
     if model.into_iter().chain(effort).any(|v| !valid(v)) {
         return json_response(400, json!({"error":"unknown model or effort"}));
+    }
+    if matches!(provider, Provider::Acp(_)) && (model.is_some() || effort.is_some()) {
+        return json_response(
+            400,
+            json!({"error":"select an advertised choice after session setup"}),
+        );
     }
     let launch = Launch {
         // Claude starts in Auto unless asked otherwise
@@ -718,7 +730,11 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
         };
         let text = body["text"].as_str().unwrap_or_default();
         let sender = if app { "app" } else { "hook" };
-        return match bots::start(&bot, &from, text, sender) {
+        let overrides = match start_overrides(&bot, app, body) {
+            Ok(overrides) => overrides,
+            Err((status, error)) => return json_response(status, json!({"error":error})),
+        };
+        return match bots::start(&bot, &native.root, &from, text, sender, overrides) {
             Ok(run) => json_response(201, run.summary()),
             Err(e @ "text required, up to 64 KiB") => json_response(400, json!({"error":e})),
             Err(e @ "this bot already has as many runs as it may") => {
@@ -735,13 +751,17 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
         (&Method::GET, []) => match with_db(native, bots::list).await {
             Ok(list) => json_response(
                 200,
-                Value::Array(list.iter().map(|b| b.summary(bot_counts(&b.id))).collect()),
+                Value::Array(
+                    list.iter()
+                        .map(|b| b.summary(&native.root, bot_counts(&b.id)))
+                        .collect(),
+                ),
             ),
             Err(_) => db_failed(),
         },
         (&Method::POST, []) => {
             match with_db(native, move |db| Ok(bots::upsert(db, None, &body))).await {
-                Ok(Ok(bot)) => json_response(201, bot.summary((0, 0))),
+                Ok(Ok(bot)) => json_response(201, bot.summary(&native.root, (0, 0))),
                 Ok(Err(r)) => refused(r),
                 Err(_) => db_failed(),
             }
@@ -749,7 +769,11 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
         (&Method::PATCH, [id]) => {
             let id = (*id).to_owned();
             match with_db(native, move |db| Ok(bots::upsert(db, Some(&id), &body))).await {
-                Ok(Ok(bot)) => json_response(200, bot.summary(bot_counts(&bot.id))),
+                Ok(Ok(bot)) => {
+                    // its name or Slack switch may move its own app's listener
+                    slack::own::reconcile().await;
+                    json_response(200, bot.summary(&native.root, bot_counts(&bot.id)))
+                }
                 Ok(Err(r)) => refused(r),
                 Err(_) => db_failed(),
             }
@@ -765,6 +789,7 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
                         }
                     }
                     save();
+                    slack::own::reconcile().await;
                     json_response(200, json!({"ok":true}))
                 }
                 Ok(false) => no_bot(),
@@ -790,6 +815,9 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
                 Ok(None) => no_bot(),
                 Err(_) => db_failed(),
             }
+        }
+        (&(Method::GET | Method::PUT | Method::PATCH | Method::DELETE), [id, "slack"]) => {
+            slack::own::route(native, method, id, &body).await
         }
         (&Method::GET, ["activity"]) => {
             let days = query_int(query, "days", 28, 1..=90);
@@ -897,6 +925,51 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
     }
 }
 
+/// A start's `{cwd?, agent?, mode?}`: only the app picks the folder; a mode is Claude's alone.
+fn start_overrides(
+    bot: &bots::Bot,
+    app: bool,
+    body: &Value,
+) -> Result<bots::Overrides, (u16, &'static str)> {
+    let given = |k: &str| body.get(k).filter(|v| !v.is_null() && *v != "");
+    let bad = |e: &'static str| (400, e);
+    let cwd = match given("cwd") {
+        None => None,
+        Some(_) if !app => return Err((403, "a hook can't choose the folder")),
+        Some(v) => Some(
+            v.as_str()
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute() && p.is_dir())
+                .ok_or_else(|| bad("cwd must be an existing absolute directory"))?,
+        ),
+    };
+    let provider = match given("agent") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .and_then(bots::provider)
+                .ok_or_else(|| bad("unknown agent"))?,
+        ),
+    };
+    let mode = match given("mode") {
+        None => None,
+        Some(_) if provider.unwrap_or(bot.provider) == Provider::Codex => {
+            return Err(bad("Codex has no permission modes"));
+        }
+        Some(v) => Some(
+            v.as_str()
+                .filter(|m| MODES.contains(m))
+                .ok_or_else(|| bad("unknown permission mode"))?
+                .to_owned(),
+        ),
+    };
+    Ok(bots::Overrides {
+        cwd,
+        provider,
+        mode,
+    })
+}
+
 /// Bot `id`'s runs still running, and those of them mid-turn (working or waiting on you).
 fn bot_counts(id: &str) -> (usize, usize) {
     let runs = runs().lock().unwrap();
@@ -983,25 +1056,31 @@ async fn to_terminal(id: &str) -> Response {
             json!({"error":"the agent is working or waiting on you: finish that first"}),
         );
     }
+    let Some(command) = run.terminal_command() else {
+        return json_response(
+            409,
+            json!({"error":"terminal resume is unavailable for this session"}),
+        );
+    };
     if run.running() && !run.stop_and_wait(Duration::from_secs(6)).await {
         return json_response(409, json!({"error":"the agent didn't stop"}));
     }
-    runs().lock().unwrap().remove(id);
-    save();
-    let session = run.session();
     let cwd = run.cwd.display().to_string();
-    let command = run.provider.resume_command(&session);
-    let title = if run.provider == Provider::Codex {
-        "Codex"
-    } else {
-        "Claude"
+    let title = match run.provider {
+        Provider::Codex => "Codex",
+        Provider::Claude => "Claude",
+        Provider::Acp(p) => p.label,
     };
     match crate::blocking::spawn(move || {
         crate::pty::spawn(None, &cwd, Some(&command), title, None, None)
     })
     .await
     {
-        Ok(Ok(term)) => json_response(200, json!({"term":term.summary()["id"]})),
+        Ok(Ok(term)) => {
+            runs().lock().unwrap().remove(id);
+            save();
+            json_response(200, json!({"term":term.summary()["id"]}))
+        }
         _ => json_response(500, json!({"error":"could not open a terminal"})),
     }
 }

@@ -1,4 +1,5 @@
 import type { ITheme } from "@xterm/xterm";
+import { pressed } from "../app/keymap";
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 export const FONT_STACK = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
@@ -32,14 +33,7 @@ const fontStep = () => {
 export const termFontSize = (base: number) => Math.min(32, Math.max(8, base + fontStep()));
 // for attachCustomKeyEventHandler: true when `e` was a zoom key, so xterm leaves it alone
 export function termZoomKey(e: KeyboardEvent): boolean {
-  if (!(e.ctrlKey || e.metaKey) || e.altKey) return false;
-  const step = e.key === "=" || e.key === "+" || e.code === "NumpadAdd"
-    ? 1
-    : e.key === "-" || e.code === "NumpadSubtract"
-    ? -1
-    : e.key === "0" || e.code === "Numpad0"
-    ? 0
-    : null;
+  const step = pressed("term.fontUp", e) ? 1 : pressed("term.fontDown", e) ? -1 : pressed("term.fontReset", e) ? 0 : null;
   if (step === null) return false;
   e.preventDefault();
   if (e.type !== "keydown") return true;

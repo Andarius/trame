@@ -459,7 +459,7 @@ export function IconPicker(
             </div>
             <input
               autoFocus
-              className="w-full rounded-md border border-chipline bg-transparent px-2 py-1 text-xs text-ink outline-none placeholder:text-ink-muted/50 focus:border-copper/60"
+              className="w-full rounded-md border border-chipline bg-transparent px-2 py-1 text-xs text-ink outline-none placeholder:text-ink-faint focus:border-copper/60"
               placeholder="any emoji — Enter to set"
               value={value}
               onChange={(e) => setValue(e.target.value)}
@@ -473,7 +473,7 @@ export function IconPicker(
           <>
             <input
               autoFocus
-              className="w-full rounded-md border border-chipline bg-transparent px-2 py-1 text-xs text-ink outline-none placeholder:text-ink-muted/50 focus:border-copper/60"
+              className="w-full rounded-md border border-chipline bg-transparent px-2 py-1 text-xs text-ink outline-none placeholder:text-ink-faint focus:border-copper/60"
               placeholder="search icons…"
               value={q}
               onChange={(e) => setQ(e.target.value)}
@@ -915,7 +915,7 @@ function SelectCell(
         <Popover onClose={() => setOpen(false)}>
           <input
             autoFocus
-            className="mb-1 w-full rounded-md border border-chipline bg-transparent px-2 py-1 text-xs text-ink outline-none placeholder:text-ink-muted/50"
+            className="mb-1 w-full rounded-md border border-chipline bg-transparent px-2 py-1 text-xs text-ink outline-none placeholder:text-ink-faint"
             placeholder={multi ? "filter or create…" : "filter…"}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
@@ -1004,7 +1004,7 @@ function RelationCell(
         <Popover onClose={() => setOpen(false)}>
           <input
             autoFocus
-            className="mb-1 w-full rounded-md border border-chipline bg-transparent px-2 py-1 text-xs text-ink outline-none placeholder:text-ink-muted/50"
+            className="mb-1 w-full rounded-md border border-chipline bg-transparent px-2 py-1 text-xs text-ink outline-none placeholder:text-ink-faint"
             placeholder="search rows…"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}

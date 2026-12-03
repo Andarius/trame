@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+# DESCRIPTION
+# Stand in for `agy acp` or `vibe-acp` in the agent supervisor tests.
+# USAGE
+# fake-acp.py [acp]
+import json
+import sys
+from pathlib import Path
+
+SESSION = "fake-acp-session"
+TOOL = {
+    "toolCallId": "test-tool",
+    "title": "Run tests",
+    "kind": "execute",
+    "status": "pending",
+    "rawInput": {"command": "npm test"},
+}
+OPTIONS = [
+    {"optionId": "allow-this", "name": "Allow once", "kind": "allow_once"},
+    {"optionId": "keep-allowing", "name": "Always allow", "kind": "allow_always"},
+    {"optionId": "skip-this", "name": "Reject once", "kind": "reject_once"},
+]
+MODES = {
+    "currentModeId": "review",
+    "availableModes": [{"id": "review", "name": "Review"}, {"id": "interactive", "name": "Interactive"}],
+}
+MODELS = {"currentModelId": "test-model", "availableModels": [{"modelId": "test-model", "name": "Test model"}]}
+
+
+def model_config(current: str) -> list[dict[str, object]]:
+    return [{
+        "id": "model",
+        "category": "model",
+        "type": "select",
+        "currentValue": current,
+        "options": [
+            {"value": "test-model", "name": "Test model"},
+            {"value": "next-model", "name": "Next model"},
+        ],
+    }]
+
+
+def send(**fields: object) -> None:
+    print(json.dumps({"jsonrpc": "2.0", **fields}), flush=True)
+
+
+def update(update_type: str, **fields: object) -> None:
+    send(method="session/update", params={"sessionId": SESSION, "update": {"sessionUpdate": update_type, **fields}})
+
+
+def prompt_permission(request_id: int) -> None:
+    update("tool_call", **TOOL)
+    send(
+        method="session/request_permission",
+        id=request_id,
+        params={"sessionId": SESSION, "toolCall": TOOL, "options": OPTIONS},
+    )
+
+
+def main() -> None:
+    args = sys.argv[1:]
+    if args not in ([], ["acp"]):
+        raise ValueError(f"unexpected arguments: {args}")
+    load_session = args == ["acp"]
+    prompt_id: int | str | None = None
+    cancel_received = False
+    permission_cancelled = False
+    for line in sys.stdin:
+        message = json.loads(line)
+        method = message.get("method")
+        request_id = message.get("id")
+        params = message.get("params", {})
+        if message.get("jsonrpc") != "2.0":
+            raise ValueError(f"expected JSON-RPC 2.0: {message}")
+        if method == "initialize":
+            capabilities = params["clientCapabilities"]
+            if params["protocolVersion"] != 1 or capabilities != {
+                "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False,
+            }:
+                raise ValueError(f"unexpected initialize body: {params}")
+            send(id=request_id, result={"protocolVersion": 1, "agentCapabilities": {"loadSession": load_session}})
+        elif method == "session/new":
+            if params != {"cwd": str(Path.cwd()), "mcpServers": []}:
+                raise ValueError(f"unexpected session/new body: {params}")
+            choices = {"modes": MODES, "models": MODELS} if load_session else {"configOptions": model_config("test-model")}
+            send(id=request_id, result={"sessionId": SESSION, **choices})
+        elif method == "session/load" and load_session:
+            if params != {"sessionId": SESSION, "cwd": str(Path.cwd()), "mcpServers": []}:
+                raise ValueError(f"unexpected session/load body: {params}")
+            update("user_message_chunk", content={"type": "text", "text": "run"})
+            update("agent_thought_chunk", content={"type": "text", "text": "Tests ran successfully"})
+            update("agent_message_chunk", content={"type": "text", "text": "ran tests"})
+            update("user_message_chunk", content={"type": "text", "text": "hold"})
+            send(id=request_id, result={"modes": MODES, "models": MODELS})
+        elif method == "session/set_config_option" and not load_session:
+            if params != {"sessionId": SESSION, "configId": "model", "value": "next-model"}:
+                raise ValueError(f"unexpected model selection: {params}")
+            send(id=request_id, result={"configOptions": model_config("next-model")})
+        elif method == "session/set_mode" and load_session:
+            if params != {"sessionId": SESSION, "modeId": "interactive"}:
+                raise ValueError(f"unexpected mode selection: {params}")
+            send(id=request_id, result={})
+        elif method == "session/prompt" and params.get("sessionId") == SESSION:
+            prompt_id = request_id
+            prompt = params["prompt"]
+            if prompt == [{"type": "text", "text": "run"}]:
+                send(
+                    method="fs/readTextFile",
+                    id="read",
+                    params={"sessionId": SESSION, "path": str(Path.cwd() / "fake.txt")},
+                )
+            elif prompt == [{"type": "text", "text": "hold"}]:
+                prompt_permission(32)
+            else:
+                raise ValueError(f"unexpected prompt: {prompt}")
+        elif method is None and request_id == "read" and message.get("error", {}).get("code") == -32601:
+            prompt_permission(31)
+        elif method is None and request_id == 31:
+            if message.get("result") != {"outcome": {"outcome": "selected", "optionId": "keep-allowing"}}:
+                raise ValueError(f"unexpected permission response: {message}")
+            update("tool_call_update", toolCallId=TOOL["toolCallId"], status="completed", content=[
+                {"type": "content", "content": {"type": "text", "text": "PASS 14 tests"}},
+            ])
+            update("agent_message_chunk", content={"type": "text", "text": "ran "})
+            update("agent_message_chunk", content={"type": "text", "text": "tests"})
+            send(id=prompt_id, result={"stopReason": "end_turn"})
+        elif method == "session/cancel" and params == {"sessionId": SESSION} and "id" not in message:
+            cancel_received = True
+        elif method is None and request_id == 32 and message.get("result") == {"outcome": {"outcome": "cancelled"}}:
+            permission_cancelled = True
+        else:
+            raise ValueError(f"unexpected message: {message}")
+        if cancel_received and permission_cancelled:
+            send(id=prompt_id, result={"stopReason": "cancelled"})
+            cancel_received = permission_cancelled = False
+
+
+if __name__ == "__main__":
+    main()

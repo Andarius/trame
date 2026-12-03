@@ -1,11 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { termToken } from "../term/term-api";
-import { type AgentDest, type Provider, useAgentDest } from "./agent-run";
-
-const PROVIDERS: { p: Provider; label: string; ready: boolean }[] = [
-  { p: "claude", label: "Claude Code", ready: true },
-  { p: "codex", label: "Codex", ready: true },
-];
+import { type AgentDest, isProvider, type Provider, PROVIDER_LABEL, useAgentDest } from "./agent-run";
+import { AgentIcon } from "./agents";
 
 // Per-provider choice of where new and resumed sessions open; absent means the terminal.
 export function AgentViewSettings() {
@@ -17,7 +13,7 @@ export function AgentViewSettings() {
         questions and review plans, and keeps typing local. It is experimental. The installed CLI still signs in by itself;
         Trame never handles its login.
       </p>
-      {PROVIDERS.map(({ p, label, ready }) => <Row key={p} p={p} label={label} ready={ready} />)}
+      {Object.keys(PROVIDER_LABEL).filter(isProvider).map((provider) => <Row key={provider} provider={provider} />)}
       <RelaySettings />
     </div>
   );
@@ -124,20 +120,22 @@ function RelaySettings() {
   );
 }
 
-function Row({ p, label, ready }: { p: Provider; label: string; ready: boolean }) {
-  const [dest, setDest] = useAgentDest(p);
+function Row({ provider }: { provider: Provider }) {
+  const [dest, setDest] = useAgentDest(provider);
   const seg = (on: boolean) =>
-    `rounded-md px-3 py-1 text-[12.5px] ${on ? "bg-copper/15 text-ink" : "text-ink-muted hover:text-ink"} disabled:opacity-50`;
+    `rounded-md px-3 py-1 text-[12.5px] ${on ? "bg-copper/15 text-ink" : "text-ink-muted hover:text-ink"}`;
   return (
     <div className="flex items-center gap-4">
-      <span className="w-28 text-[13px] text-ink-soft">{label}</span>
+      <span className="flex w-28 items-center gap-1.5 text-[13px] text-ink-soft">
+        <AgentIcon a={{ harness: provider, icon: null }} />
+        {PROVIDER_LABEL[provider]}
+      </span>
       <div className="flex gap-1 rounded-lg border border-line p-0.5">
         {(["terminal", "agent"] as AgentDest[]).map((d) => (
           <button
             key={d}
             type="button"
             aria-pressed={dest === d}
-            disabled={!ready && d === "agent"}
             className={seg(dest === d)}
             onClick={() => setDest(d)}
           >
@@ -145,7 +143,6 @@ function Row({ p, label, ready }: { p: Provider; label: string; ready: boolean }
           </button>
         ))}
       </div>
-      {!ready && <span className="text-[11.5px] text-ink-faint">not available yet</span>}
     </div>
   );
 }
