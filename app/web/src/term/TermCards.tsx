@@ -899,7 +899,15 @@ const FORK_DONE_MS = 12 * 3600_000; // a finished fork stays listed this long
 const forkRank = (f: Fork) => (f.state === "blocked" ? 0 : f.state === "done" ? 2 : 1);
 const sinceMs = (iso: string | null) => (iso ? Date.now() - Date.parse(iso) : Infinity);
 // the harness logo for an `/advices` advisor
-const ADVISOR_HARNESS: Record<string, string> = { fable: "claude", "vibe-large": "vibe", gemini: "agy" };
+// /advices advisor names → the CLI that runs them (collect.py: glm via pi, neon and gemini via agy)
+const ADVISOR_HARNESS: Record<string, string> = {
+  fable: "claude",
+  "vibe-large": "vibe",
+  gemini: "agy",
+  neon: "agy",
+  glm: "pi",
+  "glm-flash": "pi",
+};
 
 
 // a fork's or advice run's state: a spinner while it runs, a check once done, a cross if it failed, a question mark when it waits on you
