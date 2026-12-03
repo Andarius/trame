@@ -274,3 +274,39 @@ export const PlusIcon = ({ size = 16 }: { size?: number }) => (
     <path d="M8 3v10M3 8h10" />
   </DockSvg>
 );
+
+// a device by kind: laptop, desktop or server
+export function DeviceIcon({ kind, size = 13 }: { kind?: string; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+      {kind === "laptop"
+        ? <><rect x="3" y="3.5" width="10" height="7" rx="1" /><path d="M1.5 12.5h13" /></>
+        : kind === "server"
+        ? <><rect x="2.5" y="2.5" width="11" height="4.5" rx="1" /><rect x="2.5" y="9" width="11" height="4.5" rx="1" /><path d="M5 4.75h.01M5 11.25h.01" /></>
+        : <><rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1" /><path d="M6 13.5h4M8 11v2.5" /></>}
+    </svg>
+  );
+}
+
+// agent menu actions
+export const LinkIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><path d="M6.5 9.5l3-3M7 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M9 11.5l-1 1A2.5 2.5 0 0 1 4.5 9l1-1" /></DockSvg>
+);
+export const ForkIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="11.5" cy="3.5" r="1.5" /><circle cx="8" cy="12.5" r="1.5" /><path d="M4.5 5v1.5c0 1.5 3.5 2 3.5 4.5M11.5 5v1.5c0 1.5-3.5 2-3.5 4.5" /></DockSvg>
+);
+export const MoonIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><path d="M13 9.5A5.5 5.5 0 1 1 6.5 3a4.5 4.5 0 0 0 6.5 6.5z" /></DockSvg>
+);
+export const PlayIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><path d="M5 3.5v9l7-4.5z" /></DockSvg>
+);
+export const StopIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><circle cx="8" cy="8" r="5.5" /><rect x="6" y="6" width="4" height="4" rx=".5" /></DockSvg>
+);
+export const CloseIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><path d="M4 4l8 8M12 4l-8 8" /></DockSvg>
+);
+export const AgentViewIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><path d="M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5v-2.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z" /><path d="M5 6.5h6M5 8.5h4" /></DockSvg>
+);
