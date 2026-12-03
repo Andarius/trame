@@ -264,3 +264,121 @@ fn restored_agent_resumes_only_once_its_shell_is_shown() {
     });
     let _ = std::fs::remove_dir_all(&bin);
 }
+
+#[test]
+fn suspended_agent_stops_and_resumes_on_a_key() {
+    let session = "6f0a2c1e-0000-4000-8000-0000000000bb";
+    let dir = std::env::temp_dir().join(format!("trame-suspend-{}", uuid::Uuid::new_v4().simple()));
+    let (bin, claude) = (dir.join("bin"), dir.join("claude"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(claude.join("sessions")).unwrap();
+    // an idle stand-in `claude`: registers its session the way Claude Code does, then waits; resumed, it says so
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = --resume ]; then echo \"resumed:$1:$2\"; exit 0; fi\n\
+         echo '{{\"pid\":'$$',\"sessionId\":\"{session}\",\"status\":\"idle\",\"name\":\"billing-docs\"}}' > {}/sessions/$$.json\n\
+         exec sleep 600\n",
+        claude.display()
+    );
+    std::fs::write(bin.join("claude"), script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+    }
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let t = TestDb::with_files(
+        &[
+            ("SHELL", "/bin/sh"),
+            ("PATH", &path),
+            ("HOME", dir.to_str().unwrap()),
+            ("CLAUDE_CONFIG_DIR", claude.to_str().unwrap()),
+        ],
+        &[],
+    );
+    let base = t.base_url();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let client = reqwest::Client::new();
+        let token = client
+            .get(format!("{base}/api/term/token"))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let post = |path: String, body: Value| {
+            client
+                .post(format!("{base}{path}"))
+                .header(TOKEN_HEADER, &token)
+                .json(&body)
+                .send()
+        };
+        let sessions = || async {
+            client
+                .get(format!("{base}/api/term/sessions"))
+                .header(TOKEN_HEADER, &token)
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        };
+        let opened = post("/api/term".into(), json!({"cwd":dir,"command":"claude"}))
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        let term = opened["id"].as_str().unwrap().to_owned();
+        let mut ws = attach(&base, &term, &token, None).await;
+        // wait until the agent registered and is listed as running
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while sessions().await[0]["id"] != session {
+            assert!(tokio::time::Instant::now() < deadline, "agent never listed");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+
+        // never while it works: flip its status to busy, then back to idle
+        let file = std::fs::read_dir(claude.join("sessions"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let idle = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, idle.replace("\"idle\"", "\"busy\"")).unwrap();
+        let busy = post(format!("/api/term/{term}/suspend"), json!({}))
+            .await
+            .unwrap();
+        assert_eq!(busy.status(), 409);
+        std::fs::write(&file, &idle).unwrap();
+
+        let r = post(format!("/api/term/{term}/suspend"), json!({}))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
+        let listed = sessions().await;
+        assert_eq!(listed[0]["asleep"], true);
+        assert_eq!(listed[0]["suspended"], true);
+        assert_eq!(listed[0]["name"], "billing-docs");
+        // suspending twice is refused
+        let again = post(format!("/api/term/{term}/suspend"), json!({}))
+            .await
+            .unwrap();
+        assert_eq!(again.status(), 409);
+        read_until(&mut ws, |f| has(f, "suspended to free memory")).await;
+
+        // a typed key resumes the same conversation instead of reaching the shell
+        ws.send(Message::Binary(b"x".to_vec().into()))
+            .await
+            .unwrap();
+        let resumed = format!("resumed:--resume:{session}");
+        read_until(&mut ws, |f| has(f, &resumed)).await;
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}

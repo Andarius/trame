@@ -126,7 +126,7 @@ export function Palette(
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={onKey}
           placeholder={terminals ? "Jump to a terminal…" : "Search terminals, sessions, pages, projects…"}
-          className="border-b border-line-soft bg-transparent px-4 py-3 text-[13.5px] text-ink outline-none placeholder:text-ink-muted/60"
+          className="border-b border-line-soft bg-transparent px-4 py-3 text-[13.5px] text-ink outline-none placeholder:text-ink-faint"
         />
         <div ref={listRef} className="flex-1 overflow-y-auto p-1.5">
           {hits.map((h, i) => (

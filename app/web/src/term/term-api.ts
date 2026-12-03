@@ -415,6 +415,9 @@ export type UsageBar = {
 export const termUsage = () => call("/api/term/usage") as Promise<UsageBar>;
 
 export const interruptTerminal = (id: string) => call(`/api/term/${id}/interrupt`, { method: "POST" });
+// stop an idle agent to free its memory; the tab sleeps and resume reopens the same conversation
+export const suspendTerminal = (id: string) => call(`/api/term/${id}/suspend`, { method: "POST" });
+export const resumeTerminal = (id: string) => call(`/api/term/${id}/resume`, { method: "POST" });
 
 export async function closeTab(tabId: string) {
   const t = state.tabs.find((x) => x.id === tabId);
