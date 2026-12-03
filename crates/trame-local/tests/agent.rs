@@ -269,7 +269,10 @@ async fn ready_run(base: &str, token: &str, body: Value) -> (String, String, Ws)
         json!({"type":"attach","token":token,"role":"writer"}),
     )
     .await;
-    until(&mut ws, status("ready")).await;
+    until(&mut ws, |frame| {
+        status("ready")(frame) || frame["state"]["status"] == "ready"
+    })
+    .await;
     (run, epoch, ws)
 }
 
@@ -769,6 +772,187 @@ fn codex_runs_turns_approvals_questions_and_resumes_its_thread() {
         assert_eq!(interrupt["params"]["turnId"], "turn-5");
     });
     let _ = std::fs::remove_file(&log);
+}
+
+async fn agent_token(base: &str) -> String {
+    reqwest::get(format!("{base}/api/term/token"))
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn run_snapshot(base: &str, token: &str, run: &str) -> Value {
+    reqwest::Client::new()
+        .get(format!("{base}/api/agent/runs/{run}"))
+        .header(TOKEN_HEADER, token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+#[test]
+fn acp_runs_tool_permissions_cancels_approval_and_reloads_the_session() {
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-acp.py");
+    let t = TestDb::with_env(&[("TRAME_AGY_BIN", fake)]);
+    let base = t.base_url();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let token = agent_token(&base).await;
+        let (run, epoch, mut ws) =
+            ready_run(&base, &token, json!({"cwd":t.root,"provider":"agy"})).await;
+        let snapshot = run_snapshot(&base, &token, &run).await;
+        let state = &snapshot["state"];
+        assert_eq!(state["provider"], "agy");
+        assert_eq!(state["sessionId"], "fake-acp-session");
+        assert_eq!(state["mode"], "review");
+        assert_eq!(state["modes"][0]["label"], "Review");
+        assert_eq!(state["model"], "test-model");
+        assert_eq!(state["models"][0]["label"], "Test model");
+        let mode = send(
+            &mut ws,
+            "m1",
+            &epoch,
+            "setMode",
+            json!({"mode":"interactive"}),
+        )
+        .await;
+        assert_eq!(mode["accepted"], true, "{mode}");
+        until(&mut ws, |frame| {
+            frame["kind"] == "run.info" && frame["payload"]["mode"] == "interactive"
+        })
+        .await;
+
+        let prompt = command(&mut ws, "p1", &epoch, "prompt", "run").await;
+        assert_eq!(prompt["accepted"], true, "{prompt}");
+        let asked = until(&mut ws, kind("interaction.requested")).await;
+        let permission = &asked.last().unwrap()["payload"];
+        assert_eq!(permission["kind"], "permission");
+        let decisions = permission["decisions"].as_array().unwrap();
+        for decision in ["allow", "allowSession", "deny"] {
+            assert!(decisions.contains(&json!(decision)), "{permission}");
+        }
+        let answer = send(
+            &mut ws,
+            "a1",
+            &epoch,
+            "answer",
+            json!({"requestId":permission["requestId"],"decision":"allowSession"}),
+        )
+        .await;
+        assert_eq!(answer["accepted"], true, "{answer}");
+        let turn = until(&mut ws, kind("turn.finished")).await;
+        assert_eq!(turn.last().unwrap()["payload"]["outcome"], "success");
+        assert_eq!(assistant_texts(&turn), ["ran tests"]);
+        assert!(asked.iter().chain(&turn).any(|frame| {
+            frame["payload"]["kind"] == "tool" && frame["payload"]["id"] == "test-tool"
+        }));
+        let result = turn
+            .iter()
+            .find(|frame| frame["payload"]["kind"] == "result")
+            .unwrap();
+        assert_eq!(result["payload"]["toolId"], "test-tool");
+        assert_eq!(result["payload"]["text"], "PASS 14 tests");
+
+        let pending = ask(&mut ws, &epoch, "p2", "hold", "permission").await;
+        let interrupt = send(&mut ws, "i1", &epoch, "interrupt", json!({})).await;
+        assert_eq!(interrupt["accepted"], true, "{interrupt}");
+        let cancelled = until(&mut ws, kind("turn.finished")).await;
+        assert_eq!(
+            cancelled.last().unwrap()["payload"]["outcome"],
+            "interrupted"
+        );
+        assert!(
+            cancelled
+                .iter()
+                .any(|frame| frame["kind"] == "interaction.cancelled"
+                    && frame["payload"]["requestId"] == pending)
+        );
+        let late = send(
+            &mut ws,
+            "a2",
+            &epoch,
+            "answer",
+            json!({"requestId":pending,"decision":"allow"}),
+        )
+        .await;
+        assert_eq!(late["accepted"], false, "{late}");
+        assert_eq!(late["reason"], "no such request");
+
+        send(&mut ws, "s1", &epoch, "stop", json!({})).await;
+        until(&mut ws, status("stopped")).await;
+        let restarted = reqwest::Client::new()
+            .post(format!("{base}/api/agent/runs/{run}/restart"))
+            .header(TOKEN_HEADER, &token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(restarted.status(), 200);
+        until(&mut ws, status("ready")).await;
+        let restored = run_snapshot(&base, &token, &run).await;
+        assert_eq!(restored["state"]["sessionId"], state["sessionId"]);
+        let items = restored["state"]["items"].as_array().unwrap();
+        let texts = |kind: &str| {
+            items
+                .iter()
+                .filter(|item| item["kind"] == kind)
+                .filter_map(|item| item["text"].as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts("user"), ["run", "hold"]);
+        assert_eq!(texts("thinking"), ["Tests ran successfully"]);
+        assert_eq!(texts("assistant"), ["ran tests"]);
+    });
+}
+
+#[test]
+fn acp_uses_advertised_vibe_config_and_refuses_unsupported_restart() {
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-acp.py");
+    let t = TestDb::with_env(&[("TRAME_VIBE_BIN", fake)]);
+    let base = t.base_url();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let token = agent_token(&base).await;
+        let (run, epoch, mut ws) =
+            ready_run(&base, &token, json!({"cwd":t.root,"provider":"vibe"})).await;
+        let snapshot = run_snapshot(&base, &token, &run).await;
+        assert_eq!(snapshot["state"]["model"], "test-model");
+        assert_eq!(snapshot["state"]["models"][1]["value"], "next-model");
+        let reply = send(
+            &mut ws,
+            "m1",
+            &epoch,
+            "setModel",
+            json!({"model":"next-model"}),
+        )
+        .await;
+        assert_eq!(reply["accepted"], true, "{reply}");
+        until(&mut ws, |frame| {
+            frame["kind"] == "run.info" && frame["payload"]["model"] == "next-model"
+        })
+        .await;
+
+        send(&mut ws, "s1", &epoch, "stop", json!({})).await;
+        until(&mut ws, status("stopped")).await;
+        let response = reqwest::Client::new()
+            .post(format!("{base}/api/agent/runs/{run}/restart"))
+            .header(TOKEN_HEADER, &token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 409);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "the agent cannot reload this session"
+        );
+    });
 }
 
 #[test]

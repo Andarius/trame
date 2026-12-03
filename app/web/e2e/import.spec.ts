@@ -20,7 +20,7 @@ test("scan previews sessions, filters by window, hides subagents and tmp dirs", 
   // a plain page must show up in the project picker as a promotable □ option
   await request.post("/api/pages", { data: { title: "Import notes", kind: "page" } });
   await page.goto("/");
-  await page.getByRole("button", { name: /Import from Claude Code/ }).click();
+  await page.getByTitle("Import sessions from Claude Code and Codex").click();
   await expect(page.getByText("IMPORT FROM CLAUDE CODE + CODEX", { exact: true })).toBeVisible();
   // 7-day window: only uuid1 (last ai-title wins in the composed title)
   await expect(page.getByText("alpha — Ship the import feature")).toBeVisible();
@@ -100,7 +100,7 @@ test("scan parses primary Codex rollouts, excludes subagents, and imports resuma
 
 test("import creates the card, the auto project, and the worklog event", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: /Import from Claude Code/ }).click();
+  await page.getByTitle("Import sessions from Claude Code and Codex").click();
   await expect(page.getByText("alpha — Ship the import feature")).toBeVisible();
   await page.getByRole("button", { name: /Import 1 session\b/ }).click();
   // card lands on the board; the auto-created "alpha" story nests under its "Side-projects" project
@@ -122,7 +122,7 @@ test("import creates the card, the auto project, and the worklog event", async (
 
 test("re-scan hides the imported session behind the state filter", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: /Import from Claude Code/ }).click();
+  await page.getByTitle("Import sessions from Claude Code and Codex").click();
   // the default "new" view is empty: the 7d window has only the imported uuid1
   await expect(page.getByText(/switch the state filter/)).toBeVisible();
   await expect(page.getByRole("button", { name: /Import 0 sessions/ })).toBeDisabled();
@@ -137,7 +137,7 @@ test("re-scan hides the imported session behind the state filter", async ({ page
 
 test("a session can be ignored, revealed via the filter, and restored", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: /Import from Claude Code/ }).click();
+  await page.getByTitle("Import sessions from Claude Code and Codex").click();
   await page.getByRole("button", { name: "30d", exact: true }).click();
   const row = page.locator("div", { hasText: "alpha — fix the flaky retry test" }).last();
   await row.hover();
@@ -147,7 +147,7 @@ test("a session can be ignored, revealed via the filter, and restored", async ({
   await expect(page.getByRole("button", { name: /Import 0 sessions/ })).toBeDisabled();
   // survives a reopen (persisted in the settings file); reveal via the state filter and restore
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: /Import from Claude Code/ }).click();
+  await page.getByTitle("Import sessions from Claude Code and Codex").click();
   await page.getByRole("button", { name: "30d", exact: true }).click();
   await page.getByTitle("Filter").click();
   await page.getByRole("button", { name: "new 0" }).click();

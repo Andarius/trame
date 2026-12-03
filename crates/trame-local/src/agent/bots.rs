@@ -68,7 +68,7 @@ impl Bot {
         Some(Self {
             id: text("id")?,
             name: text("name")?,
-            provider: Provider::parse(r["provider"].as_str()?)?,
+            provider: provider(r["provider"].as_str()?)?,
             cwd: Some(r["cwd"].as_str()?)
                 .filter(|c| !c.is_empty())
                 .map(PathBuf::from),
@@ -179,7 +179,7 @@ pub(crate) fn upsert(db: &mut Db, id: Option<&str>, body: &Value) -> Result<Bot,
     let provider = match field("provider") {
         Some(v) => v
             .as_str()
-            .and_then(Provider::parse)
+            .and_then(provider)
             .ok_or_else(|| invalid("unknown provider"))?,
         None => current.as_ref().map_or(Provider::Claude, |b| b.provider),
     };
@@ -322,6 +322,10 @@ pub(crate) fn offered_to_slack(db: &mut Db) -> Result<Vec<Bot>> {
 /// A mention routed to a bot: its name, the task and the agent it asked for.
 pub(crate) type Routed = (String, String, Option<Provider>);
 
+pub(crate) fn provider(name: &str) -> Option<Provider> {
+    Provider::parse(name).filter(|p| !matches!(p, Provider::Acp(_)))
+}
+
 /// The Slack bot name a mention is for and its task: `name: task` or `name with codex: task` names
 /// one, else the only one offered. A prefix that is no offered bot's name stays part of the task.
 pub(crate) fn route(offered: &[String], text: &str) -> Result<Routed, String> {
@@ -353,7 +357,7 @@ pub(crate) fn own_task(name: &str, text: &str) -> (String, Option<Provider>) {
     if let Some((head, task)) = text.split_once(':')
         && !task.trim().is_empty()
         && let ["with", agent] = head.split_whitespace().collect::<Vec<_>>().as_slice()
-        && let Some(agent) = Provider::parse(agent)
+        && let Some(agent) = provider(agent)
     {
         return (task.trim().to_owned(), Some(agent));
     }
@@ -372,7 +376,7 @@ fn addressed(text: &str) -> (Option<&str>, Option<Provider>, &str) {
     }
     let (name, agent) = match head.split_whitespace().collect::<Vec<_>>().as_slice() {
         [name] => (*name, None),
-        [name, "with", agent] => match Provider::parse(agent) {
+        [name, "with", agent] => match provider(agent) {
             Some(agent) => (*name, Some(agent)),
             None => return whole,
         },

@@ -193,12 +193,13 @@ export function Modal(
 const popoverStack: symbol[] = [];
 
 export function Popover(
-  { onClose, children, className, style, portal = false, point }: {
+  { onClose, children, className, style, portal = false, focusOnOpen, point }: {
     onClose: () => void;
     children: ReactNode;
     className?: string;
     style?: CSSProperties;
     portal?: boolean; // rendered on body, below its anchor: escapes a scrolling (clipping) parent
+    focusOnOpen?: boolean;
     point?: { x: number; y: number }; // with portal: open there (a right-click), not below the anchor
   },
 ) {
@@ -226,6 +227,10 @@ export function Popover(
       removeEventListener("resize", place);
     };
   }, [portal, px, py]);
+  const visible = !portal || at !== null;
+  useEffect(() => {
+    if (visible && focusOnOpen) ref.current?.querySelector<HTMLElement>("input, button:not(:disabled)")?.focus();
+  }, [visible, focusOnOpen]);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useEffect(() => {
@@ -285,7 +290,7 @@ const MENU_MIN = 320; // width a searchable list needs: title + project pill
 // Custom <select> replacement — native selects render with the platform theme (a light
 // GTK dropdown in the desktop webview) and can't be styled.
 export function Select(
-  { value, options, onChange, placeholder, className, triggerStyle }: {
+  { value, options, onChange, placeholder, className, triggerStyle, portal = false }: {
     value: string;
     // dot = color swatch, icon = logo/emoji (project chips), chip = the owning project's pill
     options: {
@@ -299,6 +304,7 @@ export function Select(
     placeholder?: string;
     className?: string; // trigger styling; defaults to the app's field look
     triggerStyle?: CSSProperties; // dynamic colors (e.g. status pill tint)
+    portal?: boolean; // keep the list outside a scrollable panel
   },
 ) {
   const [open, setOpen] = useState(false);
@@ -311,9 +317,13 @@ export function Select(
   const haystack = (o: { label: string; chip?: { name: string } }) =>
     (o.chip ? `${o.label} ${o.chip.name}` : o.label).toLowerCase();
   const shown = needle ? options.filter((o) => haystack(o).includes(needle)) : options;
+  const close = () => {
+    setOpen(false);
+    if (portal) wrap.current?.querySelector("button")?.focus({ preventScroll: true });
+  };
   const pick = (v: string) => {
     onChange(v);
-    setOpen(false);
+    close();
   };
   const dot = (color?: string) =>
     color && <span className="h-[7px] w-[7px] shrink-0 rounded-full" style={{ background: color }} />;
@@ -354,9 +364,14 @@ export function Select(
       </button>
       {open && (
         <Popover
-          onClose={() => setOpen(false)}
+          portal={portal}
+          focusOnOpen={portal}
+          onClose={close}
           className="w-full"
-          style={{
+          style={portal ? {
+            width: Math.max(rect?.width ?? 0, searchable ? MENU_MIN : 210),
+            maxWidth: "calc(100vw - 16px)",
+          } : {
             ...(searchable ? { minWidth: MENU_MIN } : {}),
             ...(flip ? { left: "auto", right: 0 } : {}),
           }}
@@ -366,7 +381,7 @@ export function Select(
               autoFocus
               value={q}
               placeholder="Search…"
-              className="mb-1 w-full rounded-md border border-chipline bg-transparent px-2 py-1 text-xs text-ink outline-none placeholder:text-ink-muted/60 focus:border-copper/60"
+              className="mb-1 w-full rounded-md border border-chipline bg-transparent px-2 py-1 text-xs text-ink outline-none placeholder:text-ink-faint focus:border-copper/60"
               onChange={(e) => {
                 setQ(e.target.value);
                 setHi(0);
@@ -759,27 +774,32 @@ export const dblOpen = (open: () => void) => () => {
   open();
 };
 
-// rounded pill buttons, one per option, the current one tinted copper
-export function SegToggle<T extends string>({ options, value, onChange }: {
+// one segmented control: a neutral track, the current option raised; `fill` stretches the options across the width
+export function SegToggle<T extends string>({ options, value, onChange, size = "sm", fill, className = "" }: {
   options: { value: T; label: ReactNode }[];
   value: T;
   onChange: (v: T) => void;
+  size?: "sm" | "md";
+  fill?: boolean;
+  className?: string;
 }) {
+  const text = size === "md" ? "px-2.5 py-[3px] text-[12px]" : "px-2 py-[2px] text-[11px]";
   return (
-    <>
+    <div role="group" className={`${fill ? "flex" : "inline-flex"} shrink-0 gap-0.5 rounded-[7px] bg-panel p-[3px] ${className}`.trim()}>
       {options.map((o) => (
         <button
           key={o.value}
           type="button"
+          aria-pressed={value === o.value}
           onClick={() => onChange(o.value)}
-          className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
-            value === o.value ? "bg-copper/15 text-copper" : "text-ink-muted hover:bg-hover hover:text-ink-soft"
+          className={`${fill ? "flex-1" : ""} whitespace-nowrap rounded-[5px] ${text} transition-colors ${
+            value === o.value ? "bg-tab-active font-medium text-ink" : "text-ink-muted hover:text-ink-soft"
           }`}
         >
           {o.label}
         </button>
       ))}
-    </>
+    </div>
   );
 }
 
@@ -861,31 +881,44 @@ export function TagChips({ keys, onClick }: { keys?: string[]; onClick?: (key: s
 export function IconButton(
   { tone, className = "", ...props }: { tone?: "close" | "danger" } & ComponentProps<"button">,
 ) {
-  const color = tone === "danger" ? "text-ink-muted hover:text-blocked" : tone === "close" ? "text-ink-muted hover:text-ink" : "";
-  return <button type="button" {...props} className={`${color} ${className}`.trim() || undefined} />;
+  const color = tone === "danger"
+    ? "rounded text-ink-muted hover:bg-blocked/15 hover:text-blocked"
+    : tone === "close"
+    ? "rounded text-ink-muted hover:bg-hover hover:text-ink"
+    : "";
+  return <button type="button" {...props} className={`${color} disabled:opacity-40 ${className}`.trim()} />;
 }
 
-// primary: the one action of a form; outline: a secondary one; chip: a compact bar button;
-// ghost: toolbar text; danger: a destructive ghost; link: inline text
+// primary: the one action of a form; outline: a secondary one; chip: a compact pill; ghost: toolbar text;
+// danger: a destructive action; link: inline text
 const BUTTON = {
-  primary: "rounded-md bg-copper font-semibold text-copper-ink hover:brightness-110",
-  outline: "rounded-md border border-chipline text-ink-soft hover:border-copper hover:text-copper",
-  chip: "rounded-md border border-chipline bg-panel font-medium text-ink-soft hover:border-copper hover:text-copper",
-  ghost: "rounded-md text-ink-soft hover:bg-panel hover:text-ink disabled:hover:bg-transparent",
-  danger: "rounded-md text-ink-muted hover:bg-blocked/10 hover:text-blocked",
-  link: "text-ink-faint hover:text-copper",
+  primary: "rounded-md bg-copper font-medium text-copper-ink hover:brightness-110",
+  outline: "rounded-md border border-chipline text-ink-soft hover:bg-hover hover:text-ink",
+  chip: "rounded-full border border-chipline bg-panel text-ink-soft hover:border-copper hover:text-copper",
+  ghost: "rounded-md text-ink-muted hover:bg-hover hover:text-ink",
+  danger: "rounded-md border border-blocked/35 bg-blocked/10 text-blocked hover:bg-blocked/20",
+  link: "font-medium text-copper underline-offset-2 hover:underline",
 };
+// sm 24px, md 28px, lg 32px; icons go first or last among the children
+const BUTTON_SIZE = { sm: "h-6 px-2 text-[11px]", md: "h-7 px-3 text-[12px]", lg: "h-8 px-3.5 text-[12.5px]" };
 export function Button(
   { variant = "outline", size = "md", className = "", ...props }:
-    & { variant?: keyof typeof BUTTON; size?: "sm" | "md" }
+    & { variant?: keyof typeof BUTTON; size?: keyof typeof BUTTON_SIZE }
     & ComponentProps<"button">,
 ) {
-  const pad = variant === "link" ? "text-[11px]" : size === "sm" ? "px-2 py-[2px] text-[11px]" : "px-3 py-1 text-[12px]";
-  return <button type="button" {...props} className={`${BUTTON[variant]} ${pad} disabled:opacity-40 ${className}`.trim()} />;
+  const box = variant === "link" ? "text-[11.5px]" : `${BUTTON_SIZE[size]} shrink-0 justify-center`;
+  return (
+    <button
+      type="button"
+      {...props}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap ${BUTTON[variant]} ${box} disabled:pointer-events-none disabled:opacity-40 ${className}`
+        .trim()}
+    />
+  );
 }
 
 // text fields; `mono` for paths, commands and package specs
-const INPUT = "w-full rounded-md border border-chipline bg-transparent px-2.5 py-1.5 text-ink outline-none placeholder:text-ink-muted/50 focus:border-copper/60";
+const INPUT = "w-full rounded-md border border-chipline bg-transparent px-2.5 py-1.5 text-ink outline-none placeholder:text-ink-faint hover:border-ink-faint/60 focus:border-copper/60 disabled:opacity-40";
 const inputCls = (mono: boolean | undefined, className: string) =>
   `${INPUT} ${mono ? "font-mono text-[12px]" : "text-[12.5px]"} ${className}`.trim();
 export function TextInput({ mono, className = "", ...props }: { mono?: boolean } & ComponentProps<"input">) {
@@ -1042,6 +1075,6 @@ export function EmptyState(
   },
 ) {
   if (page) return <p className="p-6 text-ink-muted">{children}</p>;
-  if (block) return <p className={`${className} text-ink-muted/60`}>{children}</p>;
-  return <span className={`${className} text-[11px] text-ink-muted/60`}>{children}</span>;
+  if (block) return <p className={`${className} text-ink-faint`}>{children}</p>;
+  return <span className={`${className} text-[11px] text-ink-faint`}>{children}</span>;
 }

@@ -22,7 +22,7 @@ pub fn attach_udb(db: &mut Db, id: &str, page_id: &Value) -> Result<()> {
 
 fn rules() -> &'static Mutex<Vec<MarkRule>> {
     static RULES: OnceLock<Mutex<Vec<MarkRule>>> = OnceLock::new();
-    RULES.get_or_init(|| Mutex::new(Vec::new()))
+    RULES.get_or_init(|| Mutex::new(crate::plugins::mark_roles()))
 }
 
 pub fn add_mark_roles(add: Vec<MarkRule>) {
@@ -52,11 +52,11 @@ pub fn is_user_story(page: &Value) -> bool {
     has_role(page, "linked-story") || (page["kind"] == "story" && !has_role(page, "ticket"))
 }
 
-fn list_cols() -> String {
+pub(crate) fn mark_role_col() -> String {
     let rules = rules().lock().unwrap();
     let mut sorted: Vec<_> = rules.iter().collect();
     sorted.sort_by_key(|r| r.role != "ticket");
-    let role = if sorted.is_empty() {
+    if sorted.is_empty() {
         "null::text as mark_role".into()
     } else {
         format!(
@@ -73,7 +73,17 @@ fn list_cols() -> String {
                 .collect::<Vec<_>>()
                 .join(" ")
         )
-    };
+    }
+}
+
+fn list_cols(db: &Db) -> String {
+    let cols = format!(
+        "id, parent_id, kind, title, icon, status, client_id, color, tags, sort_key, owner_id, updated_at, {}",
+        mark_role_col()
+    );
+    if db.is_hub() {
+        return cols;
+    }
     let icons: Vec<String> = crate::plugins::registry()
         .filter_map(crate::plugins::api::Plugin::page_icon)
         .map(|(block, icon)| {
@@ -89,9 +99,7 @@ fn list_cols() -> String {
     } else {
         format!("case {} end as plugin_icon", icons.join(" "))
     };
-    format!(
-        "id, parent_id, kind, title, icon, status, client_id, color, tags, sort_key, owner_id, updated_at, {role}, {plugin_icon}"
-    )
+    format!("{cols}, {plugin_icon}")
 }
 
 pub fn mid_key(a: &str, b: &str) -> String {
@@ -183,7 +191,7 @@ pub fn list(db: &mut Db) -> Result<Value> {
     Ok(json!(db.query(
         &format!(
             "select {} from pages where not deleted order by sort_key, title",
-            list_cols()
+            list_cols(db)
         ),
         &[]
     )?))
@@ -213,7 +221,7 @@ pub fn get(db: &mut Db, id: &str) -> Result<Value> {
                case when jsonb_typeof(content)='array' then content else '[]'::jsonb end) b
               where b->>'type'='todo' and b->>'done'='true') as todos_done
        from pages where parent_id=$1 and not deleted order by sort_key, title",
-            list_cols()
+            list_cols(db)
         ),
         &[json!(id)]
     )?);
@@ -243,6 +251,11 @@ fn coalesce(p: &Value, key: &str, default: Value) -> Value {
 }
 
 pub fn resolve_home_project(db: &mut Db, repo_path: &str) -> Result<Value> {
+    resolve_home_project_in(db, repo_path, &crate::sessions::tracker_clients())
+}
+
+/// The project a path belongs to; the `clients` map (`TRACKER_CLIENTS`) is the last resort before Side-projects.
+pub fn resolve_home_project_in(db: &mut Db, repo_path: &str, clients: &Value) -> Result<Value> {
     let path = repo_path.trim_end_matches('/');
     if path.is_empty() {
         return Ok(Value::Null);
@@ -264,7 +277,7 @@ pub fn resolve_home_project(db: &mut Db, repo_path: &str) -> Result<Value> {
     }
     if let Some(row) = db.query("select id from pages where kind='project' and not deleted and position('/' || title || '/' in $1) > 0
      order by length(title) desc limit 1", &[json!(format!("{path}/"))])?.first() { return Ok(row["id"].clone()); }
-    resolve_client(db, "Side-projects")
+    resolve_client(db, &crate::sessions::client_for(path, clients))
 }
 
 pub fn resolve_client(db: &mut Db, name: &str) -> Result<Value> {

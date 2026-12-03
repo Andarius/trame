@@ -233,7 +233,7 @@ pub(crate) async fn serve<T: Transport>(
                     let finished = finished.clone();
                     starts.spawn(async move {
                         let id = job.delivery.clone();
-                        let agent = agent.as_deref().and_then(Provider::parse);
+                        let agent = agent.as_deref().and_then(super::bots::provider);
                         job.run(&bot, &text, &from, agent).await;
                         let _ = finished.send(id);
                     });

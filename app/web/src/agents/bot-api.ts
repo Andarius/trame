@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { termToken } from "../term/term-api";
 import { appConfirm } from "../ui/ui";
-import type { Provider, RunSummary } from "./agent-run-state";
+import type { RunSummary } from "./agent-run-state";
 
 // A bot: a named agent setup that Slack, a hook or the app starts fresh runs from.
 export type Bot = {
   id: string;
   name: string;
-  provider: Provider;
+  provider: Agent;
   cwd: string | null; // null: its runs use `workspace`
   workspace: string; // the folder Trame keeps for it
   mode: string | null;
@@ -47,6 +47,7 @@ export const runBot = (id: string, text: string, options: StartOptions = {}) =>
   call<RunSummary>(`/api/agent/bots/${id}/runs`, { method: "POST", body: JSON.stringify({ text, ...options }) });
 
 export type {
+  Agent,
   BotActivity,
   BotRun,
   BotSlack,
@@ -59,7 +60,7 @@ export type {
   Sources,
   StartOptions,
 } from "./bot-types";
-import type { BotActivity, BotRun, BotSlack, BotSlackApp, BotStats, SharedSlack, StartOptions } from "./bot-types";
+import type { Agent, BotActivity, BotRun, BotSlack, BotSlackApp, BotStats, SharedSlack, StartOptions } from "./bot-types";
 
 export const botRuns = (id: string, limit = 50) => call<BotRun[]>(`/api/agent/bots/${id}/runs?limit=${limit}`);
 export const botStats = (id: string, days = 30) => call<BotStats>(`/api/agent/bots/${id}/stats?days=${days}`);

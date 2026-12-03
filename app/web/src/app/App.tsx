@@ -49,7 +49,8 @@ import { ImportClaudeModal } from "../modals/ImportClaudeModal";
 import { DemoBanner, WelcomeCard } from "./Demo";
 import { NewSessionModal, NewUdbModal } from "../modals/modals";
 import { DbActions, HeaderTitle, PageActions } from "./AppHeader";
-import { BoardToolbar } from "./BoardToolbar";
+import { DEFAULT_SORT, DisplayMenu } from "./DisplayMenu";
+import { Download, RefreshCw } from "lucide-react";
 import { Palette } from "./Palette";
 import { UsageBar } from "../term/UsageBar";
 import { useAgentsPoll, useSelection, useStarred, useSync } from "./app-hooks";
@@ -60,7 +61,7 @@ import { type TreeCards, TreeCardsCtx } from "./sidebar-tree";
 import { ShareModal } from "../modals/ShareModal";
 import { Page } from "../page/Page";
 import { ClientView } from "../sessions/ClientView";
-import { BOOL_CODEC, useLocalStorage, appConfirm, ConfirmHost, ExpandIcon, setStatuses, statusStyle, EmptyState } from "../ui/ui";
+import { BOOL_CODEC, Button, SegToggle, useLocalStorage, appConfirm, ConfirmHost, ExpandIcon, setStatuses, statusStyle, EmptyState } from "../ui/ui";
 import { focusBlock } from "../ui/due";
 import { FRONTEND_PLUGINS, setEnabledPlugins, useCardFaces } from "../plugins";
 import { hasTerm, queryValues, termOf, toggleTerm } from "../query";
@@ -72,6 +73,7 @@ import { TermCards } from "../term/TermCards";
 import { openLink } from "../term/open-link";
 import { projectFolders } from "../term/NewTerminalDialog";
 import { FIND_TERMINAL, openTerminal, restoreTerminals, setDockOpen, useTermDock, watchPopouts } from "../term/term-api";
+import { pressed } from "./keymap";
 // d3-force/zoom only load when the graph tab opens
 const Graph = lazy(() => import("../sessions/Graph"));
 const TerminalDock = lazy(() => import("../term/TerminalDock"));
@@ -83,6 +85,9 @@ const post = (path: string, body: unknown) =>
     body: JSON.stringify(body),
   });
 
+
+// a borderless header action: icon, optional label
+const VIEW_TABS = (["board", "list", "graph", "timeline"] as const).map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) }));
 
 export function App() {
   const params = new URLSearchParams(location.search);
@@ -111,7 +116,7 @@ export function App() {
       ? "project"
       : "none";
   });
-  const [sessionSort, setSessionSort] = useState<Sort[]>([{ key: "touched", dir: -1 }]);
+  const [sessionSort, setSessionSort] = useState<Sort[]>(DEFAULT_SORT);
   // `nospecs=1` predates the query's no:specs
   const [sessionQuery, setSessionQuery] = useState(
     [params.get("q"), params.get("nospecs") === "1" && "no:specs"].filter(Boolean).join(" "),
@@ -257,7 +262,7 @@ export function App() {
   // Ctrl+` shows the Agents view (opening a home shell when there is none)
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || (e.key !== "`" && e.key !== "~")) return;
+      if (!pressed("app.agents", e)) return;
       e.preventDefault();
       if (termDock.tabs.length === 0) void openTerminal({ cwd: null });
       else setDockOpen(true);
@@ -269,7 +274,7 @@ export function App() {
   // Ctrl/Cmd+Shift+\\ hides or shows the card details docked right of the terminals
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === "Backslash") {
+      if (pressed("app.details", e)) {
         e.preventDefault();
         setTermDetails((v) => !v);
       }
@@ -282,7 +287,7 @@ export function App() {
   const [sidebarHidden, setSidebarHidden] = useLocalStorage("trame:sidebarHidden", false, BOOL_CODEC);
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "\\") {
+      if (pressed("app.sidebar", e)) {
         e.preventDefault();
         setSidebarHidden((v) => !v);
       }
@@ -295,9 +300,10 @@ export function App() {
   useEffect(() => {
     const toggle = (mode: "all" | "terms") => setPaletteOpen((v) => (v === mode ? false : mode));
     const h = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyP") {
+      const mode = pressed("app.findTerminal", e) ? "terms" : pressed("app.find", e) ? "all" : null;
+      if (mode) {
         e.preventDefault();
-        toggle(e.shiftKey ? "terms" : "all");
+        toggle(mode);
       }
     };
     // the shell keeps its keys, so the dock relays Ctrl+Shift+P as this event
@@ -314,9 +320,7 @@ export function App() {
   useEffect(() => {
     if (!status?.desktop) return;
     const h = (e: KeyboardEvent) => {
-      const reload = e.key === "F5" ||
-        ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "r");
-      if (reload) {
+      if (pressed("app.reload", e)) {
         e.preventDefault();
         location.reload();
       }
@@ -864,45 +868,27 @@ export function App() {
               cards={board?.sessions}
             />
             {isSessions && (
-              <div className="flex rounded-[7px] bg-panel p-[3px]">
-                {(["board", "list", "graph", "timeline"] as const).map((v) => (
-                  <button
-                    type="button"
-                    key={v}
-                    onClick={() => setView(v)}
-                    className={`rounded-[5px] px-2.5 py-[3px] text-xs capitalize ${
-                      view === v
-                        ? "bg-tab-active font-medium text-ink"
-                        : "text-ink-muted hover:text-ink-soft"
-                    }`}
-                  >
-                    {v}
-                  </button>
-                ))}
-              </div>
+              <SegToggle size="md" options={VIEW_TABS} value={view} onChange={setView} />
             )}
             <div className="flex-1" />
             {isSessions && (
-              <button
-                type="button"
-                onClick={() => setModal("import")}
-                className="shrink-0 whitespace-nowrap rounded-md border border-line px-2.5 py-1 text-[11.5px] text-ink-muted hover:text-ink-soft"
-              >
-                ⇣ Import from Claude Code + Codex
-              </button>
+              <Button variant="ghost" className="px-2" onClick={() => setModal("import")} title="Import sessions from Claude Code and Codex">
+                <Download size={14} strokeWidth={1.75} />
+                Import
+              </Button>
             )}
             <div id={TOPBAR_SLOT} className="contents" />
-            <button
-              type="button"
-              onClick={doSync}
-              disabled={syncing}
-              title="Pull teammates' changes and push yours to the hub"
-              className="shrink-0 whitespace-nowrap rounded-md border border-line px-2.5 py-1 text-[11.5px] text-ink-muted hover:text-ink-soft disabled:opacity-60"
+            <Button
+              variant="ghost"
+              className="px-2"
+              onClick={() => !syncing && doSync()}
+              aria-busy={syncing}
+              title={syncing ? "Syncing…" : "Sync now: pull teammates' changes and push yours to the hub"}
+              aria-label="Sync now"
             >
-              {syncing
-                ? "Syncing…"
-                : syncFlash ?? "Sync now"}
-            </button>
+              <RefreshCw size={14} strokeWidth={1.75} className={syncing ? "animate-spin" : ""} />
+              {syncFlash && <span className="tabular-nums">{syncFlash}</span>}
+            </Button>
             <PageActions
               view={view}
               currentPage={currentPage}
@@ -934,8 +920,6 @@ export function App() {
               onQuery={setSessionQuery}
               values={sessionQueryValues}
               onClear={() => setSessionQuery("")}
-              sort={sessionSort}
-              onSort={setSessionSort}
               group={group}
               onView={(v) => {
                 setSessionQuery(v.q);
@@ -950,7 +934,7 @@ export function App() {
                 if (failed.length) await appConfirm(`Not resumable on this machine: ${failed.map((c) => c.title).join(", ")}`, "OK");
               }}
             >
-            <BoardToolbar
+            <DisplayMenu
               view={view}
               group={group}
               onGroup={setGroup}
@@ -958,6 +942,8 @@ export function App() {
               onDense={setDense}
               hideEmpty={hideEmpty}
               onHideEmpty={setHideEmpty}
+              sort={sessionSort}
+              onSort={setSessionSort}
               statuses={board?.statuses ?? []}
               onStatusesChanged={refresh}
             />

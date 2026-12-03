@@ -701,7 +701,7 @@ export function DecisionBlock({ text, onPick }: { text: string; onPick?: (answer
               onChange={(e) => setOther(e.target.value)}
               placeholder="Other…"
               aria-label="Other answer"
-              className="min-w-0 flex-1 rounded-md border border-line-soft bg-panel px-2 py-1 text-[0.92em] outline-none placeholder:text-ink-muted/60 focus:border-copper/60"
+              className="min-w-0 flex-1 rounded-md border border-line-soft bg-panel px-2 py-1 text-[0.92em] outline-none placeholder:text-ink-faint focus:border-copper/60"
             />
             <button
               type="submit"

@@ -1,31 +1,8 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { applySuggestion, parseQuery, QUERY_SYNTAX, type QueryValue, type Suggestion, suggestQuery } from "../query";
-import { SessionSort, type Sort, SORT_FIELDS } from "./SessionSort";
+import { Bookmark, Check, ChevronDown, Play, Plus, Search, X } from "lucide-react";
 import { appConfirm, clientColor, EntityIcon, IconButton, pageGlyph, Popover, StatusDot, TagChips } from "../ui/ui";
 import { type BoardView, deleteView, type Group, sameQuery, saveView, useBoardViews } from "./views";
-
-function SortMenu({ sort, onChange }: { sort: Sort[]; onChange: (sort: Sort[]) => void }) {
-  const [open, setOpen] = useState(false);
-  const [first] = sort;
-  return (
-    <div className="relative shrink-0">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        className="flex items-center gap-1.5 rounded-md border border-line px-2.5 py-[5px] text-[11.5px] text-ink-muted hover:text-ink-soft"
-      >
-        Sort: {first ? `${SORT_FIELDS[first.key]} ${first.dir === 1 ? "↑" : "↓"}` : "none"}
-        {sort.length > 1 && <span className="text-ink-muted/60">+{sort.length - 1}</span>}
-        <span className="text-[8px]">▾</span>
-      </button>
-      {open && (
-        <Popover onClose={() => setOpen(false)} className="w-max max-w-[440px] p-2.5" style={{ left: "auto", right: 0 }}>
-          <SessionSort sort={sort} onChange={onChange} />
-        </Popover>
-      )}
-    </div>
-  );
-}
 
 // the gh-style query box; "/" focuses it
 export function QueryBox(
@@ -71,14 +48,15 @@ export function QueryBox(
   return (
     <div
       onClick={() => input.current?.focus()}
-      className={`relative flex min-w-[240px] flex-1 cursor-text items-center gap-1.5 rounded-md border px-2 py-[3px] focus-within:bg-panel ${
-        errors.length ? "border-blocked/60" : active ? "border-copper/40 bg-panel/40" : "border-line bg-panel/40 focus-within:border-chipline"
+      className={`relative flex h-7 min-w-[240px] flex-1 cursor-text items-center gap-2 rounded-md border px-2 focus-within:bg-panel ${
+        errors.length
+          ? "border-blocked/60"
+          : active
+          ? "border-copper/40 bg-panel/60"
+          : "border-transparent bg-panel/60 hover:border-line focus-within:border-chipline"
       }`}
     >
-      <svg width="15" height="15" viewBox="0 0 16 16" className="shrink-0 text-ink-muted" aria-hidden="true">
-        <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
-        <path d="M10.5 10.5 14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      </svg>
+      <Search size={14} strokeWidth={1.75} className="shrink-0 text-ink-muted" aria-hidden="true" />
       <input
         ref={input}
         value={query}
@@ -86,7 +64,7 @@ export function QueryBox(
         placeholder="status:blocked tag:p1 assigner:carlo -has:specs touched:>7d …"
         title={errors.length ? errors.join("\n") : QUERY_SYNTAX}
         spellCheck={false}
-        className="min-w-[120px] flex-1 bg-transparent py-0.5 font-mono text-[11.5px] text-ink outline-none placeholder:text-ink-muted/40"
+        className="min-w-[120px] flex-1 bg-transparent py-0.5 font-mono text-[11.5px] text-ink outline-none placeholder:text-ink-faint"
         onChange={(e) => {
           onQuery(e.target.value);
           setCaret(e.target.selectionStart);
@@ -117,13 +95,16 @@ export function QueryBox(
           if (e.key === "Escape") e.currentTarget.blur();
         }}
       />
+      {errors.length > 0 && (
+        <span role="alert" title={errors.join("\n")} className="max-w-[45%] shrink truncate text-[11px] text-blocked">{errors[0]}</span>
+      )}
       {active
         ? (
           <IconButton tone="close" title="Clear all filters"
             onClick={onClear}
-            className="shrink-0 px-0.5 text-[13px]"
+            className="shrink-0 px-0.5"
           >
-            ✕
+            <X size={13} strokeWidth={2} />
           </IconButton>
         )
         : <span className="shrink-0 rounded border border-b-2 border-chipline px-1 font-mono text-[10px] text-ink-muted">/</span>}
@@ -185,8 +166,8 @@ function Lead({ sg: { key, value: v } }: { sg: Suggestion }) {
   return null;
 }
 
-// saved views: one chip per named query; the one matching the query box is lit
-function ViewChips(
+// saved views in one menu: pick, resume all of the active one, save the query as a new one
+function ViewsMenu(
   { query, group, onView, count, onResumeAll }: {
     query: string;
     group: Group;
@@ -196,73 +177,105 @@ function ViewChips(
   },
 ) {
   const views = useBoardViews();
+  const [open, setOpen] = useState(false);
   const [naming, setNaming] = useState(false);
+  const current = views.find((v) => sameQuery(v.q, query));
   const add = (raw: string) => {
     const name = raw.trim();
     setNaming(false);
     if (name && query.trim()) saveView({ name, q: query.trim(), group });
   };
+  const row = "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px]";
   return (
-    <div role="toolbar" aria-label="Saved views" className="flex basis-full flex-wrap items-center gap-1.5">
-      <span className="mr-1 font-mono text-[10px] uppercase tracking-[0.12em] text-ink-faint">Views</span>
-      {views.map((v) => {
-        const on = sameQuery(v.q, query);
-        return (
-          <button
-            key={v.name}
-            type="button"
-            aria-pressed={on}
-            title={`${v.q} · right-click to delete`}
-            onClick={() => onView(v)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              appConfirm(`Delete the view "${v.name}"?`).then((ok) => {
-                if (ok) deleteView(v.name);
-              });
-            }}
-            className={`rounded-full border px-2.5 py-[2px] text-[11.5px] ${
-              on ? "border-copper bg-copper/15 font-medium text-copper" : "border-chipline text-ink-soft hover:text-ink"
-            }`}
-          >
-            {on && "✓ "}
-            {v.name}
-            <span className={`ml-1.5 text-[10.5px] ${on ? "text-copper" : "text-ink-faint"}`}>{count(v.q)}</span>
-          </button>
-        );
-      })}
-      {views.some((v) => sameQuery(v.q, query)) && count(query) > 0 && (
-        <button
-          type="button"
-          onClick={onResumeAll}
-          title="Resume every card of this view, each in its own Trame terminal"
-          className="rounded-full border border-chipline px-2.5 py-[2px] text-[11.5px] text-ink-soft hover:border-copper hover:text-copper"
-        >
-          ▶ Resume all
-        </button>
-      )}
-      {naming && (
-        <input
-          autoFocus
-          aria-label="View name"
-          placeholder="Name this view"
-          onKeyDown={(e) => {
-            if (e.key !== "Enter" && e.key !== "Escape") return;
-            const name = e.key === "Enter" ? e.currentTarget.value : "";
-            e.currentTarget.value = ""; // the unmount blur then saves nothing twice
-            add(name);
-          }}
-          onBlur={(e) => add(e.currentTarget.value)}
-          className="w-36 rounded-full border border-copper bg-transparent px-2.5 py-[2px] text-[11.5px] text-ink outline-none"
-        />
-      )}
-      {!naming && query.trim() && !views.some((v) => sameQuery(v.q, query)) && (
-        <button
-          type="button"
-          onClick={() => setNaming(true)}
-          className="rounded-full border border-dashed border-chipline px-2.5 py-[2px] text-[11.5px] text-ink-muted hover:text-ink"
-        >
-          + Save view
-        </button>
+    <div className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        title={current ? `View: ${current.name}` : "Saved views"}
+        className={`flex h-7 max-w-[200px] items-center gap-1.5 rounded-md px-2 text-[12px] hover:bg-hover ${
+          current ? "text-copper" : "text-ink-soft hover:text-ink"
+        }`}
+      >
+        <Bookmark size={14} strokeWidth={1.75} className="shrink-0" fill={current ? "currentColor" : "none"} />
+        <span className="truncate">{current?.name ?? "Views"}</span>
+        <ChevronDown size={12} strokeWidth={2} className="shrink-0 opacity-60" />
+      </button>
+      {open && (
+        <Popover onClose={() => setOpen(false)} className="flex w-64 flex-col p-1" style={{ left: "auto", right: 0 }}>
+          {views.length === 0 && !naming && (
+            <p className="px-2 py-1.5 text-[12px] text-ink-muted">No saved views. Type a query, then save it here.</p>
+          )}
+          {views.map((v) => {
+            const on = v === current;
+            return (
+              <div key={v.name} className="group/view flex items-center rounded-md hover:bg-hover">
+                <button
+                  type="button"
+                  aria-pressed={on}
+                  title={v.q}
+                  onClick={() => {
+                    onView(v);
+                    setOpen(false);
+                  }}
+                  className={`${row} min-w-0 flex-1 ${on ? "text-copper" : "text-ink-soft"}`}
+                >
+                  <Check size={13} strokeWidth={2} className={`shrink-0 ${on ? "" : "invisible"}`} />
+                  <span className="truncate">{v.name}</span>
+                  <span className="ml-auto text-[11px] text-ink-faint">{count(v.q)}</span>
+                </button>
+                <IconButton
+                  tone="danger"
+                  aria-label={`Delete the view ${v.name}`}
+                  className="mr-1 shrink-0 px-1 opacity-0 group-hover/view:opacity-100"
+                  onClick={() =>
+                    appConfirm(`Delete the view "${v.name}"?`).then((ok) => {
+                      if (ok) deleteView(v.name);
+                    })}
+                >
+                  <X size={13} strokeWidth={2} />
+                </IconButton>
+              </div>
+            );
+          })}
+          {(current && count(query) > 0 || query.trim() && !current) && <div className="my-1 h-px bg-line" />}
+          {current && count(query) > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onResumeAll();
+              }}
+              title="Resume every card of this view, each in its own Trame terminal"
+              className={`${row} text-ink-soft hover:bg-hover hover:text-copper`}
+            >
+              <Play size={13} strokeWidth={2} className="shrink-0" />
+              Resume all {count(query)}
+            </button>
+          )}
+          {query.trim() && !current && (naming
+            ? (
+              <input
+                autoFocus
+                aria-label="View name"
+                placeholder="Name this view, then Enter"
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter" && e.key !== "Escape") return;
+                  const name = e.key === "Enter" ? e.currentTarget.value : "";
+                  e.currentTarget.value = ""; // the unmount blur then saves nothing twice
+                  add(name);
+                }}
+                onBlur={(e) => add(e.currentTarget.value)}
+                className="m-1 rounded-md border border-copper bg-transparent px-2 py-1 text-[12.5px] text-ink outline-none"
+              />
+            )
+            : (
+              <button type="button" onClick={() => setNaming(true)} className={`${row} text-ink-soft hover:bg-hover hover:text-ink`}>
+                <Plus size={13} strokeWidth={2} className="shrink-0" />
+                Save this query as a view
+              </button>
+            ))}
+        </Popover>
       )}
     </div>
   );
@@ -273,8 +286,6 @@ export function SessionBar(
     query: string;
     onQuery: (q: string) => void;
     onClear: () => void;
-    sort: Sort[];
-    onSort: (sort: Sort[]) => void;
     values?: Record<string, QueryValue[]>;
     group: Group;
     onView: (v: BoardView) => void;
@@ -284,17 +295,16 @@ export function SessionBar(
   },
 ) {
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex items-center gap-2">
       <QueryBox {...props} />
-      {props.children}
-      <SortMenu sort={props.sort} onChange={props.onSort} />
-      <ViewChips
+      <ViewsMenu
         query={props.query}
         group={props.group}
         onView={props.onView}
         count={props.count}
         onResumeAll={props.onResumeAll}
       />
+      {props.children}
     </div>
   );
 }
