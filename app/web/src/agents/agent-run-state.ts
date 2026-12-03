@@ -1,27 +1,39 @@
 import type { HistoryItem } from "../api";
 
-export type Provider = "claude" | "codex";
+export const PROVIDER_LABEL = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", vibe: "Mistral Vibe" };
+export type Provider = keyof typeof PROVIDER_LABEL;
+export const isProvider = (value: string | undefined): value is Provider => value !== undefined && Object.hasOwn(PROVIDER_LABEL, value);
+export const isAcp = (provider: Provider | undefined) => provider === "agy" || provider === "vibe";
+
 export type RunStatus = "starting" | "ready" | "busy" | "interrupting" | "stopped" | "failed";
+type PermissionDecision = "allow" | "allowSession" | "deny";
 export type Interaction = {
   requestId: string;
   kind: "permission" | "question" | "plan";
   tool: string;
   toolUseId?: string;
   input: Record<string, unknown>;
+  decisions?: PermissionDecision[];
+  decisionLabels?: Partial<Record<PermissionDecision, string>>;
 };
+type RunCapabilities = { modes: boolean; effortRestarts?: boolean; resume?: boolean | null; resumeInTerminal?: boolean };
 export type RunState = {
   status: RunStatus;
   provider?: Provider;
-  // what the provider's view offers: Codex has no permission modes; Claude restarts to change effort
-  capabilities?: { modes: boolean; effortRestarts?: boolean };
+  capabilities?: RunCapabilities;
   cwd: string;
   sessionId: string;
   model: string | null;
   mode: string | null;
   effort?: string | null;
   models?: ModelChoice[];
+  modes?: ModeChoice[] | null;
+  commands?: CommandChoice[];
   // messages from outside waiting for an idle moment
   queued?: number;
+  // this run takes the agent relay's incoming messages; why it can't, when it can't
+  relay?: boolean;
+  relayError?: string | null;
   turn: number;
   items: HistoryItem[];
   droppedItems: number;
@@ -29,10 +41,20 @@ export type RunState = {
   error: string | null;
   interactions: Interaction[];
 };
-export type RunSummary = { id: string; cwd: string; epoch: string; status: RunStatus; sessionId: string; provider?: Provider };
+export type RunSummary = {
+  id: string;
+  cwd: string;
+  epoch: string;
+  status: RunStatus;
+  sessionId: string;
+  provider?: Provider;
+  bot?: string | null; // the bot that started it
+};
 export type Reply = { accepted: boolean; reason?: string };
 // a model the provider offers: `value` is what to ask for, `resolved` what it runs as
 export type ModelChoice = { value: string; resolved?: string | null; label: string; description?: string | null; efforts?: string[] | null };
+type ModeChoice = { value: string; label: string; description?: string | null };
+export type CommandChoice = { name: string; description: string; input?: { hint: string } | null };
 // Claude Code's permission modes, as its own picker words them; bypassing checks stays in the terminal
 export const MODES = [
   { mode: "auto", label: "Auto", hint: "Claude handles permission decisions" },
@@ -42,6 +64,18 @@ export const MODES = [
 ] as const;
 // the CLI reports Manual by its older name
 export const modeOf = (mode: string | null) => MODES.find((m) => m.mode === (mode === "default" ? "manual" : mode)) ?? null;
+
+export function modesFor(state: RunState): ModeChoice[] {
+  if (state.capabilities?.modes === false) return [];
+  if (state.modes) return state.modes;
+  if (state.provider && state.provider !== "claude") return [];
+  return MODES.map(({ mode, label, hint }) => ({ value: mode, label, description: hint }));
+}
+
+export function modeFor(state: RunState, choices: ModeChoice[]): ModeChoice | undefined {
+  const value = state.provider && state.provider !== "claude" ? state.mode : modeOf(state.mode)?.mode;
+  return choices.find((m) => m.value === value);
+}
 // the offered model a run's model id stands for
 export const modelOf = (s: Pick<RunState, "model" | "models">): ModelChoice | null => {
   // before its first turn a run hasn't said its model: it runs the provider's default
@@ -72,6 +106,9 @@ export function applyEvent(s: RunState, kind: string, p: P): RunState {
         mode: typeof p.mode === "string" ? p.mode : s.mode,
         effort: typeof p.effort === "string" ? p.effort : s.effort,
         models: Array.isArray(p.models) ? p.models as ModelChoice[] : s.models,
+        modes: Array.isArray(p.modes) ? p.modes as ModeChoice[] : s.modes,
+        commands: Array.isArray(p.commands) ? p.commands as CommandChoice[] : s.commands,
+        capabilities: p.capabilities && typeof p.capabilities === "object" ? p.capabilities as RunCapabilities : s.capabilities,
       };
     case "turn.started":
       return { ...s, turn: s.turn + 1, status: "busy", partial: "" };
@@ -81,6 +118,8 @@ export function applyEvent(s: RunState, kind: string, p: P): RunState {
       return { ...s, partial: s.partial + (typeof p.text === "string" ? p.text : "") };
     case "item.completed":
       return { ...s, items: [...s.items, p as HistoryItem], partial: p.kind === "assistant" ? "" : s.partial };
+    case "relay.state":
+      return { ...s, relay: p.on === true, relayError: typeof p.error === "string" ? p.error : null };
     case "inbox.queued":
       return { ...s, queued: (s.queued ?? 0) + 1 };
     case "inbox.delivered":

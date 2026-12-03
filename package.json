@@ -1,7 +1,7 @@
 {
   "name": "trame",
   "license": "MIT OR Apache-2.0",
-  "version": "0.35.4",
+  "version": "0.35.7",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,11 +9,11 @@
   },
   "dependencies": {
     "@electric-sql/pglite": "0.5.17",
-    "postgres": "3.4.9"
+    "postgres": "3.4.10"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",
-    "oxlint": "1.95.0",
+    "oxlint": "1.96.0",
     "typescript": "7.0.2"
   }
 }

@@ -69,7 +69,7 @@ export default function ChartView(
   if (!series.length) {
     return (
       <Empty>
-        Pick what to measure in <Chip>▂▅ Chart</Chip>.
+        Pick what to measure in <Chip>Display › Chart</Chip>.
       </Empty>
     );
   }

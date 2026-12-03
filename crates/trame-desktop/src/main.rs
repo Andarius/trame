@@ -6,6 +6,7 @@
 
 #[cfg(target_os = "linux")]
 mod appimage;
+mod file_drop;
 mod geometry;
 mod popout;
 #[cfg(target_os = "linux")]
@@ -35,6 +36,9 @@ fn allowed(url: &Url, port: u16) -> bool {
     reason = "tauri::generate_context! expands to process::exit"
 )]
 fn main() -> anyhow::Result<()> {
+    if let Some(result) = trame_local::pty::helper_args() {
+        return result;
+    }
     #[cfg(target_os = "linux")]
     webkit::avoid_scale_flicker();
     trame_local::tune_allocator();
@@ -211,6 +215,7 @@ fn main() -> anyhow::Result<()> {
         let last = Arc::new(Mutex::new(saved));
         let tracked = window.clone();
         window.on_window_event(move |event| {
+            file_drop::forward(&tracked, event);
             #[cfg(target_os = "linux")]
             if matches!(event, WindowEvent::CloseRequested { .. }) {
                 webkit::kill_web_processes();

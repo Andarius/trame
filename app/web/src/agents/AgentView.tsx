@@ -3,12 +3,17 @@ import { Markdown } from "../md/md";
 import { Popover, SECTION_LABEL } from "../ui/ui";
 import { finalReply, type Keyed, type Tool, toolArg, toolDiffs, toTurns } from "./agent-history";
 import {
+  type CommandChoice,
   type Interaction,
+  isAcp,
   modelOf,
-  MODES,
-  modeOf,
+  modeFor,
+  modesFor,
+  type Provider,
+  PROVIDER_LABEL,
   type Reply,
   restartRun,
+  listenOnRelay,
   runHook,
   runToTerminal,
   type RunState,
@@ -89,8 +94,11 @@ export function AgentView(
   const busy = state.status === "busy" || state.status === "interrupting";
   const ended = state.status === "stopped" || state.status === "failed";
   const folder = state.cwd.split("/").pop() || state.cwd;
-  const who = state.provider === "codex" ? "Codex" : "Claude";
-  const modes = state.capabilities?.modes ?? true;
+  const provider = state.provider ?? "claude";
+  const who = provider === "claude" ? "Claude" : PROVIDER_LABEL[provider];
+  const modes = modesFor(state);
+  const canResume = state.capabilities?.resume !== false;
+  const canHandoff = state.capabilities?.resumeInTerminal ?? !isAcp(provider);
   const toTerminal = () => runToTerminal(runId).then((r) => onTerminal(r.term), (e: Error) => setNotice(e.message));
   const resume = () => restartRun(runId).catch((e: Error) => setNotice(e.message));
   const copyHook = () =>
@@ -109,11 +117,19 @@ export function AgentView(
       connected={run.connected}
       send={send}
       actions={[
-        ...(ended ? [{ key: "resume", label: "Resume", hint: "start the agent again on this conversation", run: resume }] : []),
-        ...(!busy && state.interactions.length === 0
+        ...(ended && canResume ? [{ key: "resume", label: "Resume", hint: "start the agent again on this conversation", run: resume }] : []),
+        ...(canHandoff && state.sessionId && !busy && state.interactions.length === 0
           ? [{ key: "terminal", label: "Continue in terminal", hint: "stop this run and resume it in a Trame shell", run: toTerminal }]
           : []),
         { key: "hook", label: "Copy hook command", hint: "a curl a cron, CI or script can wake this run with", run: copyHook },
+        {
+          key: "relay",
+          label: state.relay ? "Stop listening on the agent relay" : "Listen on the agent relay",
+          hint: state.relay
+            ? "other machines' agents no longer reach this run"
+            : "messages your relay peers send arrive here (one run listens at a time)",
+          run: () => void listenOnRelay(runId, !state.relay).catch((e: Error) => setNotice(e.message)),
+        },
       ]}
     />
   );
@@ -133,9 +149,10 @@ export function AgentView(
     },
     interrupt: () => void send("interrupt"),
     cycleMode: () => {
-      if (!modes || !writer) return;
-      const i = MODES.findIndex((m) => m.mode === modeOf(state.mode)?.mode);
-      void send("setMode", { mode: MODES[(i + 1) % MODES.length].mode });
+      if (!modes.length || !writer) return;
+      const current = modeFor(state, modes);
+      const i = modes.findIndex((choice) => choice === current);
+      void send("setMode", { mode: modes[(i + 1) % modes.length].value });
     },
   };
   return (
@@ -179,15 +196,17 @@ export function AgentView(
               </div>
             )}
             {state.interactions.map((x) => (
-              <InteractionCard key={x.requestId} x={x} who={who} provider={state.provider ?? "claude"} disabled={!writer} send={send} />
+              <InteractionCard key={x.requestId} x={x} who={who} provider={provider} disabled={!writer} send={send} />
             ))}
           </div>
           {notice && <div className="px-6 pb-1 text-[11.5px] text-blocked">{notice}</div>}
           <Composer
             bar={bar}
             who={who}
-            ready={writer && (state.status === "ready" || ended)}
+            commands={state.commands}
+            ready={writer && (state.status === "ready" || (ended && canResume))}
             stopped={ended}
+            canResume={canResume}
             busy={busy}
             onSend={prompt}
             onInterrupt={interrupt}
@@ -210,9 +229,11 @@ export function AgentView(
 
 // The textarea keeps its own state so streaming renders never touch what is being typed.
 const Composer = memo(function Composer(
-  { bar, who, ready, stopped, busy, onSend, onInterrupt, onCycleMode }: {
+  { bar, who, commands, ready, stopped, canResume, busy, onSend, onInterrupt, onCycleMode }: {
     bar: ReactNode;
+    commands?: CommandChoice[];
     stopped: boolean;
+    canResume: boolean;
     onCycleMode: () => void;
     who: string;
     ready: boolean;
@@ -224,6 +245,8 @@ const Composer = memo(function Composer(
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
+  const commandDraft = ready && text.startsWith("/") && !/\s/.test(text);
+  const matches = commandDraft ? commands?.filter(({ name }) => name.startsWith(text.slice(1))) : undefined;
   useEffect(() => {
     if (ready) box.current?.focus({ preventScroll: true });
   }, [ready]);
@@ -236,13 +259,33 @@ const Composer = memo(function Composer(
   };
   return (
     <div className="px-4 pb-3 pt-2">
+      {!!matches?.length && (
+        <ul aria-label="Available commands" className="mb-1 max-h-40 overflow-y-auto rounded-lg border border-line bg-panel p-1">
+          {matches.map(({ name, description, input }) => (
+            <li key={name}>
+              <button
+                type="button"
+                className="flex w-full items-baseline gap-2 rounded px-2 py-1 text-left text-[12px] text-ink-soft hover:bg-hover focus-visible:bg-hover"
+                onClick={() => {
+                  setText(`/${name} `);
+                  box.current?.focus();
+                }}
+              >
+                <span className="shrink-0 font-mono text-ink">/{name}</span>
+                {input?.hint && <span className="font-mono text-ink-faint">{input.hint}</span>}
+                <span>{description}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="flex items-center gap-2 rounded-xl border border-chipline bg-panel py-1.5 pl-3 pr-1.5 font-mono text-[12px] focus-within:border-copper/60">
         <textarea
           ref={box}
           rows={Math.min(8, Math.max(1, text.split("\n").length))}
           className="min-w-0 flex-1 resize-none bg-transparent py-1 text-ink outline-none placeholder:text-ink-faint"
           placeholder={stopped
-            ? `Stopped · write to resume ${who}`
+            ? canResume ? `Stopped · write to resume ${who}` : `${who} has stopped`
             : ready
             ? `Message ${who}…`
             : busy
@@ -297,7 +340,7 @@ const card = "my-2 flex flex-col gap-2 rounded-lg border border-copper/50 bg-cop
 
 // A request the agent is blocked on: a tool to allow, questions to answer or a plan to review.
 function InteractionCard(
-  { x, who, provider, disabled, send }: { x: Interaction; who: string; provider: string; disabled: boolean; send: Send },
+  { x, who, provider, disabled, send }: { x: Interaction; who: string; provider: Provider; disabled: boolean; send: Send },
 ) {
   const [message, setMessage] = useState("");
   const answer = (decision: string, extra: Record<string, unknown> = {}) =>
@@ -336,17 +379,28 @@ function InteractionCard(
         {toolArg(tool) && <span className="font-mono">({toolArg(tool)})</span>}
       </div>
       <div className="font-mono text-[11.5px]">{diffs ? <Diffs diffs={diffs} /> : <ToolInput tool={tool} />}</div>
-      <input
-        className="rounded-md border border-line bg-transparent px-2 py-1 text-[12px] outline-none focus:border-copper/60"
-        placeholder="Tell Claude why (optional, sent with Deny)"
-        value={message}
-        onChange={(e) => setMessage(e.target.value)}
-      />
-      <div className="flex gap-2">
-        <button type="button" className={`${btn} border-copper/60 bg-copper/10 text-ink`} disabled={disabled} onClick={() => answer("allow")}>
-          Allow
+      {provider === "claude" && (
+        <input
+          className="rounded-md border border-line bg-transparent px-2 py-1 text-[12px] outline-none focus:border-copper/60"
+          placeholder="Tell Claude why (optional, sent with Deny)"
+          value={message}
+          onChange={(e) => setMessage(e.target.value)}
+        />
+      )}
+      <div className="flex flex-wrap gap-2">
+        {(!x.decisions || x.decisions.includes("allow")) && (
+          <button type="button" className={`${btn} border-copper/60 bg-copper/10 text-ink`} disabled={disabled} onClick={() => answer("allow")}>
+            {x.decisionLabels?.allow || "Allow"}
+          </button>
+        )}
+        {x.decisions?.includes("allowSession") && (
+          <button type="button" className={btn} disabled={disabled} onClick={() => answer("allowSession")}>
+            {x.decisionLabels?.allowSession || "Allow for session"}
+          </button>
+        )}
+        <button type="button" className={btn} disabled={disabled} onClick={() => answer("deny")}>
+          {x.decisionLabels?.deny || "Deny"}
         </button>
-        <button type="button" className={btn} disabled={disabled} onClick={() => answer("deny")}>Deny</button>
       </div>
     </div>
   );
@@ -437,14 +491,15 @@ function RunBar(
   const models = state.models ?? [];
   const efforts = model?.efforts ?? [...new Set(models.flatMap((m) => m.efforts ?? []))];
   const restarts = !!state.capabilities?.effortRestarts;
-  const mode = modeOf(state.mode);
+  const modes = modesFor(state);
+  const mode = modeFor(state, modes);
   const menus: Record<"mode" | "model" | "effort" | "more", { kind: string; field: string; title: string; items: Choice[]; footer?: string }> = {
     mode: {
       kind: "setMode",
       field: "mode",
       title: "Mode",
-      items: MODES.map((m) => ({ key: m.mode, label: m.label, hint: m.hint, on: m.mode === mode?.mode })),
-      footer: "Bypassing permissions stays in the terminal",
+      items: modes.map((m) => ({ key: m.value, label: m.label, hint: m.description, on: m === mode })),
+      footer: !state.provider || state.provider === "claude" ? "Bypassing permissions stays in the terminal" : undefined,
     },
     model: {
       kind: "setModel",
@@ -506,13 +561,18 @@ function RunBar(
         <span className="truncate text-ink-soft">{folder}</span>
         {state.status !== "ready" && <span className={status.tone}>· {status.label}</span>}
         {(state.queued ?? 0) > 0 && <span className="text-wait" title="messages waiting for an idle moment">· {state.queued} queued</span>}
+        {state.relay && (
+          <span className={state.relayError ? "text-blocked" : "text-ink-faint"} title={state.relayError ?? "listening on the agent relay"}>
+            · relay{state.relayError ? " ✕" : ""}
+          </span>
+        )}
         {!connected && <span className="text-wait">· reconnecting…</span>}
       </span>
       <span className="ml-auto" />
       {models.length > 0 && chip("model", model?.label ?? state.model ?? "Model", !writer || ended)}
       {efforts.length > 0 &&
         chip("effort", state.effort ? state.effort[0].toUpperCase() + state.effort.slice(1) : "Default effort", !writer || state.status !== "ready")}
-      {(state.capabilities?.modes ?? true) && chip("mode", mode?.label ?? state.mode ?? "Mode", !writer || ended)}
+      {modes.length > 0 && chip("mode", mode?.label ?? state.mode ?? "Mode", !writer || ended)}
       {actions.length > 0 && chip("more", "⋯", !writer)}
     </>
   );
