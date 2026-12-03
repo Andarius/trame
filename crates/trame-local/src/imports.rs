@@ -117,11 +117,7 @@ fn repo_name(path: &str) -> &str {
         .unwrap_or("unknown")
 }
 fn client_for(path: &str) -> String {
-    let map = std::env::var("TRACKER_CLIENTS")
-        .ok()
-        .and_then(|v| serde_json::from_str::<Value>(&v).ok())
-        .unwrap_or(Value::Null);
-    sessions::client_for(path, &map)
+    sessions::client_for(path, &sessions::tracker_clients())
 }
 /// The `source:id` keys of the transcripts hidden from import (`sessionIgnored`) or starred (`sessionStarred`).
 struct Flags {

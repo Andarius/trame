@@ -30,12 +30,15 @@ test("create a session via the modal", async ({ page }) => {
 
 test("compact mode shows one line per card and survives a reload", async ({ page }) => {
   await page.goto("/");
-  const compact = page.getByRole("button", { name: "Compact" });
+  const display = page.getByRole("button", { name: /^Display/ });
+  const compact = page.getByRole("switch", { name: /^Compact/ });
+  await display.click();
   await compact.click();
   await expect(page.getByText("e2e — first session")).toBeVisible();
   await expect(page.getByText("→ verify it lands in Active")).toHaveCount(0);
   await page.reload();
-  await expect(compact).toHaveAttribute("aria-pressed", "true");
+  await display.click();
+  await expect(compact).toHaveAttribute("aria-checked", "true");
   await compact.click(); // back to full cards for the tests below
   await expect(page.getByText("→ verify it lands in Active")).toBeVisible();
 });
@@ -80,17 +83,19 @@ test("a project can be created from the sidebar", async ({ page }) => {
 
 test("group by Story renders swimlanes; the control reflects the choice", async ({ page }) => {
   await page.goto("/?view=board&group=story");
-  // the icon menu button shows the active dimension
-  await expect(page.getByTitle("Group the board")).toContainText("User story");
+  // the Display menu's segmented control shows the active dimension
+  await page.getByRole("button", { name: /^Display/ }).click();
+  await expect(page.getByRole("button", { name: "User story", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText("— No story")).toBeVisible();
 });
 
 test("the Group menu switches to Project grouping", async ({ page }) => {
   await page.goto("/?view=board");
-  await page.getByTitle("Group the board").click();
-  await page.getByRole("button", { name: /◎ Project/ }).click();
+  await page.getByRole("button", { name: /^Display/ }).click();
+  const project = page.getByRole("button", { name: "Project", exact: true });
+  await project.click();
   // now grouped by Project — the control and the catch-all lane both say Project
-  await expect(page.getByTitle("Group the board")).toContainText("Project");
+  await expect(project).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText("— No project")).toBeVisible();
 });
 

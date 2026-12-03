@@ -228,12 +228,16 @@ fn get(s: &Map<String, Value>, key: &str) -> Value {
     s.get(key).cloned().unwrap_or(Value::Null)
 }
 
-pub fn default_tags(path: &str) -> Vec<String> {
-    let map = std::env::var("TRACKER_CLIENTS")
+/// The `TRACKER_CLIENTS` map of path segment to project, or null when unset or invalid.
+pub fn tracker_clients() -> Value {
+    std::env::var("TRACKER_CLIENTS")
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .unwrap_or(Value::Null);
-    default_tags_for(path, &map)
+        .unwrap_or(Value::Null)
+}
+
+pub fn default_tags(path: &str) -> Vec<String> {
+    default_tags_for(path, &tracker_clients())
 }
 
 pub fn client_for(path: &str, map: &Value) -> String {
@@ -440,6 +444,7 @@ fn upsert_mut(db: &mut Db, raw: &mut Value, note: Option<&mut String>) -> Result
                 }
                 let tags = get(&s, "repo_path")
                     .as_str()
+                    .filter(|_| !db.is_hub())
                     .map(default_tags)
                     .unwrap_or_default();
                 let anchor = if reused.is_null() {

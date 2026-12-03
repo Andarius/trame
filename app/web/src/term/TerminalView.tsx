@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useSelectionBubble } from "./selection-bubble";
 import { createPortal } from "react-dom";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -15,6 +16,7 @@ import { termBindingKey } from "./key-bindings";
 import { FONT_STACK, onTermZoom, scrollbar, termFontSize, termZoomKey, theme, URL_RE } from "./xterm-look";
 import { LinkPreview, type LinkHover, previewable } from "./LinkPreview";
 import { openLink } from "./open-link";
+import { FILE_DROP, type FileDrop, shellWord } from "./shell-quote";
 
 type Notice = "superseded" | "gone" | null;
 // an image path under the mouse (a thumbnail by it) or clicked (full size)
@@ -119,6 +121,7 @@ export function TerminalView(
   const [notice, setNotice] = useState<Notice>(null);
   // a selection's Copy / Reply bubble, where the mouse let go (px in the pane)
   const [bubble, setBubble] = useState<{ x: number; y: number } | null>(null);
+  const [bubbleOn] = useSelectionBubble();
   const [preview, setPreview] = useState<Preview | null>(null);
   const [pr, setPr] = useState<LinkHover | null>(null); // a PR or Trame link hovered
   const focusCb = useRef(onFocus);
@@ -224,11 +227,18 @@ export function TerminalView(
     term.onScroll(() => setBubble(null));
     term.onData((d) => send(enc.encode(d)));
     term.onBinary((d) => send(Uint8Array.from(d, (c) => c.charCodeAt(0))));
-    // the shell only hears the size once a drag settles: every SIGWINCH makes zsh and TUIs redraw
+    // every SIGWINCH makes zsh and TUIs redraw: a one-off change (maximize, fullscreen) goes at once, a drag at most
+    // one size per 200 ms, then its last
     let ptyTimer: ReturnType<typeof setTimeout> | undefined;
+    let ptySent = 0;
     term.onResize(() => {
       clearTimeout(ptyTimer);
-      ptyTimer = setTimeout(() => send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows })), 200);
+      const sendSize = () => {
+        ptySent = Date.now();
+        send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+      };
+      if (Date.now() - ptySent > 200) sendSize();
+      else ptyTimer = setTimeout(sendSize, 200);
     });
 
     const refit = () => {
@@ -268,6 +278,14 @@ export function TerminalView(
     media.addEventListener("change", restyle);
 
     // attach on first show: a collapsed dock in another window must not take the shell over
+    // files dropped from the file manager (the desktop shell forwards them): their paths go to the shell under the pointer
+    const onFileDrop = (e: Event) => {
+      const { paths, x, y } = (e as CustomEvent<FileDrop>).detail;
+      if (!paths.length || !el.contains(document.elementFromPoint(x, y))) return;
+      term.paste(`${paths.map(shellWord).join(" ")} `);
+      term.focus();
+    };
+    addEventListener(FILE_DROP, onFileDrop);
     let started = false;
     api.current = {
       start: () => {
@@ -291,6 +309,7 @@ export function TerminalView(
     };
 
     return () => {
+      removeEventListener(FILE_DROP, onFileDrop);
       unzoom();
       done = true;
       clearTimeout(timer);
@@ -336,7 +355,7 @@ export function TerminalView(
           const r = e.currentTarget.getBoundingClientRect();
           const at = { x: e.clientX - r.left, y: e.clientY - r.top };
           // xterm settles the selection after mouseup
-          requestAnimationFrame(() => setBubble(api.current?.term.hasSelection() ? at : null));
+          requestAnimationFrame(() => setBubble(bubbleOn && api.current?.term.hasSelection() ? at : null));
         }}
       />
       {bubble && (
