@@ -7,7 +7,7 @@ import { DeviceIcon, FolderIcon, PinIcon, PlusIcon, PopOutIcon } from "../ui/ico
 import { appConfirm, BOOL_CODEC, EntityIcon, enumCodec, MenuRow, Popover, SECTION_LABEL, SET_CODEC, useLocalStorage } from "../ui/ui";
 import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
-import { type Advice, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, revealTerminal, type Subagent, termAdvices, termForks, termSubagents, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, termAdvices, termForks, termSubagents, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), or not at all
 const GROUPINGS = ["tree", "paths", "project", "none"] as const;
@@ -187,6 +187,7 @@ export function TermCards(
   const pins = running.filter((x) => pinned.has(x.id));
   // idle agents whose follow-ups have waited over a day, above the groups
   const leftOver = running.filter((x) => !pinned.has(x.id) && !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && isLeftOver(x, openCount(followUps(x))));
+  const leftOverRss = leftOver.reduce((sum, x) => sum + (x.asleep ? 0 : x.rss ?? 0), 0);
   // an agent's project: its card's, else its shell's
   const projectOf = (x: TermSession) => {
     const t = terms[x.term];
@@ -280,20 +281,17 @@ export function TermCards(
         }}
       >
         {menu === key && (
-          <Popover portal point={menuAt} onClose={() => setMenu(null)} className="w-44">
-            <MenuRow
-              onClick={() => {
-                flip(pinned, setPinned, x.id);
-                setMenu(null);
-              }}
-            >
-              {pinned.has(x.id) ? "Unpin" : "Pin to top"}
-            </MenuRow>
-            {x.agent === "claude" && (
-              <MenuRow
-                title="a new agent in a new shell that starts from this conversation"
-                onClick={() => {
-                  setMenu(null);
+          <Popover portal point={menuAt} onClose={() => setMenu(null)} className="w-60 p-1">
+            <AgentMenu
+              x={x}
+              state={waiting ? "waiting" : working ? "working" : x.asleep ? (x.suspended ? "suspended" : "asleep") : "idle"}
+              since={seen(x) > 0 ? age(seen(x)) : null}
+              pinned={pinned.has(x.id)}
+              done={() => setMenu(null)}
+              onPin={() => flip(pinned, setPinned, x.id)}
+              onLink={() => setLinkFor(x.term)}
+              onFork={x.agent === "claude"
+                ? () => {
                   const t = terms[x.term];
                   void openTerminal({
                     cwd: t?.cwd,
@@ -302,39 +300,13 @@ export function TermCards(
                     title: `${sessionLabel(x)} (fork)`,
                     command: `claude --resume ${x.id} --fork-session`,
                   });
-                }}
-              >
-                Fork
-              </MenuRow>
-            )}
-            {working && (
-              <MenuRow
-                title="stop its current turn, as Esc would; the shell stays"
-                onClick={() => {
-                  setMenu(null);
-                  void interruptTerminal(x.term);
-                }}
-              >
-                Stop
-              </MenuRow>
-            )}
-            <MenuRow
-              onClick={() => {
-                setLinkFor(x.term);
-                setMenu(null);
-              }}
-            >
-              Link to card…
-            </MenuRow>
-            <MenuRow
-              className="hover:text-blocked"
-              onClick={() => {
-                setMenu(null);
-                void closeShell(x.term);
-              }}
-            >
-              Close shell
-            </MenuRow>
+                }
+                : undefined}
+              onStop={() => void interruptTerminal(x.term)}
+              onSuspend={() => void suspendTerminal(x.term)}
+              onResume={() => void resumeTerminal(x.term)}
+              onClose={() => void closeShell(x.term)}
+            />
           </Popover>
         )}
         {row(key, selectedTerm === x.term, () => {
@@ -656,8 +628,18 @@ export function TermCards(
     <nav aria-label="Running agents" className="flex flex-col gap-3">
       {leftOver.length > 0 && (
         <section className={`flex flex-col ${gap}`} aria-label="Left over">
-          <div className={`px-2 pb-1 ${SECTION_LABEL}`} title="idle agents whose follow-ups have waited over a day">
-            LEFT OVER · {leftOver.length}
+          <div className={`flex items-center px-2 pb-1 ${SECTION_LABEL}`} title="idle agents whose follow-ups have waited over a day">
+            <span className="flex-1">LEFT OVER · {leftOver.length}</span>
+            {leftOver.some((x) => !x.asleep) && (
+              <button
+                type="button"
+                title="stop every left-over agent to free its memory; each resumes when its tab is opened"
+                className="rounded px-1 tracking-normal text-ink-faint hover:bg-hover hover:text-ink-soft"
+                onClick={() => void Promise.all(leftOver.filter((x) => !x.asleep).map((x) => suspendTerminal(x.term)))}
+              >
+                Suspend all{leftOverRss > 0 && ` · ${fmtMem(leftOverRss)}`}
+              </button>
+            )}
           </div>
           {leftOver.map((x) => agentRow(x, true))}
         </section>
@@ -963,6 +945,97 @@ function ForkState({ state }: { state: string }) {
   );
 }
 
+// memory in the menu's units: MB below a gigabyte, else GB with one decimal
+export const fmtMem = (bytes: number) => bytes < 1e9 ? `${Math.round(bytes / 1e6)} MB` : `${(bytes / 1e9).toFixed(1)} GB`;
+
+type MenuState = "idle" | "working" | "waiting" | "suspended" | "asleep";
+const STATE_LABEL: Record<MenuState, string> = { idle: "Idle", working: "Working", waiting: "Needs you", suspended: "Suspended", asleep: "Not resumed" };
+const STATE_DOT: Record<MenuState, string> = { idle: "bg-ink-faint", working: "bg-live", waiting: "bg-wait", suspended: "border border-ink-faint", asleep: "border border-ink-faint" };
+
+// an agent row's right-click menu: its state and memory, then workspace, conversation and process actions; one key each
+function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onStop, onSuspend, onResume, onClose }: {
+  x: TermSession;
+  state: MenuState;
+  since: string | null;
+  pinned: boolean;
+  done: () => void;
+  onPin: () => void;
+  onLink: () => void;
+  onFork?: () => void;
+  onStop: () => void;
+  onSuspend: () => void;
+  onResume: () => void;
+  onClose: () => void;
+}) {
+  const asleep = state === "suspended" || state === "asleep";
+  const busy = state === "working" || state === "waiting";
+  const items: { key: string; label: string; run?: () => void; reason?: string; hint?: string; danger?: boolean; group: number; title?: string }[] = [
+    { key: "p", label: pinned ? "Unpin" : "Pin to top", run: onPin, group: 0 },
+    { key: "l", label: "Link to card…", run: onLink, group: 0 },
+    ...(onFork ? [{ key: "f", label: "Fork", run: onFork, group: 1, title: "a new agent in a new shell that starts from this conversation" }] : []),
+    ...(state === "working" ? [{ key: ".", label: "Stop turn", run: onStop, group: 2, title: "stop its current turn, as Esc would; the shell stays" }] : []),
+    asleep
+      ? { key: "r", label: "Resume", run: onResume, group: 2, title: "start the agent again on this conversation" }
+      : {
+        key: "s",
+        label: "Suspend",
+        run: busy ? undefined : onSuspend,
+        reason: state === "working" ? "finish the turn first" : state === "waiting" ? "answer it first" : undefined,
+        hint: !busy && x.rss ? `−${fmtMem(x.rss)}` : undefined,
+        group: 2,
+        title: "stop the agent to free its memory; opening the tab or typing in it resumes the same conversation",
+      },
+    { key: "w", label: "Close shell", run: onClose, danger: true, group: 2 },
+  ];
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const item = items.find((i) => i.key === e.key.toLowerCase());
+      if (!item?.run) return;
+      e.preventDefault();
+      e.stopPropagation();
+      done();
+      item.run();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  });
+  return (
+    <>
+      <div className="mb-1 flex items-center gap-2 rounded-md bg-panel px-2 py-1.5 text-[11.5px]">
+        <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${STATE_DOT[state]}`} />
+        <span className="flex-1 text-ink-soft">{STATE_LABEL[state]}{since ? ` · ${since}` : ""}</span>
+        <span className="font-mono text-[10.5px] text-ink-muted" title="resident memory of the agent and the processes it started">
+          {asleep ? "no RAM" : x.rss ? fmtMem(x.rss) : ""}
+        </span>
+      </div>
+      {items.map((i, n) => (
+        <div key={i.key}>
+          {n > 0 && items[n - 1].group !== i.group && <div className="my-1 h-px bg-line" />}
+          <MenuRow
+            disabled={!i.run}
+            title={i.title}
+            className={`${i.danger ? "hover:text-blocked" : ""} disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent`}
+            onClick={() => {
+              done();
+              i.run?.();
+            }}
+          >
+            <span className="flex-1">{i.label}</span>
+            {i.reason && <span className="rounded-full border border-line px-1.5 text-[10px] text-ink-faint">{i.reason}</span>}
+            {i.hint && <span className="font-mono text-[10.5px] text-live">{i.hint}</span>}
+            <kbd className="w-3 text-center font-mono text-[10.5px] uppercase text-ink-faint">{i.key}</kbd>
+          </MenuRow>
+        </div>
+      ))}
+    </>
+  );
+}
+
+const asleepLabel = (x: TermSession) =>
+  x.suspended
+    ? <span title="suspended to free memory: opening its tab or typing in it resumes it">suspended</span>
+    : <span title="restored at launch: opening its tab resumes it">not resumed</span>;
 const projectName = (board: BoardData | null, id: string) => board?.projects.find((p) => p.id === id)?.name ?? "";
 const seen = (x: TermSession) => x.updated_at ?? x.started_at ?? 0;
 const LEFT_OVER_MS = 24 * 3600_000;
@@ -1006,8 +1079,8 @@ function AgentLine({ l, x, fu = [], repo }: { l?: Live; x?: TermSession; fu?: Fo
           {model && `${model} · `}
           {waiting
             ? <span className="text-wait">needs you</span>
-            : x?.asleep
-            ? <span title="restored at launch: opening its tab resumes it">not resumed</span>
+            : x?.asleep && !fu.length
+            ? asleepLabel(x)
             : working
             ? "working"
             : done
@@ -1020,6 +1093,7 @@ function AgentLine({ l, x, fu = [], repo }: { l?: Live; x?: TermSession; fu?: Fo
                   isLeftOver(x, openCount(fu)) ? "rounded-full border border-wait/45 px-1.5 text-wait" : "text-ink-soft"
                 }`}
               >
+                {x.asleep && <>{asleepLabel(x)} ·</>}
                 {openCount(fu) ? `${openCount(fu)} left` : "all done"}
                 {fu.some((f) => f.state !== "todo") && <FollowBar fu={fu} />}
               </span>
