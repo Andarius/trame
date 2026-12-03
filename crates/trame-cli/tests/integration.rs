@@ -1934,6 +1934,13 @@ async fn connector_setup_and_scheduled_due_digest_send_once() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    // the default morning schedule would send the same todo between 08:30 and 12:00
+    let out = run(&["due", "schedule", "rm", "morning"], None).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let late = (chrono::Local::now().date_naive() - chrono::Duration::days(2)).to_string();
     state.lock().unwrap().due_rows = Some(json!([
         {"due": late, "text": "renew cert", "card_id": null, "page_id": "pg-1", "page_title": "Acme notes", "block_id": "b1"}
