@@ -11,13 +11,15 @@ use std::{
 };
 
 use super::run::{Provider, Run, valid_choice};
+use super::sandbox::Sandbox;
 use super::{MODES, claude::Launch};
 use crate::db::Db;
 
 /// Live runs a bot may have at once; a trigger beyond it is refused, not queued.
 const MAX_LIVE: usize = 4;
 const MAX_BOTS: i64 = 64;
-const COLUMNS: &str = "id, name, provider, cwd, mode, model, effort, slack, hook, role, face, hue,
+const COLUMNS: &str =
+    "id, name, provider, cwd, mode, model, effort, slack, hook, role, face, hue, sandbox,
     exists (select 1 from agent_bot_images i where i.bot_id = agent_bots.id) as has_image,
     (select json_build_object('botUser', s.bot_user_id, 'botName', s.bot_user_name,
                               'teamName', s.team_name)
@@ -41,6 +43,8 @@ pub(crate) struct Bot {
     pub effort: Option<String>,
     /// offered to Slack mentions
     pub slack: bool,
+    /// its runs start sandboxed, or not at all
+    pub sandbox: bool,
     /// the secret a hook presents to start a run
     pub hook: String,
     pub role: Option<String>,
@@ -57,7 +61,10 @@ impl Bot {
         json!({
             "id":self.id,"name":self.name,"provider":self.provider.name(),"cwd":self.cwd,
             "workspace":workspace(root, &self.id),
-            "mode":self.mode,"model":self.model,"effort":self.effort,"slack":self.slack,"live":live,"working":working,
+            "mode":self.mode,"model":self.model,"effort":self.effort,"slack":self.slack,"sandbox":self.sandbox,
+            // why its runs could not start sandboxed on this machine, asked for or not
+            "sandboxProblem":super::sandbox::ready(self.provider).err(),
+            "live":live,"working":working,
             "role":self.role,"face":self.face,"hue":self.hue.unwrap_or_else(|| name_hue(&self.name)),
             "hasImage":self.has_image,
             "slackApp":self.slack_app.as_ref().map(|a| json!({
@@ -79,6 +86,7 @@ impl Bot {
             model: text("model"),
             effort: text("effort"),
             slack: r["slack"] == true,
+            sandbox: r["sandbox"] == true,
             hook: text("hook")?,
             role: text("role"),
             face: text("face"),
@@ -160,9 +168,15 @@ impl From<anyhow::Error> for Refused {
 }
 
 /// Create (`id` None) or update a bot from the app's
-/// `{name, provider, cwd, mode, model, effort, slack, role, face, hue}`;
+/// `{name, provider, cwd, mode, model, effort, slack, sandbox, role, face, hue}`;
 /// an update keeps the fields the body leaves out.
-pub(crate) fn upsert(db: &mut Db, id: Option<&str>, body: &Value) -> Result<Bot, Refused> {
+/// `root` is Trame's data folder, which a sandboxed bot may not work in.
+pub(crate) fn upsert(
+    db: &mut Db,
+    root: &Path,
+    id: Option<&str>,
+    body: &Value,
+) -> Result<Bot, Refused> {
     let invalid = |m: &str| Refused::Invalid(m.to_owned());
     let current = match id {
         Some(id) => Some(get(db, id)?.ok_or(Refused::Missing)?),
@@ -220,6 +234,15 @@ pub(crate) fn upsert(db: &mut Db, id: Option<&str>, body: &Value) -> Result<Bot,
     let model = choice("model", current.as_ref().and_then(|b| b.model.as_ref()))?;
     let effort = choice("effort", current.as_ref().and_then(|b| b.effort.as_ref()))?;
     let slack = field("slack").map_or(current.as_ref().is_some_and(|b| b.slack), |v| v == true);
+    let sandbox = match field("sandbox") {
+        None => current.as_ref().is_some_and(|b| b.sandbox),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| invalid("sandbox is true or false"))?,
+    };
+    if sandbox {
+        super::sandbox::fits(root, provider, cwd.as_deref()).map_err(invalid)?;
+    }
     let role = match body.get("role") {
         None => current.as_ref().and_then(|b| b.role.clone()),
         Some(Value::Null) => None,
@@ -261,13 +284,14 @@ pub(crate) fn upsert(db: &mut Db, id: Option<&str>, body: &Value) -> Result<Bot,
         json!(role),
         json!(face),
         json!(hue),
+        json!(sandbox),
     ];
     let rows = if let Some(bot) = &current {
         db.query(
             &format!(
                 "update agent_bots set name = $1, provider = $2, cwd = $3, mode = $4, model = $5,
-                        effort = $6, slack = $7, role = $8, face = $9, hue = $10::int
-                  where id = $11::uuid returning {COLUMNS}"
+                        effort = $6, slack = $7, role = $8, face = $9, hue = $10::int, sandbox = $11
+                  where id = $12::uuid returning {COLUMNS}"
             ),
             &[values.as_slice(), &[json!(bot.id)]].concat(),
         )?
@@ -283,8 +307,8 @@ pub(crate) fn upsert(db: &mut Db, id: Option<&str>, body: &Value) -> Result<Bot,
         }
         db.query(
             &format!(
-                "insert into agent_bots (name, provider, cwd, mode, model, effort, slack, role, face, hue, hook)
-                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::int, $11) returning {COLUMNS}"
+                "insert into agent_bots (name, provider, cwd, mode, model, effort, slack, role, face, hue, sandbox, hook)
+                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::int, $11, $12) returning {COLUMNS}"
             ),
             &[values.as_slice(), &[json!(new_secret())]].concat(),
         )?
@@ -450,7 +474,18 @@ pub(crate) fn start(
     } else if overrides.mode.is_some() {
         launch.mode = overrides.mode;
     }
-    let run = super::launch_run(cwd.clone(), provider, None, launch, Vec::new())
+    // a sandboxed bot refuses to start bare: the reason reaches whoever asked
+    let sandbox = if bot.sandbox {
+        let sandbox = Sandbox {
+            root: root.to_path_buf(),
+            bot: bot.id.clone(),
+        };
+        super::sandbox::check(&sandbox, provider, &cwd)?;
+        Some(sandbox)
+    } else {
+        None
+    };
+    let run = super::launch_run(cwd.clone(), provider, None, launch, Vec::new(), sandbox)
         .map_err(|_| "could not start the agent")?;
     run.set_bot(Some(&bot.id));
     run.deliver(from, text, Some(sender))?;

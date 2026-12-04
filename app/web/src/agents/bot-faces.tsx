@@ -62,7 +62,7 @@ export const FACE_STYLES: { name: string; faces: Face[] }[] = [
 
 export type Glyph =
   | "slack" | "hook" | "relay" | "clock" | "hand" | "play" | "folder" | "branch" | "person" | "people" | "download"
-  | "auto" | "manual" | "acceptEdits" | "plan";
+  | "auto" | "manual" | "acceptEdits" | "plan" | "lock" | "unlock" | "warn";
 const GLYPHS: Record<Glyph, ReactNode> = {
   slack: (
     <>
@@ -108,6 +108,20 @@ const GLYPHS: Record<Glyph, ReactNode> = {
   download: <path d="M12 4.5v10M7.5 10.5l4.5 4.5 4.5-4.5M5 19.5h14" />,
   play: <path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none" />,
   folder: <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />,
+  // sandboxed, not sandboxed
+  lock: (
+    <>
+      <rect x="5" y="10.5" width="14" height="9.5" rx="2" />
+      <path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7" />
+    </>
+  ),
+  unlock: (
+    <>
+      <rect x="5" y="10.5" width="14" height="9.5" rx="2" />
+      <path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 6.8-1.2" />
+    </>
+  ),
+  warn: <path d="M10.3 4.4 2.8 17.6a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.4a2 2 0 0 0-3.4 0zM12 9.5v4M12 17h.01" />,
   // permission modes
   auto: <path d="M12 3.5l1.9 4.6 4.6 1.9-4.6 1.9L12 16.5l-1.9-4.6L5.5 10l4.6-1.9zM18 15.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z" />,
   manual: (

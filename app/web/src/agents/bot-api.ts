@@ -14,6 +14,8 @@ export type Bot = {
   model: string | null;
   effort: string | null;
   slack: boolean;
+  sandbox: boolean; // its runs start sandboxed, or not at all
+  sandboxProblem: string | null; // why this machine could not start it sandboxed now, on or off
   live: number; // its runs still running (idle or not), against its cap
   working: number; // of those, the ones mid-turn
   role: string | null;
@@ -25,7 +27,7 @@ export type Bot = {
 // f: flat face on a tile, s: sprite, c: chip, b: blot
 export type Face = `${"f" | "s" | "c" | "b"}${1 | 2 | 3 | 4}`;
 export type BotInput =
-  & Partial<Pick<Bot, "name" | "provider" | "cwd" | "mode" | "model" | "effort" | "slack" | "face">>
+  & Partial<Pick<Bot, "name" | "provider" | "cwd" | "mode" | "model" | "effort" | "slack" | "sandbox" | "face">>
   & { role?: string; hue?: number | null };
 export type BotHook = { url: string; token: string; header: string };
 

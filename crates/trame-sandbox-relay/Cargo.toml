@@ -1,0 +1,13 @@
+[package]
+name = "trame-sandbox-relay"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "trame-sandbox-relay"
+path = "src/main.rs"
+
+[lints]
+workspace = true

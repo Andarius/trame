@@ -232,6 +232,7 @@ fn bot(name: &str, cwd: &Path) -> bots::Bot {
         model: None,
         effort: None,
         slack: true,
+        sandbox: false,
         hook: "0".repeat(32),
         role: None,
         face: None,
