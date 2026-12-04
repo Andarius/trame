@@ -95,15 +95,17 @@ if [[ "$platform" == Darwin/arm64 ]]; then
     [[ "$(rustc -vV | sed -n 's/^host: //p')" == "$triple" ]]
     bash scripts/fetch-agent-relay.sh "$package" "$triple"
     if [[ "$mode" == prepare ]]; then
-        cargo build -p trame-cli --locked
+        cargo build -p trame-cli -p trame-sandbox-relay --locked
         cp target/debug/tramecli "$package/tramecli-$triple"
+        cp target/debug/trame-sandbox-relay "$package/trame-sandbox-relay-$triple"
         exit 0
     fi
     npm ci --prefix app/web
     gen_licenses
     npm run build --prefix app/web
-    cargo build -p trame-cli --release --locked
+    cargo build -p trame-cli -p trame-sandbox-relay --release --locked
     cp target/release/tramecli "$package/tramecli-$triple"
+    cp target/release/trame-sandbox-relay "$package/trame-sandbox-relay-$triple"
     cd crates/trame-desktop
     # CI=true skips the Finder AppleScript window styling, which fails without a GUI session (ssh)
     CI=true npx --yes @tauri-apps/cli@2.12.2 build --ci --bundles dmg
@@ -151,8 +153,9 @@ triple="$(rustc -vV | sed -n 's/^host: //p')"
 [[ "$triple" == x86_64-unknown-linux-gnu ]]
 bash scripts/fetch-agent-relay.sh "$package" "$triple"
 if [[ "$mode" == prepare ]]; then
-    cargo build -p trame-cli --locked
+    cargo build -p trame-cli -p trame-sandbox-relay --locked
     cp target/debug/tramecli "$package/tramecli-$triple"
+    cp target/debug/trame-sandbox-relay "$package/trame-sandbox-relay-$triple"
     exit 0
 fi
 
@@ -165,8 +168,9 @@ else
     npm ci --prefix ../../app/web
     (cd ../.. && gen_licenses)
     npm run build --prefix ../../app/web
-    cargo build -p trame-cli --release --locked
+    cargo build -p trame-cli -p trame-sandbox-relay --release --locked
     cp ../../target/release/tramecli "$package/tramecli-$triple"
+    cp ../../target/release/trame-sandbox-relay "$package/trame-sandbox-relay-$triple"
     npx --yes @tauri-apps/cli@2.12.2 build --ci --bundles "$mode"
 fi
 cd ../..
@@ -179,6 +183,7 @@ if [[ "$mode" == deb ]]; then
     trap 'rm -rf -- "$unpacked"' EXIT
     dpkg-deb -R dist/linux/trame.deb "$unpacked"
     [[ -x "$unpacked/usr/bin/agent-relay" ]]
+    [[ -x "$unpacked/usr/bin/trame-sandbox-relay" ]]
     entry="$unpacked/usr/share/applications/trame.desktop"
     mv "$unpacked/usr/share/applications/Trame.desktop" "$entry"
     # trame://page/<id> and trame://card/<id> links open in the app

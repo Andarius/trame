@@ -28,6 +28,7 @@ pub(crate) mod pi;
 pub mod relay;
 pub mod run;
 pub(crate) mod runner;
+pub(crate) mod sandbox;
 pub(crate) mod slack;
 
 use claude::Launch;
@@ -226,6 +227,13 @@ pub async fn restore(native: &Native) -> usize {
         run.restore_can_load(r["canLoad"].as_bool());
         if r["relay"] == true {
             run.set_relay(true);
+        }
+        // a sandboxed run stays sandboxed across a restart of Trame; a damaged record fails closed
+        if let Some(bot) = r.get("sandbox").filter(|v| !v.is_null()) {
+            run.set_sandbox(Some(sandbox::Sandbox {
+                root: native.root.clone(),
+                bot: bot.as_str().unwrap_or_default().to_owned(),
+            }));
         }
         run.set_bot(r["bot"].as_str());
         runs().lock().unwrap().insert(id.to_owned(), run);
@@ -474,6 +482,18 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
             {
                 return json_response(409, taken);
             }
+            // a bot sandboxed since this run began restarts it sandboxed; a sandboxed run never bare
+            if let (false, Some(bot)) = (run.sandboxed(), run.bot()) {
+                let owned = bot.clone();
+                if let Ok(Some(found)) = with_db(&native, move |db| bots::get(db, &owned)).await
+                    && found.sandbox
+                {
+                    run.set_sandbox(Some(sandbox::Sandbox {
+                        root: native.root.clone(),
+                        bot,
+                    }));
+                }
+            }
             match run.restart() {
                 Ok(()) => {
                     save();
@@ -618,7 +638,7 @@ async fn start_run(
         Some(session) => history(native, provider, session).await,
         None => Vec::new(),
     };
-    match launch_run(cwd, provider, resume, launch, history) {
+    match launch_run(cwd, provider, resume, launch, history, None) {
         Ok(run) => json_response(201, run.summary()),
         Err(e) => json_response(
             500,
@@ -633,9 +653,19 @@ fn launch_run(
     resume: Option<String>,
     launch: Launch,
     history: Vec<Value>,
+    sandbox: Option<sandbox::Sandbox>,
 ) -> std::io::Result<Arc<Run>> {
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let run = Run::start(id.clone(), cwd, provider, resume, launch, None, history)?;
+    let run = Run::start(
+        id.clone(),
+        cwd,
+        provider,
+        resume,
+        launch,
+        None,
+        history,
+        sandbox,
+    )?;
     runs().lock().unwrap().insert(id, run.clone());
     save();
     Ok(run)
@@ -761,7 +791,8 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
             Err(_) => db_failed(),
         },
         (&Method::POST, []) => {
-            match with_db(native, move |db| Ok(bots::upsert(db, None, &body))).await {
+            let root = native.root.clone();
+            match with_db(native, move |db| Ok(bots::upsert(db, &root, None, &body))).await {
                 Ok(Ok(bot)) => json_response(201, bot.summary(&native.root, (0, 0))),
                 Ok(Err(r)) => refused(r),
                 Err(_) => db_failed(),
@@ -769,7 +800,12 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
         }
         (&Method::PATCH, [id]) => {
             let id = (*id).to_owned();
-            match with_db(native, move |db| Ok(bots::upsert(db, Some(&id), &body))).await {
+            let root = native.root.clone();
+            match with_db(native, move |db| {
+                Ok(bots::upsert(db, &root, Some(&id), &body))
+            })
+            .await
+            {
                 Ok(Ok(bot)) => {
                     // its name or Slack switch may move its own app's listener
                     slack::own::reconcile().await;
@@ -1054,6 +1090,13 @@ async fn to_terminal(id: &str) -> Response {
     let Some(run) = get(id) else {
         return json_response(404, json!({"error":"no such run"}));
     };
+    // the terminal would resume it bare, in a folder and with settings the sandboxed agent wrote
+    if run.sandboxed() {
+        return json_response(
+            409,
+            json!({"error":"a sandboxed run stays in its sandbox: start a terminal session instead"}),
+        );
+    }
     if run.running() && !run.idle() {
         return json_response(
             409,

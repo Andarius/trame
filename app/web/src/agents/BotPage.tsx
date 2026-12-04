@@ -64,7 +64,8 @@ const filterLabel = (f: NonNullable<RunFilter>) =>
   "source" in f ? `${SOURCE[f.source].label} runs` : f.outcome === "success" ? "Finished runs" : "Failed runs";
 const keep = (f: RunFilter) => (r: BotRun) =>
   !f || ("source" in f ? r.source === f.source : r.outcome === f.outcome);
-const CHIP = "inline-flex max-w-full items-center gap-1.5 rounded-full border border-chipline px-2 py-[2px] text-[11px] text-ink-soft";
+const CHIP_SHAPE = "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-[2px] text-[11px]";
+const CHIP = `${CHIP_SHAPE} border-chipline text-ink-soft`;
 export const CARD = "rounded-xl border border-line bg-panel";
 const CARD_HEAD = "flex items-center justify-between gap-2 border-b border-line px-3.5 py-[11px]";
 const fail = (set: (e: string) => void) => (e: unknown) => set(e instanceof Error ? e.message : String(e));
@@ -111,7 +112,13 @@ function HueSlider({ value, onChange, onCommit }: { value: number; onChange: (hu
 }
 
 const ALL_FACES = FACE_STYLES.flatMap((s) => s.faces);
-type Draft = "look" | "agent" | "mode" | "folder";
+type Draft = "look" | "agent" | "mode" | "folder" | "trust";
+// what a sandboxed run reaches, as agent/sandbox.rs sets it
+const SANDBOX_NET: Partial<Record<Agent, string>> = { claude: "Anthropic only", codex: "OpenAI only" };
+const SANDBOX_CAPS = "4 GB · 512 processes · 2 CPUs";
+// modes that act without asking: outside the sandbox they act as you
+const UNATTENDED: ReadonlySet<string> = new Set(["auto", "acceptEdits"]);
+const BOUND = "rounded border border-line bg-canvas px-1.5 py-px text-[10.5px] text-ink-soft";
 
 // A new bot: a name and what it does; its look and its three defaults open in place.
 function QuickCreate({ onCreated }: { onCreated: (b: Bot) => void }) {
@@ -425,11 +432,13 @@ function InlineText(
 function HeroIdentity({ bot, reload, children }: { bot: Bot; reload: () => void; children?: ReactNode }) {
   const [open, setOpen] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const save = (b: BotInput) =>
-    (setOpen(null), updateBot(bot.id, b).then(() => (setError(null), reload()), (e) => setError(e instanceof Error ? e.message : String(e))));
+  // a switch keeps its popover open to show what it changed
+  const save = (b: BotInput, keepOpen = false) => (
+    keepOpen || setOpen(null),
+      updateBot(bot.id, b).then(() => (setError(null), reload()), (e) => setError(e instanceof Error ? e.message : String(e)))
+  );
   const toggle = (d: Draft) => setOpen(open === d ? null : d);
   const chip = `${CHIP} hover:border-copper hover:text-copper`;
-  const mode = bot.provider === "claude" ? modeOf(bot.mode ?? "auto") : null;
   const choose = async () => {
     setOpen(null);
     const picked = await pickTermFolder(bot.cwd ?? null).catch((e: Error) => ({ error: e.message }));
@@ -471,26 +480,7 @@ function HeroIdentity({ bot, reload, children }: { bot: Bot; reload: () => void;
             </Popover>
           )}
         </span>
-        {mode && (
-          <span className="relative">
-            <button type="button" className={chip} aria-expanded={open === "mode"} onClick={() => toggle("mode")}>
-              <Glyph name={mode.mode} />
-              {mode.label}
-              <ChevronIcon size={11} />
-            </button>
-            {open === "mode" && (
-              <Popover onClose={() => setOpen(null)} style={{ width: 300 }}>
-                {MODES.map((m) => (
-                  <MenuRow key={m.mode} active={m.mode === mode.mode} onClick={() => void save({ mode: m.mode })}>
-                    <Glyph name={m.mode} />
-                    {m.label}
-                    <span className="ml-auto pl-3 text-[10.5px] text-ink-faint">{m.hint}</span>
-                  </MenuRow>
-                ))}
-              </Popover>
-            )}
-          </span>
-        )}
+        <TrustChip bot={bot} open={open === "trust"} onToggle={() => toggle("trust")} onClose={() => setOpen(null)} save={save} />
         <span className="relative">
           <button type="button" className={`${chip} ${bot.cwd ? "font-mono" : ""}`} title={bot.cwd ?? bot.workspace} aria-expanded={open === "folder"} onClick={() => toggle("folder")}>
             <Glyph name="folder" className="h-3.5 w-3.5" />
@@ -514,6 +504,87 @@ function HeroIdentity({ bot, reload, children }: { bot: Bot; reload: () => void;
       </div>
       {error && <ErrorNote className="mt-1.5">{error}</ErrorNote>}
     </>
+  );
+}
+
+// The bot's permission mode and sandbox as one chip: acting without asking outside the sandbox is amber.
+function TrustChip(
+  { bot, open, onToggle, onClose, save }: {
+    bot: Bot;
+    open: boolean;
+    onToggle: () => void;
+    onClose: () => void;
+    save: (b: BotInput, keepOpen?: boolean) => void;
+  },
+) {
+  const mode = bot.provider === "claude" ? modeOf(bot.mode ?? "auto") : null;
+  const broken = bot.sandbox && !!bot.sandboxProblem;
+  const exposed = !bot.sandbox && !!mode && UNATTENDED.has(mode.mode);
+  const tone = broken || exposed ? "border-wait/45 text-wait" : bot.sandbox ? "border-live/40 text-live" : "border-chipline text-ink-soft";
+  const net = SANDBOX_NET[bot.provider];
+  return (
+    <span className="relative">
+      <button
+        type="button"
+        className={`${CHIP_SHAPE} ${tone} hover:border-copper hover:text-copper`}
+        title={broken ? bot.sandboxProblem ?? undefined : exposed ? "acts without asking, as you, with all your files" : undefined}
+        aria-expanded={open}
+        onClick={onToggle}
+      >
+        <Glyph name={broken || exposed ? "warn" : bot.sandbox ? "lock" : "unlock"} />
+        {mode && (
+          <>
+            {mode.label}
+            <span aria-hidden className="opacity-50">·</span>
+          </>
+        )}
+        {broken ? "Sandbox can't start" : bot.sandbox ? "Sandboxed" : "Not sandboxed"}
+        <ChevronIcon size={11} />
+      </button>
+      {open && (
+        <Popover onClose={onClose} style={{ width: 330 }}>
+          {mode && (
+            <>
+              <p className="m-0 px-2 pb-1 pt-0.5 text-[10px] font-medium uppercase tracking-[0.8px] text-ink-muted">Permission mode</p>
+              {MODES.map((m) => (
+                <MenuRow key={m.mode} active={m.mode === mode.mode} onClick={() => void save({ mode: m.mode })}>
+                  <Glyph name={m.mode} />
+                  {m.label}
+                  <span className="ml-auto pl-3 text-[10.5px] text-ink-faint">{m.hint}</span>
+                </MenuRow>
+              ))}
+            </>
+          )}
+          <div className={`flex flex-col gap-1.5 px-2 pb-1 pt-2 ${mode ? "mt-1.5 border-t border-line" : ""}`}>
+            <div className="flex items-center justify-between gap-2 text-xs text-ink">
+              Run in a sandbox
+              <Switch
+                on={bot.sandbox}
+                disabled={!bot.sandbox && !!bot.sandboxProblem}
+                label={bot.sandbox ? "run as you, outside the sandbox" : "run in a sandbox"}
+                onChange={(sandbox) => void save({ sandbox }, true)}
+              />
+            </div>
+            {net && (
+              <div className={`flex flex-wrap gap-1 ${bot.sandbox ? "" : "opacity-60"}`}>
+                <span className={`${BOUND} ${bot.cwd ? "font-mono" : ""}`} title={bot.cwd ?? bot.workspace}>
+                  {bot.cwd ? `${bot.cwd} · read-only` : "own workspace"}
+                </span>
+                <span className={BOUND}>{net}</span>
+                <span className={BOUND}>{SANDBOX_CAPS}</span>
+              </div>
+            )}
+            {bot.sandboxProblem
+              ? <p className={`m-0 text-[11px] ${bot.sandbox ? "text-wait" : "text-ink-faint"}`}>{bot.sandboxProblem}</p>
+              : !bot.sandbox && (
+                <p className={`m-0 text-[11px] ${exposed ? "text-wait" : "text-ink-faint"}`}>
+                  {exposed ? "Now it acts without asking, as you, with all your files." : "Now it runs as you, with all your files."}
+                </p>
+              )}
+          </div>
+        </Popover>
+      )}
+    </span>
   );
 }
 

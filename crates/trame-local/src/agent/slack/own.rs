@@ -580,6 +580,7 @@ mod tests {
             model: None,
             effort: None,
             slack: true,
+            sandbox: false,
             hook: String::new(),
             role: role.map(str::to_owned),
             face: None,

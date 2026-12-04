@@ -18,6 +18,7 @@ pub use acp::{ACP_PRESETS, Preset};
 use super::claude::{self, Frame, Launch};
 use super::codex::{self, Msg};
 use super::pi;
+use super::sandbox::{self, Sandbox};
 use crate::imports::history::claude_items;
 
 /// Events kept for a reconnecting client; an older cursor gets a snapshot instead.
@@ -224,6 +225,9 @@ struct Inner {
     acp: acp::Stream,
     /// pi: the turn's model call failed
     turn_error: bool,
+    /// set: the agent runs in this sandbox, behind `guard`'s proxy while it lives
+    sandbox: Option<Sandbox>,
+    guard: Option<sandbox::Guard>,
 }
 
 #[derive(Default)]
@@ -252,6 +256,7 @@ struct State {
     error: Option<String>,
     stderr: VecDeque<String>,
     interactions: Vec<Value>,
+    sandboxed: bool,
 }
 
 impl State {
@@ -284,6 +289,7 @@ impl State {
             "partial": self.partial,
             "error": self.error,
             "interactions": self.interactions,
+            "sandboxed": self.sandboxed,
         })
     }
 }
@@ -309,9 +315,11 @@ impl Run {
         launch: Launch,
         hook: Option<String>,
         history: Vec<Value>,
+        sandbox: Option<Sandbox>,
     ) -> std::io::Result<Arc<Self>> {
         let resumed = resume.is_some();
         let run = Self::new(id, cwd, provider, resume, launch, hook, history);
+        run.set_sandbox(sandbox);
         run.spawn(resumed)?;
         Ok(run)
     }
@@ -383,16 +391,34 @@ impl Run {
                 patches: HashMap::new(),
                 acp: acp::Stream::default(),
                 turn_error: false,
+                sandbox: None,
+                guard: None,
             }),
         })
+    }
+
+    /// Whether the agent runs in a sandbox.
+    pub fn sandboxed(&self) -> bool {
+        self.inner.lock().unwrap().sandbox.is_some()
+    }
+
+    /// Run the agent in `sandbox` from its next start on; `None` runs it bare.
+    pub fn set_sandbox(&self, sandbox: Option<Sandbox>) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.state.sandboxed = sandbox.is_some();
+        inner.sandbox = sandbox;
     }
 
     /// Restart a stopped or failed run, resuming its conversation under a new epoch.
     pub fn restart(self: &Arc<Self>) -> Result<(), &'static str> {
         let resume = {
             let inner = self.inner.lock().unwrap();
-            if inner.stdin.is_some() || inner.child_pid.is_some() {
+            if inner.stdin.is_some() {
                 return Err("still running");
+            }
+            // its last child may still hold its proxy and files until it is reaped
+            if inner.child_pid.is_some() {
+                return Err("still stopping");
             }
             if !inner.state.session.is_empty() && inner.state.can_load == Some(false) {
                 return Err("the agent cannot reload this session");
@@ -420,8 +446,33 @@ impl Run {
             Provider::Acp(p) => p.args.iter().map(|a| (*a).to_owned()).collect(),
             Provider::Pi => pi::args(&session, &launch),
         };
-        let mut cmd = Command::new(&program);
-        cmd.args(&args);
+        let sandbox = self.inner.lock().unwrap().sandbox.clone();
+        let (mut cmd, guard) = match &sandbox {
+            None => {
+                let mut cmd = Command::new(&program);
+                cmd.args(&args);
+                (cmd, None)
+            }
+            Some(sandbox) => {
+                let prepared = sandbox::command(
+                    sandbox,
+                    self.provider,
+                    &program,
+                    &args,
+                    &self.cwd,
+                    &self.id,
+                    self.on_deny(),
+                );
+                match prepared {
+                    Ok((cmd, guard)) => (cmd, Some(guard)),
+                    // fail closed, and say why where the run is watched
+                    Err(why) => {
+                        self.publish("run.state", json!({"status":"failed","error":why}));
+                        return Err(std::io::Error::other(why));
+                    }
+                }
+            }
+        };
         cmd.current_dir(&self.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -480,6 +531,7 @@ impl Run {
                 inner.state.model = None;
             }
             inner.turn_error = false;
+            inner.guard = guard;
             let snapshot = snapshot(&inner);
             let _ = self.tx.send(snapshot);
         }
@@ -512,6 +564,28 @@ impl Run {
         let errors = tokio::spawn(read_stderr(self.clone(), stderr));
         tokio::spawn(self.clone().supervise(child, stdout, errors, init));
         Ok(())
+    }
+
+    /// Reports a request the sandbox's proxy refused as a note in the run's history, the first few.
+    fn on_deny(self: &Arc<Self>) -> sandbox::proxy::OnDeny {
+        const NOTES: usize = 20;
+        let run = Arc::downgrade(self);
+        let shown = std::sync::atomic::AtomicUsize::new(0);
+        Arc::new(move |target: &str, reason: &str| {
+            let n = shown.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if let Some(run) = run.upgrade().filter(|_| n <= NOTES) {
+                let target: String = target.chars().take(200).collect();
+                let text = if n == NOTES {
+                    "sandbox blocked more requests: they are no longer shown".to_owned()
+                } else {
+                    format!("sandbox blocked {target}: {reason}")
+                };
+                run.publish(
+                    "item.completed",
+                    json!({"kind":"note","text":text,"ts":now()}),
+                );
+            }
+        })
     }
 
     fn next_request(&self) -> String {
@@ -1104,6 +1178,7 @@ impl Run {
             "id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"sessionId":inner.state.session,
             "canLoad":inner.state.can_load,
             "mode":inner.state.mode,"model":inner.state.model,"effort":inner.state.effort,"hook":inner.hook,"relay":inner.relay,"bot":inner.bot,
+            "sandbox":inner.sandbox.as_ref().map(|s| &s.bot),
         })
     }
 
@@ -1206,6 +1281,7 @@ impl Run {
         let mut inner = self.inner.lock().unwrap();
         inner.stdin = None;
         inner.child_pid = None;
+        inner.guard = None;
         if let Some((items, dropped)) = inner.acp.previous.take() {
             inner.state.items = items;
             inner.state.dropped = dropped;
