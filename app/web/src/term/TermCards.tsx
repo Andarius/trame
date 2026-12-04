@@ -270,9 +270,11 @@ export function TermCards(
       {children}
     </button>
   );
-  const dot = (waiting: boolean, working: boolean, done: boolean) =>
+  const dot = (waiting: boolean, working: boolean, done: boolean, open = 0) =>
     done
       ? <span className="w-[7px] shrink-0 text-center text-[10px] leading-none text-live" title="done: no follow-ups">✓</span>
+      : !waiting && !working && open
+      ? <span className="h-[7px] w-[7px] shrink-0 rounded-full ring-[1.5px] ring-inset ring-copper" title={`done: ${open} follow-up${open > 1 ? "s" : ""} waiting for your go`} />
       : <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${waiting ? "bg-wait" : working ? "bg-live" : "bg-ink-faint"}`} />;
   // one agent running in a Trame shell
   const agentRow = (x: TermSession, flat = false) => {
@@ -330,7 +332,7 @@ export function TermCards(
         }, (
           <>
             <span className="flex w-full items-center gap-2" title={`${x.agent} · ${x.id}`}>
-              {dot(waiting, working, !waiting && !working && x.done)}
+              {dot(waiting, working, !waiting && !working && x.done, openCount(fu))}
               <span className="min-w-0 flex-1 truncate">{sessionLabel(x)}</span>
               {/* room for the pin button */}
               <span className="w-4 shrink-0" />
