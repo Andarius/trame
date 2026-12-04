@@ -1,7 +1,9 @@
 // A bot's run history and stats as the API returns them; no imports, so tests and helpers stay DOM-free.
 export type RunSource = "slack" | "hook" | "app" | "relay";
 export type Outcome = "success" | "error" | "interrupted";
-export type Agent = "claude" | "codex";
+// the agents a bot can run
+export const AGENTS = ["claude", "codex", "agy", "pi"] as const;
+export type Agent = (typeof AGENTS)[number];
 // what one start may change from the bot's defaults; a hook can't set `cwd`
 export type StartOptions = { cwd?: string; agent?: Agent; mode?: string };
 // one run a bot started, kept after the run itself is closed

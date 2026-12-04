@@ -22,7 +22,10 @@ const COLUMNS: &str = "id, name, provider, cwd, mode, model, effort, slack, hook
     (select json_build_object('botUser', s.bot_user_id, 'botName', s.bot_user_name,
                               'teamName', s.team_name)
        from agent_bot_slack s where s.bot_id = agent_bots.id) as slack_app";
-const FACES: &[&str] = &["f1", "f2", "f3", "f4"];
+/// A style letter (flat face, sprite, chip, blot) and a variant.
+const FACES: &[&str] = &[
+    "f1", "f2", "f3", "f4", "s1", "s2", "s3", "s4", "c1", "c2", "c3", "c4", "b1", "b2", "b3", "b4",
+];
 /// Largest avatar an upload may be.
 pub(crate) const MAX_IMAGE: usize = 256 << 10;
 
@@ -207,7 +210,7 @@ pub(crate) fn upsert(db: &mut Db, id: Option<&str>, body: &Value) -> Result<Bot,
         }
     };
     let mut mode = choice("mode", current.as_ref().and_then(|b| b.mode.as_ref()))?;
-    if provider == Provider::Codex {
+    if !provider.modes() {
         mode = None;
     } else if mode.as_deref().is_some_and(|m| !MODES.contains(&m)) {
         return Err(invalid("unknown permission mode"));
@@ -229,7 +232,7 @@ pub(crate) fn upsert(db: &mut Db, id: Option<&str>, body: &Value) -> Result<Bot,
         None => current.as_ref().and_then(|b| b.face.clone()),
         Some(Value::Null) => None,
         Some(Value::String(s)) if FACES.contains(&s.as_str()) => Some(s.clone()),
-        Some(_) => return Err(invalid("a face is f1, f2, f3 or f4")),
+        Some(_) => return Err(invalid("a face is f, s, c or b followed by 1 to 4")),
     };
     let hue = match body.get("hue") {
         None => current.as_ref().and_then(|b| b.hue),
@@ -442,7 +445,7 @@ pub(crate) fn start(
             ..Launch::default()
         }
     };
-    if provider == Provider::Codex {
+    if !provider.modes() {
         launch.mode = None;
     } else if overrides.mode.is_some() {
         launch.mode = overrides.mode;

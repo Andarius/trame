@@ -378,7 +378,7 @@ create table if not exists agent_bots (
   created_at timestamptz not null default now()
 );
 alter table agent_bots add column if not exists role text;   -- one line, up to 120 characters
-alter table agent_bots add column if not exists face text;   -- f1..f4; null = f1
+alter table agent_bots add column if not exists face text;   -- style f, s, c or b + 1..4; null = f1
 alter table agent_bots add column if not exists hue integer; -- 0-359; null = derived from the name
 -- a bot's uploaded avatar (NOT synced)
 create table if not exists agent_bot_images (

@@ -192,10 +192,14 @@ fn reply(state: &Native, (status, mut value): (u16, Value)) -> Response {
     json_response(status, value)
 }
 
-/// A passive landing page for Slack clients that accept only web links.
+/// The web link Slack cards carry: the run's agent view, or a landing page when it is not here.
 pub(crate) fn agent_landing(id: &str) -> Response {
     if !trame_core::board_link::valid_run_id(id) {
         return (StatusCode::NOT_FOUND, "Unknown run link").into_response();
+    }
+    // a run this machine holds opens on its agent view; the landing page explains the rest
+    if crate::agent::exists(id) {
+        return axum::response::Redirect::to(&format!("/?{}", query("agent", id))).into_response();
     }
     axum::response::Html(include_str!("open-agent.html").replace("{{RUN_ID}}", id)).into_response()
 }

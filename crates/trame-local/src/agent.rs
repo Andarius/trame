@@ -24,6 +24,7 @@ pub(crate) mod bots;
 pub mod claude;
 pub mod codex;
 pub(crate) mod connector;
+pub(crate) mod pi;
 pub mod relay;
 pub mod run;
 pub(crate) mod runner;
@@ -580,7 +581,7 @@ async fn start(native: &Native, body: &Value) -> Response {
     // Only Claude accepts a permission mode before session setup.
     if mode
         .as_deref()
-        .is_some_and(|m| !MODES.contains(&m) || provider != Provider::Claude)
+        .is_some_and(|m| !MODES.contains(&m) || !provider.modes())
     {
         return json_response(400, json!({"error":"unknown permission mode"}));
     }
@@ -956,6 +957,9 @@ fn start_overrides(
         Some(_) if provider.unwrap_or(bot.provider) == Provider::Codex => {
             return Err(bad("Codex has no permission modes"));
         }
+        Some(_) if !provider.unwrap_or(bot.provider).modes() => {
+            return Err(bad("this agent has no permission modes"));
+        }
         Some(v) => Some(
             v.as_str()
                 .filter(|m| MODES.contains(m))
@@ -1066,11 +1070,7 @@ async fn to_terminal(id: &str) -> Response {
         return json_response(409, json!({"error":"the agent didn't stop"}));
     }
     let cwd = run.cwd.display().to_string();
-    let title = match run.provider {
-        Provider::Codex => "Codex",
-        Provider::Claude => "Claude",
-        Provider::Acp(p) => p.label,
-    };
+    let title = run.provider.label();
     match crate::blocking::spawn(move || {
         crate::pty::spawn(None, &cwd, Some(&command), title, None, None)
     })

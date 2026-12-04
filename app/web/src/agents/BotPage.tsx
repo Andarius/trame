@@ -1,15 +1,17 @@
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { pickTermFolder } from "../term/term-api";
+import { ChevronIcon } from "../ui/icons";
 import { appConfirm, Button, Popover, EmptyState, ErrorNote, Field, MenuRow, SegToggle, TextArea, TextInput, timeAgo } from "../ui/ui";
 import { MODES, modeOf, PROVIDER_LABEL, useAgentRuns } from "./agent-run";
 import { AgentIcon } from "./agents";
 import {
   type Agent,
   type Bot,
-  BOT_IMAGE_MAX,
+  fitBotImage,
   BOT_IMAGE_TYPES,
   BOT_NAME,
   botName,
+  type BotInput,
   type BotRun,
   botRuns,
   botStats,
@@ -27,7 +29,8 @@ import {
   useBots,
   usePoll,
 } from "./bot-api";
-import { BotAvatar, bumpBotImage, FACE_IDS, Glyph, hueWash, type BotState, Switch, TRIGGER_TONE } from "./bot-faces";
+import { AGENTS } from "./bot-types";
+import { BotAvatar, bumpBotImage, FACE_STYLES, Glyph, hueWash, type BotState, Switch, TRIGGER_TONE } from "./bot-faces";
 import {
   botFolder,
   fmtSeconds,
@@ -71,7 +74,7 @@ export const botState = (bot: Pick<Bot, "working">, runs: BotRun[] | null): BotS
   runs?.some((r) => r.needsYou) ? "needs you" : bot.working > 0 || runs?.some((r) => runLabel(r) === "working") ? "working" : "idle";
 
 // A bot in the main pane: its identity, activity and triggers (Overview), how it is wired, its settings.
-// `botId` null is a new bot's draft, shown as Settings with Create.
+// `botId` null is a new bot's draft: the quick create form.
 export function BotPage(
   { botId, onOpenRun, onCreated, onDeleted }: {
     botId: string | null;
@@ -83,19 +86,230 @@ export function BotPage(
   const { bots, loaded, reload } = useBots(true);
   const bot = botId ? bots.find((b) => b.id === botId) ?? null : null;
   if (!botId) {
-    return (
-      <div className="@container min-h-full bg-canvas">
-        <div className="border-b border-line px-7 pb-[18px] pt-[26px]" style={hueWash(28)}>
-          <h2 className="m-0 text-[22px] font-semibold tracking-[-0.01em] text-ink">New bot</h2>
-          <p className="mt-0.5 text-ink-soft">An agent that Slack, a hook or you start fresh runs of, in one folder.</p>
-        </div>
-        <Settings bot={null} onSaved={(b) => (reload(), onCreated(b.id))} onDeleted={onDeleted} reload={reload} />
-      </div>
-    );
+    return <QuickCreate onCreated={(b) => (reload(), onCreated(b.id))} />;
   }
   if (!loaded) return null;
   if (!bot) return <EmptyState page>This bot no longer exists.</EmptyState>;
   return <BotView key={bot.id} bot={bot} reload={reload} onOpenRun={onOpenRun} onDeleted={onDeleted} />;
+}
+
+function HueSlider({ value, onChange, onCommit }: { value: number; onChange: (hue: number) => void; onCommit?: () => void }) {
+  return (
+    <input
+      type="range"
+      min={0}
+      max={359}
+      value={value}
+      aria-label="color"
+      className={`h-2 w-full cursor-pointer appearance-none rounded-full ${THUMB}`}
+      style={{ background: HUE_TRACK }}
+      onChange={(e) => onChange(Number(e.target.value))}
+      onPointerUp={onCommit}
+      onKeyUp={onCommit}
+    />
+  );
+}
+
+const ALL_FACES = FACE_STYLES.flatMap((s) => s.faces);
+type Draft = "look" | "agent" | "mode" | "folder";
+
+// A new bot: a name and what it does; its look and its three defaults open in place.
+function QuickCreate({ onCreated }: { onCreated: (b: Bot) => void }) {
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("");
+  const [provider, setProvider] = useState<Agent>("claude");
+  const [mode, setMode] = useState<string>("auto");
+  const [cwd, setCwd] = useState<string | null>(null);
+  const [face, setFace] = useState<Face>("s1");
+  const [hue, setHue] = useState<number | null>(null); // null: follows the name
+  const [open, setOpen] = useState<Draft | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const shownHue = hue ?? nameHue(name || "bot");
+  const valid = BOT_NAME.test(name);
+  const preview = { id: "", hue: shownHue, face, hasImage: false, provider };
+  const toggle = (d: Draft) => setOpen(open === d ? null : d);
+  const chip = `${CHIP} hover:border-copper hover:text-copper`;
+  const shuffle = () => {
+    setFace(ALL_FACES[Math.floor(Math.random() * ALL_FACES.length)]);
+    setHue(Math.floor(Math.random() * 360));
+  };
+  const choose = async () => {
+    setOpen(null);
+    const picked = await pickTermFolder(cwd).catch((e: Error) => ({ error: e.message }));
+    if (typeof picked === "string") {
+      const folder = picked.replace(/\/+$/, "") || "/";
+      setCwd(folder);
+      if (!name) setName(botName(folder));
+    } else if (picked && "error" in picked) setError(picked.error);
+  };
+  const create = () => {
+    if (!valid || busy) return;
+    setBusy(true);
+    createBot({ name, cwd, provider, mode: provider === "claude" ? mode : null, role: role.trim(), face, hue: shownHue })
+      .then(onCreated, (e) => (setBusy(false), fail(setError)(e)));
+  };
+  return (
+    <form
+      className="grid min-h-full place-items-center bg-canvas px-7 py-10"
+      style={hueWash(shownHue, 0.1)}
+      onSubmit={(e) => (e.preventDefault(), create())}
+    >
+      <div className="flex w-full max-w-[460px] flex-col gap-[18px]">
+        <div className="flex flex-col items-center gap-2.5">
+          <span className="relative">
+            <button
+              type="button"
+              title="change the look"
+              aria-label="change the look"
+              aria-expanded={open === "look"}
+              className="relative block rounded-[24%] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper"
+              onClick={() => toggle("look")}
+            >
+              <BotAvatar bot={preview} size="xl" />
+              <span className="absolute -bottom-1 -right-1 grid h-[22px] w-[22px] place-items-center rounded-full border border-chipline bg-panel text-ink-soft">
+                <Glyph name="acceptEdits" />
+              </span>
+            </button>
+            {open === "look" && (
+              <Popover onClose={() => setOpen(null)} style={{ width: 260 }}>
+                <div className="flex flex-col gap-3 p-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[13px] font-semibold text-ink">Look</span>
+                    <Button size="sm" onClick={shuffle}>Shuffle</Button>
+                  </div>
+                  <FacePicker bot={preview} picked={face} onPick={setFace} />
+                  <HueSlider value={shownHue} onChange={setHue} />
+                  <span className="text-[10.5px] text-ink-faint">A picture can replace it once the bot exists.</span>
+                </div>
+              </Popover>
+            )}
+          </span>
+          <div className="text-center">
+            <h2 className="m-0 text-[22px] font-semibold tracking-[-0.01em] text-ink">New bot</h2>
+            <p className="mt-0.5 text-ink-soft">Two fields. The rest has sensible defaults.</p>
+          </div>
+        </div>
+        <div className={`${CARD} flex flex-col gap-3.5 p-[18px]`}>
+          <Field label="NAME" hint={name && !valid ? "lowercase letters, digits and dashes" : undefined}>
+            <TextInput mono autoFocus value={name} placeholder="my-project" onChange={(e) => setName(e.target.value.toLowerCase())} />
+          </Field>
+          <Field label="WHAT IT DOES" hint={`${role.length}/120`}>
+            <TextInput
+              value={role}
+              maxLength={120}
+              placeholder="Triages failing checks and opens a fix PR"
+              onChange={(e) => setRole(e.target.value)}
+            />
+          </Field>
+          <Field label="DEFAULTS" hint="click one to change it" group className="border-t border-line pt-3">
+            <div className="flex flex-wrap gap-1.5">
+              <span className="relative">
+                <button type="button" className={chip} aria-expanded={open === "agent"} onClick={() => toggle("agent")}>
+                  <AgentIcon a={{ harness: provider, icon: null }} size="h-3 w-3" />
+                  {PROVIDER_LABEL[provider]}
+                  <ChevronIcon size={11} />
+                </button>
+                {open === "agent" && (
+                  <Popover onClose={() => setOpen(null)}>
+                    {AGENTS.map((p) => (
+                      <MenuRow key={p} active={p === provider} onClick={() => (setProvider(p), setOpen(null))}>
+                        <AgentIcon a={{ harness: p, icon: null }} size="h-3 w-3" />
+                        {PROVIDER_LABEL[p]}
+                      </MenuRow>
+                    ))}
+                  </Popover>
+                )}
+              </span>
+              {provider === "claude" && (
+                <span className="relative">
+                  <button type="button" className={chip} aria-expanded={open === "mode"} onClick={() => toggle("mode")}>
+                    <Glyph name={modeOf(mode)!.mode} />
+                    {modeOf(mode)!.label}
+                    <ChevronIcon size={11} />
+                  </button>
+                  {open === "mode" && (
+                    <Popover onClose={() => setOpen(null)} style={{ width: 300 }}>
+                      {MODES.map((m) => (
+                        <MenuRow key={m.mode} active={m.mode === mode} onClick={() => (setMode(m.mode), setOpen(null))}>
+                          <Glyph name={m.mode} />
+                          {m.label}
+                          <span className="ml-auto pl-3 text-[10.5px] text-ink-faint">{m.hint}</span>
+                        </MenuRow>
+                      ))}
+                    </Popover>
+                  )}
+                </span>
+              )}
+              <span className="relative">
+                <button type="button" className={`${chip} ${cwd ? "font-mono" : ""}`} title={cwd ?? undefined} aria-expanded={open === "folder"} onClick={() => toggle("folder")}>
+                  <Glyph name="folder" />
+                  <span className="truncate">{cwd ? folderName(cwd) : "its own workspace"}</span>
+                  <ChevronIcon size={11} />
+                </button>
+                {open === "folder" && (
+                  <Popover onClose={() => setOpen(null)}>
+                    <MenuRow active={!cwd} onClick={() => (setCwd(null), setOpen(null))}>
+                      <Glyph name="folder" />
+                      Its own workspace
+                    </MenuRow>
+                    <MenuRow active={!!cwd} onClick={() => void choose()}>
+                      <Glyph name="folder" />
+                      Choose a folder…
+                    </MenuRow>
+                  </Popover>
+                )}
+              </span>
+            </div>
+          </Field>
+          {error && <ErrorNote>{error}</ErrorNote>}
+          <Button type="submit" variant="primary" className="justify-center py-1.5" disabled={!valid || busy}>
+            {name ? `Create ${name}` : "Create bot"}
+          </Button>
+        </div>
+        <div className="flex flex-col items-center gap-2">
+          <span className="text-[10px] font-medium uppercase tracking-[0.8px] text-ink-muted">Then start it from</span>
+          <div className="flex gap-2">
+            {([["slack", "Slack"], ["hook", "A hook"], ["hand", "By hand"]] as const).map(([g, label]) => (
+              <span key={g} className={CHIP}>
+                <Glyph name={g} />
+                {label}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+// Every generated avatar on the bot's color, one row per style.
+function FacePicker(
+  { bot, picked, onPick }: { bot: Parameters<typeof BotAvatar>[0]["bot"]; picked: Face | null; onPick: (face: Face) => void },
+) {
+  return (
+    <div className="flex flex-col gap-2">
+      {FACE_STYLES.map((style) => (
+        <div key={style.name} className="flex gap-2.5">
+          {style.faces.map((f, i) => (
+            <button
+              key={f}
+              type="button"
+              aria-label={`${style.name} ${i + 1}`}
+              title={`${style.name} ${i + 1}`}
+              aria-pressed={picked === f}
+              className={`grid place-items-center rounded-[30%] p-0.5 ${
+                picked === f ? "outline-2 outline-offset-2 outline-copper" : "opacity-80 hover:opacity-100"
+              }`}
+              onClick={() => onPick(f)}
+            >
+              <BotAvatar bot={{ ...bot, face: f }} size="m" />
+            </button>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 // The hero's face: a click picks another face, color or image, saved at once.
@@ -109,8 +323,7 @@ function AvatarMenu({ bot, state, reload }: { bot: Bot; state: BotState; reload:
   const upload = (f: File | undefined) => {
     if (!f) return;
     if (!BOT_IMAGE_TYPES.includes(f.type)) return setError("Use a PNG, JPEG or WebP image.");
-    if (f.size > BOT_IMAGE_MAX) return setError("The image is over 256 KiB.");
-    putBotImage(bot.id, f).then(() => (bumpBotImage(bot.id), setError(null), reload()), failed);
+    fitBotImage(f).then((img) => putBotImage(bot.id, img)).then(() => (bumpBotImage(bot.id), setError(null), reload()), failed);
   };
   return (
     <span className="relative shrink-0">
@@ -129,34 +342,12 @@ function AvatarMenu({ bot, state, reload }: { bot: Bot; state: BotState; reload:
       {open && (
         <Popover onClose={() => setOpen(false)} style={{ width: 260 }}>
           <div className="flex flex-col gap-3 p-1">
-            <div className="flex gap-2">
-              {FACE_IDS.map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  aria-label={`face ${f.slice(1)}`}
-                  aria-pressed={(bot.face ?? "f1") === f && !bot.hasImage}
-                  className={`rounded-[30%] p-0.5 ${
-                    (bot.face ?? "f1") === f && !bot.hasImage ? "outline-2 outline-offset-2 outline-copper" : "opacity-80 hover:opacity-100"
-                  }`}
-                  onClick={() => void save({ face: f })}
-                >
-                  <BotAvatar bot={{ ...bot, face: f, hue, hasImage: false }} size="m" />
-                </button>
-              ))}
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={359}
-              value={hue}
-              aria-label="color"
-              className={`h-2 w-full cursor-pointer appearance-none rounded-full ${THUMB}`}
-              style={{ background: HUE_TRACK }}
-              onChange={(e) => setHue(Number(e.target.value))}
-              onPointerUp={() => void save({ hue })}
-              onKeyUp={() => void save({ hue })}
+            <FacePicker
+              bot={{ ...bot, hue, hasImage: false }}
+              picked={bot.hasImage ? null : bot.face ?? "f1"}
+              onPick={(face) => void save({ face })}
             />
+            <HueSlider value={hue} onChange={setHue} onCommit={() => void save({ hue })} />
             <div className="flex gap-1.5">
               <Button size="sm" className="inline-flex items-center gap-1.5" onClick={() => file.current?.click()}>
                 <Glyph name="folder" />
@@ -175,12 +366,154 @@ function AvatarMenu({ bot, state, reload }: { bot: Bot; state: BotState; reload:
                 onChange={(e) => (upload(e.target.files?.[0]), (e.target.value = ""))}
               />
             </div>
-            <span className="text-[10.5px] text-ink-faint">PNG, JPEG or WebP · ≤ 256 KiB</span>
+            <span className="text-[10.5px] text-ink-faint">PNG, JPEG or WebP · large ones are shrunk</span>
             {error && <ErrorNote>{error}</ErrorNote>}
           </div>
         </Popover>
       )}
     </span>
+  );
+}
+
+// Text that turns into its own input on click; Enter or leaving it saves, Escape gives up.
+function InlineText(
+  { value, placeholder, label, className, valid, onSave }: {
+    value: string;
+    placeholder: string;
+    label: string;
+    className: string;
+    valid?: (v: string) => boolean;
+    onSave: (v: string) => void;
+  },
+) {
+  const [draft, setDraft] = useState<string | null>(null);
+  if (draft === null) {
+    return (
+      <button
+        type="button"
+        title={`click to change the ${label}`}
+        className={`${className} -mx-1 block max-w-full truncate rounded px-1 text-left hover:bg-white/[0.06] ${value ? "" : "text-ink-faint"}`}
+        onClick={() => setDraft(value)}
+      >
+        {value || placeholder}
+      </button>
+    );
+  }
+  const next = draft.trim();
+  const bad = !!valid && !valid(next);
+  const commit = () => {
+    if (bad) return;
+    setDraft(null);
+    if (next !== value) onSave(next);
+  };
+  return (
+    <input
+      autoFocus
+      aria-label={label}
+      aria-invalid={bad}
+      className={`${className} -mx-1 block w-full rounded border bg-canvas px-1 outline-none ${bad ? "border-red-500/70" : "border-copper"}`}
+      value={draft}
+      placeholder={placeholder}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => (bad ? setDraft(null) : commit())}
+      onKeyDown={(e) => (e.key === "Enter" ? commit() : e.key === "Escape" && setDraft(null))}
+    />
+  );
+}
+
+// The hero's name, role and defaults: each changes in place and saves at once.
+function HeroIdentity({ bot, reload, children }: { bot: Bot; reload: () => void; children?: ReactNode }) {
+  const [open, setOpen] = useState<Draft | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const save = (b: BotInput) =>
+    (setOpen(null), updateBot(bot.id, b).then(() => (setError(null), reload()), (e) => setError(e instanceof Error ? e.message : String(e))));
+  const toggle = (d: Draft) => setOpen(open === d ? null : d);
+  const chip = `${CHIP} hover:border-copper hover:text-copper`;
+  const mode = bot.provider === "claude" ? modeOf(bot.mode ?? "auto") : null;
+  const choose = async () => {
+    setOpen(null);
+    const picked = await pickTermFolder(bot.cwd ?? null).catch((e: Error) => ({ error: e.message }));
+    if (typeof picked === "string") void save({ cwd: picked.replace(/\/+$/, "") || "/" });
+    else if (picked && "error" in picked) setError(picked.error);
+  };
+  return (
+    <>
+      <InlineText
+        label="name"
+        value={bot.name}
+        placeholder="name"
+        className="m-0 text-[22px] font-semibold tracking-[-0.01em] text-ink"
+        valid={(v) => BOT_NAME.test(v)}
+        onSave={(name) => void save({ name })}
+      />
+      <InlineText
+        label="role"
+        value={bot.role ?? ""}
+        placeholder="Give it a role…"
+        className="mb-2 mt-0.5 text-[13px] text-ink-soft"
+        onSave={(role) => void save({ role })}
+      />
+      <div className="flex flex-wrap gap-1.5">
+        <span className="relative">
+          <button type="button" className={chip} aria-expanded={open === "agent"} onClick={() => toggle("agent")}>
+            <AgentIcon a={{ harness: bot.provider, icon: null }} size="h-3 w-3" />
+            {PROVIDER_LABEL[bot.provider]}
+            <ChevronIcon size={11} />
+          </button>
+          {open === "agent" && (
+            <Popover onClose={() => setOpen(null)}>
+              {AGENTS.map((p) => (
+                <MenuRow key={p} active={p === bot.provider} onClick={() => void save({ provider: p, mode: p === "claude" ? bot.mode ?? "auto" : null })}>
+                  <AgentIcon a={{ harness: p, icon: null }} size="h-3 w-3" />
+                  {PROVIDER_LABEL[p]}
+                </MenuRow>
+              ))}
+            </Popover>
+          )}
+        </span>
+        {mode && (
+          <span className="relative">
+            <button type="button" className={chip} aria-expanded={open === "mode"} onClick={() => toggle("mode")}>
+              <Glyph name={mode.mode} />
+              {mode.label}
+              <ChevronIcon size={11} />
+            </button>
+            {open === "mode" && (
+              <Popover onClose={() => setOpen(null)} style={{ width: 300 }}>
+                {MODES.map((m) => (
+                  <MenuRow key={m.mode} active={m.mode === mode.mode} onClick={() => void save({ mode: m.mode })}>
+                    <Glyph name={m.mode} />
+                    {m.label}
+                    <span className="ml-auto pl-3 text-[10.5px] text-ink-faint">{m.hint}</span>
+                  </MenuRow>
+                ))}
+              </Popover>
+            )}
+          </span>
+        )}
+        <span className="relative">
+          <button type="button" className={`${chip} ${bot.cwd ? "font-mono" : ""}`} title={bot.cwd ?? bot.workspace} aria-expanded={open === "folder"} onClick={() => toggle("folder")}>
+            <Glyph name="folder" className="h-3.5 w-3.5" />
+            <span className="truncate">{bot.cwd ?? "own workspace"}</span>
+            <ChevronIcon size={11} />
+          </button>
+          {open === "folder" && (
+            <Popover onClose={() => setOpen(null)}>
+              <MenuRow active={!bot.cwd} onClick={() => void save({ cwd: null })}>
+                <Glyph name="folder" />
+                Its own workspace
+              </MenuRow>
+              <MenuRow active={!!bot.cwd} onClick={() => void choose()}>
+                <Glyph name="folder" />
+                Choose a folder…
+              </MenuRow>
+            </Popover>
+          )}
+        </span>
+        {children}
+      </div>
+      {error && <ErrorNote className="mt-1.5">{error}</ErrorNote>}
+    </>
   );
 }
 
@@ -193,43 +526,20 @@ function BotView(
   const stats = usePoll(() => botStats(bot.id, 30), 30_000, bot.id);
   const [composing, setComposing] = useState(false);
   const state = botState(bot, runs.data);
-  const mode = bot.provider === "claude" ? modeOf(bot.mode)?.label : null;
   return (
     <div className="@container min-h-full bg-canvas">
       <div className="border-b border-line px-7 pb-[18px] pt-[26px]" style={hueWash(bot.hue)}>
         <div className="flex items-center gap-[18px]">
           <AvatarMenu bot={bot} state={state} reload={reload} />
           <div className="min-w-0 flex-1">
-            <h2 className="m-0 truncate text-[22px] font-semibold tracking-[-0.01em] text-ink">{bot.name}</h2>
-            <p className="mb-2 mt-0.5 text-[13px] text-ink-soft">
-              {bot.role || (
-                <button type="button" className="text-ink-faint hover:text-copper" onClick={() => setTab("settings")}>
-                  Give it a role…
-                </button>
-              )}
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              <span className={CHIP}>
-                <AgentIcon a={{ harness: bot.provider, icon: null }} size="h-3 w-3" />
-                {PROVIDER_LABEL[bot.provider]}
-              </span>
-              {mode && (
-                <span className={CHIP}>
-                  <Glyph name={modeOf(bot.mode)!.mode} />
-                  {mode}
-                </span>
-              )}
-              <span className={`${CHIP} ${bot.cwd ? "font-mono" : ""}`} title={bot.cwd ?? bot.workspace}>
-                <Glyph name="folder" className="h-3.5 w-3.5" />
-                <span className="truncate">{bot.cwd ?? "own workspace"}</span>
-              </span>
+            <HeroIdentity bot={bot} reload={reload}>
               {state !== "idle" && (
                 <span className={CHIP}>
                   <Dot label={state === "working" ? "working" : "needs you"} />
                   {state === "working" ? `${Math.max(bot.working, 1)} running` : "needs you"}
                 </span>
               )}
-            </div>
+            </HeroIdentity>
           </div>
           <div className="flex gap-2 self-start">
             <Button variant="primary" className="inline-flex items-center gap-1.5" onClick={() => setComposing(!composing)}>
@@ -286,7 +596,7 @@ function BotView(
           onSettings={() => setTab("settings")}
         />
       )}
-      {tab === "settings" && <Settings bot={bot} onSaved={reload} onDeleted={onDeleted} reload={reload} />}
+      {tab === "settings" && <Settings key={[bot.name, bot.role, bot.provider, bot.mode, bot.cwd].join("|")} bot={bot} onSaved={reload} onDeleted={onDeleted} reload={reload} />}
     </div>
   );
 }
@@ -538,75 +848,128 @@ function Overview(
   );
 }
 
-function TriggerRow(
-  { glyph, title, children, aside, off }: {
-    glyph: keyof typeof TRIGGER_TONE;
+type Way = "slack" | "hook";
+
+// One way to start the bot: its state and its action; picking it opens its setup under the tiles.
+function WayTile(
+  { glyph, title, about, picked, onPick, aside, children }: {
+    glyph: Way;
     title: string;
-    children: ReactNode;
+    about: string;
+    picked: boolean;
+    onPick: () => void;
     aside?: ReactNode;
-    off?: boolean;
+    children: ReactNode;
   },
 ) {
   return (
-    <div className={`flex items-start gap-3 border-t border-line-soft px-3.5 py-3 first-of-type:border-t-0 ${off ? "opacity-55" : ""}`}>
-      <span className={`grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[9px] ${TRIGGER_TONE[glyph]}`}>
-        <Glyph name={glyph} className="h-[18px] w-[18px]" />
-      </span>
-      <div className="min-w-0 flex-1">
-        <h5 className="m-0 text-[13px] font-semibold text-ink">{title}</h5>
-        <div className="mt-0.5 text-[11.5px] text-ink-faint">{children}</div>
+    <div className={`flex min-w-0 flex-1 flex-col gap-2 rounded-[10px] border p-3 ${picked ? "border-copper bg-copper/[0.06]" : "border-line bg-canvas"}`}>
+      <div className="flex items-start justify-between">
+        <span className={`grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[9px] ${TRIGGER_TONE[glyph]}`}>
+          <Glyph name={glyph} className="h-[18px] w-[18px]" />
+        </span>
+        {aside}
       </div>
-      {aside}
+      <button type="button" aria-expanded={picked} className="text-left" onClick={onPick}>
+        <h5 className="m-0 text-[13px] font-semibold text-ink">{title}</h5>
+        <span className="mt-0.5 block text-[11.5px] text-ink-faint">{about}</span>
+      </button>
+      <div className="mt-auto flex items-center gap-1.5 text-[11.5px] text-ink-soft">{children}</div>
     </div>
   );
 }
 
 function StartedBy({ bot, runs, reload }: { bot: Bot; runs: BotRun[] | null; reload: () => void }) {
   const { hook, notice, error, copy, toggleSlack } = useTriggerActions(bot, reload);
+  const [picked, setPicked] = useState<Way | null>(null);
+  const pick = (w: Way) => setPicked(picked === w ? null : w);
   const lastHook = runs?.find((r) => r.source === "hook");
+  const called = lastHook ? `last call ${timeAgo(lastHook.startedAt)}` : "never called";
+  const own = bot.slackApp?.connected ? bot.slackApp.botName || bot.name : null;
+  const slackSwitch = <Switch on={bot.slack} label={bot.slack ? "stop Slack mentions" : "start on Slack mentions"} onChange={toggleSlack} />;
   return (
     <div className={`${CARD} self-start`}>
       <div className={CARD_HEAD}>
-        <h4 className="m-0 text-[12px] font-semibold text-ink">Started by</h4>
+        <h4 className="m-0 text-[12px] font-semibold text-ink">Start {bot.name} from</h4>
+        <span className="text-[11px] text-ink-faint">{picked ? "click another tile to switch" : "independent: use one, several or none"}</span>
       </div>
-      <TriggerRow
-        glyph="slack"
-        title="Slack"
-        off={!bot.slack && !!bot.slackApp?.connected}
-        aside={<Switch on={bot.slack} label={bot.slack ? "stop Slack mentions" : "start on Slack mentions"} onChange={toggleSlack} />}
-      >
-        <BotSlackSetup bot={bot} reload={reload} />
-      </TriggerRow>
-      <TriggerRow glyph="hook" title="Hook">
-        cron, CI or a script · {lastHook ? `last call ${timeAgo(lastHook.startedAt)}` : "never called"}
-        <div className="mt-1">
-          its body may also set <code>"agent"</code> (claude, codex) and <code>"mode"</code>
+      <div className="flex flex-col gap-2.5 p-3.5">
+        <div className="flex items-stretch gap-2.5">
+          <WayTile
+            glyph="slack"
+            title="Slack"
+            about={`Your team mentions ${own ? `@${own}` : "it"} in a channel`}
+            picked={picked === "slack"}
+            onPick={() => pick("slack")}
+            aside={(bot.slack || own) && slackSwitch}
+          >
+            {bot.slack
+              ? <><span className="h-[7px] w-[7px] rounded-full bg-live" />{own ? `on as @${own}` : "on"}</>
+              : picked === "slack"
+              ? <span className="inline-flex items-center gap-1 font-medium text-copper">setting up <ChevronIcon size={12} /></span>
+              : own
+              ? "paused"
+              : <Button size="sm" variant="primary" onClick={() => setPicked("slack")}>Connect</Button>}
+            {(bot.slack || own) && (
+              <Button size="sm" className="ml-auto" onClick={() => pick("slack")}>{picked === "slack" ? "Close" : "Manage"}</Button>
+            )}
+          </WayTile>
+          <WayTile
+            glyph="hook"
+            title="Hook"
+            about="CI, cron or a script calls a URL"
+            picked={picked === "hook"}
+            onPick={() => pick("hook")}
+          >
+            {picked === "hook"
+              ? <span className="text-ink-faint">{called}</span>
+              : <Button size="sm" onClick={() => (setPicked("hook"), void copy(false))}>Copy command</Button>}
+          </WayTile>
         </div>
-        {hook && (
-          <div className="mt-2 truncate rounded-[7px] border border-line bg-canvas px-2 py-1.5 font-mono text-[11px] text-ink-soft">
-            {hookCommand({ ...hook, token: "••••" })}
+        {picked === "slack" && (
+          <div className="rounded-[10px] border border-copper/60 bg-canvas p-3 text-[11.5px] text-ink-faint">
+            {!own && (
+              <div className="mb-2 flex items-center justify-between gap-2 text-ink-soft">
+                Start on Slack mentions
+                {slackSwitch}
+              </div>
+            )}
+            <BotSlackSetup bot={bot} reload={reload} />
           </div>
         )}
-        <div className="mt-2 flex gap-1.5">
-          <Button size="sm" onClick={() => void copy(false)}>Copy hook command</Button>
-          <Button size="sm" variant="ghost" title="make a new secret; the old command stops working" onClick={() => void copy(true)}>
-            New secret
-          </Button>
+        {picked === "hook" && (
+          <div className="rounded-[10px] border border-copper/60 bg-canvas p-3 text-[11.5px] text-ink-faint">
+            <div className="text-[12px] font-semibold text-ink">Start {bot.name} from a script</div>
+            <div>cron, CI or anything that can send a request · {called}</div>
+            {hook && (
+              <div className="mt-2 truncate rounded-[7px] border border-line bg-panel px-2 py-1.5 font-mono text-[11px] text-ink-soft">
+                {hookCommand({ ...hook, token: "••••" })}
+              </div>
+            )}
+            <div className="mt-2 flex gap-1.5">
+              <Button size="sm" variant="primary" onClick={() => void copy(false)}>Copy hook command</Button>
+              <Button size="sm" variant="ghost" title="make a new secret; the old command stops working" onClick={() => void copy(true)}>
+                New secret
+              </Button>
+            </div>
+            <div className="mt-1.5">
+              its body may also set <code>"agent"</code> (claude, codex) and <code>"mode"</code>
+            </div>
+            {notice && <div className="mt-1.5 text-ink-muted">{notice}</div>}
+            {error && <ErrorNote className="mt-1.5">{error}</ErrorNote>}
+          </div>
+        )}
+        <div className="flex items-center gap-2 text-[11px] text-ink-faint">
+          Later:
+          <span className={CHIP}>Agent relay</span>
+          <span className={CHIP}>Schedule</span>
         </div>
-        {notice && <div className="mt-1.5 text-ink-muted">{notice}</div>}
-        {error && <ErrorNote className="mt-1.5">{error}</ErrorNote>}
-      </TriggerRow>
-      <TriggerRow glyph="relay" title="Agent relay" off aside={<Switch on={false} disabled label="coming soon" />}>
-        other machines' agents can ask {bot.name} · coming soon
-      </TriggerRow>
-      <TriggerRow glyph="clock" title="Schedule" off aside={<Switch on={false} disabled label="coming soon" />}>
-        e.g. weekdays 08:00 · coming soon
-      </TriggerRow>
+      </div>
     </div>
   );
 }
 
-const PROVIDERS: { value: Agent; label: ReactNode }[] = (["claude", "codex"] as const).map((p) => ({
+const PROVIDERS: { value: Agent; label: ReactNode }[] = AGENTS.map((p) => ({
   value: p,
   label: (
     <span className="inline-flex items-center gap-1.5">
@@ -629,22 +992,24 @@ const THUMB =
   "[&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-canvas [&::-webkit-slider-thumb]:bg-ink [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:w-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-canvas [&::-moz-range-thumb]:bg-ink";
 
 function Settings(
-  { bot, onSaved, onDeleted, reload }: { bot: Bot | null; onSaved: (b: Bot) => void; onDeleted: () => void; reload: () => void },
+  { bot, onSaved, onDeleted, reload }: { bot: Bot; onSaved: (b: Bot) => void; onDeleted: () => void; reload: () => void },
 ) {
-  const [name, setName] = useState(bot?.name ?? "");
-  const [cwd, setCwd] = useState(bot?.cwd ?? "");
-  const [provider, setProvider] = useState<Agent>(bot?.provider ?? "claude");
-  const [mode, setMode] = useState<string>(modeOf(bot?.mode ?? "auto")?.mode ?? "auto");
-  const [role, setRole] = useState(bot?.role ?? "");
-  const [face, setFace] = useState<Face>(bot?.face ?? "f1");
-  const [hue, setHue] = useState<number | null>(bot ? bot.hue : null); // null: follows the draft's name
+  const [name, setName] = useState(bot.name);
+  const [cwd, setCwd] = useState(bot.cwd ?? "");
+  const [provider, setProvider] = useState<Agent>(bot.provider);
+  const [mode, setMode] = useState<string>(modeOf(bot.mode ?? "auto")?.mode ?? "auto");
+  const [role, setRole] = useState(bot.role ?? "");
+  const [face, setFace] = useState<Face>(bot.face ?? "f1");
+  const [hue, setHue] = useState(bot.hue);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const file = useRef<HTMLInputElement>(null);
-  const shownHue = hue ?? nameHue(name || "bot");
   const valid = BOT_NAME.test(name) && (!cwd || cwd.startsWith("/"));
   const onError = fail((e) => (setNotice(null), setError(e)));
+  const dirty = name !== bot.name || cwd !== (bot.cwd ?? "") || provider !== bot.provider
+    || role.trim() !== (bot.role ?? "") || face !== (bot.face ?? "f1") || hue !== bot.hue
+    || (provider === "claude" && mode !== (modeOf(bot.mode ?? "auto")?.mode ?? "auto"));
 
   const choose = async () => {
     const picked = await pickTermFolder(cwd || null).catch((e: Error) => ({ error: e.message }));
@@ -665,11 +1030,11 @@ function Settings(
       mode: provider === "claude" ? mode : null,
       role: role.trim(),
       face,
-      ...(!bot || hue !== bot.hue ? { hue: shownHue } : {}),
+      ...(hue !== bot.hue ? { hue } : {}),
     };
     try {
-      const saved = await (bot ? updateBot(bot.id, body) : createBot(body));
-      setNotice(bot ? "Saved." : null);
+      const saved = await updateBot(bot.id, body);
+      setNotice("Saved");
       onSaved(saved);
     } catch (e) {
       onError(e);
@@ -678,17 +1043,15 @@ function Settings(
     }
   };
   const upload = (f: File | undefined) => {
-    if (!f || !bot) return;
+    if (!f) return;
     if (!BOT_IMAGE_TYPES.includes(f.type)) return setError("Use a PNG, JPEG or WebP image.");
-    if (f.size > BOT_IMAGE_MAX) return setError("The image is over 256 KiB.");
-    putBotImage(bot.id, f).then(() => (bumpBotImage(bot.id), setError(null), reload()), onError);
+    fitBotImage(f).then((img) => putBotImage(bot.id, img)).then(() => (bumpBotImage(bot.id), setError(null), reload()), onError);
   };
-  const removeImage = () =>
-    bot && deleteBotImage(bot.id).then(() => (bumpBotImage(bot.id), reload()), onError);
+  const removeImage = () => deleteBotImage(bot.id).then(() => (bumpBotImage(bot.id), reload()), onError);
   const remove = async () => {
-    if (bot && await appConfirm(`Delete the bot ${bot.name}? Its runs stay.`)) deleteBot(bot.id).then(onDeleted, onError);
+    if (await appConfirm(`Delete the bot ${bot.name}? Its runs stay.`)) deleteBot(bot.id).then(onDeleted, onError);
   };
-  const preview = { id: bot?.id ?? "", hue: shownHue, face, hasImage: bot?.hasImage ?? false, provider };
+  const preview = { id: bot.id, hue, face, hasImage: bot.hasImage, provider };
 
   return (
     <form
@@ -696,12 +1059,12 @@ function Settings(
       onSubmit={(e) => (e.preventDefault(), void save())}
     >
       <div className={`${CARD} flex min-w-0 flex-col gap-3.5 p-4`}>
-        <Field label="NAME" hint={<>in Slack: <code>@Trame {name || "name"}: task</code></>}>
+        <Field label="NAME">
           <TextInput mono value={name} placeholder="my-project" onChange={(e) => setName(e.target.value.toLowerCase())} />
         </Field>
         <Field
           label="FOLDER"
-          hint={cwd ? "where its runs work" : `optional · without one its runs work in ${bot?.workspace ?? "a folder Trame keeps for it"}`}
+          hint={cwd ? "where its runs work" : "optional"}
           group
         >
           <div className="flex gap-1.5">
@@ -709,6 +1072,11 @@ function Settings(
             <Button onClick={() => void choose()} className="inline-flex items-center gap-1.5"><Glyph name="folder" />Choose…</Button>
             {cwd && <Button variant="ghost" onClick={() => setCwd("")}>Clear</Button>}
           </div>
+          {!cwd && (
+            <div className="truncate text-[10.5px] text-ink-faint" title={bot.workspace}>
+              without one, its runs work in <span className="font-mono">{bot.workspace}</span>
+            </div>
+          )}
         </Field>
         <Field label="ROLE" hint={`${role.length}/120`}>
           <TextInput
@@ -739,60 +1107,34 @@ function Settings(
             <div className="truncate text-[12px] text-ink-soft">{role || folderName(cwd) || "no role yet"}</div>
           </div>
         </div>
-        <Field label="FACE" hint={bot?.hasImage ? "the image shows instead" : undefined} group>
-          <div className="flex flex-wrap gap-3">
-            {FACE_IDS.map((f) => (
-              <button
-                key={f}
-                type="button"
-                aria-label={`face ${f.slice(1)}`}
-                aria-pressed={face === f}
-                className={`grid place-items-center rounded-[30%] p-0.5 ${
-                  face === f ? "outline-2 outline-offset-2 outline-copper" : "opacity-80 hover:opacity-100"
-                }`}
-                onClick={() => setFace(f)}
-              >
-                <BotAvatar bot={{ ...preview, face: f, hasImage: false }} size="m" />
-              </button>
-            ))}
+        {!bot.hasImage && (
+          <Field label="FACE" group>
+            <FacePicker bot={preview} picked={face} onPick={setFace} />
+          </Field>
+        )}
+        <Field label={bot.hasImage ? "PAGE COLOR" : "COLOR"} hint={String(hue)}>
+          <HueSlider value={hue} onChange={setHue} />
+        </Field>
+        <Field label="IMAGE" hint={bot.hasImage ? "remove it to pick a face" : "PNG, JPEG or WebP · large ones are shrunk"} group>
+          <div className="flex gap-1.5">
+            <Button size="sm" onClick={() => file.current?.click()}>{bot.hasImage ? "Replace image…" : "Upload image…"}</Button>
+            {bot.hasImage && <Button size="sm" variant="danger" onClick={() => void removeImage()}>Remove</Button>}
+            <input
+              ref={file}
+              type="file"
+              accept={BOT_IMAGE_TYPES.join(",")}
+              className="hidden"
+              onChange={(e) => (upload(e.target.files?.[0]), (e.target.value = ""))}
+            />
           </div>
-        </Field>
-        <Field label="COLOR" hint={String(shownHue)}>
-          <input
-            type="range"
-            min={0}
-            max={359}
-            value={shownHue}
-            aria-label="hue"
-            className={`h-2 w-full cursor-pointer appearance-none rounded-full ${THUMB}`}
-            style={{ background: HUE_TRACK }}
-            onChange={(e) => setHue(Number(e.target.value))}
-          />
-        </Field>
-        <Field label="IMAGE" hint="PNG, JPEG or WebP · ≤ 256 KiB" group>
-          {bot
-            ? (
-              <div className="flex gap-1.5">
-                <Button size="sm" onClick={() => file.current?.click()}>{bot.hasImage ? "Replace image…" : "Upload image…"}</Button>
-                {bot.hasImage && <Button size="sm" variant="danger" onClick={() => void removeImage()}>Remove</Button>}
-                <input
-                  ref={file}
-                  type="file"
-                  accept={BOT_IMAGE_TYPES.join(",")}
-                  className="hidden"
-                  onChange={(e) => (upload(e.target.files?.[0]), (e.target.value = ""))}
-                />
-              </div>
-            )
-            : <span className="text-[11.5px] text-ink-faint">after the bot is created</span>}
         </Field>
       </div>
       <div className="flex items-center gap-2 @3xl:col-span-2">
-        {bot && <Button variant="danger" onClick={() => void remove()}>Delete bot</Button>}
-        {notice && <span className="text-[11.5px] text-ink-muted">{notice}</span>}
+        <Button variant="danger" onClick={() => void remove()}>Delete bot</Button>
         {error && <ErrorNote className="min-w-0 flex-1">{error}</ErrorNote>}
-        <Button type="submit" variant="primary" className="ml-auto" disabled={!valid || busy}>
-          {bot ? "Save" : "Create bot"}
+        <span className="ml-auto text-[11.5px] text-ink-muted">{dirty ? "unsaved changes" : notice}</span>
+        <Button type="submit" variant="primary" disabled={!valid || busy || !dirty}>
+          {busy ? "Saving…" : !dirty && notice === "Saved" ? "Saved ✓" : "Save"}
         </Button>
       </div>
     </form>

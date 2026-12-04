@@ -1,5 +1,5 @@
 import { SECTION_LABEL } from "../ui/ui";
-import { deleteRun, PROVIDER_LABEL, type RunStatus, useAgentDest, useAgentRuns } from "./agent-run";
+import { deleteRun, PROVIDER_NAME, type RunStatus, useAgentDest, useAgentRuns } from "./agent-run";
 import { AgentIcon } from "./agents";
 
 const MARK: Record<RunStatus, { mark: string; tone: string }> = {
@@ -40,7 +40,7 @@ export function AgentRuns({ selected, onSelect }: { selected: string | null; onS
           <span className="flex min-w-0 flex-col">
             <span className="truncate">{r.cwd.split("/").pop()}</span>
             <span className="truncate text-[11px] text-ink-faint">
-              {r.provider && r.provider !== "claude" ? PROVIDER_LABEL[r.provider] : "Claude"} · {r.status}
+              {PROVIDER_NAME[r.provider ?? "claude"]} · {r.status}
             </span>
           </span>
         </button>

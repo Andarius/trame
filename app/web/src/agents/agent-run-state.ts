@@ -1,7 +1,10 @@
 import type { HistoryItem } from "../api";
 
-export const PROVIDER_LABEL = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", vibe: "Mistral Vibe" };
+export const PROVIDER_LABEL = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", vibe: "Mistral Vibe", pi: "Pi" };
 export type Provider = keyof typeof PROVIDER_LABEL;
+export const PROVIDERS = Object.keys(PROVIDER_LABEL) as Provider[];
+// the shorter name running text uses
+export const PROVIDER_NAME: Record<Provider, string> = { ...PROVIDER_LABEL, claude: "Claude" };
 export const isProvider = (value: string | undefined): value is Provider => value !== undefined && Object.hasOwn(PROVIDER_LABEL, value);
 export const isAcp = (provider: Provider | undefined) => provider === "agy" || provider === "vibe";
 

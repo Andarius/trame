@@ -288,7 +288,8 @@ async fn status(bot: &Bot, stored: Option<&Stored>) -> Value {
 }
 
 /// `/api/agent/bots/:id/slack` (app token only): GET its status, PUT `{appToken, botToken,
-/// allowed?, anyone?}` connects it once Slack accepts both tokens, PATCH `{allowed?, anyone?}`,
+/// allowed?, anyone?}` connects it once Slack accepts both tokens, PATCH `{allowed?, anyone?}`
+/// or `{refresh:true}` (reads its name in Slack again),
 /// DELETE forgets it.
 pub(in crate::agent) async fn route(
     native: &Native,
@@ -355,8 +356,32 @@ pub(in crate::agent) async fn route(
             }
         }
         Method::PATCH => {
-            if stored.is_none() {
+            let Some(held) = stored.as_ref() else {
                 return json_response(404, json!({"error":"this bot has no Slack app"}));
+            };
+            // a rename done in Slack: read the app's name again with the tokens Trame holds
+            if body["refresh"] == true {
+                let identity = match api::verify(&held.app_token, &held.bot_token).await {
+                    Ok(identity) => identity,
+                    Err(e) => return bad(e),
+                };
+                let (owned, tokens) = (
+                    bot.id.clone(),
+                    (held.app_token.clone(), held.bot_token.clone()),
+                );
+                let who = (held.allowed.clone(), held.anyone);
+                let saved = with_db(native, move |db| {
+                    save(db, &owned, &identity, (&tokens.0, &tokens.1), &who)?;
+                    get(db, &owned)
+                })
+                .await;
+                return match saved {
+                    Ok(stored) => {
+                        reconcile().await;
+                        json_response(200, status(&bot, stored.as_ref()).await)
+                    }
+                    Err(_) => db_failed(),
+                };
             }
             let (allowed, anyone) = match who(body, current) {
                 Ok(who) => who,

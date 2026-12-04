@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, VecDeque},
     future::{Future, ready},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -286,13 +286,14 @@ impl<T: Transport> Start<T> {
             Err(error) => {
                 eprintln!("Slack run for {bot} not started: {error}");
                 let (_, updates) = watch::channel(Status::Failed);
-                self.report(None, None, updates).await;
+                self.report(None, None, updates, &Mutex::new(None)).await;
             }
             Ok((run, epoch)) => {
                 let (sender, updates) = watch::channel(Status::Starting);
+                let answer = Mutex::new(None);
                 tokio::join!(
-                    observe(&run, epoch.clone(), sender),
-                    self.report(Some(&run), Some(&epoch), updates)
+                    observe(&run, epoch.clone(), sender, Some(&answer)),
+                    self.report(Some(&run), Some(&epoch), updates, &answer)
                 );
             }
         }
@@ -311,6 +312,7 @@ impl<T: Transport> Start<T> {
         run: Option<&Run>,
         epoch: Option<&str>,
         mut updates: watch::Receiver<Status>,
+        answer: &Mutex<Option<String>>,
     ) {
         loop {
             let status = *updates.borrow_and_update();
@@ -320,6 +322,8 @@ impl<T: Transport> Start<T> {
                 run: run.map(|r| r.id.clone()),
                 epoch: epoch.map(str::to_owned),
                 link: run.map(|r| format!("http://127.0.0.1:{}/open-agent/{}", self.port, r.id)),
+                answer: answer.lock().unwrap().clone().filter(|_| status.terminal()),
+                model: run.and_then(|r| r.snapshot()["state"]["model"].as_str().map(str::to_owned)),
             };
             for _ in 0..EVENT_ATTEMPTS {
                 if self
@@ -355,6 +359,8 @@ struct Turn {
     index: u64,
     waiting: usize,
     status: Status,
+    /// what the agent last said in it
+    answer: Option<String>,
 }
 
 impl Turn {
@@ -386,6 +392,11 @@ impl Turn {
                         Status::Stopped
                     };
                 }
+                Some("item.completed")
+                    if self.index == 1 && frame["payload"]["kind"] == "assistant" =>
+                {
+                    self.answer = frame["payload"]["text"].as_str().map(str::to_owned);
+                }
                 Some("turn.finished") if self.index == 1 => {
                     self.status = Status::outcome(&frame["payload"]["outcome"]);
                 }
@@ -415,7 +426,12 @@ impl Turn {
     }
 }
 
-async fn observe(run: &Run, epoch: String, updates: watch::Sender<Status>) {
+async fn observe(
+    run: &Run,
+    epoch: String,
+    updates: watch::Sender<Status>,
+    answer: Option<&Mutex<Option<String>>>,
+) {
     let attached = run.attach(Some(&epoch), Some(0), false);
     let mut events = attached.rx;
     let mut turn = Turn {
@@ -423,11 +439,15 @@ async fn observe(run: &Run, epoch: String, updates: watch::Sender<Status>) {
         index: 0,
         waiting: 0,
         status: Status::Starting,
+        answer: None,
     };
     for event in attached.first {
         turn.apply(&event);
     }
     loop {
+        if let Some(answer) = answer {
+            answer.lock().unwrap().clone_from(&turn.answer);
+        }
         updates.send_if_modified(|status| {
             let changed = *status != turn.status;
             *status = turn.status;
@@ -456,7 +476,7 @@ pub(super) async fn first_turn(run: &Run) -> &'static str {
         return "error";
     };
     let (sender, updates) = watch::channel(Status::Starting);
-    observe(run, epoch, sender).await;
+    observe(run, epoch, sender, None).await;
     match *updates.borrow() {
         Status::Completed => "success",
         Status::Failed => "error",
@@ -475,6 +495,7 @@ mod tests {
             index: 0,
             waiting: 0,
             status: Status::Starting,
+            answer: None,
         }
     }
 

@@ -353,19 +353,23 @@ pub(super) fn status_card(
     button: &str,
     message: Option<&str>,
 ) -> Value {
-    let host = progress
-        .machine
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
+    let plain = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let host = plain(&progress.machine);
     let summary = if progress.waiting {
         format!("{bot} is waiting for {}", progress.machine)
     } else {
         progress.status.summary(bot)
     };
     let mut context = format!("Asked by <@{}> · {bot} on {host}", mention.user);
+    if let Some(model) = &progress.model {
+        let _ = write!(context, " · {}", plain(model));
+    }
     if let Some(link) = &progress.link {
-        let _ = write!(context, " · <{link}|Open in Trame>");
+        let _ = write!(context, " · <{link}|View the run>");
     }
     let mut blocks = vec![
         json!({"type":"section","text":{"type":"plain_text","text":summary}}),
@@ -376,6 +380,19 @@ pub(super) fn status_card(
             "type":"button","text":{"type":"plain_text","text":"Stop"},
             "action_id":STOP,"value":button,
         }]}));
+    }
+    // the answer is the agent's Markdown; Slack caps a markdown block at 12 000 characters
+    if let Some(answer) = progress
+        .answer
+        .as_deref()
+        .filter(|_| progress.status.terminal())
+    {
+        let cut: String = answer.chars().take(11_000).collect();
+        blocks.insert(0, json!({"type":"markdown","text":cut}));
+        // the answer says it finished; a failed or stopped run keeps its status line
+        if progress.status == Status::Completed {
+            blocks.remove(1);
+        }
     }
     let mut body = json!({"channel":mention.channel,"text":summary,"blocks":blocks});
     if let Some(ts) = message {
@@ -570,6 +587,8 @@ mod tests {
             run: None,
             epoch: None,
             link: Some("http://127.0.0.1:1354/open-agent/fixture".into()),
+            answer: None,
+            model: None,
         };
         for (waiting, status, text, blocks) in [
             (true, Status::Starting, "fixture-bot is waiting for m1", 2),

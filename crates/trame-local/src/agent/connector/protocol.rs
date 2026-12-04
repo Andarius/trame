@@ -82,6 +82,12 @@ pub(crate) struct Event {
     pub epoch: Option<String>,
     #[serde(default)]
     pub link: Option<String>,
+    /// what the agent last said, with a final status
+    #[serde(default)]
+    pub answer: Option<String>,
+    /// the model the run answers with, once it says
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
