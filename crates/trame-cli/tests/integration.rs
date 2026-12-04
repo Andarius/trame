@@ -1967,7 +1967,14 @@ async fn connector_setup_and_scheduled_due_digest_send_once() {
     let settings = scratch.0.join("settings.json");
     std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-    // an all-day schedule sends once per day, then stays quiet
+    // an all-day schedule sends once per day, then stays quiet; drop the default morning
+    // one, or a run inside its 08:30–12:00 window sends a second digest
+    let out = run(&["due", "schedule", "rm", "morning"], None).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let out = run(
         &[
             "due", "schedule", "add", "allday", "--at", "00:00", "--until", "23:59", "--window",
