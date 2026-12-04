@@ -1,6 +1,6 @@
 [package]
 name = "trame-local"
-version = "0.35.7"
+version = "0.36.0"
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
