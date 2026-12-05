@@ -28,7 +28,7 @@ sha2 = "0.11.2"
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.2.3" # read by composed plugins (notebook-cells parses pyproject.toml)
 futures-util = { version = "0.3.34", features = ["sink"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pemfile = "2.2.0"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 wasmtime = { version = "50.0.3", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation", "anyhow", "async"], optional = true }
