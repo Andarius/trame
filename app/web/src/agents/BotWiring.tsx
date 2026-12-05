@@ -1,6 +1,6 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { timeAgo } from "../ui/ui";
-import { modeOf } from "./agent-run";
+import { modeOf, PROVIDER_NAME } from "./agent-run";
 import { type Bot, type BotRun, type BotStats, useTriggerActions } from "./bot-api";
 import { BotAvatar, type BotState, Glyph, Switch, TRIGGER_TONE } from "./bot-faces";
 import { botFolder, folderName } from "./bot-stats";
@@ -171,7 +171,7 @@ export function BotWiring(
           <div className="min-w-0 text-[12.5px]">
             <b className="block truncate text-[15px] text-ink">{bot.name}</b>
             <small className="block truncate text-[11px] text-ink-faint">
-              {bot.provider === "codex" ? "Codex" : "Claude"}
+              {PROVIDER_NAME[bot.provider]}
               {mode && ` · ${mode}`} · {botFolder(bot)}
             </small>
             <small className="block text-[11px] text-ink-faint">

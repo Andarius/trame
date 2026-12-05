@@ -24,9 +24,11 @@ pub(crate) mod bots;
 pub mod claude;
 pub mod codex;
 pub(crate) mod connector;
+pub(crate) mod pi;
 pub mod relay;
 pub mod run;
 pub(crate) mod runner;
+pub(crate) mod sandbox;
 pub(crate) mod slack;
 
 use claude::Launch;
@@ -225,6 +227,13 @@ pub async fn restore(native: &Native) -> usize {
         run.restore_can_load(r["canLoad"].as_bool());
         if r["relay"] == true {
             run.set_relay(true);
+        }
+        // a sandboxed run stays sandboxed across a restart of Trame; a damaged record fails closed
+        if let Some(bot) = r.get("sandbox").filter(|v| !v.is_null()) {
+            run.set_sandbox(Some(sandbox::Sandbox {
+                root: native.root.clone(),
+                bot: bot.as_str().unwrap_or_default().to_owned(),
+            }));
         }
         run.set_bot(r["bot"].as_str());
         runs().lock().unwrap().insert(id.to_owned(), run);
@@ -473,6 +482,18 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
             {
                 return json_response(409, taken);
             }
+            // a bot sandboxed since this run began restarts it sandboxed; a sandboxed run never bare
+            if let (false, Some(bot)) = (run.sandboxed(), run.bot()) {
+                let owned = bot.clone();
+                if let Ok(Some(found)) = with_db(&native, move |db| bots::get(db, &owned)).await
+                    && found.sandbox
+                {
+                    run.set_sandbox(Some(sandbox::Sandbox {
+                        root: native.root.clone(),
+                        bot,
+                    }));
+                }
+            }
             match run.restart() {
                 Ok(()) => {
                     save();
@@ -580,7 +601,7 @@ async fn start(native: &Native, body: &Value) -> Response {
     // Only Claude accepts a permission mode before session setup.
     if mode
         .as_deref()
-        .is_some_and(|m| !MODES.contains(&m) || provider != Provider::Claude)
+        .is_some_and(|m| !MODES.contains(&m) || !provider.modes())
     {
         return json_response(400, json!({"error":"unknown permission mode"}));
     }
@@ -617,7 +638,7 @@ async fn start_run(
         Some(session) => history(native, provider, session).await,
         None => Vec::new(),
     };
-    match launch_run(cwd, provider, resume, launch, history) {
+    match launch_run(cwd, provider, resume, launch, history, None) {
         Ok(run) => json_response(201, run.summary()),
         Err(e) => json_response(
             500,
@@ -632,9 +653,19 @@ fn launch_run(
     resume: Option<String>,
     launch: Launch,
     history: Vec<Value>,
+    sandbox: Option<sandbox::Sandbox>,
 ) -> std::io::Result<Arc<Run>> {
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let run = Run::start(id.clone(), cwd, provider, resume, launch, None, history)?;
+    let run = Run::start(
+        id.clone(),
+        cwd,
+        provider,
+        resume,
+        launch,
+        None,
+        history,
+        sandbox,
+    )?;
     runs().lock().unwrap().insert(id, run.clone());
     save();
     Ok(run)
@@ -760,7 +791,8 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
             Err(_) => db_failed(),
         },
         (&Method::POST, []) => {
-            match with_db(native, move |db| Ok(bots::upsert(db, None, &body))).await {
+            let root = native.root.clone();
+            match with_db(native, move |db| Ok(bots::upsert(db, &root, None, &body))).await {
                 Ok(Ok(bot)) => json_response(201, bot.summary(&native.root, (0, 0))),
                 Ok(Err(r)) => refused(r),
                 Err(_) => db_failed(),
@@ -768,7 +800,12 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
         }
         (&Method::PATCH, [id]) => {
             let id = (*id).to_owned();
-            match with_db(native, move |db| Ok(bots::upsert(db, Some(&id), &body))).await {
+            let root = native.root.clone();
+            match with_db(native, move |db| {
+                Ok(bots::upsert(db, &root, Some(&id), &body))
+            })
+            .await
+            {
                 Ok(Ok(bot)) => {
                     // its name or Slack switch may move its own app's listener
                     slack::own::reconcile().await;
@@ -956,6 +993,9 @@ fn start_overrides(
         Some(_) if provider.unwrap_or(bot.provider) == Provider::Codex => {
             return Err(bad("Codex has no permission modes"));
         }
+        Some(_) if !provider.unwrap_or(bot.provider).modes() => {
+            return Err(bad("this agent has no permission modes"));
+        }
         Some(v) => Some(
             v.as_str()
                 .filter(|m| MODES.contains(m))
@@ -1050,6 +1090,13 @@ async fn to_terminal(id: &str) -> Response {
     let Some(run) = get(id) else {
         return json_response(404, json!({"error":"no such run"}));
     };
+    // the terminal would resume it bare, in a folder and with settings the sandboxed agent wrote
+    if run.sandboxed() {
+        return json_response(
+            409,
+            json!({"error":"a sandboxed run stays in its sandbox: start a terminal session instead"}),
+        );
+    }
     if run.running() && !run.idle() {
         return json_response(
             409,
@@ -1066,11 +1113,7 @@ async fn to_terminal(id: &str) -> Response {
         return json_response(409, json!({"error":"the agent didn't stop"}));
     }
     let cwd = run.cwd.display().to_string();
-    let title = match run.provider {
-        Provider::Codex => "Codex",
-        Provider::Claude => "Claude",
-        Provider::Acp(p) => p.label,
-    };
+    let title = run.provider.label();
     match crate::blocking::spawn(move || {
         crate::pty::spawn(None, &cwd, Some(&command), title, None, None)
     })

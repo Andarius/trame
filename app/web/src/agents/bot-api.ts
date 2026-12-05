@@ -14,17 +14,20 @@ export type Bot = {
   model: string | null;
   effort: string | null;
   slack: boolean;
+  sandbox: boolean; // its runs start sandboxed, or not at all
+  sandboxProblem: string | null; // why this machine could not start it sandboxed now, on or off
   live: number; // its runs still running (idle or not), against its cap
   working: number; // of those, the ones mid-turn
   role: string | null;
-  face: Face | null; // null: f1
+  face: Face | null; // a style letter and a variant; null: f1
   hue: number; // the backend derives one from the name when unset
   hasImage: boolean;
   slackApp: BotSlackApp | null; // its own Slack app, when it has one
 };
-export type Face = "f1" | "f2" | "f3" | "f4";
+// f: flat face on a tile, s: sprite, c: chip, b: blot
+export type Face = `${"f" | "s" | "c" | "b"}${1 | 2 | 3 | 4}`;
 export type BotInput =
-  & Partial<Pick<Bot, "name" | "provider" | "cwd" | "mode" | "model" | "effort" | "slack" | "face">>
+  & Partial<Pick<Bot, "name" | "provider" | "cwd" | "mode" | "model" | "effort" | "slack" | "sandbox" | "face">>
   & { role?: string; hue?: number | null };
 export type BotHook = { url: string; token: string; header: string };
 
@@ -67,6 +70,24 @@ export const botStats = (id: string, days = 30) => call<BotStats>(`/api/agent/bo
 export const botsActivity = (days = 28) => call<BotActivity[]>(`/api/agent/bots/activity?days=${days}`);
 export const BOT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
 export const BOT_IMAGE_MAX = 256 * 1024;
+// `file` as it is when it fits, else shrunk (512 then 256 px) until it does
+export async function fitBotImage(file: Blob): Promise<Blob> {
+  if (file.size <= BOT_IMAGE_MAX) return file;
+  const bitmap = await createImageBitmap(file);
+  for (const side of [512, 256]) {
+    const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    // a webview that cannot write WebP answers with a PNG: JPEG is the fallback
+    for (const type of ["image/webp", "image/jpeg"]) {
+      const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, type, 0.9));
+      if (blob && blob.type === type && blob.size <= BOT_IMAGE_MAX) return blob;
+    }
+  }
+  throw new Error("The image could not be shrunk under 256 KiB.");
+}
 export async function putBotImage(id: string, file: Blob) {
   const r = await fetch(`/api/agent/bots/${id}/image`, {
     method: "PUT",
@@ -83,6 +104,8 @@ export const connectBotSlack = (id: string, b: { appToken: string; botToken: str
   call<BotSlack>(`/api/agent/bots/${id}/slack`, { method: "PUT", body: JSON.stringify(b) });
 export const updateBotSlack = (id: string, b: { allowed?: string[]; anyone?: boolean }) =>
   call<BotSlack>(`/api/agent/bots/${id}/slack`, { method: "PATCH", body: JSON.stringify(b) });
+export const refreshBotSlack = (id: string) =>
+  call<BotSlack>(`/api/agent/bots/${id}/slack`, { method: "PATCH", body: JSON.stringify({ refresh: true }) });
 export const disconnectBotSlack = (id: string) => call<{ ok: boolean }>(`/api/agent/bots/${id}/slack`, { method: "DELETE" });
 export const sharedSlack = () => call<SharedSlack>("/api/agent/slack");
 export const deleteBotImage = (id: string) => call<{ ok: boolean }>(`/api/agent/bots/${id}/image`, { method: "DELETE" });

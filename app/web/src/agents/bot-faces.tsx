@@ -2,12 +2,13 @@ import { type CSSProperties, type ReactNode, type Ref, useEffect, useState } fro
 import { termToken } from "../term/term-api";
 import { AgentIcon } from "./agents";
 import { type Bot, botImageUrl, type Face } from "./bot-api";
+import { artStyle, BotArt } from "./bot-art";
 
 const INK = "#1b1d24";
 const SKIN = { fill: "#fff", fillOpacity: 0.92 };
 
-// the four generated faces, white on the bot's hue
-const FACES: Record<Face, ReactNode> = {
+// the four flat faces, white on the bot's hue
+const FACES: Record<string, ReactNode> = {
   f1: (
     <>
       <rect x="7" y="11" width="26" height="19" rx="7" {...SKIN} />
@@ -51,11 +52,17 @@ const FACES: Record<Face, ReactNode> = {
     </>
   ),
 };
-export const FACE_IDS = Object.keys(FACES) as Face[];
+// the generated avatars, one row per style
+export const FACE_STYLES: { name: string; faces: Face[] }[] = [
+  { name: "Face", faces: ["f1", "f2", "f3", "f4"] },
+  { name: "Sprite", faces: ["s1", "s2", "s3", "s4"] },
+  { name: "Chip", faces: ["c1", "c2", "c3", "c4"] },
+  { name: "Blot", faces: ["b1", "b2", "b3", "b4"] },
+];
 
 export type Glyph =
   | "slack" | "hook" | "relay" | "clock" | "hand" | "play" | "folder" | "branch" | "person" | "people" | "download"
-  | "auto" | "manual" | "acceptEdits" | "plan";
+  | "auto" | "manual" | "acceptEdits" | "plan" | "lock" | "unlock" | "warn";
 const GLYPHS: Record<Glyph, ReactNode> = {
   slack: (
     <>
@@ -101,6 +108,20 @@ const GLYPHS: Record<Glyph, ReactNode> = {
   download: <path d="M12 4.5v10M7.5 10.5l4.5 4.5 4.5-4.5M5 19.5h14" />,
   play: <path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none" />,
   folder: <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />,
+  // sandboxed, not sandboxed
+  lock: (
+    <>
+      <rect x="5" y="10.5" width="14" height="9.5" rx="2" />
+      <path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7" />
+    </>
+  ),
+  unlock: (
+    <>
+      <rect x="5" y="10.5" width="14" height="9.5" rx="2" />
+      <path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 6.8-1.2" />
+    </>
+  ),
+  warn: <path d="M10.3 4.4 2.8 17.6a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.4a2 2 0 0 0-3.4 0zM12 9.5v4M12 17h.01" />,
   // permission modes
   auto: <path d="M12 3.5l1.9 4.6 4.6 1.9-4.6 1.9L12 16.5l-1.9-4.6L5.5 10l4.6-1.9zM18 15.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z" />,
   manual: (
@@ -149,34 +170,30 @@ export function Glyph({ name, className = "h-3 w-3" }: { name: Glyph; className?
   );
 }
 
-// the face on the bot's hue, as the avatars' radial gradient
-export const hueBg = (hue: number): CSSProperties => ({
-  background: `radial-gradient(120% 120% at 30% 20%, hsl(${hue} 80% 68%), hsl(${hue + 40} 60% 38%))`,
-  boxShadow: "inset 0 -2px 0 rgba(0,0,0,.18), 0 1px 2px rgba(0,0,0,.3)",
-});
+const flat = (hue: number) => `hsl(${hue} 42% 58%)`;
 // a wash of the hue, for the bot page's hero
 export const hueWash = (hue: number, alpha = 0.16): CSSProperties => ({
   background: `linear-gradient(180deg, hsl(${hue} 60% 50% / ${alpha}), transparent 75%)`,
 });
 
-export function BotFace({ face, className = "h-[62%] w-[62%]" }: { face: Face | null; className?: string }) {
-  return <svg viewBox="0 0 40 40" className={className} aria-hidden="true">{FACES[face ?? "f1"]}</svg>;
+// The generated avatar filling its box: a flat face on the hue, or a drawing with no tile.
+function BotFace({ face, hue, detail }: { face: Face | null; hue: number; detail: boolean }) {
+  const f = face ?? "f1";
+  if (artStyle(f)) return <BotArt face={f} hue={hue} detail={detail} className="h-full w-full" />;
+  return <svg viewBox="0 0 40 40" className="h-[62%] w-[62%]" aria-hidden="true">{FACES[f]}</svg>;
 }
 
 const ICON = 512;
-// the bot's face on its hue at Slack's icon size, as an SVG to rasterize; hidden
+const ICON_BG = "#14161b"; // the app's panel, behind a drawing with no tile
+// the bot's avatar at Slack's icon size, as an SVG to rasterize; hidden
 export function BotIconSvg({ bot, svgRef }: { bot: Pick<Bot, "hue" | "face">; svgRef: Ref<SVGSVGElement> }) {
-  const id = `bot-icon-${bot.hue}`;
+  const face = bot.face ?? "f1";
   return (
     <svg ref={svgRef} xmlns="http://www.w3.org/2000/svg" width={ICON} height={ICON} viewBox={`0 0 ${ICON} ${ICON}`} className="hidden">
-      <defs>
-        <radialGradient id={id} cx="0.3" cy="0.2" r="1.2">
-          <stop offset="0" stopColor={`hsl(${bot.hue} 80% 68%)`} />
-          <stop offset="1" stopColor={`hsl(${bot.hue + 40} 60% 38%)`} />
-        </radialGradient>
-      </defs>
-      <rect width={ICON} height={ICON} fill={`url(#${id})`} />
-      <svg x={97} y={97} width={318} height={318} viewBox="0 0 40 40">{FACES[bot.face ?? "f1"]}</svg>
+      <rect width={ICON} height={ICON} fill={artStyle(face) ? ICON_BG : flat(bot.hue)} />
+      {artStyle(face)
+        ? <BotArt face={face} hue={bot.hue} x={56} y={56} width={400} height={400} />
+        : <svg x={97} y={97} width={318} height={318} viewBox="0 0 40 40">{FACES[face]}</svg>}
     </svg>
   );
 }
@@ -224,7 +241,7 @@ const SIZE = {
 };
 const DOT: Record<BotState, string> = { working: "bg-live", "needs you": "bg-wait", idle: "bg-ink-faint" };
 
-// A bot's face on its hue, or its uploaded image; with a run-state dot and the agent's logo in a corner.
+// A bot's generated avatar, or its uploaded image; with a run-state dot and the agent's logo in a corner.
 export function BotAvatar(
   { bot, size = "s", state, provider, ring = "border-panel" }: {
     bot: Pick<Bot, "id" | "hue" | "face" | "hasImage" | "provider">;
@@ -238,10 +255,13 @@ export function BotAvatar(
   const big = size === "l" || size === "xl";
   const image = bot.hasImage && token && bot.id;
   return (
-    <span className={`relative grid shrink-0 place-items-center ${SIZE[size]}`} style={image ? undefined : hueBg(bot.hue)}>
+    <span
+      className={`relative grid shrink-0 place-items-center ${SIZE[size]}`}
+      style={image || artStyle(bot.face ?? "f1") ? undefined : { background: flat(bot.hue) }}
+    >
       {image
         ? <img src={botImageUrl(bot.id, token, imageEpoch.get(bot.id))} alt="" className="h-full w-full rounded-[inherit] object-cover" />
-        : <BotFace face={bot.face} />}
+        : <BotFace face={bot.face} hue={bot.hue} detail={size !== "s"} />}
       {state && (
         <span
           title={state}

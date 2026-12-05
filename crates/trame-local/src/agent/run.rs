@@ -17,6 +17,8 @@ pub use acp::{ACP_PRESETS, Preset};
 
 use super::claude::{self, Frame, Launch};
 use super::codex::{self, Msg};
+use super::pi;
+use super::sandbox::{self, Sandbox};
 use crate::imports::history::claude_items;
 
 /// Events kept for a reconnecting client; an older cursor gets a snapshot instead.
@@ -43,6 +45,8 @@ pub enum Provider {
     /// `codex app-server` speaking JSON-RPC
     Codex,
     Acp(&'static Preset),
+    /// `pi --mode rpc`
+    Pi,
 }
 
 impl Provider {
@@ -50,6 +54,7 @@ impl Provider {
         match name {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
+            "pi" => Some(Self::Pi),
             _ => ACP_PRESETS.iter().find(|p| p.name == name).map(Self::Acp),
         }
     }
@@ -59,6 +64,7 @@ impl Provider {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Acp(p) => p.name,
+            Self::Pi => "pi",
         }
     }
 
@@ -69,12 +75,28 @@ impl Provider {
         }
     }
 
+    /// The name shown to people.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+            Self::Codex => "Codex",
+            Self::Acp(p) => p.label,
+            Self::Pi => "Pi",
+        }
+    }
+
+    /// Whether a run can start in, and switch between, permission modes.
+    pub fn modes(self) -> bool {
+        self == Self::Claude
+    }
+
     /// The installed CLI, or a stand-in for tests.
-    fn bin(self) -> String {
+    pub(crate) fn bin(self) -> String {
         let (var, default) = match self {
             Self::Claude => ("TRAME_CLAUDE_BIN", "claude"),
             Self::Codex => ("TRAME_CODEX_BIN", "codex"),
             Self::Acp(p) => (p.env, p.bin),
+            Self::Pi => ("TRAME_PI_BIN", "pi"),
         };
         std::env::var(var)
             .ok()
@@ -92,6 +114,7 @@ impl Provider {
             Self::Claude => format!("claude --resume {session}"),
             Self::Codex => format!("codex resume {session}"),
             Self::Acp(p) => format!("{} {session}", p.resume?),
+            Self::Pi => format!("pi --session {session}"),
         })
     }
 }
@@ -200,6 +223,11 @@ struct Inner {
     resuming: bool,
     patches: HashMap<String, String>,
     acp: acp::Stream,
+    /// pi: the turn's model call failed
+    turn_error: bool,
+    /// set: the agent runs in this sandbox, behind `guard`'s proxy while it lives
+    sandbox: Option<Sandbox>,
+    guard: Option<sandbox::Guard>,
 }
 
 #[derive(Default)]
@@ -228,6 +256,7 @@ struct State {
     error: Option<String>,
     stderr: VecDeque<String>,
     interactions: Vec<Value>,
+    sandboxed: bool,
 }
 
 impl State {
@@ -260,6 +289,7 @@ impl State {
             "partial": self.partial,
             "error": self.error,
             "interactions": self.interactions,
+            "sandboxed": self.sandboxed,
         })
     }
 }
@@ -285,9 +315,11 @@ impl Run {
         launch: Launch,
         hook: Option<String>,
         history: Vec<Value>,
+        sandbox: Option<Sandbox>,
     ) -> std::io::Result<Arc<Self>> {
         let resumed = resume.is_some();
         let run = Self::new(id, cwd, provider, resume, launch, hook, history);
+        run.set_sandbox(sandbox);
         run.spawn(resumed)?;
         Ok(run)
     }
@@ -358,16 +390,35 @@ impl Run {
                 resuming: false,
                 patches: HashMap::new(),
                 acp: acp::Stream::default(),
+                turn_error: false,
+                sandbox: None,
+                guard: None,
             }),
         })
+    }
+
+    /// Whether the agent runs in a sandbox.
+    pub fn sandboxed(&self) -> bool {
+        self.inner.lock().unwrap().sandbox.is_some()
+    }
+
+    /// Run the agent in `sandbox` from its next start on; `None` runs it bare.
+    pub fn set_sandbox(&self, sandbox: Option<Sandbox>) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.state.sandboxed = sandbox.is_some();
+        inner.sandbox = sandbox;
     }
 
     /// Restart a stopped or failed run, resuming its conversation under a new epoch.
     pub fn restart(self: &Arc<Self>) -> Result<(), &'static str> {
         let resume = {
             let inner = self.inner.lock().unwrap();
-            if inner.stdin.is_some() || inner.child_pid.is_some() {
+            if inner.stdin.is_some() {
                 return Err("still running");
+            }
+            // its last child may still hold its proxy and files until it is reaped
+            if inner.child_pid.is_some() {
+                return Err("still stopping");
             }
             if !inner.state.session.is_empty() && inner.state.can_load == Some(false) {
                 return Err("the agent cannot reload this session");
@@ -388,15 +439,39 @@ impl Run {
             };
             (st.session.clone(), launch)
         };
-        let mut cmd = Command::new(self.provider.bin());
-        match self.provider {
-            Provider::Claude => cmd.args(claude::args(
-                resume.then_some(session.as_str()),
-                &session,
-                &launch,
-            )),
-            Provider::Codex => cmd.arg("app-server"),
-            Provider::Acp(p) => cmd.args(p.args),
+        let program = self.provider.bin();
+        let args = match self.provider {
+            Provider::Claude => claude::args(resume.then_some(session.as_str()), &session, &launch),
+            Provider::Codex => vec!["app-server".into()],
+            Provider::Acp(p) => p.args.iter().map(|a| (*a).to_owned()).collect(),
+            Provider::Pi => pi::args(&session, &launch),
+        };
+        let sandbox = self.inner.lock().unwrap().sandbox.clone();
+        let (mut cmd, guard) = match &sandbox {
+            None => {
+                let mut cmd = Command::new(&program);
+                cmd.args(&args);
+                (cmd, None)
+            }
+            Some(sandbox) => {
+                let prepared = sandbox::command(
+                    sandbox,
+                    self.provider,
+                    &program,
+                    &args,
+                    &self.cwd,
+                    &self.id,
+                    self.on_deny(),
+                );
+                match prepared {
+                    Ok((cmd, guard)) => (cmd, Some(guard)),
+                    // fail closed, and say why where the run is watched
+                    Err(why) => {
+                        self.publish("run.state", json!({"status":"failed","error":why}));
+                        return Err(std::io::Error::other(why));
+                    }
+                }
+            }
         };
         cmd.current_dir(&self.cwd)
             .stdin(Stdio::piped())
@@ -455,6 +530,8 @@ impl Run {
                 inner.state.mode = None;
                 inner.state.model = None;
             }
+            inner.turn_error = false;
+            inner.guard = guard;
             let snapshot = snapshot(&inner);
             let _ = self.tx.send(snapshot);
         }
@@ -478,11 +555,37 @@ impl Run {
                 let _ = stdin_tx.try_send(acp::initialize(id).to_string());
                 String::new()
             }
+            Provider::Pi => {
+                let _ = stdin_tx.try_send(pi::command("get_state").to_string());
+                String::new()
+            }
         };
         tokio::spawn(write_stdin(stdin, stdin_rx));
         let errors = tokio::spawn(read_stderr(self.clone(), stderr));
         tokio::spawn(self.clone().supervise(child, stdout, errors, init));
         Ok(())
+    }
+
+    /// Reports a request the sandbox's proxy refused as a note in the run's history, the first few.
+    fn on_deny(self: &Arc<Self>) -> sandbox::proxy::OnDeny {
+        const NOTES: usize = 20;
+        let run = Arc::downgrade(self);
+        let shown = std::sync::atomic::AtomicUsize::new(0);
+        Arc::new(move |target: &str, reason: &str| {
+            let n = shown.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if let Some(run) = run.upgrade().filter(|_| n <= NOTES) {
+                let target: String = target.chars().take(200).collect();
+                let text = if n == NOTES {
+                    "sandbox blocked more requests: they are no longer shown".to_owned()
+                } else {
+                    format!("sandbox blocked {target}: {reason}")
+                };
+                run.publish(
+                    "item.completed",
+                    json!({"kind":"note","text":text,"ts":now()}),
+                );
+            }
+        })
     }
 
     fn next_request(&self) -> String {
@@ -563,6 +666,10 @@ impl Run {
                     "threadId":inner.state.session,"input":codex::user_input(&said),"model":inner.state.model,"effort":inner.state.effort,
                 });
                 codex::request(id, "turn/start", &params)
+            }
+            Provider::Pi => {
+                inner.turn_error = false;
+                pi::prompt(&said)
             }
         };
         permit.send(line.to_string());
@@ -766,6 +873,17 @@ impl Run {
                 );
                 permit.send(line.to_string());
             }
+            Provider::Pi => {
+                permit.send(pi::command("abort").to_string());
+                // a cancelled turn's open requests are answered as cancelled
+                let open: Vec<String> = inner.pending.drain().map(|(id, _)| id).collect();
+                for id in open {
+                    if let Some(stdin) = &inner.stdin {
+                        let _ = stdin.try_send(pi::ui_response(&id, None).to_string());
+                    }
+                    self.emit(inner, "interaction.cancelled", json!({"requestId":id}));
+                }
+            }
         }
         self.emit(inner, "run.state", json!({"status":"interrupting"}));
         Ok(())
@@ -825,11 +943,11 @@ impl Run {
             Some("answer") => return self.answer(&cmd["payload"]),
             Some("setMode") => {
                 let mode = cmd["payload"]["mode"].as_str().unwrap_or_default();
-                if matches!(self.provider, Provider::Acp(_)) {
-                    return self.acp_choice("mode", mode);
-                }
-                if self.provider == Provider::Codex {
-                    return Err("Codex has no permission modes to switch");
+                match self.provider {
+                    Provider::Claude => {}
+                    Provider::Acp(_) => return self.acp_choice("mode", mode),
+                    Provider::Codex => return Err("Codex has no permission modes to switch"),
+                    Provider::Pi => return Err("this agent has no permission modes to switch"),
                 }
                 if !MODES.contains(&mode) {
                     return Err("unknown mode");
@@ -857,6 +975,13 @@ impl Run {
                         }
                     }
                     Provider::Codex => self.publish("run.info", json!({"model":model})),
+                    Provider::Pi => {
+                        let line = pi::set_model(model).ok_or("unknown model")?;
+                        if !self.send(&line) {
+                            return Err("input queue full");
+                        }
+                        self.publish("run.info", json!({"model":model}));
+                    }
                 }
             }
             Some("setEffort") if matches!(self.provider, Provider::Acp(_)) => {
@@ -866,6 +991,9 @@ impl Run {
                 let effort = cmd["payload"]["effort"].as_str().unwrap_or_default();
                 if !valid_choice(effort) {
                     return Err("unknown effort");
+                }
+                if self.provider == Provider::Pi {
+                    return Err("this agent takes its effort from its model");
                 }
                 self.publish("run.info", json!({"effort":effort}));
                 // Claude takes effort only at launch: resume the same conversation with it
@@ -899,8 +1027,10 @@ impl Run {
         let input = &request["input"];
         let decision = p["decision"].as_str().unwrap_or_default();
         let message = p["message"].as_str().filter(|m| !m.trim().is_empty());
-        if self.provider == Provider::Codex {
-            return self.answer_codex(id, request, decision, p);
+        match self.provider {
+            Provider::Claude | Provider::Acp(_) => {}
+            Provider::Codex => return self.answer_codex(id, request, decision, p),
+            Provider::Pi => return self.answer_choice(id, request, decision),
         }
         let allow = |updated: &Value| json!({"behavior":"allow","updatedInput":updated});
         let deny = |text: &str| json!({"behavior":"deny","message":text});
@@ -983,6 +1113,36 @@ impl Run {
         Ok(())
     }
 
+    /// pi's answers: allow or deny, nothing else is asked.
+    fn answer_choice(&self, id: &str, request: Value, decision: &str) -> Reply {
+        let allow = match decision {
+            "allow" => true,
+            "deny" => false,
+            _ => {
+                self.inner
+                    .lock()
+                    .unwrap()
+                    .pending
+                    .insert(id.to_owned(), request);
+                return Err("unknown decision");
+            }
+        };
+        let line = pi::ui_response(id, Some(allow));
+        if !self.send(&line) {
+            self.inner
+                .lock()
+                .unwrap()
+                .pending
+                .insert(id.to_owned(), request);
+            return Err("input queue full");
+        }
+        self.publish(
+            "interaction.resolved",
+            json!({"requestId":id,"decision":decision}),
+        );
+        Ok(())
+    }
+
     /// End the child: close its input, then signal its process group if it lingers.
     pub fn stop(&self) {
         let pid = {
@@ -1018,6 +1178,7 @@ impl Run {
             "id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"sessionId":inner.state.session,
             "canLoad":inner.state.can_load,
             "mode":inner.state.mode,"model":inner.state.model,"effort":inner.state.effort,"hook":inner.hook,"relay":inner.relay,"bot":inner.bot,
+            "sandbox":inner.sandbox.as_ref().map(|s| &s.bot),
         })
     }
 
@@ -1092,6 +1253,7 @@ impl Run {
                         }
                         Provider::Acp(_) => codex::decode(&line).map(|m| self.acp_message(m)),
                         Provider::Codex => codex::decode(&line).map(|m| self.codex(m)),
+                        Provider::Pi => pi::decode(&line).map(|e| self.pi(&e)),
                     };
                     if decoded.is_none() {
                         self.publish("run.warning", json!({"text":"skipped a malformed frame"}));
@@ -1119,6 +1281,7 @@ impl Run {
         let mut inner = self.inner.lock().unwrap();
         inner.stdin = None;
         inner.child_pid = None;
+        inner.guard = None;
         if let Some((items, dropped)) = inner.acp.previous.take() {
             inner.state.items = items;
             inner.state.dropped = dropped;
@@ -1466,12 +1629,125 @@ impl Run {
     }
 }
 
-/// A model or effort name as the CLIs spell them: `claude-opus-5-5`, `gpt-6.2`, `xhigh`.
+impl Run {
+    fn pi(&self, event: &Value) {
+        let failed = || event["error"].as_str().unwrap_or("pi refused the command");
+        match event["type"].as_str() {
+            Some("response") => match (event["command"].as_str(), event["success"] == true) {
+                (Some("get_state"), true) => {
+                    self.publish(
+                        "run.info",
+                        json!({"model":pi::model(&event["data"]["model"])}),
+                    );
+                    self.status("ready");
+                    self.send(&pi::command("get_available_models"));
+                }
+                (Some("get_state"), false) => {
+                    self.publish("run.state", json!({"status":"failed","error":failed()}));
+                }
+                (Some("get_available_models"), true) => {
+                    self.publish("run.info", json!({"models":pi::models(&event["data"])}));
+                }
+                (Some("prompt"), false) => {
+                    self.publish("run.warning", json!({"text":failed()}));
+                    self.publish(
+                        "turn.finished",
+                        json!({"outcome":"error","subtype":"rejected"}),
+                    );
+                }
+                // an extension took the prompt: no agent turn follows
+                (Some("prompt"), true) if event["data"]["disposition"] == "handled" => {
+                    self.publish(
+                        "turn.finished",
+                        json!({"outcome":"success","subtype":"handled"}),
+                    );
+                }
+                (_, false) => self.publish("run.warning", json!({"text":failed()})),
+                _ => {}
+            },
+            Some("message_update") if event["assistantMessageEvent"]["type"] == "text_delta" => {
+                self.publish(
+                    "item.delta",
+                    json!({"text":event["assistantMessageEvent"]["delta"]}),
+                );
+            }
+            Some("message_end") if event["message"]["role"] == "assistant" => {
+                let message = &event["message"];
+                for mut item in pi::items(message) {
+                    item["ts"] = now().into();
+                    self.publish("item.completed", item);
+                }
+                let failed = message["stopReason"] == "error";
+                // a retry that succeeds clears the failure
+                self.inner.lock().unwrap().turn_error = failed;
+                if failed {
+                    let text = message["errorMessage"]
+                        .as_str()
+                        .unwrap_or("the model call failed");
+                    self.publish("run.warning", json!({"text":text}));
+                }
+            }
+            Some("tool_execution_end") => {
+                let mut item = pi::result(event);
+                item["ts"] = now().into();
+                self.publish("item.completed", item);
+            }
+            Some("agent_settled") => {
+                let (status, error) = {
+                    let inner = self.inner.lock().unwrap();
+                    (inner.state.status, inner.turn_error)
+                };
+                let outcome = match status {
+                    "interrupting" => "interrupted",
+                    "busy" if event["aborted"] == true => "interrupted",
+                    "busy" if error => "error",
+                    "busy" => "success",
+                    _ => return,
+                };
+                self.publish("turn.finished", json!({"outcome":outcome}));
+            }
+            Some("extension_ui_request") => {
+                let id = event["id"].as_str().unwrap_or_default().to_owned();
+                match event["method"].as_str() {
+                    Some("confirm") => {
+                        let description = [event["title"].as_str(), event["message"].as_str()]
+                            .into_iter()
+                            .flatten()
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let request = json!({
+                            "requestId": id, "kind": "permission", "tool": "confirm",
+                            "input": {"description": description},
+                        });
+                        self.inner
+                            .lock()
+                            .unwrap()
+                            .pending
+                            .insert(id, request.clone());
+                        self.publish("interaction.requested", request);
+                    }
+                    // dialogs with no UI here are cancelled, not left hanging
+                    Some(method @ ("select" | "input" | "editor")) => {
+                        self.send(&pi::ui_response(&id, None));
+                        self.publish(
+                            "interaction.denied",
+                            json!({"requestId":id,"subtype":method}),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A model or effort name as the CLIs spell them: `claude-opus-5-5`, `gpt-6.2`, `zai/glm-5.3`, `xhigh`.
 pub(crate) fn valid_choice(v: &str) -> bool {
     !v.is_empty()
         && v.len() <= 80
         && v.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_.:[]".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || "-_.:[]/".contains(c))
 }
 
 /// A JSON-RPC id as the string key clients answer by.

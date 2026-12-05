@@ -341,10 +341,13 @@ pub async fn run(
         }
     }
     let relay_bridge = (!config.demo && agent::enabled()).then(|| tokio::spawn(agent::bridge()));
-    let slack_bridge = (!offline && !isolated_mode() && agent::enabled()).then(|| {
-        let native = native.clone();
-        tokio::spawn(async move { agent::connector::bridge(native).await })
-    });
+    // a dev instance answers Slack only when asked to: its bots' own apps, on real workspaces
+    let slack_live = std::env::var("TRAME_SLACK_LIVE").as_deref() == Ok("1");
+    let slack_bridge =
+        (((!offline && !isolated_mode()) || slack_live) && agent::enabled()).then(|| {
+            let native = native.clone();
+            tokio::spawn(async move { agent::connector::bridge(native).await })
+        });
     let relay = std::sync::Arc::new(managed_relay::Service::new(
         native.settings.clone(),
         &native.root,

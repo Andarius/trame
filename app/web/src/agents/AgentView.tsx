@@ -10,7 +10,7 @@ import {
   modeFor,
   modesFor,
   type Provider,
-  PROVIDER_LABEL,
+  PROVIDER_NAME,
   type Reply,
   restartRun,
   listenOnRelay,
@@ -95,7 +95,7 @@ export function AgentView(
   const ended = state.status === "stopped" || state.status === "failed";
   const folder = state.cwd.split("/").pop() || state.cwd;
   const provider = state.provider ?? "claude";
-  const who = provider === "claude" ? "Claude" : PROVIDER_LABEL[provider];
+  const who = PROVIDER_NAME[provider];
   const modes = modesFor(state);
   const canResume = state.capabilities?.resume !== false;
   const canHandoff = state.capabilities?.resumeInTerminal ?? !isAcp(provider);

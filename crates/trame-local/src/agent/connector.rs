@@ -59,6 +59,8 @@ pub(crate) struct Progress {
     pub run: Option<String>,
     pub epoch: Option<String>,
     pub link: Option<String>,
+    pub answer: Option<String>,
+    pub model: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -265,6 +267,8 @@ impl Connector {
                     run: event.run.clone().or_else(|| p.run.clone()),
                     epoch: event.epoch.clone().or_else(|| p.epoch.clone()),
                     link: event.link.clone().or_else(|| p.link.clone()),
+                    answer: event.answer.clone().or_else(|| p.answer.clone()),
+                    model: event.model.clone().or_else(|| p.model.clone()),
                 };
                 let changed = !p.status.terminal() && *p != next;
                 if changed {
@@ -344,6 +348,8 @@ impl Connector {
             run: None,
             epoch: None,
             link: None,
+            answer: None,
+            model: None,
         });
         state.starts.insert(
             id.clone(),
@@ -442,6 +448,8 @@ impl Drop for Polling<'_> {
 /// Holds the Slack apps here (the shared one and the bots' own) with this machine as their runner,
 /// or runs for a remote connector when `TRAME_CONNECTOR_URL` is set.
 pub(crate) async fn bridge(native: crate::routes::Native) {
+    // Socket Mode needs a TLS provider, and sync (which installs one) may not have run
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let machine = match crate::startup::node_id() {
         Ok(machine) => machine,
         Err(error) => return eprintln!("connector: {error}"),
@@ -723,6 +731,8 @@ mod tests {
             run: Some("r".into()),
             epoch: Some("e".into()),
             link: None,
+            answer: None,
+            model: None,
         };
         connector.events("m2", vec![event(Status::Working)]);
         assert_eq!(progress.borrow().status, Status::Starting, "not m2's run");

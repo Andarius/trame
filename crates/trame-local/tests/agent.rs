@@ -134,8 +134,11 @@ fn supervisor_runs_turns_denies_decisions_and_reconnects() {
         let run = created["id"].as_str().unwrap().to_owned();
         let epoch = created["epoch"].as_str().unwrap().to_owned();
 
-        let landing = http.get(format!("{base}/open-agent/{run}")).send().await.unwrap().text().await.unwrap();
-        assert!(landing.contains(&format!("trame://agent/{run}")));
+        // a run this machine holds opens straight on its agent view
+        let direct = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        let landing = direct.get(format!("{base}/open-agent/{run}")).send().await.unwrap();
+        assert_eq!(landing.status(), 303);
+        assert_eq!(landing.headers()["location"], format!("/?view=terminals&term=agent:{run}").as_str());
         let opened: Value = http.post(format!("{base}/api/open")).json(&json!({"agent_id":run})).send().await.unwrap().json().await.unwrap();
         assert_eq!(opened["query"], format!("view=terminals&term=agent:{run}"));
         assert_eq!(opened["opened"], false);
@@ -145,7 +148,10 @@ fn supervisor_runs_turns_denies_decisions_and_reconnects() {
         let mut w = attach(&base, &run, json!({"type":"attach","token":token,"role":"writer"})).await;
         let hello = until(&mut w, |v| v["type"] == "snapshot").await;
         assert_eq!(hello[0]["type"], "attached");
-        until(&mut w, status("ready")).await;
+        // the CLI may be ready before this client attaches: the snapshot says so then
+        if hello.last().unwrap()["state"]["status"] != "ready" {
+            until(&mut w, status("ready")).await;
+        }
 
         // two turns on one child
         assert_eq!(command(&mut w, "c1", &epoch, "prompt", "hello").await["accepted"], true);
@@ -1620,6 +1626,7 @@ fn a_bots_page_keeps_its_look_history_stats_and_image() {
             (json!({"hue":"red"}), 400),
             (json!({"role":"two\nlines"}), 400),
             (json!({"role":"r".repeat(121)}), 400),
+            (json!({"face":"b4"}), 200),
             (json!({"role":"  Reviews CI  ","face":"f3","hue":200}), 200),
         ] {
             let res = app(http.patch(format!("{bots}/{id}")).json(&body))
