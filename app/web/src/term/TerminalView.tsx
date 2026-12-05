@@ -157,8 +157,7 @@ export function TerminalView(
         cb(found.length ? found : undefined);
       },
     });
-    term.open(el);
-    term.textarea?.addEventListener("focus", () => focusCb.current());
+    // opened on first show (start): the DOM renderer measures glyphs with forced layouts, ~20 ms each in WebKit
     // DOM renderer on purpose: WebGL ignores the app's thin (antialiased) font smoothing
 
     const enc = new TextEncoder();
@@ -242,7 +241,7 @@ export function TerminalView(
     });
 
     const refit = () => {
-      if (el.offsetWidth > 0 && el.offsetHeight > 0) fit.fit();
+      if (term.element && el.offsetWidth > 0 && el.offsetHeight > 0) fit.fit();
     };
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     const observer = new ResizeObserver(() => {
@@ -287,18 +286,23 @@ export function TerminalView(
     };
     addEventListener(FILE_DROP, onFileDrop);
     let started = false;
+    let focusOnOpen = false;
     api.current = {
       start: () => {
         if (started) return;
         started = true;
         void Promise.all([termTheme(), document.fonts.load('13px "JetBrains Mono"').catch(() => [])]).then(([t]) => {
+          if (done) return;
           adopt(t);
+          term.open(el);
+          term.textarea?.addEventListener("focus", () => focusCb.current());
+          if (focusOnOpen) term.focus();
           refit();
           void connect();
         });
       },
       fit: refit,
-      focus: () => term.focus(),
+      focus: () => (term.element ? term.focus() : void (focusOnOpen = true)),
       term,
       reconnect: () => {
         setNotice(null);
