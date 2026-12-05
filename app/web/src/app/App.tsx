@@ -61,7 +61,7 @@ import { type TreeCards, TreeCardsCtx } from "./sidebar-tree";
 import { ShareModal } from "../modals/ShareModal";
 import { Page } from "../page/Page";
 import { ClientView } from "../sessions/ClientView";
-import { BOOL_CODEC, Button, SegToggle, useLocalStorage, appConfirm, ConfirmHost, ExpandIcon, setStatuses, statusStyle, EmptyState } from "../ui/ui";
+import { BOOL_CODEC, Button, SegToggle, useLocalStorage, appConfirm, ConfirmHost, enumCodec, ExpandIcon, setStatuses, statusStyle, EmptyState } from "../ui/ui";
 import { focusBlock } from "../ui/due";
 import { FRONTEND_PLUGINS, setEnabledPlugins, useCardFaces } from "../plugins";
 import { hasTerm, queryValues, termOf, toggleTerm } from "../query";
@@ -70,9 +70,13 @@ import { DatabaseView } from "../udb/DatabaseTable";
 import { buildClock } from "../build-info";
 import { resumeInTerminals } from "../term/resume-cards";
 import { TermCards } from "../term/TermCards";
+import { FollowUpsPanel, type Tool, type ToolButton, ToolStripe } from "../term/AgentTools";
+import { followUpsOf, openCount, useFollowStarted } from "../term/follow-ups";
+import { CardIcon, ChecklistIcon } from "../ui/icons";
+import { readStore } from "../ui/storage";
 import { openLink } from "../term/open-link";
 import { projectFolders } from "../term/NewTerminalDialog";
-import { FIND_TERMINAL, openTerminal, restoreTerminals, setDockOpen, useTermDock, watchPopouts } from "../term/term-api";
+import { FIND_TERMINAL, openTerminal, restoreTerminals, setDockOpen, useTermDock, useTermSessions, watchPopouts } from "../term/term-api";
 import { pressed } from "./keymap";
 // d3-force/zoom only load when the graph tab opens
 const Graph = lazy(() => import("../sessions/Graph"));
@@ -163,7 +167,15 @@ export function App() {
     setTermSel("history");
     setView("terminals");
   }, [view]);
-  const [termDetails, setTermDetails] = useLocalStorage("trame:termDetails", true, BOOL_CODEC);
+  // the tool window open right of the terminals ("" none); the card details were the only one, under trame:termDetails
+  const [termTool, setTermTool] = useLocalStorage<Tool | "">(
+    "trame:termTool",
+    readStore("trame:termDetails") === "0" ? "" : "card",
+    enumCodec(["", "card", "followups"] as const),
+  );
+  // beside the terminal, else slid over it until a click in the terminal
+  const [toolDocked, setToolDocked] = useLocalStorage("trame:termToolDocked", true, BOOL_CODEC);
+  const termToolsRef = useRef<HTMLDivElement>(null);
   const [cardId, setCardId] = useState<string | null>(
     params.get("card") ?? (params.get("full") !== "0" ? params.get("session") : null),
   );
@@ -271,17 +283,18 @@ export function App() {
     return () => removeEventListener("keydown", h);
   }, [termDock]);
 
-  // Ctrl/Cmd+Shift+\\ hides or shows the card details docked right of the terminals
+  // Ctrl/Cmd+Shift+\\ hides or shows the tool window right of the terminals
+  const toggleTool = useRef(() => {});
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if (pressed("app.details", e)) {
         e.preventDefault();
-        setTermDetails((v) => !v);
+        toggleTool.current();
       }
     };
     addEventListener("keydown", h);
     return () => removeEventListener("keydown", h);
-  }, [setTermDetails]);
+  }, []);
 
   // Ctrl/Cmd+\\ hides or shows the sidebar column (Ctrl+B is bold in the editor)
   const [sidebarHidden, setSidebarHidden] = useLocalStorage("trame:sidebarHidden", false, BOOL_CODEC);
@@ -732,6 +745,37 @@ export function App() {
     ? null
     : termSel ?? board?.sessions.find((s) => Object.values(termDock.terms).some((t) => t.card === s.id))?.id ?? null;
   const termSession = termCard ? board?.sessions.find((s) => s.id === termCard) ?? null : null;
+  // the right stripe's tool windows: the card's details, and the follow-ups of the agent shown
+  const termSessions = useTermSessions();
+  const followStarted = useFollowStarted();
+  const toolAgent = termShell ? termSessions.find((x) => x.term === termShell) ?? null : null;
+  const toolCard = termSession ??
+    (toolAgent
+      ? board?.sessions.find((s) => s.id === termDock.terms[toolAgent.term]?.card || s.claude_id === toolAgent.id) ?? null
+      : null);
+  const tools: ToolButton[] = [
+    ...(toolCard && !openId ? [{ id: "card" as const, label: "the card's details", icon: <CardIcon /> }] : []),
+    ...(toolAgent
+      ? [{
+        id: "followups" as const,
+        label: "the follow-ups",
+        icon: <ChecklistIcon />,
+        badge: openCount(followUpsOf(toolAgent, followStarted, termDock.terms, termSessions, (x) => !!x.waiting)),
+      }]
+      : []),
+  ];
+  const shownTool = terminals && tools.some((t) => t.id === termTool) ? termTool || null : null;
+  toggleTool.current = () => setTermTool(shownTool ? "" : tools[0]?.id ?? "");
+  // slid over the terminal: a click back in the terminal hides it
+  useEffect(() => {
+    if (!shownTool || toolDocked) return;
+    const h = (e: MouseEvent) => {
+      const el = e.target as Element | null;
+      if (el?.closest?.("[data-term-area]") && !termToolsRef.current?.contains(el)) setTermTool("");
+    };
+    addEventListener("mousedown", h, true);
+    return () => removeEventListener("mousedown", h, true);
+  }, [shownTool, toolDocked, setTermTool]);
   const currentClient = view === "client"
     ? board?.projects.find((c) => c.id === clientId) ?? null
     : null;
@@ -953,7 +997,7 @@ export function App() {
         )}
         {/* one fixed spot for the dock in every view, so entering Terminals never remounts a shell */}
         <div className="flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div data-term-area className="flex min-w-0 flex-1 flex-col">
         <div className={`relative min-h-0 flex-1 flex-col ${terminals ? "hidden" : "flex"}`}>
         {!board
           ? <EmptyState page>Loading…</EmptyState>
@@ -1126,8 +1170,8 @@ export function App() {
                 }
                 : null}
               onScope={(c, p) => setTermSel(c ?? (p ? `project:${p}` : "plain"))}
-              details={terminals && termSession && !openId ? termDetails : null}
-              onToggleDetails={() => setTermDetails(!termDetails)}
+              details={terminals && tools.length ? !!shownTool : null}
+              onToggleDetails={() => toggleTool.current()}
               cover={!terminals || !board
                 ? undefined
                 : termAgentId
@@ -1179,30 +1223,29 @@ export function App() {
         )}
         </div>
         {/* another card's drawer takes the docked details' place instead of opening beside them */}
-        {terminals && board && termSession && !openId && (termDetails
-          ? (
-            <Drawer
-              key={termSession.id}
-              session={termSession}
-              board={board}
-              docked
-              onOpenPage={openPage}
-              onOpenTerminals={openTerminals}
-              onClose={() => setTermDetails(false)}
-              onSaved={refresh}
-            />
-          )
-          : (
-            <button
-              type="button"
-              className="flex w-7 shrink-0 items-start justify-center border-l border-line bg-sidebar pt-3 text-xs text-ink-muted hover:text-ink"
-              title="show the card's details"
-              aria-label="Show card details"
-              onClick={() => setTermDetails(true)}
-            >
-              ‹
-            </button>
-          ))}
+        {terminals && board && tools.length > 0 && (
+          <div ref={termToolsRef} className="relative flex shrink-0">
+            {shownTool && (
+              <div className={toolDocked ? "flex" : "absolute inset-y-0 right-full z-20 flex shadow-[-16px_0_40px_rgba(0,0,0,0.35)]"}>
+                {shownTool === "card" && toolCard
+                  ? (
+                    <Drawer
+                      key={toolCard.id}
+                      session={toolCard}
+                      board={board}
+                      docked
+                      onOpenPage={openPage}
+                      onOpenTerminals={openTerminals}
+                      onClose={() => setTermTool("")}
+                      onSaved={refresh}
+                    />
+                  )
+                  : toolAgent && <FollowUpsPanel key={toolAgent.term} x={toolAgent} onClose={() => setTermTool("")} />}
+              </div>
+            )}
+            <ToolStripe tools={tools} open={shownTool} onOpen={(t) => setTermTool(t ?? "")} docked={toolDocked} onDocked={setToolDocked} />
+          </div>
+        )}
         </div>
       </main>
       {isSessions && selected.size > 0 && (
