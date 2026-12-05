@@ -8,6 +8,9 @@ import { registerRuntimePlugins } from "./plugins";
 import { loadRuntimePlugins } from "./plugins/runtime";
 import { applyScale, getScale } from "./ui/scale";
 import { applyTheme, getTheme } from "./ui/theme";
+import { BUILD_TIME } from "./build-info";
+import { labelPerf, PERF_KEY, perfEnabled, startPerfRecorder } from "./perf/recorder";
+import { writeStore } from "./ui/storage";
 
 applyScale(getScale());
 applyTheme(getTheme());
@@ -32,6 +35,10 @@ if (popout) {
     </React.StrictMode>,
   );
 } else {
+  // opt-in timing of navigations and input (Settings › Diagnostics, or ?perf=1 in a browser)
+  if (new URLSearchParams(location.search).get("perf") === "1") writeStore(PERF_KEY, "1");
+  labelPerf({ ui: "react", build: BUILD_TIME.toISOString() });
+  if (perfEnabled()) startPerfRecorder({ atLoad: true });
   // the registry must be complete before the first render: plugin hooks need a stable order
   loadRuntimePlugins().then(registerRuntimePlugins, console.error).finally(() =>
     root.render(

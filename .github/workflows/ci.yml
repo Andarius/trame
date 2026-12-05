@@ -135,6 +135,38 @@ jobs:
           path: app/web/test-results
           if-no-files-found: ignore
 
+  e2e-perf:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+
+      - uses: ./.github/actions/native-setup
+
+      - name: Build frontend and release backend
+        run: |
+          npm run build --prefix app/web
+          cargo build --release -p trame-local --locked
+
+      - name: Install Playwright Chromium and WebKit (pinned to @playwright/test)
+        run: cd app/web && npx playwright install --with-deps chromium webkit
+
+      - name: Run perf E2E over a seeded workspace
+        env:
+          TRAME_ISOLATED: "1"
+          TRAME_PG_BIN: ${{ github.workspace }}/.scratch/package/pg/usr/lib/postgresql/18/bin
+          TRAME_WEB_DIR: ${{ github.workspace }}/app/web/dist
+        run: bash scripts/rust-e2e.sh -c playwright.perf.config.ts
+
+      - name: Upload perf results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-results
+          path: app/web/test-results
+          if-no-files-found: ignore
+
   ts:
     runs-on: ubuntu-24.04
     steps:
@@ -193,7 +225,7 @@ jobs:
   # the one required status check: green only when every job above passed or was skipped
   check:
     if: always()
-    needs: [rust, desktop, e2e, ts, package, macos]
+    needs: [rust, desktop, e2e, e2e-perf, ts, package, macos]
     runs-on: ubuntu-24.04
     steps:
       - name: All jobs passed
