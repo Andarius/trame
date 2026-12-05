@@ -1,7 +1,8 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { defineConfig } from "vite";
+import { type Connect, defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
@@ -28,10 +29,41 @@ async function apiTarget(): Promise<string> {
   return base;
 }
 
-// terminals attach over a WebSocket, which the plain /api entry doesn't forward
+// terminals attach over a WebSocket, which the plain /api entry doesn't forward; the backend checks Host
 async function devProxy() {
   const target = await apiTarget();
-  return { "/api/term": { target, ws: true }, "/api": target };
+  return { "/api/term": { target, ws: true, changeOrigin: true }, "/api": target };
+}
+
+// `just perf-live`: the UI's /api/perf records land in TRAME_PERF_OUT, never in the app it proxies
+function perfSink(dir: string | undefined): Plugin[] {
+  if (!dir) return [];
+  const sink: Connect.NextHandleFunction = (req: IncomingMessage, res: ServerResponse, next) => {
+    if (req.method !== "POST") return next();
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const records = (() => {
+        try {
+          const v = JSON.parse(body);
+          return Array.isArray(v) && v.every((r) => r && typeof r === "object" && !Array.isArray(r)) ? v : null;
+        } catch { return null; }
+      })();
+      res.setHeader("content-type", "application/json");
+      if (!records) {
+        res.statusCode = 400;
+        return res.end('{"error":"expected a JSON array of objects"}');
+      }
+      mkdirSync(dir, { recursive: true });
+      appendFileSync(resolve(dir, `${new Date().toISOString().slice(0, 10)}.jsonl`), records.map((r) => `${JSON.stringify(r)}\n`).join(""));
+      res.end('{"ok":true}');
+    });
+  };
+  return [{
+    name: "trame-perf-sink",
+    configureServer: (s) => void s.middlewares.use("/api/perf", sink),
+    configurePreviewServer: (s) => void s.middlewares.use("/api/perf", sink),
+  }];
 }
 
 // out-of-tree plugin checkouts (scripts/gen-plugins.ts): the dev server may serve their files
@@ -44,7 +76,7 @@ function localPlugins(): string[] {
 
 // Builds read no runtime discovery files; Vite HMR uses only the scratch backend.
 export default defineConfig(async ({ command }) => ({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), ...perfSink(process.env.TRAME_PERF_OUT)],
   // shown by debug builds so a reload visibly picked up the new bundle
   define: { __BUILD_TIME__: JSON.stringify(new Date().toISOString()) },
   resolve: {
