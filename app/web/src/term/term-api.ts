@@ -102,10 +102,13 @@ export const pickFolder = (from: string) =>
     { from: string; to: string } | { cancelled: true } | { error: string }
   >;
 
-// the folders among `paths` that are git worktrees
+// the folders among `paths` that are git worktrees, and those that no longer exist
 export const termWorktrees = (paths: string[]) =>
-  (call("/api/term/worktrees", { method: "POST", body: JSON.stringify({ paths }) }) as Promise<{ worktrees: string[] }>)
-    .then((r) => new Set(r.worktrees), () => new Set<string>());
+  (call("/api/term/worktrees", { method: "POST", body: JSON.stringify({ paths }) }) as Promise<{ worktrees: string[]; missing?: string[] }>)
+    .then(
+      (r) => ({ worktrees: new Set(r.worktrees), missing: new Set(r.missing ?? []) }),
+      () => ({ worktrees: new Set<string>(), missing: new Set<string>() }),
+    );
 
 // any folder to open a shell in, from the native folder dialog opened at `start`
 export const pickTermFolder = (start?: string | null) =>

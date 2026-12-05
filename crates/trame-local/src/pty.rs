@@ -737,7 +737,7 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
                 _ => json_response(500, json!({"error":"could not save the folder"})),
             }
         }
-        // which of these folders are git worktrees (their `.git` is a file, not a directory)
+        // which of these folders are git worktrees (their `.git` is a file, not a directory), and which are gone
         (Method::POST, ["", "api", "term", "worktrees"]) => {
             let Ok(bytes) = axum::body::to_bytes(req.into_body(), 256 * 1024).await else {
                 return json_response(400, json!({"error":"body unavailable"}));
@@ -754,15 +754,18 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
                         .collect()
                 })
                 .unwrap_or_default();
-            let found = crate::blocking::spawn(move || {
-                paths
+            let (found, missing) = crate::blocking::spawn(move || {
+                let (gone, here): (Vec<_>, Vec<_>) =
+                    paths.into_iter().partition(|p| !Path::new(p).is_dir());
+                let found = here
                     .into_iter()
                     .filter(|p| Path::new(p).join(".git").is_file())
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (found, gone)
             })
             .await
             .unwrap_or_default();
-            json_response(200, json!({"worktrees":found}))
+            json_response(200, json!({"worktrees":found,"missing":missing}))
         }
         // a Claude session running in a terminal outside Trame: stop it there, resume it in a Trame shell
         (Method::POST, ["", "api", "term", "move-in"]) => {
