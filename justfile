@@ -190,6 +190,25 @@ e2e *args: web-build
     cargo build -p trame-local --locked
     TRAME_PG_BIN="$PWD/.scratch/package/pg/usr/lib/postgresql/18/bin" TRAME_WEB_DIR="$PWD/app/web/dist" bash scripts/rust-e2e.sh {{ args }}
 
+# Record your navigation on real data: this branch's production UI against the running app (real data, real writes); records land in .scratch/perf/live
+[group('dev')]
+perf-live port="4173":
+    npm run build --prefix app/web
+    @echo "open http://127.0.0.1:{{ port }}/?perf=1 and navigate as usual; ctrl-c when done, then: just perf-report live=.scratch/perf/live"
+    cd app/web && TRAME_WEB_LIVE=1 TRAME_PERF_OUT="$PWD/../../.scratch/perf/live" npx vite preview --host 127.0.0.1 --port {{ port }} --strictPort
+
+# Compare perf recordings side by side as HTML: `just perf-report live=.scratch/perf/live seeded=app/web/test-results/perf-log`
+[group('dev')]
+perf-report *sources:
+    bun scripts/perf-report.ts {{ sources }}
+
+# Run the perf e2e suite (release backend, large seeded workspace; TRAME_PERF_SCALE=2 loosens budgets)
+[group('dev')]
+e2e-perf *args: web-build
+    bash scripts/rust-package.sh prepare
+    cargo build --release -p trame-local --locked
+    TRAME_PG_BIN="$PWD/.scratch/package/pg/usr/lib/postgresql/18/bin" TRAME_WEB_DIR="$PWD/app/web/dist" bash scripts/rust-e2e.sh -c playwright.perf.config.ts {{ args }}
+
 # Check Rust formatting, clippy and SQL schema
 [group('dev')]
 lint: lint-sql

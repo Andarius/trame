@@ -1,0 +1,18 @@
+{
+  "_doc": "Max median ms per metric: ~3x a local release run, for CI runner headroom. Scale all with TRAME_PERF_SCALE.",
+  "board.load": 1500,
+  "list.load": 1500,
+  "drawer.open": 1000,
+  "quickfind.results": 300,
+  "quickfind.keystroke-p95": 150,
+  "page.load": 2500,
+  "page.keystroke-p95": 300,
+  "page.enter-p95": 300,
+  "udb.open": 1000,
+  "udb.sort": 500,
+  "udb.view-switch": 600,
+  "agents.return": 1200,
+  "agents.return-blocking": 400,
+  "agents.return-loaded": 1500,
+  "tour.*": 2500
+}

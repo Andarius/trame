@@ -97,7 +97,13 @@ async fn forward(State(state): State<Proxy>, req: Request<Body>) -> Response {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned)
         });
+    let started = std::time::Instant::now();
     let mut response = route(&state, req).await;
+    // standard header the UI's perf recorder reads: server time apart from queueing and transfer
+    let dur = format!("app;dur={:.1}", started.elapsed().as_secs_f64() * 1000.0);
+    if let Ok(value) = dur.parse() {
+        response.headers_mut().insert("server-timing", value);
+    }
     if let Some(if_none_match) = polled {
         response = not_modified(if_none_match, response).await;
     }
@@ -119,6 +125,9 @@ async fn route(state: &Proxy, req: Request<Body>) -> Response {
     }
     if crate::diagnostics::owns(req.method().as_str(), req.uri().path()) {
         return crate::diagnostics::serve(native.clone()).await;
+    }
+    if crate::perf::owns(req.method(), req.uri().path()) {
+        return crate::perf::serve(native.clone(), req).await;
     }
     if crate::demo::owns(req.uri().path()) {
         return crate::demo::serve(native, &req);

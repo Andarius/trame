@@ -78,7 +78,41 @@ Debug builds always confine data, imports, settings and assets to this worktree'
 Do not point test commands at live data.
 
 `cargo test --workspace --locked` runs the Rust suites. `bash scripts/rust-e2e.sh` runs the
-Playwright suite against the native backend.
+Playwright suite against the native backend. `just e2e-perf` runs the perf suite
+(`app/web/e2e-perf`): a release backend over a seeded workspace (1000 sessions, a 2000-block page,
+a 2000-row database, 30 live shells, a week of Claude and Codex transcripts), failing when a load or
+input-latency median exceeds `budgets.json`
+(`TRAME_PERF_SCALE=2` doubles every budget).
+
+## Performance recording
+
+The UI can time itself. Settings › Diagnostics › **Record performance timings** (or `?perf=1` in a
+browser) starts a recorder built on DOM and Performance APIs only, so a UI rewritten in another
+framework keeps the same measurements. It writes two kinds of records:
+
+- `nav`: one per location change, keyed `from` → `to` (the view plus its location params, ids as
+  `:id`). `settled` runs from the input (or URL change) until the page is painted with no DOM change
+  and no API call in flight for 300 ms; `response` until the first painted change. It also keeps the
+  frame `jank`, the element count, and every API call made meanwhile with its client time and server
+  time (the backend's `Server-Timing: app;dur=` header).
+- `input`: each key or pointer press, timed to the next frame, per view.
+
+Records go to `POST /api/perf` every 10 s and when the window is hidden, and are appended to
+`<data dir>/perf/YYYY-MM-DD.jsonl` (`TRAME_PERF_DIR` overrides the folder). The setting is per
+window.
+
+Limitations: repaints inside terminals (`.xterm`) and `[data-perf-ignore]` elements never count as
+the view changing; a navigation still busy after 15 s is recorded with `timedOut: true`; one
+during which the window is hidden is dropped (a hidden window does not paint); app start is timed
+only when recording was already on at launch; records still in the window when it crashes are lost.
+
+- `just perf-live` serves this checkout's production UI against the running app (real data, real
+  writes) and records into `.scratch/perf/live/`: browse as usual, then compare.
+- `just e2e-perf` records the seeded suite into `app/web/test-results/perf-log/`; `tour.perf.ts`
+  replays a lap of views by URL, so the hops that are slow on real data can be reproduced on fake data.
+- `just perf-report live=.scratch/perf/live seeded=app/web/test-results/perf-log` renders the
+  sources side by side in `.scratch/perf/report.html`; two sources add a Δ column (before and after a
+  fix, or two UI builds).
 
 ## Verification and cutover
 
