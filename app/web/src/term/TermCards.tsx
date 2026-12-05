@@ -11,6 +11,7 @@ import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
 import { appConfirm, BOOL_CODEC, EntityIcon, enumCodec, MenuRow, Popover, PresenceDot, SECTION_LABEL, SET_CODEC, useLocalStorage } from "../ui/ui";
 import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
+import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
 import { projectFor } from "./project-for";
 import { claudeEnv } from "./shell-quote";
 import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, termAdvices, termForks, termSubagents, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
@@ -103,8 +104,7 @@ export function TermCards(
   };
   // agents kept at the top of the list, by session id
   const [pinned, setPinned] = useLocalStorage("trame:termPinned", new Set<string>(), SET_CODEC);
-  // "<agent session>\n<follow-up>" → the shell started on it
-  const [started, setStarted] = useLocalStorage<Record<string, string>>("trame:termFollowStarted", {}, FOLLOW_CODEC);
+  const started = useFollowStarted();
   const [menuFor, setMenuFor] = useState<string | null>(null); // the project right-clicked for a new terminal
   const [newOpen, setNewOpen] = useState(false);
   const [linkFor, setLinkFor] = useState<string | null>(null); // the shell to link to a card
@@ -183,16 +183,7 @@ export function TermCards(
   };
   const isWaiting = (x: TermSession) => !!x.waiting || liveOf(x)?.state === "waiting";
   // each follow-up an agent was started on, by its shell: that agent's state is the item's progress
-  const followUps = (x: TermSession): FollowUp[] =>
-    (x.follow_ups ?? []).map((item) => {
-      const term = started[`${x.id}\n${item}`];
-      if (!term) return { item, state: "todo" };
-      const shell = terms[term];
-      const agent = termSessions.find((s) => s.term === term);
-      if (!shell || shell.exited || agent?.done) return { item, state: "done" };
-      const state = !agent ? "started" : isWaiting(agent) ? "waiting" : agent.busy ? "running" : "started";
-      return { item, state, term };
-    });
+  const followUps = (x: TermSession) => followUpsOf(x, started, terms, termSessions, isWaiting);
   // agents in their project's own window are listed there, not here
   const inWindow = (x: TermSession) => !!out[x.term]?.group;
   // agents waiting on you stay in their project, first in it, and are counted in the header
@@ -345,43 +336,6 @@ export function TermCards(
             <AgentLine l={l} x={x} fu={fu} repo={flat || grouping === "project" || grouping === "none" ? repoOf(x) : null} />
           </>
         ))}
-        {selectedTerm === x.term && fu.length > 0 && (
-          <ul aria-label="Follow-ups" className="ml-[19px] flex flex-col pb-0.5">
-            {fu.map(({ item, state, term }) => (
-              <li key={item}>
-                <button
-                  type="button"
-                  title={term ? `show the agent on it: ${item}` : state === "done" ? `done: ${item}` : `start an agent on it: ${item}`}
-                  disabled={state === "done"}
-                  onClick={async () => {
-                    if (term) return void revealTerminal(term);
-                    const info = await openTerminal({
-                      cwd: terms[x.term]?.cwd,
-                      card: terms[x.term]?.card ?? null,
-                      project: terms[x.term]?.project ?? null,
-                      title: item,
-                      command: `${x.agent} ${shellQuote(item)}`,
-                    });
-                    setStarted((m) => ({ ...m, [`${x.id}\n${item}`]: info.id }));
-                  }}
-                  className={`group/fu flex w-full items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] ${
-                    state === "done" ? "text-ink-faint line-through" : "text-ink-muted hover:bg-active-row hover:text-ink-soft"
-                  }`}
-                >
-                  {state === "todo"
-                    ? <span aria-hidden="true" className="mx-[1.5px] h-[9px] w-[9px] shrink-0 rounded-[2px] border border-current opacity-70" />
-                    : <ForkState state={state === "started" ? "idle" : state} />}
-                  <span className="min-w-0 flex-1 truncate">{item}</span>
-                  {state !== "done" && (
-                    <span className="shrink-0 text-[10.5px] text-copper no-underline opacity-0 group-hover/fu:opacity-100">
-                      {term ? "show ▸" : "start ▸"}
-                    </span>
-                  )}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
         {(forksOf.get(x.id) ?? []).sort((a, b) => forkRank(a) - forkRank(b)).map((f) => forkRow(f, x))}
         {(x.workers ?? []).map((w) => workerRow(w))}
         {(subsOf.get(x.id) ?? []).map((a) => subRow(a, x))}
@@ -934,7 +888,7 @@ const ADVISOR_HARNESS: Record<string, string> = {
 
 
 // a fork's or advice run's state: a spinner while it runs, a check once done, a cross if it failed, a question mark when it waits on you
-function ForkState({ state }: { state: string }) {
+export function ForkState({ state }: { state: string }) {
   const cls = "h-3 w-3 shrink-0";
   if (state === "done") {
     return (
@@ -1143,14 +1097,6 @@ const seen = (x: TermSession) => x.updated_at ?? x.started_at ?? 0;
 const LEFT_OVER_MS = 24 * 3600_000;
 // open follow-ups, untouched for over a day
 const isLeftOver = (x: TermSession, open: number) => open > 0 && seen(x) > 0 && Date.now() - seen(x) > LEFT_OVER_MS;
-// a follow-up and the agent started on it, if any: "started" is idle without having finished
-type FollowUp = { item: string; state: "todo" | "running" | "waiting" | "started" | "done"; term?: string };
-const openCount = (fu: FollowUp[]) => fu.filter((f) => f.state !== "done").length;
-const FOLLOW_CODEC = {
-  parse: (r: string) => Object.fromEntries(Object.entries(JSON.parse(r) as Record<string, unknown>).filter(([, v]) => typeof v === "string")) as Record<string, string>,
-  stringify: (v: Record<string, string>) => JSON.stringify(v),
-};
-const shellQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 // one notch per follow-up: done, under way, not started
 function FollowBar({ fu }: { fu: FollowUp[] }) {
