@@ -1,6 +1,7 @@
 // Embedded terminals: the backend owns the shells (crates/trame-local/src/pty.rs); this module
 // holds the per-launch token in memory and the dock's tab list.
 import { useSyncExternalStore } from "react";
+import type { Provider } from "../agents/agent-run-state";
 import { readStore, writeStore } from "../ui/storage";
 import { keptOnClose, nextUnseen, type TermSession } from "./attention";
 import { activate, addTerms, type DropSide, group, groupOf, groups, insertAt, isGroup, leaves, type PaneNode, prune, type SplitDir, splitAt } from "./pane-tree";
@@ -56,7 +57,7 @@ export const termTheme = () =>
   (theme ??= call("/api/term/theme").then((t) => (t as TermTheme | null), () => null));
 
 // agent CLIs installed for the user (pty.rs asks their login shell), for the + menu
-export type TermAgent = { command: string; label: string };
+export type TermAgent = { command: string; label: string; agentProvider?: Provider | null; agentOnly?: boolean };
 let agents: Promise<TermAgent[]> | null = null;
 export const termAgents = () =>
   (agents ??= call("/api/term/agents").then((a) => a as TermAgent[], () => {
@@ -418,6 +419,9 @@ export type UsageBar = {
 export const termUsage = () => call("/api/term/usage") as Promise<UsageBar>;
 
 export const interruptTerminal = (id: string) => call(`/api/term/${id}/interrupt`, { method: "POST" });
+// stop an idle agent to free its memory; the tab sleeps and resume reopens the same conversation
+export const suspendTerminal = (id: string) => call(`/api/term/${id}/suspend`, { method: "POST" });
+export const resumeTerminal = (id: string) => call(`/api/term/${id}/resume`, { method: "POST" });
 
 export async function closeTab(tabId: string) {
   const t = state.tabs.find((x) => x.id === tabId);

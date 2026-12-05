@@ -364,6 +364,68 @@ create table if not exists repo_checkouts (
   repo_id uuid primary key,
   path text not null
 );
+-- this machine's agent bots: what Slack, hooks and the app start runs from (NOT synced: paths and hook secrets are per machine)
+create table if not exists agent_bots (
+  id uuid primary key default uuidv7(),
+  name text not null unique,              -- how Slack addresses it: [a-z0-9-], up to 32
+  provider text not null default 'claude',
+  cwd text not null,                      -- '' = runs use its own workspace
+  mode text,
+  model text,
+  effort text,
+  slack boolean not null default false,
+  hook text not null,                     -- the secret a hook starts its runs with
+  created_at timestamptz not null default now()
+);
+alter table agent_bots add column if not exists role text;   -- one line, up to 120 characters
+alter table agent_bots add column if not exists face text;   -- style f, s, c or b + 1..4; null = f1
+alter table agent_bots add column if not exists hue integer; -- 0-359; null = derived from the name
+alter table agent_bots add column if not exists sandbox boolean not null default false; -- runs start sandboxed or not at all
+-- a bot's uploaded avatar (NOT synced)
+create table if not exists agent_bot_images (
+  bot_id uuid primary key references agent_bots (id) on delete cascade,
+  content_type text not null,             -- image/png | image/jpeg | image/webp, from the bytes
+  bytes bytea not null                    -- up to 256 KiB
+);
+-- the runs this machine's bots started, kept after the runs close (NOT synced)
+create table if not exists agent_bot_runs (
+  run_id text primary key,
+  bot_id uuid not null references agent_bots (id) on delete cascade,
+  source text not null,                   -- slack | hook | app | relay
+  requester text not null,
+  summary text not null,                  -- the task's first 200 characters
+  started_at timestamptz not null default now(),
+  ended_at timestamptz,                   -- when the first turn ended; null while running or unknown
+  outcome text                            -- success | error | interrupted, of the first turn
+);
+create index if not exists agent_bot_runs_bot on agent_bot_runs (bot_id, started_at);
+alter table agent_bot_runs add column if not exists cwd text;      -- the folder the run worked in
+alter table agent_bot_runs add column if not exists provider text; -- claude | codex; null = before it was kept
+-- this machine's agent-view runs, listed stopped after a restart (NOT synced)
+create table if not exists agent_runs (
+  id text primary key,
+  record jsonb not null                   -- folder, conversation, mode, hook secret, bot
+);
+-- Slack events this machine already acted on, so a redelivery never starts a second run (NOT synced)
+create table if not exists slack_events (
+  event_id text primary key,
+  event_time bigint not null              -- Slack's event_time, seconds; rows past a day are dropped
+);
+-- a bot's own Slack app, its tokens and who may ask it (NOT synced: the tokens stay on this machine)
+create table if not exists agent_bot_slack (
+  bot_id uuid primary key references agent_bots (id) on delete cascade,
+  team_id text not null,
+  team_name text not null,
+  app_id text,                            -- from the app token; null when it does not say
+  bot_user_id text not null,              -- the @name people mention
+  bot_user_name text not null,            -- its user name, as Slack shows it
+  bot_id_slack text not null,
+  app_token text not null,                -- xapp-, Socket Mode
+  bot_token text not null,                -- xoxb-, posts as the bot
+  allowed jsonb not null default '[]',    -- Slack user ids who may ask
+  anyone boolean not null default false,  -- anyone in the workspace but bots may ask
+  created_at timestamptz not null default now()
+);
 
 create or replace function trame_session_done_at() returns trigger
 language plpgsql as $fn$

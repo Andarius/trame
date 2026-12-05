@@ -88,7 +88,7 @@ export type DockScope = { all?: boolean; term?: string | null; card: string | nu
 // With a `scope` it is the Terminals view's center instead: always open, full size, one card's tabs.
 // Both are the same mounted component, so moving between them never remounts (and replays) a shell.
 export default function TerminalDock(
-  { board, scope, onScope, details = null, onToggleDetails, cover, onUncover }: {
+  { board, scope, onScope, details = null, onToggleDetails, cover, onUncover, onAgent }: {
     board?: BoardData | null;
     scope?: DockScope | null;
     onScope?: (card: string | null, project: string | null) => void; // show another card's or project's shells
@@ -96,6 +96,7 @@ export default function TerminalDock(
     onToggleDetails?: () => void;
     cover?: React.ReactNode; // shown over the panes (a past session, All sessions); the tabs stay above it
     onUncover?: (term: string) => void; // a tab clicked while covered: show that shell's group
+    onAgent?: (run: string) => void; // a new session the user sends to the agent view
   },
 ) {
   const dock = useTermDock();
@@ -502,14 +503,14 @@ export default function TerminalDock(
               <button type="button" className="rounded-md border border-line px-3 py-1.5 hover:text-ink" onClick={() => void openNew("shell")}>
                 New terminal
               </button>
-              {agents?.map((a) => (
+              {agents?.filter((a) => onAgent || !a.agentOnly).map((a) => (
                 <button
                   key={a.command}
                   type="button"
                   className="flex items-center gap-1.5 rounded-md border border-line px-3 py-1.5 hover:text-ink"
                   onClick={() => void openNew(a.command)}
                 >
-                  <AgentIcon a={{ harness: a.command, icon: null }} />
+                  <AgentIcon a={{ harness: a.agentProvider ?? a.command, icon: null }} />
                   {a.label}
                 </button>
               ))}
@@ -545,6 +546,7 @@ export default function TerminalDock(
         agent={newTerm.agent}
         into={newTerm.into && current ? { tab: current.id, term: current.focus } : null}
         onClose={() => setNewTerm(null)}
+        onAgent={onAgent}
         onOpened={(c, p) => {
           // one agent session's view hides any other shell: switch to the new one's card or project
           if (scope && !scope.all && (scope.term || c !== scope.card || (!c && p !== scope.project))) onScope?.(c, p);

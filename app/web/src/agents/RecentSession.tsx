@@ -2,24 +2,30 @@ import { useEffect, useState } from "react";
 import { type BoardData, type ClaudeSession, type TailStep, transcriptTail } from "../api";
 import { openTerminal } from "../term/term-api";
 import { moveIn } from "../term/move-in";
-import { SECTION_LABEL, timeAgo } from "../ui/ui";
+import { enumCodec, SECTION_LABEL, timeAgo, useLocalStorage } from "../ui/ui";
 import { AgentIcon } from "./agents";
 import { agentCmd, ResumeButton, resumeCmd } from "./AgentSessions";
 import { agentLabel, useResumeMode } from "./resume-modes";
 import { ReplayTerminal } from "../term/ReplayTerminal";
+import { AgentHistory } from "./AgentHistory";
+import { heldBy, startRun, useAgentDest } from "./agent-run";
+
+const VIEW_CODEC = enumCodec<"summary" | "history">(["summary", "history"]);
 
 const short = (path: string) => path.replace(/^\/home\/[^/]+/, "~");
 
 // A past session, opened from Recent: what it was, where it left off, and how to pick it up again
 export function RecentSession(
-  { session, board, onOpenSession, onResumed }: {
+  { session, board, onOpenSession, onResumed, onAgent }: {
     session: ClaudeSession;
     board: BoardData | null;
     onOpenSession: (card: string) => void;
     onResumed: (term: string) => void; // the shell it now runs in
+    onAgent: (run: string) => void; // the agent-view run it now continues in
   },
 ) {
   const modePick = useResumeMode();
+  const [view, setView] = useLocalStorage<"summary" | "history">("trame:recentView", "summary", VIEW_CODEC);
   const [tail, setTail] = useState<{ steps: TailStep[]; more: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -57,47 +63,115 @@ export function RecentSession(
       setError(e instanceof Error ? e.message : String(e));
     }
   };
+  const [dest] = useAgentDest(agent);
+  // the agent view continues a conversation nobody else is writing to
+  const viaAgent = dest === "agent" && !!session.repoPath && !session.live;
+  const openAgent = async () => {
+    try {
+      const r = await startRun({ cwd: session.repoPath!, resume: session.claudeId, provider: agent });
+      onAgent(r.id);
+    } catch (e) {
+      const run = heldBy(e);
+      if (run) return onAgent(run);
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
   const copy = async () => {
     await navigator.clipboard.writeText(resumeCmd(session)).catch(() => {});
     setCopied(true);
   };
   const btn = "rounded-md border border-line px-3 py-1.5 text-[12.5px] text-ink-soft hover:text-ink";
 
+  const title = <h2 className="text-[18px] font-semibold text-ink">{session.title}</h2>;
+  const facts = [
+    <span key="agent" className="flex items-center gap-1.5">
+      <AgentIcon a={{ harness: agent, icon: null }} />
+      {agentLabel(agent)}
+    </span>,
+    session.repoPath && <span key="repo">{short(session.repoPath)}</span>,
+    session.branch && <span key="branch">⎇ {session.branch}</span>,
+    <span key="active">last active {timeAgo(session.lastActive)}</span>,
+    session.live && (
+      <span key="live" className="text-live" title={agentCmd(session)}>
+        ● {session.live.kind === "bg" ? "running in the background" : "open in another terminal"}
+      </span>
+    ),
+    card && (
+      <button key="card" type="button" className="text-left text-ink-muted hover:text-ink" onClick={() => onOpenSession(card.id)}>
+        card: {card.title} ↗
+      </button>
+    ),
+  ];
+  const actions = (
+    <>
+      {viaAgent && (
+        <button type="button" className={`${btn} border-copper/60 bg-copper/10 text-ink`} onClick={() => void openAgent()}>
+          ✳ Continue in agent view
+        </button>
+      )}
+      {session.repoPath && (
+        <button type="button" className={viaAgent ? btn : `${btn} border-copper/60 bg-copper/10 text-ink`} onClick={() => void resume()}>
+          {session.live?.kind === "bg" ? "↻ Attach in a tab" : elsewhere ? "↘ Move into Trame" : "↻ Resume in a tab"}
+        </button>
+      )}
+      <ResumeButton session={session} card={card?.id} onCopied={() => setCopied(true)} modePick={modePick} />
+      <button type="button" className={btn} onClick={() => void copy()}>{copied ? "Copied" : "Copy command"}</button>
+    </>
+  );
+  const views = (
+    <div className="flex gap-1 text-[11.5px]">
+      {(["summary", "history"] as const).map((v) => (
+        <button
+          key={v}
+          type="button"
+          className={`rounded-md px-2 py-0.5 ${view === v ? "bg-copper/15 text-ink" : "text-ink-muted hover:text-ink"}`}
+          onClick={() => setView(v)}
+        >
+          {v === "summary" ? "Summary" : "Full history"}
+        </button>
+      ))}
+    </div>
+  );
+
+  // the whole conversation fills the page; the session's facts move to the rail beside it
+  if (view === "history") {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-6 py-3">
+          {title}
+          {views}
+          <div className="ml-auto flex flex-wrap gap-2">{actions}</div>
+        </div>
+        {error && <p className="px-6 pt-2 text-[12.5px] text-ink-muted">{error}</p>}
+        <AgentHistory
+          source={session.source}
+          id={session.claudeId}
+          live={!!session.live}
+          className="flex-1"
+          side={
+            <section className="flex flex-col gap-1.5 text-ink-faint">
+              <div className={SECTION_LABEL}>SESSION</div>
+              {facts}
+              <code className="mt-1 break-all font-mono text-[10.5px] text-ink-muted" title="resume command">{resumeCmd(session)}</code>
+            </section>
+          }
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="mx-auto flex w-full max-w-[860px] flex-col gap-4 px-8 py-7">
       <div className="flex flex-col gap-1.5">
-        <h2 className="text-[18px] font-semibold text-ink">{session.title}</h2>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-faint">
-          <span className="flex items-center gap-1.5">
-            <AgentIcon a={{ harness: agent, icon: null }} />
-            {agentLabel(agent)}
-          </span>
-          {session.repoPath && <span>{short(session.repoPath)}</span>}
-          {session.branch && <span>⎇ {session.branch}</span>}
-          <span>last active {timeAgo(session.lastActive)}</span>
-          {session.live && (
-            <span className="text-live" title={agentCmd(session)}>
-              ● {session.live.kind === "bg" ? "running in the background" : "open in another terminal"}
-            </span>
-          )}
-          {card && (
-            <button type="button" className="text-ink-muted hover:text-ink" onClick={() => onOpenSession(card.id)}>
-              card: {card.title} ↗
-            </button>
-          )}
-        </div>
+        {title}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-faint">{facts}</div>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {session.repoPath && (
-          <button type="button" className={`${btn} border-copper/60 bg-copper/10 text-ink`} onClick={() => void resume()}>
-            {session.live?.kind === "bg" ? "↻ Attach in a tab" : elsewhere ? "↘ Move into Trame" : "↻ Resume in a tab"}
-          </button>
-        )}
-        <ResumeButton session={session} card={card?.id} onCopied={() => setCopied(true)} modePick={modePick} />
-        <button type="button" className={btn} onClick={() => void copy()}>{copied ? "Copied" : "Copy command"}</button>
-      </div>
+      <div className="flex flex-wrap items-center gap-2">{actions}</div>
       <section className="flex flex-col gap-2">
-        <div className={SECTION_LABEL}>WHERE YOU LEFT OFF</div>
+        <div className="flex items-center gap-3">
+          <div className={SECTION_LABEL}>WHERE YOU LEFT OFF</div>
+          <div className="ml-auto">{views}</div>
+        </div>
         {error && <p className="text-[12.5px] text-ink-muted">{error}</p>}
         {!error && !tail && <p className="text-[12.5px] text-ink-faint">reading the transcript…</p>}
         {tail && <ReplayTerminal text={replay(tail)} className="h-[460px] border border-line" />}

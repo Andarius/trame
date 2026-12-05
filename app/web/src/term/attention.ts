@@ -15,6 +15,8 @@ export type TermSession = {
   model?: string | null; // its latest reply's model (`claude-opus-5-5`), Claude only
   workers?: { pid: number; agent: string; model: string | null; cwd: string | null }[]; // headless runs it started (`codex exec`)
   asleep?: boolean; // restored at launch, resumes when its shell is first shown
+  suspended?: boolean; // asleep because the user suspended it to free memory
+  rss?: number; // bytes of memory the agent and its processes hold: what suspending frees
 };
 
 // shells to flag as finished: an agent going from busy to idle joins, one busy again or gone leaves
