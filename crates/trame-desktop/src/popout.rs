@@ -164,7 +164,7 @@ mod tests {
         std::fs::write(&path, r#"["g-0199-ab","0199","a/b",""]"#).unwrap();
         assert_eq!(load(&path), ["g-0199-ab", "0199"]);
         std::fs::write(&path, "not json").unwrap();
-        assert!(load(&path).is_empty());
+        assert_eq!(load(&path), Vec::<String>::new());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
