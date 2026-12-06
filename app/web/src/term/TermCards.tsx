@@ -195,11 +195,13 @@ export function TermCards(
   const inWindow = (x: TermSession) => !!out[x.term]?.group;
   // agents waiting on you stay in their project, first in it, and are counted in the header
   const asking = termSessions.filter((x) => !inWindow(x) && isWaiting(x));
+  // idle agents whose follow-ups have waited over a day: last in their section, the AGENTS header's menu suspends them
+  const left = (x: TermSession) =>
+    !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && isLeftOver(x, openCount(followUps(x)));
   const running = termSessions.filter((x) => !inWindow(x))
-    .sort((a, b) => Number(isWaiting(b)) - Number(isWaiting(a)) || seen(b) - seen(a));
+    .sort((a, b) => Number(isWaiting(b)) - Number(isWaiting(a)) || Number(left(a)) - Number(left(b)) || seen(b) - seen(a));
   const pins = running.filter((x) => pinned.has(x.id));
-  // idle agents whose follow-ups have waited over a day, above the groups
-  const leftOver = running.filter((x) => !pinned.has(x.id) && !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && isLeftOver(x, openCount(followUps(x))));
+  const leftOver = running.filter((x) => !pinned.has(x.id) && left(x));
   // an agent's project: its card's, else its shell's
   const projectOf = (x: TermSession) => {
     const t = terms[x.term];
@@ -215,7 +217,7 @@ export function TermCards(
   type Group = { key: string; project: string | null; repo: string | null; xs: TermSession[] };
   const groups = new Map<string, Group>();
   for (const x of running) {
-    if (pinned.has(x.id) || leftOver.includes(x)) continue;
+    if (pinned.has(x.id)) continue;
     const project = byProject ? projectOf(x) : null;
     const repo = grouping === "paths" ? repoOf(x) : null;
     const key = byProject ? `${project ?? ""}/${repo ?? ""}` : "all";
@@ -643,35 +645,6 @@ export function TermCards(
 
   return (
     <nav aria-label="Running agents" className="flex flex-col gap-3">
-      {leftOver.length > 0 && (
-        <section className={`flex flex-col ${gap}`} aria-label="Left over">
-          <div className={`flex items-center px-2 pb-1 ${SECTION_LABEL}`} title="idle agents whose follow-ups have waited over a day">
-            <span className="flex-1">LEFT OVER · {leftOver.length}</span>
-            <span className="relative">
-              <button
-                type="button"
-                aria-label="Left-over actions"
-                title="suspend or resume the left-over agents"
-                className="flex h-5 w-5 items-center justify-center rounded tracking-normal text-ink-faint hover:bg-hover hover:text-ink-soft"
-                onClick={() => setMenu(menu === "leftover" ? null : "leftover")}
-              >
-                ⋯
-              </button>
-              {menu === "leftover" && (
-                <Popover portal onClose={() => setMenu(null)} className="w-60 p-1">
-                  <LeftOverMenu
-                    xs={leftOver}
-                    done={() => setMenu(null)}
-                    onSuspend={(ts) => void Promise.all(ts.map(suspendTerminal))}
-                    onResume={(ts) => void Promise.all(ts.map(resumeTerminal))}
-                  />
-                </Popover>
-              )}
-            </span>
-          </div>
-          {leftOver.map((x) => agentRow(x, true))}
-        </section>
-      )}
       <Bots selected={bot} onSelect={onSelectBot} />
       <div className="-mb-1 flex items-center px-2">
         <button
@@ -685,6 +658,28 @@ export function TermCards(
           {agents > 0 && <span>· {agents}</span>}
           {asking.length > 0 && <span className="tracking-normal text-wait">· {asking.length} need{asking.length === 1 ? "s" : ""} you</span>}
         </button>
+        {leftOver.length > 0 && (
+          <span className="relative mr-1">
+            <button
+              type="button"
+              title="idle agents whose follow-ups have waited over a day: suspend or resume them"
+              className={`rounded px-1 ${SECTION_LABEL} tracking-normal hover:bg-hover hover:text-ink-soft`}
+              onClick={() => setMenu(menu === "leftover" ? null : "leftover")}
+            >
+              {leftOver.length} left over ⋯
+            </button>
+            {menu === "leftover" && (
+              <Popover portal onClose={() => setMenu(null)} className="w-60 p-1">
+                <LeftOverMenu
+                  xs={leftOver}
+                  done={() => setMenu(null)}
+                  onSuspend={(ts) => void Promise.all(ts.map(suspendTerminal))}
+                  onResume={(ts) => void Promise.all(ts.map(resumeTerminal))}
+                />
+              </Popover>
+            )}
+          </span>
+        )}
         <button
           type="button"
           onClick={() => setNewOpen(true)}
@@ -1073,7 +1068,7 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
   );
 }
 
-// the LEFT OVER header menu: their memory, then suspend the idle ones or resume the suspended ones
+// the AGENTS header's left-over menu: their memory, then suspend the idle ones or resume the suspended ones
 export function LeftOverMenu({ xs, done, onSuspend, onResume, keys }: {
   xs: Pick<TermSession, "asleep" | "rss" | "term">[];
   done: () => void;
