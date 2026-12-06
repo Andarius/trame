@@ -166,7 +166,10 @@ fn stats(state: &Native) -> Result<Value> {
         &state.origin,
         Some(state.settings.clone()),
     )?;
-    let claude = transcript_dir(&db, "TRACKER_CLAUDE_DIR", "claude-projects")?;
+    let claude: Vec<PathBuf> = crate::imports::claude_dirs(&db)?
+        .into_iter()
+        .map(|(dir, _)| dir)
+        .collect();
     let codex = transcript_dir(&db, "TRACKER_CODEX_DIR", "codex-sessions")?;
     let vibe = transcript_dir(&db, "TRACKER_VIBE_DIR", "vibe-sessions")?;
     let from = Local::now().date_naive() - chrono::Days::new(DAYS as u64);
@@ -181,7 +184,7 @@ fn stats(state: &Native) -> Result<Value> {
     let mut mine: BTreeMap<Key, Counts> = BTreeMap::new();
     let (files, parsed, changed) = transcript_rows(
         &mut cache,
-        [&claude, &codex, &vibe],
+        (&claude, &codex, &vibe),
         from,
         &owners.repos,
         &mut mine,
@@ -618,7 +621,7 @@ fn jsonl_files(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
 /// Prompts and tokens from the transcripts, parsing only new or changed files; (files, parsed, cache changed).
 fn transcript_rows(
     cache: &mut Cache,
-    [claude, codex, vibe]: [&Path; 3],
+    (claude, codex, vibe): (&[PathBuf], &Path, &Path),
     from: NaiveDate,
     repos: &[(String, String)],
     rows: &mut BTreeMap<Key, Counts>,
@@ -628,7 +631,8 @@ fn transcript_rows(
         .and_then(|t| t.and_local_timezone(Local).single())
         .map_or(0, |t| u128::try_from(t.timestamp_millis()).unwrap_or(0));
     let mut files = Vec::new();
-    for (dir, source) in [(claude, "claude"), (codex, "codex")] {
+    let dirs = claude.iter().map(|d| (d.as_path(), "claude"));
+    for (dir, source) in dirs.chain([(codex, "codex")]) {
         let mut found = Vec::new();
         jsonl_files(dir, 0, &mut found);
         files.extend(found.into_iter().map(|p| (p, source)));

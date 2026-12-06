@@ -7,6 +7,7 @@
 pub mod agent;
 pub mod assets;
 pub mod blocking;
+pub mod claude_accounts;
 pub mod cli;
 pub mod comments;
 pub mod db;

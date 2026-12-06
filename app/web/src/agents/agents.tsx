@@ -2,6 +2,7 @@ import { createContext, Fragment, type ReactNode, useContext, useEffect, useStat
 import type { AgentPresenceSettings, LiveAgent } from "../api";
 import { type AgentSummary, fmtDuration } from "./agent-summary";
 import { PresenceDot, ProgressBar } from "../ui/ui";
+import { AccountDot } from "./claude-accounts";
 
 // brand marks for the harnesses/providers Trame knows; others send their own icon
 const ICONS: Record<string, { viewBox: string; d: string }> = {
@@ -42,7 +43,15 @@ function Svg({ name, className = "", size = "h-3.5 w-3.5" }: { name: string; cla
 
 // the harness's logo, else the icon the agent sent (emoji or image URL), else a monogram
 // `size` swaps the default 14px for a larger logo (a page header)
-export function AgentIcon({ a, size = "h-3.5 w-3.5" }: { a: Pick<LiveAgent, "harness" | "icon">; size?: string }) {
+// `account`: the Claude config dir it runs on, dotted when not the default
+export function AgentIcon(
+  { a, size = "h-3.5 w-3.5", account }: { a: Pick<LiveAgent, "harness" | "icon">; size?: string; account?: string | null },
+) {
+  const icon = <Icon a={a} size={size} />;
+  return account ? <AccountDot dir={account}>{icon}</AccountDot> : icon;
+}
+
+function Icon({ a, size }: { a: Pick<LiveAgent, "harness" | "icon">; size: string }) {
   const known = HARNESS_ICON.get(a.harness.toLowerCase());
   if (known && IMAGES[known]) return <img src={IMAGES[known]} alt="" className={`${size} shrink-0`} />;
   if (known) return <Svg name={known} className={ICON_COLOR[known] ?? ""} size={size} />;

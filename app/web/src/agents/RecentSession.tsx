@@ -4,6 +4,7 @@ import { openTerminal } from "../term/term-api";
 import { moveIn } from "../term/move-in";
 import { enumCodec, SECTION_LABEL, timeAgo, useLocalStorage } from "../ui/ui";
 import { AgentIcon } from "./agents";
+import { AccountTag } from "./claude-accounts";
 import { agentCmd, ResumeButton, resumeCmd } from "./AgentSessions";
 import { agentLabel, useResumeMode } from "./resume-modes";
 import { ReplayTerminal } from "../term/ReplayTerminal";
@@ -85,8 +86,9 @@ export function RecentSession(
   const title = <h2 className="text-[18px] font-semibold text-ink">{session.title}</h2>;
   const facts = [
     <span key="agent" className="flex items-center gap-1.5">
-      <AgentIcon a={{ harness: agent, icon: null }} />
+      <AgentIcon a={{ harness: agent, icon: null }} account={session.account} />
       {agentLabel(agent)}
+      <AccountTag dir={session.account} />
     </span>,
     session.repoPath && <span key="repo">{short(session.repoPath)}</span>,
     session.branch && <span key="branch">⎇ {session.branch}</span>,

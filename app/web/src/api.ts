@@ -946,6 +946,7 @@ export type ClaudeSession = {
   ended?: { kind: "asked" | "done" | "stopped"; text: string | null };
   // a Claude process holds it right now: the background daemon ("bg", attach with `job`) or a terminal
   live?: { kind: string | null; job: string | null };
+  account?: string; // the Claude config dir it ran on, when not the default account
 };
 export type ClaudeGroup = {
   repoPath: string;

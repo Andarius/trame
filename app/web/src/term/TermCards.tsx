@@ -11,6 +11,7 @@ import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
 import { appConfirm, BOOL_CODEC, EntityIcon, enumCodec, MenuRow, Popover, SECTION_LABEL, SET_CODEC, useLocalStorage } from "../ui/ui";
 import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
+import { claudeEnv } from "./shell-quote";
 import { type Advice, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, termAdvices, termForks, termSubagents, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), or not at all
@@ -405,7 +406,7 @@ export function TermCards(
       <button
         key={`fork:${f.job}`}
         type="button"
-        title={`${f.name ?? label} · background fork, ${state} · click to attach (claude attach ${f.job})`}
+        title={`${f.name ?? label} · background fork, ${state} · click to attach (${claudeEnv(f.account)}claude attach ${f.job})`}
         onClick={async () => {
           // select the shell, so the dock shows it; a second click goes back to the same one
           const open = attached.get(f.job);
@@ -418,7 +419,7 @@ export function TermCards(
             card: t?.card ?? null,
             project: t?.project ?? null,
             title: label,
-            command: `claude attach ${f.job}`,
+            command: `${claudeEnv(f.account)}claude attach ${f.job}`,
           });
           attached.set(f.job, info.id);
           onSelectTerm(info.id, label);
@@ -427,7 +428,7 @@ export function TermCards(
       >
         <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
         <ForkState state={state} />
-        <AgentIcon a={{ harness: x.agent, icon: null }} />
+        <AgentIcon a={{ harness: x.agent, icon: null }} account={f.account} />
         <span className="min-w-0 flex-1 truncate">{label}</span>
         <span className="shrink-0 text-[10.5px] text-ink-faint">fork</span>
         <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">{f.updated_at ? age(Date.parse(f.updated_at)) : ""}</span>
@@ -457,7 +458,7 @@ export function TermCards(
       className="ml-[19px] flex w-[calc(100%-19px)] items-center gap-1.5 px-2 py-0.5 text-[11.5px] text-ink-muted"
     >
       <ForkState state={a.done ? "done" : "running"} />
-      <AgentIcon a={{ harness: x.agent, icon: null }} />
+      <AgentIcon a={{ harness: x.agent, icon: null }} account={x.account} />
       <span className="min-w-0 flex-1 truncate">{a.description ?? a.kind ?? "subagent"}</span>
       {a.model && <span className="shrink-0 font-mono text-[10px] text-ink-faint/70">{a.model}</span>}
       <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">{subAge(a)}</span>
@@ -1155,7 +1156,7 @@ function AgentLine({ l, x, fu = [], repo }: { l?: Live; x?: TermSession; fu?: Fo
   return (
     <span className="flex w-full flex-col pl-[15px] pt-0.5 text-[11px]">
       <span className="flex w-full items-center gap-1.5 text-ink-faint">
-        <AgentIcon a={l?.a ?? { harness: x!.agent, icon: null }} />
+        <AgentIcon a={l?.a ?? { harness: x!.agent, icon: null }} account={x?.account} />
         <span className="min-w-0 flex-1 truncate" title={l?.a.model ?? undefined}>
           {repo && `${repo} · `}
           {model && `${model} · `}

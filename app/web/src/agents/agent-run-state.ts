@@ -37,6 +37,8 @@ export type RunState = {
   // this run takes the agent relay's incoming messages; why it can't, when it can't
   relay?: boolean;
   relayError?: string | null;
+  // the config dir of the Claude account it runs on, when not the default
+  account?: string | null;
   turn: number;
   items: HistoryItem[];
   droppedItems: number;
@@ -52,6 +54,7 @@ export type RunSummary = {
   sessionId: string;
   provider?: Provider;
   bot?: string | null; // the bot that started it
+  account?: string | null; // the config dir of its Claude account, when not the default
 };
 export type Reply = { accepted: boolean; reason?: string };
 // a model the provider offers: `value` is what to ask for, `resolved` what it runs as

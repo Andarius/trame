@@ -1,6 +1,7 @@
 import { isProvider, startRun, useAgentDest } from "../agents/agent-run";
 import { useEffect, useRef, useState } from "react";
 import { AgentIcon } from "../agents/agents";
+import { AccountTag, useClaudeAccounts } from "../agents/claude-accounts";
 import type { BoardData } from "../api";
 import { BranchIcon, TerminalIcon } from "../ui/icons";
 import { EntityIcon, Modal, SECTION_LABEL, timeAgo, useLocalStorage } from "../ui/ui";
@@ -104,14 +105,19 @@ export function NewTerminalDialog(
   };
   const availableAgents = agents?.filter((a) => onAgent || !a.agentOnly);
   const chosen = availableAgents?.find((a) => a.command === run);
-  const source = chosen?.command.split(/\s/)[0].split("/").at(-1);
+  // a terminal's title names a non-default Claude account
+  const accounts = useClaudeAccounts();
+  const marked = accounts.find((a) => !a.default && a.dir === chosen?.account);
+  const chosenTitle = chosen && (marked ? `${chosen.label} · ${marked.name}` : chosen.label);
+  // a Claude account's command starts with its config dir
+  const source = chosen?.agentProvider === "claude" ? "claude" : chosen?.command.split(/\s/)[0].split("/").at(-1);
   const provider = chosen?.agentProvider !== undefined ? chosen.agentProvider : isProvider(source) ? source : null;
   const [dest] = useAgentDest(provider ?? "claude");
   const viaAgent = !!onAgent && !!provider && (dest === "agent" || chosen?.agentOnly);
   const openAgent = async (cwd: string, resume?: string) => {
     if (!chosen || !provider || !onAgent) return;
     try {
-      const r = await startRun({ cwd, resume, provider });
+      const r = await startRun({ cwd, resume, provider, account: chosen.account ?? undefined });
       setLast(chosen.command);
       onAgent(r.id);
       onClose();
@@ -126,7 +132,7 @@ export function NewTerminalDialog(
     if (viaAgent && cwd) return openAgent(cwd);
     if (chosen?.agentOnly) return setError("Choose a folder for the agent.");
     try {
-      await openTerminal(chosen ? { ...owner, command: chosen.command, title: chosen.label } : owner, into);
+      await openTerminal(chosen ? { ...owner, command: chosen.command, title: chosenTitle } : owner, into);
       setLast(chosen ? chosen.command : SHELL);
       setLastProject(forProject ?? "");
       if (cwd) setLastFolders({ ...lastFolders, [forProject ?? ""]: cwd });
@@ -153,6 +159,7 @@ export function NewTerminalDialog(
   const resumable = source === "claude" || source === "codex"
     ? (scan?.groups ?? []).flatMap((g) => g.sessions)
       .filter((x) => x.source === source && !x.ignored && !running.has(x.claudeId))
+      .filter((x) => chosen?.account === undefined || (x.account ?? null) === chosen.account)
       .filter((x) => x.repoPath && where.has(x.repoPath.replace(/\/+$/, "")))
       .sort((a, b) => b.lastActive.localeCompare(a.lastActive))
       .slice(0, 5)
@@ -161,7 +168,7 @@ export function NewTerminalDialog(
     const card = board?.sessions.find((s) => s.id === x.claudeId || s.claude_id === x.claudeId)?.id ?? null;
     if (viaAgent && x.repoPath) return openAgent(x.repoPath, x.claudeId);
     try {
-      await openTerminal({ cwd: x.repoPath, card, project: card ? null : project, command: agentCmd(x), title: `${chosen!.label} · ${x.title}` }, into);
+      await openTerminal({ cwd: x.repoPath, card, project: card ? null : project, command: agentCmd(x), title: `${chosenTitle} · ${x.title}` }, into);
       setLast(chosen!.command);
       onOpened(card, card ? null : project);
       onClose();
@@ -205,7 +212,7 @@ export function NewTerminalDialog(
       {label}
     </button>
   );
-  const chip = (key: string, label: string, icon: React.ReactNode) => (
+  const chip = (key: string, label: string, icon: React.ReactNode, tag?: React.ReactNode) => (
     <button
       key={key}
       type="button"
@@ -217,6 +224,7 @@ export function NewTerminalDialog(
     >
       {icon}
       {label}
+      {tag}
     </button>
   );
 
@@ -228,7 +236,14 @@ export function NewTerminalDialog(
           <div className={SECTION_LABEL}>RUN</div>
           <div className="flex flex-wrap gap-1.5">
             {chip(SHELL, "Shell", <span className="text-ink-muted"><TerminalIcon size={14} /></span>)}
-            {availableAgents?.map((a) => chip(a.command, a.label, <AgentIcon a={{ harness: a.agentProvider ?? a.command, icon: null }} />))}
+            {availableAgents?.map((a) =>
+              chip(
+                a.command,
+                a.label,
+                <AgentIcon a={{ harness: a.agentProvider ?? a.command, icon: null }} account={a.account} />,
+                <AccountTag dir={a.account} />,
+              )
+            )}
             {agents === null && <span className="px-1 py-1 text-[11px] text-ink-faint">looking for agents…</span>}
           </div>
         </div>

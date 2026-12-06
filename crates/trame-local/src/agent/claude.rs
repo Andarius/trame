@@ -7,6 +7,8 @@ pub struct Launch {
     pub mode: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Claude Code's config dir for an account other than the default (`CLAUDE_CONFIG_DIR`)
+    pub account: Option<PathBuf>,
 }
 
 /// Arguments for a Claude Code child speaking NDJSON on stdio, resuming `resume` or starting `session`.
@@ -42,8 +44,11 @@ pub(crate) fn args(resume: Option<&str>, session: &str, launch: &Launch) -> Vec<
 }
 
 /// The effort Claude Code starts at when none is passed: `effortLevel` from its settings, the folder's winning.
-pub(crate) fn default_effort(cwd: &Path) -> Option<String> {
-    let user = PathBuf::from(std::env::var_os("HOME")?).join(".claude/settings.json");
+pub(crate) fn default_effort(cwd: &Path, account: Option<&Path>) -> Option<String> {
+    let user = match account {
+        Some(dir) => dir.join("settings.json"),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".claude/settings.json"),
+    };
     [
         user,
         cwd.join(".claude/settings.json"),

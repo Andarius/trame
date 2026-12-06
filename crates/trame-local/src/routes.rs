@@ -325,7 +325,7 @@ fn parses_json(method: &str, path: &str) -> bool {
             "api",
             "pages" | "comments" | "sessions" | "stories" | "statuses" | "tags" | "presence"
             | "fleet" | "settings" | "reports" | "shares" | "page-links" | "open-path" | "udb"
-            | "repos",
+            | "repos" | "claude-accounts",
         ] => true,
         ["", "api", "pages" | "repos", _] | ["", "api", "pages", _, "move"] => true,
         ["", "api", "comments", "inbox"] => false,
@@ -517,6 +517,7 @@ mod tests {
         for (method, path) in [
             ("GET", "/api/settings".into()),
             ("POST", "/api/settings".into()),
+            ("POST", "/api/claude-accounts".into()),
             ("GET", "/api/status".into()),
             ("GET", "/api/fs/complete".into()),
             ("GET", "/api/folder".into()),
