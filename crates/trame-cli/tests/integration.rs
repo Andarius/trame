@@ -1884,9 +1884,13 @@ async fn connector_setup_and_scheduled_due_digest_send_once() {
             .map(|h| h.raw.clone())
             .collect::<Vec<_>>()
     };
+    // pinned inside the default morning window, so what sends never depends on when CI runs
+    let now = "2026-03-04T10:00:00";
     let run = |args: &[&str], stdin: Option<&str>| {
         let mut cmd = scratch.command(Some(port));
-        cmd.env("TRAME_TELEGRAM_API", &base).args(args);
+        cmd.env("TRAME_TELEGRAM_API", &base)
+            .env("TRAME_NOW", now)
+            .args(args);
         let input = stdin.map(str::to_owned);
         async move {
             cmd.stdin(std::process::Stdio::piped())
@@ -1968,7 +1972,7 @@ async fn connector_setup_and_scheduled_due_digest_send_once() {
     std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
 
     // an all-day schedule sends once per day, then stays quiet; drop the default morning
-    // one, or a run inside its 08:30–12:00 window sends a second digest
+    // one, or its 08:30–12:00 window sends a second digest
     let out = run(&["due", "schedule", "rm", "morning"], None).await;
     assert!(
         out.status.success(),
@@ -1988,9 +1992,8 @@ async fn connector_setup_and_scheduled_due_digest_send_once() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let late = (chrono::Local::now().date_naive() - chrono::Duration::days(2)).to_string();
     state.lock().unwrap().due_rows = Some(json!([
-        {"due": late, "text": "renew cert", "card_id": null, "page_id": "pg-1", "page_title": "Acme notes", "block_id": "b1"}
+        {"due": "2026-03-02", "text": "renew cert", "card_id": null, "page_id": "pg-1", "page_title": "Acme notes", "block_id": "b1"}
     ]));
     for _ in 0..2 {
         let out = run(&["due", "--send", "--to", "telegram"], None).await;
@@ -2029,6 +2032,7 @@ async fn connector_setup_and_scheduled_due_digest_send_once() {
         let mut cmd = scratch.command(None);
         let out = cmd
             .env("TRAME_TELEGRAM_API", &base)
+            .env("TRAME_NOW", now)
             .args(["due", "--send"])
             .output()
             .await
