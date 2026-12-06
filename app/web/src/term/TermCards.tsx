@@ -13,7 +13,7 @@ import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { projectFor } from "./project-for";
 import { claudeEnv } from "./shell-quote";
-import { type Advice, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, termAdvices, termForks, termSubagents, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, termAdvices, termForks, termSubagents, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), or not at all
 const GROUPINGS = ["tree", "paths", "project", "none"] as const;
@@ -721,7 +721,18 @@ export function TermCards(
           />
         )}
       </div>
-      {agents === 0 && (
+      {popped.has(ALL_AGENTS) && (
+        <button
+          type="button"
+          onClick={() => showGroupPopout(ALL_AGENTS)}
+          title="show the window holding the agents"
+          className="mx-2 flex items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
+        >
+          <PopOutIcon size={12} />
+          {windowed(ALL_AGENTS)} in their own window · show
+        </button>
+      )}
+      {agents === 0 && !popped.has(ALL_AGENTS) && (
         <p className="px-2 text-[11.5px] leading-snug text-ink-muted">
           No agent running. Start one with + above (Ctrl+T), or resume one below.
         </p>

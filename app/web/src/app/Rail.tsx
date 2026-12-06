@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { AppStatus, PluginManifest, Session, UpdateInfo } from "../api";
 import { useAgents } from "../agents/agents";
 import { FRONTEND_PLUGINS } from "../plugins";
-import { useTermDock, useTermSessions } from "../term/term-api";
+import { droppedOutside, popOutAgents, useTermDock, useTermSessions } from "../term/term-api";
 import { BoardIcon, CalendarIcon, ChartIcon, GearIcon, LogoMark, SidebarIcon } from "../ui/icons";
 import type { View } from "./view";
 import { WorkspaceBar } from "./WorkspaceBar";
@@ -33,7 +33,7 @@ export function RailTip({ label, hint }: { label: string; hint?: string }) {
 }
 
 function RailButton(
-  { label, hint, active, disabled, onClick, children, badge }: {
+  { label, hint, active, disabled, onClick, children, badge, onDragOut }: {
     label: string;
     hint?: string;
     active: boolean;
@@ -41,6 +41,7 @@ function RailButton(
     onClick: () => void;
     children: React.ReactNode;
     badge?: React.ReactNode;
+    onDragOut?: () => void; // dragged and released outside the window
   },
 ) {
   return (
@@ -50,6 +51,12 @@ function RailButton(
       aria-current={active ? "page" : undefined}
       disabled={disabled}
       onClick={onClick}
+      draggable={!!onDragOut}
+      onDragStart={onDragOut && ((e) => {
+        e.dataTransfer.setData("application/x-trame-agents", "all");
+        e.dataTransfer.effectAllowed = "move";
+      })}
+      onDragEnd={onDragOut && ((e) => droppedOutside(e.nativeEvent) && onDragOut())}
       className={`group/rail relative grid h-9 w-9 place-items-center rounded-lg text-[14px] ${
         active
           ? "bg-active-row text-copper"
@@ -97,6 +104,7 @@ export function Rail(
   const { live } = useAgents();
   useKeymap(); // hints follow a remap
   const shells = Object.values(useTermDock().terms).filter((t) => !t.exited).length;
+  const agents = useTermSessions().length;
   // asking you something: card agents reporting it, and agents in Trame shells (counted once per card)
   const asking = new Set([
     ...live.filter((l) => l.state === "waiting").map((l) => l.a.session_id),
@@ -109,7 +117,8 @@ export function Rail(
       ? undefined
       : asking
       ? `${asking} need${asking > 1 ? "" : "s"} you`
-      : [live.length && `${live.length} live`, shells && `${shells} shell${shells > 1 ? "s" : ""}`].filter(Boolean).join(" · ") ||
+      : [live.length && `${live.length} live`, shells && `${shells} shell${shells > 1 ? "s" : ""}`, agents && "drag out: a window for the agents"]
+        .filter(Boolean).join(" · ") ||
         undefined;
   // amber count when agents need you, else a green dot while any works, else the shell count
   const badgeOf = (key: string) =>
@@ -148,6 +157,8 @@ export function Rail(
           active={active === n.key}
           onClick={() => onNav(n.view)}
           badge={badgeOf(n.key)}
+          // drag the agents out of the window: they move to one of their own
+          onDragOut={n.key === "terminals" && agents > 0 ? popOutAgents : undefined}
         >
           {n.glyph}
         </RailButton>
