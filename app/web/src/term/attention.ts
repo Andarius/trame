@@ -1,5 +1,18 @@
 // an agent session running in a Trame shell; `named` = the user set its name with /rename,
 // `waiting` = what it asks you for (Claude's permission or input prompt), null when it does not
+// a headless agent run (`codex exec`) another agent started, with the options from its command line
+export type Worker = {
+  pid: number;
+  agent: string;
+  model: string | null;
+  cwd: string | null;
+  effort: string | null;
+  sandbox: string | null; // e.g. workspace-write; "none" when bypassed
+  flags: string[]; // its arguments after `exec` but the prompt
+  prompt: string | null;
+  started_at: number | null;
+  rss: number;
+};
 export type TermSession = {
   term: string;
   agent: string;
@@ -14,7 +27,7 @@ export type TermSession = {
   follow_ups?: string[] | null; // idle: the items of its last reply's follow-ups list
   model?: string | null; // its latest reply's model (`claude-opus-5-5`), Claude only
   account?: string; // the config dir of its Claude account, when not the default
-  workers?: { pid: number; agent: string; model: string | null; cwd: string | null }[]; // headless runs it started (`codex exec`)
+  workers?: Worker[]; // headless runs it started (`codex exec`)
   asleep?: boolean; // restored at launch, resumes when its shell is first shown
   suspended?: boolean; // asleep because the user suspended it to free memory
   rss?: number; // bytes of memory the agent and its processes hold: what suspending frees

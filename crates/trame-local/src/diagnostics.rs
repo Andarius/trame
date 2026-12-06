@@ -85,6 +85,8 @@ pub struct Process {
     pub threads: Option<u64>,
     pub fds: Option<u64>,
     pub sockets: Option<u64>,
+    /// When it started, in epoch ms (Linux only).
+    pub started_at: Option<u64>,
 }
 
 impl Process {
@@ -175,6 +177,12 @@ pub fn processes() -> Vec<Process> {
     let Ok(entries) = fs::read_dir("/proc") else {
         return Vec::new();
     };
+    // boot time, in epoch seconds: a process's start is counted in ticks since boot
+    let boot = fs::read_to_string("/proc/stat").ok().and_then(|s| {
+        s.lines()
+            .find_map(|l| l.strip_prefix("btime "))
+            .and_then(|v| v.trim().parse::<f64>().ok())
+    });
     entries
         .flatten()
         .filter_map(|entry| {
@@ -195,6 +203,15 @@ pub fn processes() -> Vec<Process> {
                 reason = "cpu ticks fit f64 for any realistic uptime"
             )]
             let cpu_seconds = (field(11)? + field(12)?) as f64 / ticks;
+            #[allow(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "epoch ms fit f64 and u64"
+            )]
+            let started_at = boot
+                .zip(field(19))
+                .map(|(b, t)| ((b + t as f64 / ticks) * 1000.0) as u64);
             let status = fs::read_to_string(entry.path().join("status")).unwrap_or_default();
             let kb = |key: &str| {
                 status
@@ -226,6 +243,7 @@ pub fn processes() -> Vec<Process> {
                 threads: field(17),
                 fds: Some(fds),
                 sockets: Some(sockets),
+                started_at,
             })
         })
         .collect()
@@ -286,6 +304,7 @@ pub fn processes() -> Vec<Process> {
                 threads: None,
                 fds: None,
                 sockets: None,
+                started_at: None,
             })
         })
         .collect()
@@ -406,6 +425,7 @@ mod tests {
             threads: None,
             fds: None,
             sockets: None,
+            started_at: None,
         }
     }
 
