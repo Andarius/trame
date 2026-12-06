@@ -109,9 +109,13 @@ impl Provider {
         if session.is_empty() || session.chars().any(char::is_control) {
             return None;
         }
+        let account = match self {
+            Self::Claude => crate::claude_accounts::resume_prefix(session),
+            _ => String::new(),
+        };
         let session = crate::terminal::shq(session);
         Some(match self {
-            Self::Claude => format!("claude --resume {session}"),
+            Self::Claude => format!("{account}claude --resume {session}"),
             Self::Codex => format!("codex resume {session}"),
             Self::Acp(p) => format!("{} {session}", p.resume?),
             Self::Pi => format!("pi --session {session}"),
@@ -239,6 +243,8 @@ struct State {
     model: Option<String>,
     mode: Option<String>,
     effort: Option<String>,
+    /// Claude Code's config dir, for an account other than the default
+    account: Option<PathBuf>,
     /// what the provider offers: `{value, label, description, efforts}`
     models: Vec<Value>,
     modes: Vec<Value>,
@@ -276,6 +282,7 @@ impl State {
             "model": self.model,
             "mode": self.mode,
             "effort": self.effort,
+            "account": self.account,
             "models": self.models,
             "commands": self.commands,
             "modes": if self.provider == "claude" { None } else { Some(&self.modes) },
@@ -364,6 +371,7 @@ impl Run {
                     mode: launch.mode,
                     model: launch.model,
                     effort: launch.effort,
+                    account: launch.account,
                     items,
                     ..State::default()
                 },
@@ -436,6 +444,7 @@ impl Run {
                 mode: st.mode.clone(),
                 model: st.model.clone(),
                 effort: st.effort.clone(),
+                account: st.account.clone(),
             };
             (st.session.clone(), launch)
         };
@@ -492,6 +501,10 @@ impl Run {
         }
         // lets the agent name itself when it messages another run (`tramecli agent send`)
         cmd.env("TRAME_AGENT_RUN", &self.id);
+        // a sandbox brings its own config dir
+        if let Some(dir) = launch.account.as_deref().filter(|_| sandbox.is_none()) {
+            cmd.env("CLAUDE_CONFIG_DIR", dir);
+        }
         let mut child = cmd.spawn()?;
         let (stdin_tx, stdin_rx) = mpsc::channel(STDIN_QUEUE);
         {
@@ -1177,7 +1190,7 @@ impl Run {
         json!({
             "id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"sessionId":inner.state.session,
             "canLoad":inner.state.can_load,
-            "mode":inner.state.mode,"model":inner.state.model,"effort":inner.state.effort,"hook":inner.hook,"relay":inner.relay,"bot":inner.bot,
+            "mode":inner.state.mode,"model":inner.state.model,"effort":inner.state.effort,"account":inner.state.account,"hook":inner.hook,"relay":inner.relay,"bot":inner.bot,
             "sandbox":inner.sandbox.as_ref().map(|s| &s.bot),
         })
     }
@@ -1223,7 +1236,7 @@ impl Run {
 
     pub fn summary(&self) -> Value {
         let inner = self.inner.lock().unwrap();
-        json!({"id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"epoch":inner.epoch,"status":inner.state.status,"sessionId":inner.state.session,"bot":inner.bot})
+        json!({"id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"epoch":inner.epoch,"status":inner.state.status,"sessionId":inner.state.session,"bot":inner.bot,"account":inner.state.account})
     }
 
     async fn supervise(
@@ -1411,8 +1424,12 @@ impl Run {
                                 }))
                                 .collect();
                             // the CLI doesn't say its effort: it starts at the one its settings give
-                            let effort = self.inner.lock().unwrap().state.effort.clone();
-                            let effort = effort.or_else(|| claude::default_effort(&self.cwd));
+                            let (effort, account) = {
+                                let st = &self.inner.lock().unwrap().state;
+                                (st.effort.clone(), st.account.clone())
+                            };
+                            let effort = effort
+                                .or_else(|| claude::default_effort(&self.cwd, account.as_deref()));
                             self.publish(
                                 "run.info",
                                 json!({"mode":body["current_permission_mode"],"models":models,"effort":effort}),

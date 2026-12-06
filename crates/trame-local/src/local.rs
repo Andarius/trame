@@ -11,6 +11,7 @@ pub fn owns(method: &str, path: &str) -> bool {
     matches!(
         path,
         "/api/settings"
+            | "/api/claude-accounts"
             | "/api/identity"
             | "/api/repo-remote"
             | "/api/report-files"
@@ -54,6 +55,14 @@ pub fn handle(
                     let _ = update_profile(db, body);
                 }
                 settings::explore(&settings)?
+            }
+            "/api/claude-accounts" => {
+                if method == "POST"
+                    && let Err(error) = crate::claude_accounts::save(&settings, body)?
+                {
+                    return Ok((400, json!({ "error": error })));
+                }
+                crate::claude_accounts::named(&settings)
             }
             "/api/identity" => db.identity()?,
             "/api/repo-remote" => {

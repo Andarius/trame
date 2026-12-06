@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { AgentIcon, useAgents } from "../agents/agents";
+import { AccountTag } from "../agents/claude-accounts";
 import type { BoardData, Project } from "../api";
 import { projectFor } from "./project-for";
 import { appConfirm, EntityIcon, IconButton, MenuRow, Popover, PresenceDot, useLocalStorage } from "../ui/ui";
@@ -510,8 +511,9 @@ export default function TerminalDock(
                   className="flex items-center gap-1.5 rounded-md border border-line px-3 py-1.5 hover:text-ink"
                   onClick={() => void openNew(a.command)}
                 >
-                  <AgentIcon a={{ harness: a.agentProvider ?? a.command, icon: null }} />
+                  <AgentIcon a={{ harness: a.agentProvider ?? a.command, icon: null }} account={a.account} />
                   {a.label}
+                  <AccountTag dir={a.account} />
                 </button>
               ))}
             </div>

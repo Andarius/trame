@@ -10,7 +10,7 @@ use axum::{
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
@@ -214,6 +214,12 @@ pub async fn restore(native: &Native) -> usize {
             mode: text("mode").filter(|m| MODES.contains(&m.as_str())),
             model: text("model"),
             effort: text("effort"),
+            account: r["account"]
+                .as_str()
+                .and_then(crate::claude_accounts::find)
+                .or_else(|| crate::claude_accounts::holding(session))
+                .and_then(|a| a.config_dir().map(Path::to_path_buf))
+                .filter(|_| provider == Provider::Claude),
         };
         let run = Run::new(
             id.to_owned(),
@@ -615,11 +621,20 @@ async fn start(native: &Native, body: &Value) -> Response {
             json!({"error":"select an advertised choice after session setup"}),
         );
     }
+    // an unknown account is refused rather than run on the default one
+    let account = match body["account"].as_str() {
+        None => None,
+        Some(dir) => match crate::claude_accounts::find(dir) {
+            Some(a) if provider == Provider::Claude => a.config_dir().map(Path::to_path_buf),
+            _ => return json_response(400, json!({"error":"unknown Claude account"})),
+        },
+    };
     let launch = Launch {
         // Claude starts in Auto unless asked otherwise
         mode: mode.or_else(|| (provider == Provider::Claude).then(|| "auto".to_owned())),
         model: model.map(str::to_owned),
         effort: effort.map(str::to_owned),
+        account,
     };
     if let Some(taken) = resume.as_deref().and_then(|s| owner(provider, s)) {
         return json_response(409, taken);
@@ -632,8 +647,16 @@ async fn start_run(
     provider: Provider,
     cwd: PathBuf,
     resume: Option<String>,
-    launch: Launch,
+    mut launch: Launch,
 ) -> Response {
+    // a conversation resumes on the account holding its transcript
+    if provider == Provider::Claude
+        && launch.account.is_none()
+        && let Some(session) = &resume
+    {
+        launch.account = crate::claude_accounts::holding(session)
+            .and_then(|a| a.config_dir().map(Path::to_path_buf));
+    }
     let history = match &resume {
         Some(session) => history(native, provider, session).await,
         None => Vec::new(),

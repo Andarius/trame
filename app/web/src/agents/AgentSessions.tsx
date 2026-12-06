@@ -11,8 +11,10 @@ import {
 } from "../api";
 import { matchQuery, parseQuery } from "../query";
 import { clientColor, MenuRow, Popover, PresenceDot, SECTION_LABEL, STRING_CODEC, useLocalStorage, Select, timeAgo } from "../ui/ui";
+import { claudeEnv } from "../term/shell-quote";
 import { openTerminal, revealTerminal, runningAgents, TermError, useTermDock } from "../term/term-api";
 import { AgentIcon, Elapsed, type Live, useAgents } from "./agents";
+import { AccountDot, AccountTag } from "./claude-accounts";
 import { cachedScan, loadScan, starSession, subscribeScans } from "./scan";
 import { agentLabel, notLaunched, RESUME_DONE, RESUME_MODES, useResumeMode } from "./resume-modes";
 
@@ -22,8 +24,8 @@ export const agentCmd = (s: ClaudeSession) =>
   s.source === "codex"
     ? `codex resume ${s.claudeId}`
     : s.live?.kind === "bg" && s.live.job
-    ? `claude attach ${s.live.job}`
-    : `claude --resume ${s.claudeId}`;
+    ? `${claudeEnv(s.account)}claude attach ${s.live.job}`
+    : `${claudeEnv(s.account)}claude --resume ${s.claudeId}`;
 export const resumeCmd = (s: ClaudeSession) => s.repoPath ? `cd ${shq(s.repoPath)} && ${agentCmd(s)}` : agentCmd(s);
 const COPIED_MS = 60_000; // how long a copied row stays highlighted
 const RUNNING_POLL_MS = 10_000;
@@ -40,7 +42,7 @@ const SOURCE_ICONS: Record<string, { path: string; color: string }> = {
 };
 
 function SourceIcon(
-  { source, onClick }: { source: string; onClick: () => void },
+  { source, account, onClick }: { source: string; account?: string; onClick: () => void },
 ) {
   const icon = SOURCE_ICONS[source];
   return (
@@ -52,9 +54,11 @@ function SourceIcon(
     >
       {icon
         ? (
-          <svg viewBox="0 0 24 24" className="h-3 w-3" fill={icon.color}>
-            <path d={icon.path} />
-          </svg>
+          <AccountDot dir={account}>
+            <svg viewBox="0 0 24 24" className="h-3 w-3" fill={icon.color}>
+              <path d={icon.path} />
+            </svg>
+          </AccountDot>
         )
         : (
           <span className="text-[10px] font-medium text-ink-muted">
@@ -112,7 +116,7 @@ function SessionRow(
         >
           {s.starred ? "★" : "☆"}
         </button>
-        <SourceIcon source={s.source} onClick={onFilterSource} />
+        <SourceIcon source={s.source} account={s.account} onClick={onFilterSource} />
         <button
           type="button"
           onClick={onFilterStatus}
@@ -159,6 +163,7 @@ function SessionRow(
         >
           {s.title}
         </span>
+        <AccountTag dir={s.account} />
         {s.branch && (
           <span className="shrink-0 text-[10.5px] text-ink-muted">
             ⎇ {s.branch}

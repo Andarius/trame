@@ -19,7 +19,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body as T;
 }
 export const listRuns = () => call<RunSummary[]>("/api/agent/runs");
-export const startRun = (body: { cwd: string; resume?: string; mode?: string; provider?: Provider }) =>
+export const startRun = (body: { cwd: string; resume?: string; mode?: string; provider?: Provider; account?: string }) =>
   call<RunSummary>("/api/agent/runs", { method: "POST", body: JSON.stringify(body) });
 export const restartRun = (id: string) => call<{ ok: boolean }>(`/api/agent/runs/${id}/restart`, { method: "POST" });
 // an idle run continues in a Trame shell, and an idle shell's Claude in the agent view

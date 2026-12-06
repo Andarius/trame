@@ -423,7 +423,10 @@ fn resume(db: &mut Db, body: &Value) -> Result<(u16, Value)> {
     } else if agent == "codex" {
         format!("codex resume {cid}")
     } else {
-        format!("claude --resume {cid}")
+        format!(
+            "{}claude --resume {cid}",
+            crate::claude_accounts::resume_prefix(&cid)
+        )
     };
     let cwd = repo
         .as_ref()
@@ -587,7 +590,10 @@ fn resume_all(body: &Value) -> Result<(u16, Value)> {
                 if s["agent"] == "codex" {
                     format!("codex resume {id}")
                 } else {
-                    format!("claude --resume {id}")
+                    format!(
+                        "{}claude --resume {id}",
+                        crate::claude_accounts::resume_prefix(id)
+                    )
                 },
             ))
         })

@@ -39,6 +39,26 @@ pub(crate) fn transcript_dir(db: &Db, key: &str, fallback: &str) -> Result<PathB
     }
     Ok(path)
 }
+/// Every Claude account's `projects` dir, each with the config dir its sessions resume with (none for the default).
+pub(crate) fn claude_dirs(db: &Db) -> Result<Vec<(PathBuf, Option<PathBuf>)>> {
+    let single = std::env::var_os("TRACKER_CLAUDE_DIR").is_some()
+        || crate::isolated_mode()
+        || crate::scratch_path(db.settings_path()?).is_ok()
+        || crate::demo::active();
+    if single {
+        return Ok(vec![(
+            transcript_dir(db, "TRACKER_CLAUDE_DIR", "claude-projects")?,
+            None,
+        )]);
+    }
+    Ok(crate::claude_accounts::all()
+        .into_iter()
+        .map(|a| {
+            let config = a.config_dir().map(Path::to_path_buf);
+            (a.dir.join("projects"), config)
+        })
+        .collect())
+}
 fn valid_uuid(id: &str) -> bool {
     id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
 }
@@ -186,14 +206,14 @@ pub(crate) fn transcript_path(db: &Db, source: &str, id: &str) -> Result<Option<
         }));
     }
     if source == "claude" {
-        let dir = transcript_dir(db, "TRACKER_CLAUDE_DIR", "claude-projects")?;
-        let Ok(projects) = fs::read_dir(dir) else {
-            return Ok(None);
-        };
-        return Ok(projects
-            .flatten()
-            .map(|project| project.path().join(format!("{id}.jsonl")))
-            .find(|path| path.is_file()));
+        let name = format!("{id}.jsonl");
+        return Ok(claude_dirs(db)?.into_iter().find_map(|(dir, _)| {
+            fs::read_dir(dir)
+                .ok()?
+                .flatten()
+                .map(|project| project.path().join(&name))
+                .find(|path| path.is_file())
+        }));
     }
     Ok(None)
 }
@@ -219,7 +239,7 @@ fn tail(db: &Db, source: &str, id: &str) -> Result<Option<Value>> {
     reason = "values fit by construction (timestamps, ids, pids, JS-number parity)"
 )]
 fn scan(db: &mut Db, days: f64) -> Result<Value> {
-    let claude_dir = transcript_dir(db, "TRACKER_CLAUDE_DIR", "claude-projects")?;
+    let claude_dirs = claude_dirs(db)?;
     let codex_dir = transcript_dir(db, "TRACKER_CODEX_DIR", "codex-sessions")?;
     let now = now_ms();
     let cutoff = now - (days * 86_400_000.0) as i64;
@@ -277,7 +297,10 @@ fn scan(db: &mut Db, days: f64) -> Result<Value> {
     }
     // a session still running elsewhere is attached to (background) rather than resumed
     let live = crate::pty::live_claude_sessions();
-    if let Ok(projects) = fs::read_dir(&claude_dir) {
+    for (claude_dir, account) in &claude_dirs {
+        let Ok(projects) = fs::read_dir(claude_dir) else {
+            continue;
+        };
         for project in projects.flatten() {
             let name = project.file_name().to_string_lossy().into_owned();
             if !project.path().is_dir() || name.starts_with("-tmp-") {
@@ -336,6 +359,10 @@ fn scan(db: &mut Db, days: f64) -> Result<Value> {
                     now,
                 );
                 item["ended"] = transcript::ending(&tail, false);
+                // the config dir `claude --resume` needs, for an account other than the default
+                if let Some(account) = account {
+                    item["account"] = json!(account);
+                }
                 if let Some(live) = live.get(id) {
                     item["live"] = live.clone();
                 }
@@ -385,7 +412,7 @@ fn scan(db: &mut Db, days: f64) -> Result<Value> {
             .cmp(&a["sessions"][0]["lastActive"].as_str())
     });
     Ok(
-        json!({"groups":groups,"total":found.len(),"dir":format!("{} + {}",claude_dir.display(),codex_dir.display()),"node":db.origin}),
+        json!({"groups":groups,"total":found.len(),"dir":claude_dirs.iter().map(|(d, _)| d.display().to_string()).chain([codex_dir.display().to_string()]).collect::<Vec<_>>().join(" + "),"node":db.origin}),
     )
 }
 /// Adds or removes the transcript's `source:id` key in a settings list; `field` names the body's boolean.

@@ -630,9 +630,10 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
         // the background sessions `/fork` started, by the session they were forked from
         (Method::GET, ["", "api", "term", "forks"]) => {
             let forks = crate::blocking::spawn(|| {
-                claude_dir()
-                    .map(|d| background_forks(&d.join("jobs")))
-                    .unwrap_or_default()
+                crate::claude_accounts::all()
+                    .iter()
+                    .flat_map(|a| background_forks(&a.dir.join("jobs"), a.config_dir()))
+                    .collect::<Vec<_>>()
             })
             .await
             .unwrap_or_default();
@@ -648,9 +649,10 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
                     .map(str::to_owned)
                     .collect();
             let subs = crate::blocking::spawn(move || {
-                claude_dir()
-                    .map(|d| subagents(&d.join("projects"), &ids))
-                    .unwrap_or_default()
+                crate::claude_accounts::dirs()
+                    .iter()
+                    .flat_map(|d| subagents(&d.join("projects"), &ids))
+                    .collect::<Vec<_>>()
             })
             .await
             .unwrap_or_default();
@@ -834,7 +836,7 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             }
             let open = json!({
                 "cwd": outside.cwd,
-                "command": format!("claude --resume {id}"),
+                "command": format!("{}claude --resume {id}", crate::claude_accounts::resume_prefix(&id)),
                 "card": body["card"],
                 "title": body["title"],
             });
@@ -927,11 +929,11 @@ fn suspend(term: &Term) -> Result<(), &'static str> {
         .pid
         .and_then(|pid| u32::try_from(pid).ok())
         .ok_or("the shell has exited")?;
-    let dir = claude_dir();
+    let dirs = crate::claude_accounts::dirs();
     let running = running_agents(
         &crate::diagnostics::processes(),
         &[(term.id.clone(), shell)],
-        |pid| claude_session(dir.as_deref()?, pid),
+        |pid| claude_session(&dirs, pid),
     );
     let mut state = term.resume.lock().unwrap();
     if state.suspending || state.asleep.is_some() {
@@ -978,13 +980,6 @@ fn card_id(value: &Value) -> Result<Option<String>, ()> {
     }
 }
 
-/// Claude Code's config dir, where `sessions/<pid>.json` names each running CLI's transcript.
-fn claude_dir() -> Option<PathBuf> {
-    std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude")))
-}
-
 /// A background session started by `/fork`, from Claude Code's `jobs/<job>/state.json` (an internal format: unreadable records are skipped).
 #[derive(Debug, PartialEq, serde::Serialize)]
 struct Fork {
@@ -996,9 +991,10 @@ struct Fork {
     state: Option<String>, // e.g. blocked (waits on you), done, stopped
     cwd: Option<String>,
     updated_at: Option<String>, // ISO 8601
+    account: Option<String>,    // the config dir `claude attach` needs, when not the default
 }
 
-fn background_forks(jobs: &Path) -> Vec<Fork> {
+fn background_forks(jobs: &Path, account: Option<&Path>) -> Vec<Fork> {
     let Ok(dirs) = std::fs::read_dir(jobs) else {
         return Vec::new();
     };
@@ -1016,6 +1012,7 @@ fn background_forks(jobs: &Path) -> Vec<Fork> {
                 state: text(&state["state"]),
                 cwd: text(&state["cwd"]),
                 updated_at: text(&state["updatedAt"]),
+                account: account.map(|a| a.to_string_lossy().into_owned()),
             })
         })
         .collect()
@@ -1314,6 +1311,9 @@ struct AgentSession {
     /// the model of its latest reply, Claude only
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    /// the config dir of the Claude account it runs on, when not the default
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
 }
 
 #[derive(Debug, PartialEq, serde::Serialize)]
@@ -1391,10 +1391,9 @@ pub(crate) fn live_claude_sessions() -> HashMap<String, Value> {
 }
 
 fn claude_session_files() -> Vec<Value> {
-    let Some(Ok(entries)) = claude_dir().map(|d| std::fs::read_dir(d.join("sessions"))) else {
-        return Vec::new();
-    };
-    entries
+    crate::claude_accounts::dirs()
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d.join("sessions")).into_iter().flatten())
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .filter_map(|e| serde_json::from_slice::<Value>(&std::fs::read(e.path()).ok()?).ok())
@@ -1499,19 +1498,30 @@ fn stop_process(pid: u32) -> bool {
     false
 }
 
-fn claude_session(dir: &Path, pid: u32) -> Option<AgentSession> {
-    let raw = std::fs::read(dir.join("sessions").join(format!("{pid}.json"))).ok()?;
+/// The session of Claude process `pid`, from whichever account's `sessions/<pid>.json` names it.
+fn claude_session(dirs: &[PathBuf], pid: u32) -> Option<AgentSession> {
+    let (at, raw) = dirs.iter().enumerate().find_map(|(at, d)| {
+        let raw = std::fs::read(d.join("sessions").join(format!("{pid}.json"))).ok()?;
+        Some((at, raw))
+    })?;
+    let dir = dirs[at].as_path();
     let file: Value = serde_json::from_slice(&raw).ok()?;
     if file["pid"].as_u64() != Some(u64::from(pid)) {
         return None;
     }
     let mut session = parse_claude_session(&file)?;
+    session.account = account_at(dirs, at);
     session.model = transcript_tail(dir, &session.id, 64 * 1024).and_then(|t| last_model(&t));
     if !session.busy && session.waiting.is_none() {
         session.follow_ups = last_reply(dir, &session.id).and_then(|text| follow_ups(&text));
         session.done = session.follow_ups.as_ref().is_some_and(Vec::is_empty);
     }
     Some(session)
+}
+
+/// The config dir `dirs[at]`, unless it is the default account's (listed first).
+fn account_at(dirs: &[PathBuf], at: usize) -> Option<String> {
+    (at > 0).then(|| dirs[at].to_string_lossy().into_owned())
 }
 
 /// The text of the last assistant message in a Claude transcript, read from its tail.
@@ -1623,6 +1633,7 @@ fn parse_claude_session(file: &Value) -> Option<AgentSession> {
         done: false,
         follow_ups: None,
         model: None,
+        account: None,
     })
 }
 
@@ -1683,9 +1694,9 @@ async fn running_in_shells() -> Vec<Running> {
             .iter()
             .filter_map(|t| Some((t.id.clone(), u32::try_from(t.pid?).ok()?)))
             .collect();
-        let dir = claude_dir();
+        let dirs = crate::claude_accounts::dirs();
         let mut running = running_agents(&crate::diagnostics::processes(), &shells, |pid| {
-            claude_session(dir.as_deref()?, pid)
+            claude_session(&dirs, pid)
         });
         for term in terms {
             let state = term.resume.lock().unwrap();
@@ -1693,8 +1704,8 @@ async fn running_in_shells() -> Vec<Running> {
                 let Some(mut item) = asleep_agent(&term.id, agent) else {
                     continue;
                 };
-                if let Some(dir) = dir.as_deref().filter(|_| item.agent == "claude") {
-                    asleep_details(dir, &mut item.session);
+                if item.agent == "claude" {
+                    asleep_details(&dirs, &mut item.session);
                 }
                 item
             } else if state.live.is_some() {
@@ -1721,7 +1732,15 @@ async fn running_in_shells() -> Vec<Running> {
 }
 
 /// What an asleep Claude agent's transcript still tells: its model, follow-ups and last activity.
-fn asleep_details(dir: &Path, session: &mut AgentSession) {
+fn asleep_details(dirs: &[PathBuf], session: &mut AgentSession) {
+    let Some(at) = dirs
+        .iter()
+        .position(|d| transcript_path(d, &session.id).is_some())
+    else {
+        return;
+    };
+    let dir = &dirs[at];
+    session.account = account_at(dirs, at);
     session.model = transcript_tail(dir, &session.id, 64 * 1024).and_then(|t| last_model(&t));
     session.follow_ups = last_reply(dir, &session.id).and_then(|text| follow_ups(&text));
     session.done = session.follow_ups.as_ref().is_some_and(Vec::is_empty);
@@ -1757,6 +1776,7 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
             done: false,
             follow_ups: None,
             model: None,
+            account: None,
         },
         asleep: true,
         suspended: agent.suspended,
@@ -1801,6 +1821,7 @@ fn running_agents(
                     done: false,
                     follow_ups: None,
                     model: None,
+                    account: None,
                 })
             };
             let found = session_of(p.pid)
@@ -1911,9 +1932,9 @@ fn snapshot() -> Vec<Saved> {
         .iter()
         .filter_map(|t| Some((t.id.clone(), u32::try_from(t.pid?).ok()?)))
         .collect();
-    let dir = claude_dir();
+    let dirs = crate::claude_accounts::dirs();
     let running = running_agents(&crate::diagnostics::processes(), &shells, |pid| {
-        claude_session(dir.as_deref()?, pid)
+        claude_session(&dirs, pid)
     });
     terms
         .iter()
@@ -2033,7 +2054,10 @@ fn resume_command(agent: &SavedAgent) -> Option<String> {
         return None;
     }
     match agent.kind.as_str() {
-        "claude" => Some(format!("claude --resume {id}")),
+        "claude" => Some(format!(
+            "{}claude --resume {id}",
+            crate::claude_accounts::resume_prefix(id)
+        )),
         "codex" => Some(format!("codex resume {id}")),
         _ => None,
     }
@@ -2411,16 +2435,31 @@ fn installed_agents() -> Vec<Value> {
         .lines()
         .filter_map(|l| l.trim().strip_prefix("@@"))
         .collect();
+    let accounts = crate::claude_accounts::all();
     AGENTS
         .iter()
         .filter(|(c, _)| found.contains(c))
-        .map(|(c, label)| json!({"command":c,"label":label}))
+        .flat_map(|&(c, label)| match c {
+            "claude" if accounts.len() > 1 => accounts.iter().map(|a| claude_entry(a, label)).collect(),
+            _ => vec![json!({"command":c,"label":label})],
+        })
         .chain(presets.iter().filter_map(|p|{
             let terminal = found.contains(&p.name);
             let acp = found.contains(&p.bin) && crate::agent::enabled();
             (terminal || acp).then(|| json!({"command":p.name,"label":p.label,"agentProvider":acp.then_some(p.name),"agentOnly":!terminal}))
         }))
         .collect()
+}
+
+/// The launcher's entry for Claude Code on account `a`; the web names a non-default one from its `account`.
+fn claude_entry(a: &crate::claude_accounts::Account, label: &str) -> Value {
+    let dir = a.config_dir();
+    json!({
+        "command": format!("{}claude", crate::claude_accounts::env_prefix(dir)),
+        "label": label,
+        "agentProvider": "claude",
+        "account": dir,
+    })
 }
 
 const ANSI: [&str; 16] = [
@@ -2519,13 +2558,32 @@ fn parse_ghostty(config: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentSession, Outside, Saved, SavedAgent, advice_runs, card_id, find_outside, follow_ups,
-        last_model, parse_claude_session, parse_ghostty, preview_image, process_cwd, process_name,
-        reopen_plan, repo_root, resolve_cwd, running_agents, usage_rows,
+        AgentSession, Outside, Saved, SavedAgent, advice_runs, card_id, claude_session,
+        find_outside, follow_ups, last_model, parse_claude_session, parse_ghostty, preview_image,
+        process_cwd, process_name, reopen_plan, repo_root, resolve_cwd, running_agents, usage_rows,
     };
     use crate::diagnostics::Process;
     use serde_json::{Value, json};
     use std::{fs, path::Path};
+
+    #[test]
+    fn a_claude_session_names_its_account_unless_it_is_the_default() {
+        let root =
+            std::env::temp_dir().join(format!("trame-accounts-{}", uuid::Uuid::new_v4().simple()));
+        let dirs = [root.join(".claude"), root.join(".claude-l")];
+        for (dir, pid) in [(&dirs[0], 41), (&dirs[1], 42)] {
+            fs::create_dir_all(dir.join("sessions")).unwrap();
+            let file = json!({"pid": pid, "sessionId": format!("s-{pid}"), "status": "busy"});
+            fs::write(dir.join(format!("sessions/{pid}.json")), file.to_string()).unwrap();
+        }
+        let account = |pid| claude_session(&dirs, pid).map(|s| s.account);
+        assert_eq!(account(41), Some(None));
+        assert_eq!(
+            account(42),
+            Some(Some(dirs[1].to_string_lossy().into_owned()))
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     fn proc(pid: u32, ppid: u32, name: &str, args: &[&str]) -> Process {
         Process {
@@ -2601,6 +2659,7 @@ mod tests {
             done: false,
             follow_ups: None,
             model: None,
+            account: None,
         };
         let session = |pid| match pid {
             11 => Some(claude("c-1")),

@@ -2,6 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { termToken } from "../term/term-api";
 import { type AgentDest, isProvider, type Provider, PROVIDER_LABEL, useAgentDest } from "./agent-run";
 import { AgentIcon } from "./agents";
+import {
+  ACCOUNT_COLOR,
+  ACCOUNT_COLORS,
+  type AccountColor,
+  type ClaudeAccount,
+  accountHint,
+  saveClaudeAccount,
+  useClaudeAccounts,
+} from "./claude-accounts";
 
 // Per-provider choice of where new and resumed sessions open; absent means the terminal.
 export function AgentViewSettings() {
@@ -14,6 +23,7 @@ export function AgentViewSettings() {
         Trame never handles its login.
       </p>
       {Object.keys(PROVIDER_LABEL).filter(isProvider).map((provider) => <Row key={provider} provider={provider} />)}
+      <ClaudeAccounts />
       <RelaySettings />
     </div>
   );
@@ -144,5 +154,60 @@ function Row({ provider }: { provider: Provider }) {
         ))}
       </div>
     </div>
+  );
+}
+
+// with several Claude logins: how a non-default one is marked (a dot on the logo, its name where it fits)
+function ClaudeAccounts() {
+  const accounts = useClaudeAccounts();
+  const [error, setError] = useState<string | null>(null);
+  if (accounts.length < 2) return null;
+  const save = (a: ClaudeAccount, patch: { name?: string; color?: AccountColor }) =>
+    saveClaudeAccount({ dir: a.dir, name: patch.name ?? a.name, color: patch.color ?? a.color })
+      .then(() => setError(null))
+      .catch((e: Error) => setError(e.message));
+  return (
+    <section className="flex flex-col gap-2 border-t border-line pt-4">
+      <h3 className="text-[14px] font-semibold">Claude accounts</h3>
+      <p className="m-0 text-[12.5px] leading-relaxed text-ink-muted">
+        Sessions on an account other than the default get a dot on the Claude logo and the account's name.
+      </p>
+      {accounts.map((a) => (
+        <div key={a.dir} className="flex items-center gap-3 text-[12.5px]" title={accountHint(a)}>
+          <AgentIcon a={{ harness: "claude", icon: null }} account={a.dir} />
+          {a.default
+            ? <span className="w-32 text-ink-muted">Default, not marked</span>
+            : (
+              <input
+                key={a.name}
+                defaultValue={a.name}
+                maxLength={24}
+                aria-label="Account name"
+                placeholder="Name"
+                className="w-32 rounded-md border border-line bg-transparent px-2 py-1 text-[12.5px] outline-none focus:border-copper/60"
+                onBlur={(e) => e.target.value.trim() !== a.name && void save(a, { name: e.target.value.trim() })}
+                onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+              />
+            )}
+          {!a.default && (
+            <span className="flex gap-1.5">
+              {ACCOUNT_COLORS.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  aria-label={c}
+                  aria-pressed={a.color === c}
+                  onClick={() => void save(a, { color: c })}
+                  className={`h-3.5 w-3.5 rounded-full ${a.color === c ? "ring-2 ring-ink-soft ring-offset-2 ring-offset-panel" : ""}`}
+                  style={{ background: ACCOUNT_COLOR[c] }}
+                />
+              ))}
+            </span>
+          )}
+          <span className="min-w-0 truncate text-ink-muted">{a.email ?? a.dir}</span>
+        </div>
+      ))}
+      {error && <p className="m-0 text-[12px] text-blocked">{error}</p>}
+    </section>
   );
 }

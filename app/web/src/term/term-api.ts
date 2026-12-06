@@ -57,7 +57,8 @@ export const termTheme = () =>
   (theme ??= call("/api/term/theme").then((t) => (t as TermTheme | null), () => null));
 
 // agent CLIs installed for the user (pty.rs asks their login shell), for the + menu
-export type TermAgent = { command: string; label: string; agentProvider?: Provider | null; agentOnly?: boolean };
+// `account`: Claude on this config dir (null: the default one), listed when there are several accounts
+export type TermAgent = { command: string; label: string; agentProvider?: Provider | null; agentOnly?: boolean; account?: string | null };
 let agents: Promise<TermAgent[]> | null = null;
 export const termAgents = () =>
   (agents ??= call("/api/term/agents").then((a) => a as TermAgent[], () => {
@@ -382,6 +383,7 @@ export type Fork = {
   state: string | null; // blocked (waits on you), done, stopped, …
   cwd: string | null;
   updated_at: string | null;
+  account: string | null; // the config dir `claude attach` needs, when not the default account
 };
 export const termForks = () => call("/api/term/forks") as Promise<Fork[]>;
 // an `/advices` run: other LLMs asked for a second opinion by agent session `session`

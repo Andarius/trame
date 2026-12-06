@@ -22,6 +22,7 @@ import {
 } from "./agent-run";
 import { Diffs, HistoryRail, resultsOf, ToolInput, TurnView } from "./AgentHistory";
 import { AgentIcon } from "./agents";
+import { AccountTag } from "./claude-accounts";
 
 const STATUS: Record<RunStatus, { label: string; tone: string }> = {
   starting: { label: "starting", tone: "text-ink-faint" },
@@ -557,7 +558,8 @@ function RunBar(
   return (
     <>
       <span className="flex min-w-0 items-center gap-1.5 text-[12px]" title={state.cwd}>
-        <AgentIcon a={{ harness: state.provider ?? "claude", icon: null }} />
+        <AgentIcon a={{ harness: state.provider ?? "claude", icon: null }} account={state.account} />
+        <AccountTag dir={state.account} />
         <span className="truncate text-ink-soft">{folder}</span>
         {state.status !== "ready" && <span className={status.tone}>· {status.label}</span>}
         {(state.queued ?? 0) > 0 && <span className="text-wait" title="messages waiting for an idle moment">· {state.queued} queued</span>}
