@@ -9,6 +9,7 @@ import { GroupMenu } from "../ui/GroupMenu";
 import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, StopIcon } from "../ui/icons";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
 import { appConfirm, BOOL_CODEC, EntityIcon, enumCodec, MenuRow, Popover, PresenceDot, SECTION_LABEL, SET_CODEC, useLocalStorage } from "../ui/ui";
+import { AdviceCard, ChildCard, ForkCard, SubagentCard, useChildHover, WorkerCard } from "./ChildCard";
 import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
@@ -126,6 +127,9 @@ export function TermCards(
     const t = terms[x.term], c = byAgent.get(x.id);
     if (t && !t.card && c) terms[x.term] = { ...t, card: c };
   }
+  // a child row's hover card (subagent, /advices run, worker, fork), by row key; the rows fill it as they render
+  const hover = useChildHover();
+  const cards = new Map<string, () => React.ReactNode>();
   // `/fork` background sessions, under the agent they came from; stopped ones and those attached in a shell left out
   const [forks, setForks] = useState<Fork[]>([]);
   useEffect(() => {
@@ -337,7 +341,7 @@ export function TermCards(
           </>
         ))}
         {(forksOf.get(x.id) ?? []).sort((a, b) => forkRank(a) - forkRank(b)).map((f) => forkRow(f, x))}
-        {(x.workers ?? []).map((w) => workerRow(w))}
+        {(x.workers ?? []).map((w) => workerRow(w, x))}
         {(subsOf.get(x.id) ?? []).map((a) => subRow(a, x))}
         {(advicesOf.get(x.id) ?? []).map((a) => adviceRow(a, x))}
         <button
@@ -360,11 +364,13 @@ export function TermCards(
     const t = terms[x.term];
     const label = f.intent || f.name || f.job;
     const state = f.state === "blocked" ? "waiting" : f.state ?? "running";
+    const key = `fork:${f.job}`;
+    cards.set(key, () => <ForkCard f={f} parent={sessionLabel(x)} label={label} state={<ForkState state={state} />} pinned={hover.pinned} />);
     return (
       <button
-        key={`fork:${f.job}`}
+        key={key}
         type="button"
-        title={`${f.name ?? label} · background fork, ${state} · click to attach (${claudeEnv(f.account)}claude attach ${f.job})`}
+        {...hover.row(key)}
         onClick={async () => {
           // select the shell, so the dock shows it; a second click goes back to the same one
           const open = attached.get(f.job);
@@ -394,11 +400,15 @@ export function TermCards(
     );
   };
   // a headless agent `x` started (`codex exec` from a script): the folder it works in, its model; it runs until it exits
-  const workerRow = (w: NonNullable<TermSession["workers"]>[number]) => (
+  const workerRow = (w: NonNullable<TermSession["workers"]>[number], x: TermSession) => {
+    const key = `worker:${w.pid}`;
+    cards.set(key, () => <WorkerCard w={w} parent={sessionLabel(x)} state={<ForkState state="running" />} pinned={hover.pinned} />);
+    return (
     <div
-      key={`worker:${w.pid}`}
-      title={`${w.agent} worker started by this agent${w.cwd ? ` · ${w.cwd}` : ""}${w.model ? ` · ${w.model}` : ""} · pid ${w.pid}`}
-      className="ml-[11px] flex w-[calc(100%-11px)] items-center gap-1.5 px-2 py-0.5 text-[11.5px] text-ink-muted"
+      key={key}
+      tabIndex={0}
+      {...hover.row(key)}
+      className="ml-[11px] flex w-[calc(100%-11px)] items-center gap-1.5 rounded-md px-2 py-0.5 text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
     >
       <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
       <ForkState state="running" />
@@ -407,13 +417,18 @@ export function TermCards(
       {w.model && <span className="shrink-0 text-[10.5px] text-ink-faint">{w.model.replace(/^gpt-[\d.]+-/, "")}</span>}
       <span className="shrink-0 text-[10.5px] text-ink-faint">worker</span>
     </div>
-  );
+    );
+  };
   // a subagent of `x`: what it was asked, its type and model on hover; how long it has run, or since it finished
-  const subRow = (a: Subagent, x: TermSession) => (
+  const subRow = (a: Subagent, x: TermSession) => {
+    const key = `sub:${a.id}`;
+    cards.set(key, () => <SubagentCard a={a} parent={sessionLabel(x)} state={<ForkState state={a.done ? "done" : "running"} />} pinned={hover.pinned} />);
+    return (
     <div
-      key={`sub:${a.id}`}
-      title={[a.kind, a.model, a.done ? "finished" : "running"].filter(Boolean).join(" · ")}
-      className="ml-[19px] flex w-[calc(100%-19px)] items-center gap-1.5 px-2 py-0.5 text-[11.5px] text-ink-muted"
+      key={key}
+      tabIndex={0}
+      {...hover.row(key)}
+      className="ml-[19px] flex w-[calc(100%-19px)] items-center gap-1.5 rounded-md px-2 py-0.5 text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
     >
       <ForkState state={a.done ? "done" : "running"} />
       <AgentIcon a={{ harness: x.agent, icon: null }} account={x.account} />
@@ -421,30 +436,36 @@ export function TermCards(
       {a.model && <span className="shrink-0 font-mono text-[10px] text-ink-faint/70">{a.model}</span>}
       <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">{subAge(a)}</span>
     </div>
-  );
+    );
+  };
   // an `/advices` run `x` asked: a click shows the answers (or follows the advisors while they run) in a new shell
   const adviceRow = (a: Advice, x: TermSession) => {
     const t = terms[x.term];
     const failed = a.advisors.filter((v) => v.status === "failed").map((v) => v.name);
+    const key = `adv:${a.run}`;
+    const state = a.done ? (failed.length ? "failed" : "done") : "running";
+    cards.set(key, () => (
+      <AdviceCard a={a} parent={sessionLabel(x)} state={<ForkState state={state} />} pinned={hover.pinned} harness={(n) => ADVISOR_HARNESS[n] ?? n} />
+    ));
     return (
       <button
-        key={`adv:${a.run}`}
+        key={key}
         type="button"
-        title={`/advices · ${a.advisors.map((v) => `${v.name} ${v.status}`).join(", ")} · click to read the answers`}
+        {...hover.row(key)}
         onClick={() =>
           void openTerminal({
             cwd: a.dir,
             card: t?.card ?? null,
             project: t?.project ?? null,
-            title: `advices: ${a.question}`,
+            title: `advices: ${a.question.split("\n")[0].slice(0, 80)}`,
             command: a.done ? "less answers/*.md" : "tail -f raw/*.log",
           })}
         className="ml-[19px] flex w-[calc(100%-19px)] items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
       >
-        <ForkState state={a.done ? (failed.length ? "failed" : "done") : "running"} />
+        <ForkState state={state} />
         <span className="flex shrink-0 items-center -space-x-[3px]">
           {a.advisors.map((v) => (
-            <span key={v.name} title={`${v.name} ${v.status}`} className={`inline-flex ${v.status === "failed" ? "opacity-35 grayscale" : ""}`}>
+            <span key={v.name} className={`inline-flex ${v.status === "failed" ? "opacity-35 grayscale" : ""}`}>
               <AgentIcon a={{ harness: ADVISOR_HARNESS[v.name] ?? v.name, icon: null }} />
             </span>
           ))}
@@ -842,6 +863,11 @@ export function TermCards(
           onClose={() => setLinkFor(null)}
           onLinked={(c) => c && onSelect(c)}
         />
+      )}
+      {hover.shown && hover.anchor && cards.has(hover.shown) && (
+        <ChildCard anchor={hover.anchor} pinned={hover.pinned} onEnter={hover.card.onMouseEnter} onLeave={hover.card.onMouseLeave} onClose={hover.close}>
+          {cards.get(hover.shown)!()}
+        </ChildCard>
       )}
     </nav>
   );
