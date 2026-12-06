@@ -449,7 +449,7 @@ impl Drop for Polling<'_> {
 /// or runs for a remote connector when `TRAME_CONNECTOR_URL` is set.
 pub(crate) async fn bridge(native: crate::routes::Native) {
     // Socket Mode needs a TLS provider, and sync (which installs one) may not have run
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let machine = match crate::startup::node_id() {
         Ok(machine) => machine,
         Err(error) => return eprintln!("connector: {error}"),

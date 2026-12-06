@@ -19,7 +19,7 @@ pub(crate) async fn serve(router: &Router) -> Result<()> {
     let key = rustls_pemfile::private_key(&mut pem("TRACKER_API_KEY", "/certs/server.key")?)?
         .context("server private key missing")?;
     let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()?
     .with_no_client_auth()

@@ -397,7 +397,7 @@ impl Sync {
         if !found {
             return None;
         }
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         Some(tokio_tungstenite::Connector::Rustls(Arc::new(
             rustls::ClientConfig::builder()
                 .with_root_certificates(roots)
