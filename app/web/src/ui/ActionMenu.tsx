@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect } from "react";
-import { MenuRow } from "./ui";
+import { MenuRow, Pill } from "./ui";
 
 export const MOD = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
 
@@ -28,7 +28,6 @@ const TONE: Record<NonNullable<ActionItem["tone"]>, [string, string]> = {
   resume: ["bg-copper/15 hover:bg-copper/20", "text-copper"],
   danger: ["hover:bg-blocked/10", "text-blocked"],
 };
-const PILL = { live: "border-live/40 text-live", wait: "border-wait/45 text-wait" };
 
 // a context menu: a state header, then grouped actions with icons, one shortcut each while it is open
 export function ActionMenu({ head, items, done, keys = true }: { head?: ActionHead; items: ActionItem[]; done: () => void; keys?: boolean }) {
@@ -73,8 +72,8 @@ export function ActionMenu({ head, items, done, keys = true }: { head?: ActionHe
           >
             <span className={i.tone ? TONE[i.tone][1] : "text-ink-faint"}>{i.icon}</span>
             <span className={`flex-1 ${i.tone ? TONE[i.tone][1] : ""}`}>{i.label}</span>
-            {i.pill && <span className={`rounded border px-1 font-mono text-[10px] ${PILL[i.pill.tone]}`}>{i.pill.text}</span>}
-            {i.saves && <span className="rounded border border-live/40 bg-live/10 px-1 font-mono text-[10px] text-live">{i.saves}</span>}
+            {i.pill && <Pill tone={i.pill.tone}>{i.pill.text}</Pill>}
+            {i.saves && <Pill tone="live" fill>{i.saves}</Pill>}
             {!i.pill && i.combo && <kbd className="min-w-4 text-right font-mono text-[10.5px] text-ink-faint">{i.combo.label}</kbd>}
           </MenuRow>
         </div>
