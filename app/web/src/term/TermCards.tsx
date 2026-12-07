@@ -652,14 +652,14 @@ export function TermCards(
           onClick={onSelectAll}
           disabled={everyShell.length === 0}
           title="show every shell"
-          className={`flex min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap text-left ${SECTION_LABEL} ${all ? "text-ink" : "hover:text-ink-soft"}`}
+          className={`flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap text-left ${SECTION_LABEL} ${all ? "text-ink" : "hover:text-ink-soft"}`}
         >
           AGENTS
           {agents > 0 && <span>· {agents}</span>}
           {asking.length > 0 && <span className="tracking-normal text-wait">· {asking.length} need{asking.length === 1 ? "s" : ""} you</span>}
         </button>
         {leftOver.length > 0 && (
-          <span className="relative mr-1">
+          <span className="relative">
             <LeftOverButton n={leftOver.length} onClick={() => setMenu(menu === "leftover" ? null : "leftover")} />
             {menu === "leftover" && (
               <Popover portal onClose={() => setMenu(null)} className="w-60 p-1">
