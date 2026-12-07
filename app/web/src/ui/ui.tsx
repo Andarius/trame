@@ -102,6 +102,9 @@ export function ClientChip(
   return <span className={cls} style={style}>{name}</span>;
 }
 
+// 412 MB, 1.2 GB
+export const fmtMem = (bytes: number) => bytes < 1e9 ? `${Math.round(bytes / 1e6)} MB` : `${(bytes / 1e9).toFixed(1)} GB`;
+
 export function timeAgo(iso: string): string {
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
   if (s < 90) return "now";
@@ -192,6 +195,9 @@ export function Modal(
 // topmost one (e.g. a Select open inside the PropertyEditor).
 const popoverStack: symbol[] = [];
 
+// a floating panel's frame (popover menus, hover cards); the border colour is the caller's
+export const POPOVER_FRAME = "rounded-lg border bg-panel-modal shadow-2xl shadow-black/60";
+
 export function Popover(
   { onClose, children, className, style, portal = false, focusOnOpen, point }: {
     onClose: () => void;
@@ -256,7 +262,7 @@ export function Popover(
       document.removeEventListener("keydown", k, true);
     };
   }, []);
-  const box = "min-w-[210px] rounded-lg border border-chipline bg-panel-modal p-1.5 shadow-2xl shadow-black/60";
+  const box = `min-w-[210px] border-chipline p-1.5 ${POPOVER_FRAME}`;
   if (portal) {
     return (
       <span ref={anchor} hidden>

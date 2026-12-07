@@ -8,7 +8,7 @@ import { AgentIcon, Elapsed, type Live, useAgents } from "../agents/agents";
 import { GroupMenu } from "../ui/GroupMenu";
 import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, StopIcon } from "../ui/icons";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
-import { appConfirm, BOOL_CODEC, EntityIcon, enumCodec, MenuRow, Popover, PresenceDot, SECTION_LABEL, SET_CODEC, useLocalStorage } from "../ui/ui";
+import { appConfirm, BOOL_CODEC, EntityIcon, enumCodec, fmtMem, MenuRow, Popover, PresenceDot, SECTION_LABEL, SET_CODEC, useLocalStorage } from "../ui/ui";
 import { AdviceCard, ChildCard, ForkCard, SubagentCard, useChildHover, WorkerCard } from "./ChildCard";
 import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
@@ -957,7 +957,6 @@ export function ForkState({ state }: { state: string }) {
 }
 
 // memory in the menu's units: MB below a gigabyte, else GB with one decimal
-export const fmtMem = (bytes: number) => bytes < 1e9 ? `${Math.round(bytes / 1e6)} MB` : `${(bytes / 1e9).toFixed(1)} GB`;
 
 export type MenuState = "idle" | "working" | "waiting" | "suspended" | "asleep";
 const STATE_LABEL: Record<MenuState, string> = { idle: "Idle", working: "Working", waiting: "Needs you", suspended: "Suspended", asleep: "Not resumed" };

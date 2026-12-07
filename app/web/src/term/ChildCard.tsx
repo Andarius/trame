@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AgentIcon } from "../agents/agents";
+import { FIELD_LABEL, fmtMem, Pill, POPOVER_FRAME, PresenceDot } from "../ui/ui";
 import type { Worker } from "./attention";
 import { claudeEnv } from "./shell-quote";
 import { type Advice, type Advisor, type Fork, type Subagent, type SubagentDetail, termSubagent } from "./term-api";
@@ -105,9 +106,7 @@ export function ChildCard({ anchor, pinned, onEnter, onLeave, onClose, width = 3
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
       style={{ left: at?.left ?? -9999, top: at?.top ?? 0, width }}
-      className={`fixed z-50 flex flex-col gap-2 rounded-[10px] border bg-panel-modal p-3 text-[12px] text-ink-soft shadow-2xl shadow-black/60 ${
-        pinned ? "border-copper/60" : "border-chipline"
-      }`}
+      className={`fixed z-50 flex flex-col gap-2 p-3 text-[12px] text-ink-soft ${POPOVER_FRAME} ${pinned ? "border-copper/60" : "border-chipline"}`}
     >
       {children}
     </div>,
@@ -136,16 +135,6 @@ function Head({ state, title, chips }: { state: ReactNode; title: string; chips?
   );
 }
 
-const TONE = {
-  plain: "border-line text-ink-muted",
-  copper: "border-copper/50 text-copper",
-  live: "border-live/45 text-live",
-  wait: "border-wait/50 text-wait",
-  bad: "border-blocked/50 text-blocked",
-};
-function Chip({ tone = "plain", children, title }: { tone?: keyof typeof TONE; children: ReactNode; title?: string }) {
-  return <span title={title} className={`whitespace-nowrap rounded border px-[5px] font-mono text-[10.5px] leading-[16px] ${TONE[tone]}`}>{children}</span>;
-}
 
 function Sub({ children }: { children: ReactNode }) {
   return <div className="-mt-1.5 truncate pl-5 text-[11px] text-ink-faint">{children}</div>;
@@ -157,7 +146,7 @@ function Facts({ model, effort, state, side }: { model: ReactNode; effort?: stri
     <div className="flex flex-col gap-1 rounded-md border border-line bg-canvas/60 px-2.5 py-2">
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink">{model}</span>
-        {effort && <Chip tone="copper" title="reasoning effort">effort {effort}</Chip>}
+        {effort && <Pill tone="copper" title="reasoning effort">effort {effort}</Pill>}
       </div>
       <div className="flex items-center gap-2 text-[11px]">
         <span className="min-w-0 flex-1 truncate">{state}</span>
@@ -182,7 +171,7 @@ function Folded({ label, text, mono = false }: { label: string; text: string; mo
   const long = text.length > 140 || text.includes("\n");
   return (
     <div className="rounded-md border border-line bg-canvas/60 px-2.5 py-2">
-      <div className="mb-1 flex items-center text-[10px] uppercase tracking-[0.06em] text-ink-faint">
+      <div className={`mb-1 flex items-center uppercase ${FIELD_LABEL}`}>
         <span className="flex-1">{label}</span>
         {long && (
           <button type="button" className="normal-case tracking-normal hover:text-ink-soft" onClick={() => setOpen(!open)}>
@@ -205,13 +194,10 @@ function Foot({ click, pinned }: { click?: string; pinned: boolean }) {
   return (
     <div className="flex items-center gap-2 border-t border-line pt-2 text-[11px] text-ink-faint">
       <span className="min-w-0 flex-1 truncate">{click}</span>
-      {pinned ? <span className="text-copper">pinned · Esc</span> : <span><Kbd>{ALT}</Kbd> pin</span>}
+      {pinned ? <span className="text-copper">pinned · Esc</span> : <span><Pill>{ALT}</Pill> pin</span>}
     </div>
   );
 }
-const Kbd = ({ children }: { children: ReactNode }) => (
-  <span className="rounded border border-line px-1 font-mono text-[10px] text-ink-muted">{children}</span>
-);
 
 // 1m 40s, 2h 05m
 export const dur = (ms: number) => {
@@ -223,8 +209,7 @@ export const dur = (ms: number) => {
 const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const kb = (b: number) => (b < 1000 ? `${b} B` : `${(b / 1000).toFixed(1)} kB`);
 const tok = (n: number) => (n < 1000 ? `${n}` : `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`);
-const mem = (b: number) => (b < 1e9 ? `${Math.round(b / 1e6)} MB` : `${(b / 1e9).toFixed(1)} GB`);
-const Live = ({ children }: { children: ReactNode }) => <span className="text-live">● {children}</span>;
+const Live = ({ children }: { children: ReactNode }) => <span className="inline-flex items-center gap-1.5 text-live"><PresenceDot state="working" />{children}</span>;
 
 // the cards, one per kind
 
@@ -245,7 +230,7 @@ export function SubagentCard({ a, parent, state, pinned }: { a: Subagent; parent
   const model = d?.model ?? a.model;
   return (
     <>
-      <Head state={state} title={a.description ?? a.kind ?? "subagent"} chips={a.kind && <Chip>{a.kind}</Chip>} />
+      <Head state={state} title={a.description ?? a.kind ?? "subagent"} chips={a.kind && <Pill>{a.kind}</Pill>} />
       <Sub>from {parent}{a.started_at ? ` · started ${clock(a.started_at)}` : ""}</Sub>
       <Facts
         model={<>{model ?? "default model"}{d?.resolved && d.resolved !== model && <span className="text-ink-faint">{` → ${d.resolved}`}</span>}</>}
@@ -257,7 +242,7 @@ export function SubagentCard({ a, parent, state, pinned }: { a: Subagent; parent
       />
       {d?.now && !a.done && (
         <div className="rounded-md border-l-2 border-live bg-canvas/60 px-2.5 py-1.5">
-          <div className="text-[10px] uppercase tracking-[0.06em] text-live">Now</div>
+          <div className={`uppercase ${FIELD_LABEL}`}>Now</div>
           <div className="truncate font-mono text-[11px] text-ink" title={d.now}>{d.now}</div>
         </div>
       )}
@@ -265,7 +250,7 @@ export function SubagentCard({ a, parent, state, pinned }: { a: Subagent; parent
         <div className="flex items-center gap-1.5">
           <span className="w-10 shrink-0 text-[11px] text-ink-faint">Tools</span>
           <span className="flex min-w-0 flex-1 flex-wrap gap-1">
-            {d.tools.slice(0, 5).map(([n, c]) => <Chip key={n}>{n} <span className="text-ink">{c}</span></Chip>)}
+            {d.tools.slice(0, 5).map(([n, c]) => <Pill key={n}>{n} <span className="text-ink">{c}</span></Pill>)}
           </span>
           <span className="shrink-0 font-mono text-[10.5px] text-ink-faint" title="tokens in its latest request · tokens it wrote">
             {d.context ? `${tok(d.context)} ctx · ` : ""}{tok(d.output)} out
@@ -300,8 +285,8 @@ export function AdviceCard({ a, parent, state, pinned, harness }: {
         state={state}
         title={`/advices · ${a.advisors.length} advisor${a.advisors.length === 1 ? "" : "s"}`}
         chips={<>
-          <Chip tone="live">{answered}/{a.advisors.length} done</Chip>
-          {failed > 0 && <Chip tone="bad">{failed} failed</Chip>}
+          <Pill tone="live">{answered}/{a.advisors.length} done</Pill>
+          {failed > 0 && <Pill tone="bad">{failed} failed</Pill>}
         </>}
       />
       <Sub>from {parent}{a.asked_at ? ` · asked ${clock(a.asked_at)}` : ""}{!a.done && a.asked_at ? ` · running ${dur(Date.now() - a.asked_at)}` : ""}</Sub>
@@ -338,19 +323,19 @@ export function WorkerCard({ w, parent, state, pinned }: { w: Worker; parent: st
   const command = [`${w.agent} exec`, ...w.flags, ...(w.prompt ? [quote(w.prompt)] : [])].join(" ");
   return (
     <>
-      <Head state={state} title={`${w.agent} exec`} chips={<><Chip>worker</Chip><Chip>pid {w.pid}</Chip></>} />
+      <Head state={state} title={`${w.agent} exec`} chips={<><Pill>worker</Pill><Pill>pid {w.pid}</Pill></>} />
       <Sub>from {parent}{w.started_at ? ` · started ${clock(w.started_at)}` : ""}</Sub>
       <Facts
         model={w.model ?? "default model"}
         effort={w.effort}
         state={<Live>running{w.started_at ? ` · ${dur(Date.now() - w.started_at)}` : ""}</Live>}
-        side={w.rss > 0 ? mem(w.rss) : undefined}
+        side={w.rss > 0 ? fmtMem(w.rss) : undefined}
       />
       {(sandbox || others.length > 0) && (
         <Row label="Flags">
           <span className="flex flex-wrap gap-1">
-            {sandbox && <Chip tone={sandbox === "none" ? "bad" : "copper"} title="sandbox">sandbox {sandbox}</Chip>}
-            {others.map((f, i) => <Chip key={i}>{f}</Chip>)}
+            {sandbox && <Pill tone={sandbox === "none" ? "bad" : "copper"} title="sandbox">sandbox {sandbox}</Pill>}
+            {others.map((f, i) => <Pill key={i}>{f}</Pill>)}
           </span>
         </Row>
       )}
@@ -369,7 +354,7 @@ export function ForkCard({ f, parent, state, label, pinned }: { f: Fork; parent:
       <Head
         state={state}
         title={f.name ?? label}
-        chips={<><Chip>fork</Chip><Chip tone={f.state === "blocked" ? "wait" : f.state === "done" ? "plain" : "live"}>{shown}</Chip></>}
+        chips={<><Pill>fork</Pill><Pill tone={f.state === "blocked" ? "wait" : f.state === "done" ? "plain" : "live"}>{shown}</Pill></>}
       />
       <Sub>forked from {parent}{f.updated_at ? ` · updated ${dur(Date.now() - Date.parse(f.updated_at))} ago` : ""}</Sub>
       {f.cwd && <Row label="Folder"><span className="font-mono text-[11px]">{f.cwd.replace(/^\/home\/[^/]+|^\/Users\/[^/]+/, "~")}</span></Row>}
