@@ -94,39 +94,51 @@ export function FollowUpsPanel({ x, onClose }: { x: TermSession; onClose: () => 
             <ul className="flex flex-col gap-1.5">
               {fu.map(({ item, state, term }) => (
                 <li key={item}>
-                  <button
-                    type="button"
-                    disabled={state === "done"}
-                    title={term ? "show the agent on it" : state === "done" ? undefined : "start an agent on it"}
+                  <FollowUpRow
+                    item={item}
+                    state={state}
+                    started={!!term}
                     onClick={() => void (term ? revealTerminal(term) : startFollowUp(x, item, { cwd: from?.cwd, card: from?.card, project: from?.project }))}
-                    className={`group/fu flex w-full items-start gap-2 rounded-md border px-2.5 py-2 text-left ${
-                      state === "done"
-                        ? "border-transparent"
-                        : state === "waiting"
-                        ? "border-wait/45 bg-panel hover:bg-hover"
-                        : "border-line bg-panel hover:bg-hover"
-                    }`}
-                  >
-                    <span className="mt-[3px] flex h-3 w-3 shrink-0 items-center justify-center">
-                      {state === "todo"
-                        ? <span aria-hidden="true" className="h-[9px] w-[9px] rounded-[2px] border border-current text-ink-faint" />
-                        : <ForkState state={state === "started" ? "idle" : state} />}
-                    </span>
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className={`text-[12.5px] leading-[1.4] ${state === "done" ? "text-ink-faint line-through" : "text-ink"}`}>{item}</span>
-                      <span className={`text-[11px] ${STATE_TONE[state]}`}>{STATE_LABEL[state]}</span>
-                    </span>
-                    {state !== "done" && (
-                      <span className="mt-px shrink-0 text-[11px] text-copper opacity-70 group-hover/fu:opacity-100">
-                        {term ? "show ▸" : "start ▸"}
-                      </span>
-                    )}
-                  </button>
+                  />
                 </li>
               ))}
             </ul>
           </div>
         )}
     </aside>
+  );
+}
+
+// one follow-up: its text and progress; a click starts an agent on it, or shows the one `started`
+export function FollowUpRow({ item, state, started, onClick }: { item: string; state: FollowUp["state"]; started: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      disabled={state === "done"}
+      title={started ? "show the agent on it" : state === "done" ? undefined : "start an agent on it"}
+      onClick={onClick}
+      className={`group/fu flex w-full items-start gap-2 rounded-md border px-2.5 py-2 text-left ${
+        state === "done"
+          ? "border-transparent"
+          : state === "waiting"
+          ? "border-wait/45 bg-panel hover:bg-hover"
+          : "border-line bg-panel hover:bg-hover"
+      }`}
+    >
+      <span className="mt-[3px] flex h-3 w-3 shrink-0 items-center justify-center">
+        {state === "todo"
+          ? <span aria-hidden="true" className="h-[9px] w-[9px] rounded-[2px] border border-current text-ink-faint" />
+          : <ForkState state={state === "started" ? "idle" : state} />}
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className={`text-[12.5px] leading-[1.4] ${state === "done" ? "text-ink-faint line-through" : "text-ink"}`}>{item}</span>
+        <span className={`text-[11px] ${STATE_TONE[state]}`}>{STATE_LABEL[state]}</span>
+      </span>
+      {state !== "done" && (
+        <span className="mt-px shrink-0 text-[11px] text-copper opacity-70 group-hover/fu:opacity-100">
+          {started ? "show ▸" : "start ▸"}
+        </span>
+      )}
+    </button>
   );
 }
