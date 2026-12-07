@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { useAgents } from "../agents/agents";
 import { CloseIcon, PinIcon } from "../ui/icons";
-import { IconButton } from "../ui/ui";
+import { CountBadge, IconButton, Pill } from "../ui/ui";
 import { type FollowUp, followUpsOf, openCount, startFollowUp, useFollowStarted } from "./follow-ups";
 import { revealTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 import { ForkState } from "./TermCards";
@@ -22,36 +22,30 @@ export function ToolStripe({ tools, open, onOpen, docked, onDocked }: {
   return (
     <nav aria-label="Tool windows" className="flex w-8 shrink-0 flex-col items-center gap-1 border-l border-line bg-sidebar py-2">
       {tools.map((t) => (
-        <button
+        <IconButton
           key={t.id}
-          type="button"
+          tone={open === t.id ? undefined : "close"}
           title={`${open === t.id ? "hide" : "show"} ${t.label}`}
           aria-label={t.label}
           aria-pressed={open === t.id}
           onClick={() => onOpen(open === t.id ? null : t.id)}
-          className={`relative grid h-7 w-7 place-items-center rounded-md ${
-            open === t.id ? "bg-active-row text-ink" : "text-ink-muted hover:bg-hover hover:text-ink"
-          }`}
+          className={`relative grid h-7 w-7 place-items-center rounded-md ${open === t.id ? "bg-active-row text-ink" : ""}`}
         >
           {t.icon}
-          {!!t.badge && (
-            <span className="absolute right-0 top-0 min-w-[12px] rounded-full bg-copper px-[3px] text-center text-[8.5px] font-semibold leading-[12px] text-canvas">
-              {t.badge}
-            </span>
-          )}
-        </button>
+          {!!t.badge && <CountBadge n={t.badge} tone="bg-copper/25 text-copper" />}
+        </IconButton>
       ))}
       <div className="flex-1" />
-      <button
-        type="button"
+      <IconButton
+        tone={docked ? undefined : "close"}
         title={docked ? "slide the panel over the terminal instead" : "dock the panel beside the terminal"}
         aria-label="Dock the panel beside the terminal"
         aria-pressed={docked}
         onClick={() => onDocked(!docked)}
-        className={`grid h-7 w-7 place-items-center rounded-md hover:bg-hover ${docked ? "text-copper" : "text-ink-faint hover:text-ink"}`}
+        className={`grid h-7 w-7 place-items-center rounded-md ${docked ? "text-copper hover:bg-hover" : ""}`}
       >
         <PinIcon size={12} />
-      </button>
+      </IconButton>
     </nav>
   );
 }
@@ -86,7 +80,7 @@ export function FollowUpsPanel({ x, onClose }: { x: TermSession; onClose: () => 
     <aside aria-label="Follow-ups" className="flex h-full w-[340px] shrink-0 flex-col border-l border-line bg-sidebar">
       <header className="flex h-9 shrink-0 items-center gap-2 border-b border-line pl-3 pr-1.5 text-[12px]">
         <span className="font-medium text-ink">Follow-ups</span>
-        {open > 0 && <span className="rounded-full border border-copper/50 px-1.5 text-[11px] text-copper">{open} left</span>}
+        {open > 0 && <Pill tone="copper">{open} left</Pill>}
         <span className="min-w-0 flex-1 truncate text-ink-faint" title={sessionLabel(x)}>{sessionLabel(x)}</span>
         <IconButton tone="close" className="grid h-6 w-6 place-items-center rounded-md hover:bg-hover" title="hide" aria-label="Hide follow-ups" onClick={onClose}>
           <CloseIcon size={12} />

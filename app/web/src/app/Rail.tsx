@@ -4,6 +4,7 @@ import { useAgents } from "../agents/agents";
 import { FRONTEND_PLUGINS } from "../plugins";
 import { useTermDock, useTermSessions } from "../term/term-api";
 import { BoardIcon, CalendarIcon, ChartIcon, GearIcon, LogoMark, SidebarIcon } from "../ui/icons";
+import { CountBadge } from "../ui/ui";
 import type { View } from "./view";
 import { WorkspaceBar } from "./WorkspaceBar";
 import { keysOf, showCombo, useKeymap } from "./keymap";
@@ -68,11 +69,7 @@ function RailButton(
 const dot = (color: string) => (
   <span className="absolute right-1 top-1 h-[7px] w-[7px] rounded-full ring-2 ring-sidebar" style={{ background: color }} />
 );
-const count = (n: number, tone = "bg-chipline text-ink-soft") => (
-  <span className={`absolute -right-0.5 -top-0.5 min-w-[15px] rounded-full px-1 text-center text-[9px] font-semibold leading-[15px] ring-2 ring-sidebar ${tone}`}>
-    {n}
-  </span>
-);
+const count = (n: number, tone?: string) => <CountBadge n={n} tone={tone} />;
 
 // Codex-style icon rail: every view one click away, with what needs you as badges; the column beside it follows the view
 export function Rail(
