@@ -94,6 +94,7 @@ fn main() -> anyhow::Result<()> {
     let webview_data = config.root.join("webview");
     // under the data root, so isolated runs keep their own size
     let window_file = config.root.join("window.json");
+    popout::init(&config.root);
     let startup = Arc::new(Mutex::new(Some((config, stop_rx))));
     let app = tauri::Builder::default().setup(move |app| {
         let resources = app.path().resource_dir()?;
@@ -122,6 +123,7 @@ fn main() -> anyhow::Result<()> {
         let save_runtime = setup_runtime.clone();
         let saved = geometry::load(&window_file);
         let (popout_port, popout_app, popout_data) = (port.clone(), handle.clone(), webview_data.clone());
+        let reopen_data = webview_data.clone();
         let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
             .data_directory(webview_data)
             .title("Trame").inner_size(saved.width, saved.height).maximized(saved.maximized);
@@ -162,6 +164,7 @@ fn main() -> anyhow::Result<()> {
                 *setup_task.lock().unwrap() = Some(backend);
                 let port = port.clone();
                 let app = handle.clone();
+                let reopen_data = reopen_data.clone();
                 let exit_code = setup_exit_code.clone();
                 let pending = ready_pending.clone();
                 setup_runtime.spawn(async move {
@@ -172,6 +175,9 @@ fn main() -> anyhow::Result<()> {
                             if window.navigate(format!("http://127.0.0.1:{bound}{query}").parse().unwrap()).is_ok() {
                                 println!("Tauri window navigated after backend bind");
                             }
+                            // the terminal and project windows open when the app last quit
+                            let reopen_app = app.clone();
+                            let _ = app.run_on_main_thread(move || popout::reopen(&reopen_app, bound, &reopen_data, allowed));
                         }
                         Err(_) => {
                             if std::env::var_os("TRAME_SMOKE_SECONDS").is_some() {
@@ -254,6 +260,7 @@ fn main() -> anyhow::Result<()> {
     }).build(tauri::generate_context!())?;
     app.run(move |app, event| match event {
         tauri::RunEvent::ExitRequested { api, .. } => {
+            popout::quitting();
             if let Some(tx) = stop.lock().unwrap().take() {
                 api.prevent_exit();
                 let _ = tx.send(());
@@ -283,6 +290,7 @@ fn main() -> anyhow::Result<()> {
         }
         // macOS Quit (menu, Cmd+Q, Apple Event) terminates without ExitRequested
         tauri::RunEvent::Exit => {
+            popout::quitting();
             if let Some(tx) = stop.lock().unwrap().take() {
                 let _ = tx.send(());
                 if let Some(backend) = task.lock().unwrap().take() {
