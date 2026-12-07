@@ -1053,10 +1053,11 @@ export function Pill({ tone = "plain", fill, className = "", ...props }: { tone?
   return <span {...props} className={`whitespace-nowrap rounded border px-1 font-mono text-[10px] leading-4 ${line} ${fill ? bg : ""} ${className}`.trim()} />;
 }
 
-// a count on the corner of an icon button (rail, tool stripe); tone sets its colours
-export function CountBadge({ n, tone = "bg-chipline text-ink-soft" }: { n: number; tone?: string }) {
+// a count on the corner of an icon button; md for the rail's 36px buttons, sm for 28px ones; tone sets its colours
+const COUNT_SIZE = { md: "min-w-[15px] px-1 text-[9px] leading-[15px]", sm: "min-w-[12px] px-[3px] text-[8.5px] leading-[12px]" };
+export function CountBadge({ n, tone = "bg-chipline text-ink-soft", size = "md" }: { n: number; tone?: string; size?: keyof typeof COUNT_SIZE }) {
   return (
-    <span className={`absolute -right-0.5 -top-0.5 min-w-[15px] rounded-full px-1 text-center text-[9px] font-semibold leading-[15px] ring-2 ring-sidebar ${tone}`}>
+    <span className={`absolute -right-0.5 -top-0.5 rounded-full text-center font-semibold ring-2 ring-sidebar ${COUNT_SIZE[size]} ${tone}`}>
       {n}
     </span>
   );

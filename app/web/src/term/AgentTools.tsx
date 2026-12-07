@@ -32,7 +32,7 @@ export function ToolStripe({ tools, open, onOpen, docked, onDocked }: {
           className={`relative grid h-7 w-7 place-items-center rounded-md ${open === t.id ? "bg-active-row text-ink" : ""}`}
         >
           {t.icon}
-          {!!t.badge && <CountBadge n={t.badge} tone="bg-copper/25 text-copper" />}
+          {!!t.badge && <CountBadge n={t.badge} size="sm" tone="bg-copper/25 text-copper" />}
         </IconButton>
       ))}
       <div className="flex-1" />
