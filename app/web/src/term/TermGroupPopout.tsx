@@ -2,11 +2,12 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { type BoardData, getBoard } from "../api";
 import { AgentIcon } from "../agents/agents";
 import { EntityIcon, IconButton, PresenceDot } from "../ui/ui";
-import { DockIcon } from "../ui/icons";
+import { DockIcon, PlusIcon } from "../ui/icons";
+import { keysOf, showCombo } from "../app/keymap";
 import { projectFor } from "./project-for";
 import { GROUP_HEAD } from "./TermCards";
 import { POPOUT_CLOSE } from "./TermPopout";
-import { adoptTerminals, ALL_AGENTS, GROUP_POPOUT, listTerms, POPOUT_CHANNEL, type PopoutMsg, repoName, revealTerminal, savedShells, sessionLabel, type TermInfo, type TermSession, useTermDock, useTermSessions } from "./term-api";
+import { adoptTerminals, ALL_AGENTS, GROUP_POPOUT, listTerms, NEW_TERMINAL, POPOUT_CHANNEL, type PopoutMsg, repoName, revealTerminal, savedShells, sessionLabel, type TermInfo, type TermSession, useTermDock, useTermSessions } from "./term-api";
 
 const TerminalDock = lazy(() => import("./TerminalDock"));
 const POLL_MS = 3000;
@@ -120,6 +121,15 @@ export function TermGroupPopout({ project }: { project: string }) {
           {p && <EntityIcon icon={p.icon} size={14} />}
           <span className="min-w-0 flex-1 truncate">{title.toUpperCase()}</span>
           <span className="tabular-nums text-ink-faint">{mine.length}</span>
+          <IconButton
+            tone="close"
+            className="grid h-6 w-6 place-items-center rounded-md hover:bg-hover"
+            title={`New terminal or agent (${keysOf("term.newHere").map((k) => showCombo(k)).join(", ")})`}
+            aria-label="New terminal or agent"
+            onClick={() => dispatchEvent(new Event(NEW_TERMINAL))}
+          >
+            <PlusIcon size={13} />
+          </IconButton>
           <IconButton
             tone="close"
             className="grid h-6 w-6 place-items-center rounded-md hover:bg-hover"
