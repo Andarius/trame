@@ -660,14 +660,7 @@ export function TermCards(
         </button>
         {leftOver.length > 0 && (
           <span className="relative mr-1">
-            <button
-              type="button"
-              title="idle agents whose follow-ups have waited over a day: suspend or resume them"
-              className={`rounded px-1 ${SECTION_LABEL} tracking-normal hover:bg-hover hover:text-ink-soft`}
-              onClick={() => setMenu(menu === "leftover" ? null : "leftover")}
-            >
-              {leftOver.length} left over ⋯
-            </button>
+            <LeftOverButton n={leftOver.length} onClick={() => setMenu(menu === "leftover" ? null : "leftover")} />
             {menu === "leftover" && (
               <Popover portal onClose={() => setMenu(null)} className="w-60 p-1">
                 <LeftOverMenu
@@ -1065,6 +1058,20 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
         metaTitle: "resident memory of the agent and the processes it started",
       }}
     />
+  );
+}
+
+// the AGENTS header's count of left-over agents, opening their menu
+export function LeftOverButton({ n, onClick }: { n: number; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      title="idle agents whose follow-ups have waited over a day: suspend or resume them"
+      className={`rounded px-1 ${SECTION_LABEL} tracking-normal hover:bg-hover hover:text-ink-soft`}
+      onClick={onClick}
+    >
+      {n} left over ⋯
+    </button>
   );
 }
 
