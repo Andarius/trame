@@ -1098,14 +1098,24 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    start_run(
+    let started = start_run(
         native,
         Provider::Claude,
         cwd,
-        Some(agent.id),
+        Some(agent.id.clone()),
         Launch::default(),
     )
-    .await
+    .await;
+    // Claude has left the shell: resume the conversation there rather than lose it
+    if !started.status().is_success() && Provider::Claude.valid_session(&agent.id) {
+        let resume = format!(
+            "{}claude --resume {}\r",
+            crate::claude_accounts::resume_prefix(&agent.id),
+            agent.id
+        );
+        crate::pty::type_into(term, resume.as_bytes());
+    }
+    started
 }
 
 /// Move an idle run back to a Trame shell: stop it, then resume the same conversation there.
