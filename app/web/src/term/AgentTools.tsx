@@ -195,6 +195,7 @@ export function FollowUpsPanel({ x, footer, onClose }: { x: TermSession; footer?
                     item={item}
                     state={state}
                     started={!!term}
+                    fork={x.agent === "claude"}
                     onClick={() => void (term ? revealTerminal(term) : startFollowUp(x, item, { cwd: from?.cwd, card: from?.card, project: from?.project }))}
                   />
                 </li>
@@ -206,13 +207,15 @@ export function FollowUpsPanel({ x, footer, onClose }: { x: TermSession; footer?
   );
 }
 
-// one follow-up: its text and progress; a click starts an agent on it, or shows the one `started`
-export function FollowUpRow({ item, state, started, onClick }: { item: string; state: FollowUp["state"]; started: boolean; onClick: () => void }) {
+// one follow-up: its text and progress; a click starts an agent on it (a `fork` of the agent's conversation), or shows the one `started`
+export function FollowUpRow(
+  { item, state, started, fork = false, onClick }: { item: string; state: FollowUp["state"]; started: boolean; fork?: boolean; onClick: () => void },
+) {
   return (
     <button
       type="button"
       disabled={state === "done"}
-      title={started ? "show the agent on it" : state === "done" ? undefined : "start an agent on it"}
+      title={started ? "show the agent on it" : state === "done" ? undefined : fork ? "fork this conversation to work on it" : "start an agent on it"}
       onClick={onClick}
       className={`group/fu flex w-full items-start gap-2 rounded-md border px-2.5 py-2 text-left ${
         state === "done"
@@ -233,7 +236,7 @@ export function FollowUpRow({ item, state, started, onClick }: { item: string; s
       </span>
       {state !== "done" && (
         <span className="mt-px shrink-0 text-[11px] text-copper opacity-70 group-hover/fu:opacity-100">
-          {started ? "show ▸" : "start ▸"}
+          {started ? "show ▸" : fork ? "fork ▸" : "start ▸"}
         </span>
       )}
     </button>

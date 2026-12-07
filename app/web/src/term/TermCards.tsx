@@ -15,7 +15,7 @@ import { NewTerminalDialog } from "./NewTerminalDialog";
 import { runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
 import { projectFor } from "./project-for";
-import { claudeEnv } from "./shell-quote";
+import { claudeEnv, claudeFork } from "./shell-quote";
 import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), or not at all
@@ -275,7 +275,7 @@ export function TermCards(
                     card: t?.card ?? null,
                     project: t?.project ?? null,
                     title: `${sessionLabel(x)} (fork)`,
-                    command: `claude --resume ${x.id} --fork-session`,
+                    command: claudeFork(x.id, x.account),
                   });
                 }
                 : undefined}
