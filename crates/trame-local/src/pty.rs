@@ -39,7 +39,6 @@ use tokio::sync::{Notify, broadcast, oneshot};
 
 /// Scrollback kept per terminal for re-attaching.
 const RING: usize = 1 << 20;
-const MAX_TERMS: usize = 32;
 pub const TOKEN_HEADER: &str = "x-trame-term";
 /// Close codes the panel acts on: re-auth, gone, superseded by another attach, too slow (reconnect).
 pub const CLOSE_AUTH: u16 = 4401;
@@ -2407,11 +2406,16 @@ type Reopen = (
 );
 
 /// What to reopen from the saved shells: folders resolved here, ids and agent sessions validated.
-fn reopen_plan(saved: Vec<Saved>, home: &Path, folders: &[(String, String)]) -> Vec<Reopen> {
+fn reopen_plan(
+    saved: Vec<Saved>,
+    home: &Path,
+    folders: &[(String, String)],
+    limit: usize,
+) -> Vec<Reopen> {
     let uuid = |v: Option<String>| v.filter(|v| crate::routes::valid_uuid(v));
     saved
         .into_iter()
-        .take(MAX_TERMS)
+        .take(limit)
         .filter_map(|s| {
             let agent = s.agent.filter(|a| {
                 a.osc
@@ -2461,7 +2465,7 @@ pub fn restore(root: &Path) -> usize {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
-    reopen_plan(saved, &home, &load_folders(root))
+    reopen_plan(saved, &home, &load_folders(root), terminal_limit(root))
         .into_iter()
         .filter_map(|(id, cwd, agent, title, card, project)| {
             let t = spawn(id, &cwd, None, &title, card, project).ok()?;
@@ -2504,6 +2508,13 @@ fn preview_image(
     )
 }
 
+/// The most shells open at once, from Settings.
+fn terminal_limit(root: &Path) -> usize {
+    crate::settings::terminal_limit(
+        &crate::settings::read(&crate::settings_file(root))["terminalLimit"],
+    )
+}
+
 async fn create(root: &Path, body: &Value) -> Response {
     // no cwd: the home directory
     let home = std::env::var("HOME").unwrap_or_default();
@@ -2523,8 +2534,13 @@ async fn create(root: &Path, body: &Value) -> Response {
                    "code":"missing_cwd","asked":asked,"repo":repo,"suggested":suggested}),
         );
     };
-    if registry().terms.lock().unwrap().len() >= MAX_TERMS {
-        return json_response(409, json!({"error":"too many terminals"}));
+    let limit = terminal_limit(root);
+    if registry().terms.lock().unwrap().len() >= limit {
+        return json_response(
+            409,
+            json!({"error":format!("{limit} terminals open, the most allowed: close one, or raise the limit in Settings › General"),
+                   "code":"terminal_limit","limit":limit}),
+        );
     }
     let command = body["command"]
         .as_str()
@@ -3382,6 +3398,7 @@ mod tests {
             ],
             Path::new("/nonexistent-home"),
             &[],
+            32,
         );
         let agent = |kind: &str| {
             Some(SavedAgent {
