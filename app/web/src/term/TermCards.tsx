@@ -652,7 +652,7 @@ export function TermCards(
           onClick={onSelectAll}
           disabled={everyShell.length === 0}
           title="show every shell"
-          className={`flex flex-1 items-center gap-1.5 text-left ${SECTION_LABEL} ${all ? "text-ink" : "hover:text-ink-soft"}`}
+          className={`flex min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap text-left ${SECTION_LABEL} ${all ? "text-ink" : "hover:text-ink-soft"}`}
         >
           AGENTS
           {agents > 0 && <span>· {agents}</span>}
@@ -1066,11 +1066,13 @@ export function LeftOverButton({ n, onClick }: { n: number; onClick: () => void 
   return (
     <button
       type="button"
-      title="idle agents whose follow-ups have waited over a day: suspend or resume them"
-      className={`whitespace-nowrap rounded px-1 ${SECTION_LABEL} tracking-normal hover:bg-hover hover:text-ink-soft`}
+      title={`${n} left over: idle agents whose follow-ups have waited over a day; suspend or resume them`}
+      aria-label={`${n} left over`}
+      className={`flex items-center gap-1 whitespace-nowrap rounded px-1 ${SECTION_LABEL} tracking-normal hover:bg-hover hover:text-ink-soft`}
       onClick={onClick}
     >
-      {`${n} left over ⋯`}
+      <MoonIcon size={11} />
+      {String(n)}
     </button>
   );
 }
