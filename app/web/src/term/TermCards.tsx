@@ -722,15 +722,7 @@ export function TermCards(
         )}
       </div>
       {popped.has(ALL_AGENTS) && (
-        <button
-          type="button"
-          onClick={() => showGroupPopout(ALL_AGENTS)}
-          title="show the window holding the agents"
-          className="mx-2 flex items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
-        >
-          <PopOutIcon size={12} />
-          {windowed(ALL_AGENTS)} in their own window · show
-        </button>
+        <PoppedLink n={windowed(ALL_AGENTS)} onShow={() => showGroupPopout(ALL_AGENTS)} title="show the window holding the agents" />
       )}
       {agents === 0 && !popped.has(ALL_AGENTS) && (
         <p className="px-2 text-[11.5px] leading-snug text-ink-muted">
@@ -750,7 +742,7 @@ export function TermCards(
       {sections.map(({ key, project, repo, xs }) => (
         <section key={key} className={`flex flex-col ${gap}`}>
           {grouping !== "none" && (
-            <div className={`group/head relative mb-0.5 flex items-center gap-1.5 rounded-md bg-well px-2 py-1 ${SECTION_LABEL}`}>
+            <div className={`group/head relative mb-0.5 ${GROUP_HEAD}`}>
               <button
                 type="button"
                 className="group/fold flex min-w-0 flex-1 items-center gap-1.5 text-left hover:text-ink-soft"
@@ -814,15 +806,7 @@ export function TermCards(
             </div>
           )}
           {project && popped.has(project) && (
-            <button
-              type="button"
-              onClick={() => showGroupPopout(project)}
-              title="show the window holding this project's agents"
-              className="mx-2 flex items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
-            >
-              <PopOutIcon size={12} />
-              {windowed(project)} in their own window · show
-            </button>
+            <PoppedLink n={windowed(project)} onShow={() => showGroupPopout(project)} title="show the window holding this project's agents" />
           )}
           {!folded.has(gkey(key)) && !(project && popped.has(project)) && (grouping === "tree"
             ? byRepo(xs).map(([r, rs]) =>
@@ -1087,6 +1071,24 @@ export function LeftOverButton({ n, onClick }: { n: number; onClick: () => void 
     >
       <MoonIcon size={11} />
       {String(n)}
+    </button>
+  );
+}
+
+// a project group's header, in the sidebar and in the agents' own window
+export const GROUP_HEAD = `flex items-center gap-1.5 rounded-md bg-well px-2 py-1 ${SECTION_LABEL}`;
+
+// in place of agents moved to a window of their own: how many, and a click to show that window
+export function PoppedLink({ n, onShow, title }: { n: number; onShow: () => void; title: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onShow}
+      title={title}
+      className="mx-2 flex items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
+    >
+      <PopOutIcon size={12} />
+      {n} in their own window · show
     </button>
   );
 }

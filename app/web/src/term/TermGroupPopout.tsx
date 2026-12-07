@@ -1,9 +1,10 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { type BoardData, getBoard } from "../api";
 import { AgentIcon } from "../agents/agents";
-import { EntityIcon, IconButton } from "../ui/ui";
+import { EntityIcon, IconButton, PresenceDot } from "../ui/ui";
 import { DockIcon } from "../ui/icons";
 import { projectFor } from "./project-for";
+import { GROUP_HEAD } from "./TermCards";
 import { POPOUT_CLOSE } from "./TermPopout";
 import { adoptTerminals, ALL_AGENTS, GROUP_POPOUT, listTerms, POPOUT_CHANNEL, type PopoutMsg, repoName, revealTerminal, savedShells, sessionLabel, type TermInfo, type TermSession, useTermDock, useTermSessions } from "./term-api";
 
@@ -138,8 +139,9 @@ export function TermGroupPopout({ project }: { project: string }) {
             const state = x.waiting ? "waiting" : x.asleep ? (x.suspended ? "suspended" : "not resumed") : x.busy ? "working" : x.done ? "done" : "idle";
             return [
               head && (
-                <div key={`head:${group}`} className={`px-2 pb-0.5 text-[10.5px] font-medium tracking-[0.8px] text-ink-faint ${i ? "pt-2" : ""}`}>
-                  {group!.toUpperCase()}
+                <div key={`head:${group}`} className={`${GROUP_HEAD} ${i ? "mt-2" : ""}`}>
+                  <EntityIcon icon={board?.projects.find((p) => p.id === projectOf(t))?.icon} size={14} />
+                  <span className="truncate">{group!.toUpperCase()}</span>
                 </div>
               ),
               <button
@@ -151,7 +153,7 @@ export function TermGroupPopout({ project }: { project: string }) {
                 } ${x.waiting ? "bg-wait/[0.14]" : ""}`}
               >
                 <span className="flex items-center gap-2">
-                  <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${x.waiting ? "bg-wait" : x.busy ? "bg-live" : "bg-ink-faint"}`} />
+                  <PresenceDot size="md" state={x.waiting ? "waiting" : x.busy ? "working" : "off"} className="shrink-0" />
                   <span className="min-w-0 flex-1 truncate">{sessionLabel(x)}</span>
                 </span>
                 <span className="flex items-center gap-1.5 pl-[15px] text-[11px] text-ink-muted">
