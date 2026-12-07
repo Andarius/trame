@@ -1,16 +1,13 @@
 import { SECTION_LABEL } from "../ui/ui";
-import { useAgentDest } from "./agent-run";
 import { useBots } from "./bot-api";
 import { BotAvatar, Glyph } from "./bot-faces";
 import { botFolder } from "./bot-stats";
 
-// The bots in the agents column, above the runs they start; hidden until the agent view is on or a bot exists.
+// The bots in the agents column, above the runs they start; shown once the bots API answers (it refuses with the agent view off).
 // `selected` is the main pane's bot selection: "bots", "bot:<id>" or "bot:new".
 export function Bots({ selected, onSelect }: { selected: string | null; onSelect: (sel: string) => void }) {
-  const [claude] = useAgentDest("claude");
-  const [codex] = useAgentDest("codex");
-  const { bots } = useBots(true);
-  if (!bots.length && claude !== "agent" && codex !== "agent" && !selected) return null;
+  const { bots, loaded } = useBots(true);
+  if (!loaded && !selected) return null;
   return (
     <section className="flex flex-col gap-0.5">
       <div className="flex items-center px-2 pb-1">
@@ -34,6 +31,11 @@ export function Bots({ selected, onSelect }: { selected: string | null; onSelect
           +
         </button>
       </div>
+      {bots.length === 0 && (
+        <p className="m-0 px-2 text-[11.5px] leading-snug text-ink-muted">
+          No bot yet. + makes one that Slack, a hook or you can start.
+        </p>
+      )}
       {bots.map((b) => (
         <button
           key={b.id}
