@@ -11,6 +11,7 @@ import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
 import { appConfirm, BOOL_CODEC, EntityIcon, enumCodec, MenuRow, Popover, SECTION_LABEL, SET_CODEC, useLocalStorage } from "../ui/ui";
 import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
+import { projectFor } from "./project-for";
 import { claudeEnv } from "./shell-quote";
 import { type Advice, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, termAdvices, termForks, termSubagents, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 
@@ -202,9 +203,10 @@ export function TermCards(
   // idle agents whose follow-ups have waited over a day, above the groups
   const leftOver = running.filter((x) => !pinned.has(x.id) && !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && isLeftOver(x, openCount(followUps(x))));
   // an agent's project: its card's, else its shell's
+  // as the dock: the card's project, else the shell's own, else its folder's
   const projectOf = (x: TermSession) => {
     const t = terms[x.term];
-    const p = (t?.card && cardOf.get(t.card)?.client_id) || t?.project;
+    const p = (t?.card && cardOf.get(t.card)?.client_id) || t?.project || projectFor(board, t?.cwd)?.id;
     return p && knownProjects.has(p) ? p : null;
   };
   // a project's agents by repo: their card's, else the folder their shell started in; a worktree counts as its repo

@@ -8,6 +8,7 @@ const board = {
     { id: "trame", name: "Trame", icon: "▲", color: null },
     { id: "obi", name: "Obitrain", icon: null, color: "#7bd88f" },
     { id: "side", name: "Side", icon: null, color: null },
+    { id: "docs", name: "Docs", icon: null, color: null, repos: [{ path: "/Users/j/docs/" }, { path: null }] },
   ],
   sessions: [
     card("/Users/j/trame", "side", "2026-10-01"),
@@ -24,6 +25,7 @@ test("terminal folder → card project", () => {
       ["/Users/j/trame/app/web", "trame"], // inside a card's repo
       ["/Users/j/trame/crates/sub/src", "side"], // the deepest repo wins
       ["/Users/j/obiapp", "obi"], // a worktree card under this folder
+      ["/Users/j/docs/site", "docs"], // a repo the project lists, with no card in it
       ["/Users/j/trame-other", null], // a prefix that is not a path boundary
       ["/Users/j", null], // home holds every repo: no match
       [undefined, null],
