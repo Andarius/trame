@@ -145,7 +145,7 @@ function Facts({ model, effort, state, side }: { model: ReactNode; effort?: stri
     <div className="flex flex-col gap-1 rounded-md border border-line bg-canvas/60 px-2.5 py-2">
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink">{model}</span>
-        {effort && <Pill tone="copper" title="reasoning effort">effort {effort}</Pill>}
+        {effort && <Pill tone="copper" title="reasoning effort">{`effort ${effort}`}</Pill>}
       </div>
       <div className="flex items-center gap-2 text-[11px]">
         <span className="min-w-0 flex-1 truncate">{state}</span>
@@ -249,7 +249,7 @@ export function SubagentCard({ a, parent, state, pinned }: { a: Subagent; parent
         <div className="flex items-center gap-1.5">
           <span className="w-10 shrink-0 text-[11px] text-ink-faint">Tools</span>
           <span className="flex min-w-0 flex-1 flex-wrap gap-1">
-            {d.tools.slice(0, 5).map(([n, c]) => <Pill key={n}>{n} <span className="text-ink">{c}</span></Pill>)}
+            {d.tools.slice(0, 5).map(([n, c]) => <Pill key={n}>{`${n} ${c}`}</Pill>)}
           </span>
           <span className="shrink-0 font-mono text-[10.5px] text-ink-faint" title="tokens in its latest request · tokens it wrote">
             {d.context ? `${tok(d.context)} ctx · ` : ""}{tok(d.output)} out
@@ -284,8 +284,8 @@ export function AdviceCard({ a, parent, state, pinned, harness }: {
         state={state}
         title={`/advices · ${a.advisors.length} advisor${a.advisors.length === 1 ? "" : "s"}`}
         chips={<>
-          <Pill tone="live">{answered}/{a.advisors.length} done</Pill>
-          {failed > 0 && <Pill tone="bad">{failed} failed</Pill>}
+          <Pill tone="live">{`${answered}/${a.advisors.length} done`}</Pill>
+          {failed > 0 && <Pill tone="bad">{`${failed} failed`}</Pill>}
         </>}
       />
       <Sub>from {parent}{a.asked_at ? ` · asked ${clock(a.asked_at)}` : ""}{!a.done && a.asked_at ? ` · running ${dur(Date.now() - a.asked_at)}` : ""}</Sub>
@@ -322,7 +322,7 @@ export function WorkerCard({ w, parent, state, pinned }: { w: Worker; parent: st
   const command = [`${w.agent} exec`, ...w.flags, ...(w.prompt ? [quote(w.prompt)] : [])].join(" ");
   return (
     <>
-      <Head state={state} title={`${w.agent} exec`} chips={<><Pill>worker</Pill><Pill>pid {w.pid}</Pill></>} />
+      <Head state={state} title={`${w.agent} exec`} chips={<><Pill>worker</Pill><Pill>{`pid ${w.pid}`}</Pill></>} />
       <Sub>from {parent}{w.started_at ? ` · started ${clock(w.started_at)}` : ""}</Sub>
       <Facts
         model={w.model ?? "default model"}
@@ -333,7 +333,7 @@ export function WorkerCard({ w, parent, state, pinned }: { w: Worker; parent: st
       {(sandbox || others.length > 0) && (
         <Row label="Flags">
           <span className="flex flex-wrap gap-1">
-            {sandbox && <Pill tone={sandbox === "none" ? "bad" : "copper"} title="sandbox">sandbox {sandbox}</Pill>}
+            {sandbox && <Pill tone={sandbox === "none" ? "bad" : "copper"} title="sandbox">{`sandbox ${sandbox}`}</Pill>}
             {others.map((f, i) => <Pill key={i}>{f}</Pill>)}
           </span>
         </Row>
