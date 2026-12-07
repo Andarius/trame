@@ -597,7 +597,13 @@ export function TermCards(
         >
           AGENTS
           {agents > 0 && <span>· {agents}</span>}
-          {asking.length > 0 && <span className="tracking-normal text-wait">· {asking.length} need{asking.length === 1 ? "s" : ""} you</span>}
+          {asking.length > 0 && (
+            // the dot, not "needs you", so the header fits the 240px sidebar beside the left-over count
+            <span className="inline-flex items-center gap-1 tracking-normal text-wait" title={`${asking.length} need${asking.length === 1 ? "s" : ""} you`}>
+              · <PresenceDot state="waiting" size="md" />
+              {asking.length}
+            </span>
+          )}
         </button>
         {leftOver.length > 0 && (
           <span className="relative">
