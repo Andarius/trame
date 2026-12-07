@@ -390,11 +390,21 @@ export const termForks = () => call("/api/term/forks") as Promise<Fork[]>;
 export type Advice = {
   run: string;
   session: string;
-  question: string;
-  advisors: { name: string; status: string }[];
+  question: string; // without the standard no-tools preamble
+  advisors: Advisor[];
   done: boolean;
   dir: string;
   asked_at: number | null;
+  context_bytes: number | null;
+  prompt_bytes: number | null;
+};
+export type Advisor = {
+  name: string;
+  status: string; // running, ok, failed, pending
+  model: string | null;
+  effort: string | null;
+  seconds: number | null;
+  exit_code: number | null;
 };
 export const termAdvices = () => call("/api/term/advices") as Promise<Advice[]>;
 // a subagent a Claude session spawned, running or finished in the last minutes
@@ -410,6 +420,21 @@ export type Subagent = {
 };
 export const termSubagents = (sessions: string[]) =>
   call(`/api/term/subagents?sessions=${encodeURIComponent(sessions.join(","))}`) as Promise<Subagent[]>;
+// what a subagent was asked and has done so far, for its hover card
+export type SubagentDetail = {
+  prompt: string | null;
+  model: string | null; // as asked, e.g. sonnet
+  resolved: string | null; // as run, e.g. claude-sonnet-5-5
+  effort: string | null;
+  background: boolean;
+  depth: number | null;
+  tools: [string, number][]; // calls by tool, most first
+  now: string | null; // the call it waits on, while it runs
+  context: number | null; // tokens in its latest request
+  output: number; // tokens it wrote
+};
+export const termSubagent = (session: string, id: string) =>
+  call(`/api/term/subagents/${encodeURIComponent(session)}/${encodeURIComponent(id)}`) as Promise<SubagentDetail>;
 
 // stop an agent's current turn, as Esc in its shell would
 // the Terminals footer: plan windows from settings' usageCommand, this host, the other hosts syncing with it

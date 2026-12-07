@@ -8,12 +8,15 @@ import { AgentIcon, Elapsed, type Live, useAgents } from "../agents/agents";
 import { GroupMenu } from "../ui/GroupMenu";
 import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, StopIcon } from "../ui/icons";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
-import { appConfirm, BOOL_CODEC, EntityIcon, enumCodec, MenuRow, Popover, PresenceDot, SECTION_LABEL, SET_CODEC, useLocalStorage } from "../ui/ui";
+import { appConfirm, BOOL_CODEC, EntityIcon, enumCodec, fmtMem, MenuRow, Popover, PresenceDot, SECTION_LABEL, SET_CODEC, useLocalStorage } from "../ui/ui";
+import { AdviceCard, ChildCard, ForkCard, SubagentCard, useChildHover, WorkerCard } from "./ChildCard";
 import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
+import { runsBySession, usePolledRuns } from "./children";
+import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
 import { projectFor } from "./project-for";
 import { claudeEnv } from "./shell-quote";
-import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, termAdvices, termForks, termSubagents, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), or not at all
 const GROUPINGS = ["tree", "paths", "project", "none"] as const;
@@ -103,8 +106,7 @@ export function TermCards(
   };
   // agents kept at the top of the list, by session id
   const [pinned, setPinned] = useLocalStorage("trame:termPinned", new Set<string>(), SET_CODEC);
-  // "<agent session>\n<follow-up>" → the shell started on it
-  const [started, setStarted] = useLocalStorage<Record<string, string>>("trame:termFollowStarted", {}, FOLLOW_CODEC);
+  const started = useFollowStarted();
   const [menuFor, setMenuFor] = useState<string | null>(null); // the project right-clicked for a new terminal
   const [newOpen, setNewOpen] = useState(false);
   const [linkFor, setLinkFor] = useState<string | null>(null); // the shell to link to a card
@@ -126,14 +128,9 @@ export function TermCards(
     const t = terms[x.term], c = byAgent.get(x.id);
     if (t && !t.card && c) terms[x.term] = { ...t, card: c };
   }
-  // `/fork` background sessions, under the agent they came from; stopped ones and those attached in a shell left out
-  const [forks, setForks] = useState<Fork[]>([]);
-  useEffect(() => {
-    const load = () => !document.hidden && termForks().then(setForks).catch(() => {});
-    load();
-    const t = setInterval(load, FORKS_POLL_MS);
-    return () => clearInterval(t);
-  }, []);
+  // a child row's hover card (subagent, /advices run, worker, fork), by row key; the rows fill it as they render
+  const hover = useChildHover();
+  const cards = new Map<string, () => React.ReactNode>();
   // the agents running in Trame on other devices, through the hub
   const [fleet, setFleet] = useState<Device[]>([]);
   useEffect(() => {
@@ -144,38 +141,8 @@ export function TermCards(
     const t = setInterval(load, FLEET_POLL_MS);
     return () => clearInterval(t);
   }, []);
-  // `/advices` runs, under the agent that asked them
-  const [advices, setAdvices] = useState<Advice[]>([]);
-  useEffect(() => {
-    const load = () => !document.hidden && termAdvices().then(setAdvices).catch(() => {});
-    load();
-    const t = setInterval(load, FORKS_POLL_MS);
-    return () => clearInterval(t);
-  }, []);
-  const advicesOf = new Map<string, Advice[]>();
-  for (const a of [...advices].sort((a, b) => (b.asked_at ?? 0) - (a.asked_at ?? 0))) {
-    advicesOf.set(a.session, [...(advicesOf.get(a.session) ?? []), a]);
-  }
-  // the subagents of the Claude sessions in shells, running ones first
-  const claudeIds = termSessions.filter((x) => x.agent === "claude").map((x) => x.id).sort().join(",");
-  const [subs, setSubs] = useState<Subagent[]>([]);
-  useEffect(() => {
-    if (!claudeIds) return setSubs([]);
-    const load = () => !document.hidden && termSubagents(claudeIds.split(",")).then(setSubs).catch(() => {});
-    load();
-    const t = setInterval(load, SUBAGENTS_POLL_MS);
-    return () => clearInterval(t);
-  }, [claudeIds]);
-  const subsOf = new Map<string, Subagent[]>();
-  for (const a of [...subs].sort((a, b) => Number(a.done) - Number(b.done) || (b.updated_at ?? 0) - (a.updated_at ?? 0))) {
-    subsOf.set(a.session, [...(subsOf.get(a.session) ?? []), a]);
-  }
-  const inShell = new Set(termSessions.map((x) => x.id));
-  const forksOf = new Map<string, Fork[]>();
-  for (const f of forks) {
-    if (f.state === "stopped" || inShell.has(f.id) || (f.state === "done" && sinceMs(f.updated_at) > FORK_DONE_MS)) continue;
-    forksOf.set(f.parent, [...(forksOf.get(f.parent) ?? []), f]);
-  }
+  // each agent's /fork jobs, /advices runs and subagents (polled with the Runs tool window)
+  const runs = runsBySession(usePolledRuns(termSessions.filter((x) => x.agent === "claude").map((x) => x.id)), termSessions);
   // the hooks report model, step and question per card: an agent gets its shell's card's
   const liveOf = (x: TermSession) => {
     const c = terms[x.term]?.card;
@@ -183,16 +150,7 @@ export function TermCards(
   };
   const isWaiting = (x: TermSession) => !!x.waiting || liveOf(x)?.state === "waiting";
   // each follow-up an agent was started on, by its shell: that agent's state is the item's progress
-  const followUps = (x: TermSession): FollowUp[] =>
-    (x.follow_ups ?? []).map((item) => {
-      const term = started[`${x.id}\n${item}`];
-      if (!term) return { item, state: "todo" };
-      const shell = terms[term];
-      const agent = termSessions.find((s) => s.term === term);
-      if (!shell || shell.exited || agent?.done) return { item, state: "done" };
-      const state = !agent ? "started" : isWaiting(agent) ? "waiting" : agent.busy ? "running" : "started";
-      return { item, state, term };
-    });
+  const followUps = (x: TermSession) => followUpsOf(x, started, terms, termSessions, isWaiting);
   // agents in their project's own window are listed there, not here
   const inWindow = (x: TermSession) => !!out[x.term]?.group;
   // agents waiting on you stay in their project, first in it, and are counted in the header
@@ -345,47 +303,10 @@ export function TermCards(
             <AgentLine l={l} x={x} fu={fu} repo={flat || grouping === "project" || grouping === "none" ? repoOf(x) : null} />
           </>
         ))}
-        {selectedTerm === x.term && fu.length > 0 && (
-          <ul aria-label="Follow-ups" className="ml-[19px] flex flex-col pb-0.5">
-            {fu.map(({ item, state, term }) => (
-              <li key={item}>
-                <button
-                  type="button"
-                  title={term ? `show the agent on it: ${item}` : state === "done" ? `done: ${item}` : `start an agent on it: ${item}`}
-                  disabled={state === "done"}
-                  onClick={async () => {
-                    if (term) return void revealTerminal(term);
-                    const info = await openTerminal({
-                      cwd: terms[x.term]?.cwd,
-                      card: terms[x.term]?.card ?? null,
-                      project: terms[x.term]?.project ?? null,
-                      title: item,
-                      command: `${x.agent} ${shellQuote(item)}`,
-                    });
-                    setStarted((m) => ({ ...m, [`${x.id}\n${item}`]: info.id }));
-                  }}
-                  className={`group/fu flex w-full items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] ${
-                    state === "done" ? "text-ink-faint line-through" : "text-ink-muted hover:bg-active-row hover:text-ink-soft"
-                  }`}
-                >
-                  {state === "todo"
-                    ? <span aria-hidden="true" className="mx-[1.5px] h-[9px] w-[9px] shrink-0 rounded-[2px] border border-current opacity-70" />
-                    : <ForkState state={state === "started" ? "idle" : state} />}
-                  <span className="min-w-0 flex-1 truncate">{item}</span>
-                  {state !== "done" && (
-                    <span className="shrink-0 text-[10.5px] text-copper no-underline opacity-0 group-hover/fu:opacity-100">
-                      {term ? "show ▸" : "start ▸"}
-                    </span>
-                  )}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        {(forksOf.get(x.id) ?? []).sort((a, b) => forkRank(a) - forkRank(b)).map((f) => forkRow(f, x))}
-        {(x.workers ?? []).map((w) => workerRow(w))}
-        {(subsOf.get(x.id) ?? []).map((a) => subRow(a, x))}
-        {(advicesOf.get(x.id) ?? []).map((a) => adviceRow(a, x))}
+        {(runs.get(x.id)?.forks ?? []).map((f) => forkRow(f, x))}
+        {(x.workers ?? []).map((w) => workerRow(w, x))}
+        {(runs.get(x.id)?.subs ?? []).map((a) => subRow(a, x))}
+        {(runs.get(x.id)?.advices ?? []).map((a) => adviceRow(a, x))}
         <button
           type="button"
           onClick={() => flip(pinned, setPinned, x.id)}
@@ -406,11 +327,13 @@ export function TermCards(
     const t = terms[x.term];
     const label = f.intent || f.name || f.job;
     const state = f.state === "blocked" ? "waiting" : f.state ?? "running";
+    const key = `fork:${f.job}`;
+    cards.set(key, () => <ForkCard f={f} parent={sessionLabel(x)} label={label} state={<ForkState state={state} />} pinned={hover.pinned} />);
     return (
       <button
-        key={`fork:${f.job}`}
+        key={key}
         type="button"
-        title={`${f.name ?? label} · background fork, ${state} · click to attach (${claudeEnv(f.account)}claude attach ${f.job})`}
+        {...hover.row(key)}
         onClick={async () => {
           // select the shell, so the dock shows it; a second click goes back to the same one
           const open = attached.get(f.job);
@@ -440,11 +363,15 @@ export function TermCards(
     );
   };
   // a headless agent `x` started (`codex exec` from a script): the folder it works in, its model; it runs until it exits
-  const workerRow = (w: NonNullable<TermSession["workers"]>[number]) => (
+  const workerRow = (w: NonNullable<TermSession["workers"]>[number], x: TermSession) => {
+    const key = `worker:${w.pid}`;
+    cards.set(key, () => <WorkerCard w={w} parent={sessionLabel(x)} state={<ForkState state="running" />} pinned={hover.pinned} />);
+    return (
     <div
-      key={`worker:${w.pid}`}
-      title={`${w.agent} worker started by this agent${w.cwd ? ` · ${w.cwd}` : ""}${w.model ? ` · ${w.model}` : ""} · pid ${w.pid}`}
-      className="ml-[11px] flex w-[calc(100%-11px)] items-center gap-1.5 px-2 py-0.5 text-[11.5px] text-ink-muted"
+      key={key}
+      tabIndex={0}
+      {...hover.row(key)}
+      className="ml-[11px] flex w-[calc(100%-11px)] items-center gap-1.5 rounded-md px-2 py-0.5 text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
     >
       <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
       <ForkState state="running" />
@@ -453,13 +380,18 @@ export function TermCards(
       {w.model && <span className="shrink-0 text-[10.5px] text-ink-faint">{w.model.replace(/^gpt-[\d.]+-/, "")}</span>}
       <span className="shrink-0 text-[10.5px] text-ink-faint">worker</span>
     </div>
-  );
+    );
+  };
   // a subagent of `x`: what it was asked, its type and model on hover; how long it has run, or since it finished
-  const subRow = (a: Subagent, x: TermSession) => (
+  const subRow = (a: Subagent, x: TermSession) => {
+    const key = `sub:${a.id}`;
+    cards.set(key, () => <SubagentCard a={a} parent={sessionLabel(x)} state={<ForkState state={a.done ? "done" : "running"} />} pinned={hover.pinned} />);
+    return (
     <div
-      key={`sub:${a.id}`}
-      title={[a.kind, a.model, a.done ? "finished" : "running"].filter(Boolean).join(" · ")}
-      className="ml-[19px] flex w-[calc(100%-19px)] items-center gap-1.5 px-2 py-0.5 text-[11.5px] text-ink-muted"
+      key={key}
+      tabIndex={0}
+      {...hover.row(key)}
+      className="ml-[19px] flex w-[calc(100%-19px)] items-center gap-1.5 rounded-md px-2 py-0.5 text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
     >
       <ForkState state={a.done ? "done" : "running"} />
       <AgentIcon a={{ harness: x.agent, icon: null }} account={x.account} />
@@ -467,30 +399,36 @@ export function TermCards(
       {a.model && <span className="shrink-0 font-mono text-[10px] text-ink-faint/70">{a.model}</span>}
       <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">{subAge(a)}</span>
     </div>
-  );
+    );
+  };
   // an `/advices` run `x` asked: a click shows the answers (or follows the advisors while they run) in a new shell
   const adviceRow = (a: Advice, x: TermSession) => {
     const t = terms[x.term];
     const failed = a.advisors.filter((v) => v.status === "failed").map((v) => v.name);
+    const key = `adv:${a.run}`;
+    const state = a.done ? (failed.length ? "failed" : "done") : "running";
+    cards.set(key, () => (
+      <AdviceCard a={a} parent={sessionLabel(x)} state={<ForkState state={state} />} pinned={hover.pinned} harness={(n) => ADVISOR_HARNESS[n] ?? n} />
+    ));
     return (
       <button
-        key={`adv:${a.run}`}
+        key={key}
         type="button"
-        title={`/advices · ${a.advisors.map((v) => `${v.name} ${v.status}`).join(", ")} · click to read the answers`}
+        {...hover.row(key)}
         onClick={() =>
           void openTerminal({
             cwd: a.dir,
             card: t?.card ?? null,
             project: t?.project ?? null,
-            title: `advices: ${a.question}`,
+            title: `advices: ${a.question.split("\n")[0].slice(0, 80)}`,
             command: a.done ? "less answers/*.md" : "tail -f raw/*.log",
           })}
         className="ml-[19px] flex w-[calc(100%-19px)] items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
       >
-        <ForkState state={a.done ? (failed.length ? "failed" : "done") : "running"} />
+        <ForkState state={state} />
         <span className="flex shrink-0 items-center -space-x-[3px]">
           {a.advisors.map((v) => (
-            <span key={v.name} title={`${v.name} ${v.status}`} className={`inline-flex ${v.status === "failed" ? "opacity-35 grayscale" : ""}`}>
+            <span key={v.name} className={`inline-flex ${v.status === "failed" ? "opacity-35 grayscale" : ""}`}>
               <AgentIcon a={{ harness: ADVISOR_HARNESS[v.name] ?? v.name, icon: null }} />
             </span>
           ))}
@@ -889,13 +827,17 @@ export function TermCards(
           onLinked={(c) => c && onSelect(c)}
         />
       )}
+      {hover.shown && hover.anchor && cards.has(hover.shown) && (
+        <ChildCard anchor={hover.anchor} pinned={hover.pinned} onEnter={hover.card.onMouseEnter} onLeave={hover.card.onMouseLeave} onClose={hover.close}>
+          {cards.get(hover.shown)!()}
+        </ChildCard>
+      )}
     </nav>
   );
 }
 
 // the repo a folder belongs to, by name: a worktree <repo>/.scratch/<wt> (or .worktrees/, .claude/worktrees/) is <repo>
 
-const FORKS_POLL_MS = 10_000;
 const FLEET_POLL_MS = 5_000;
 type RemoteAgent = {
   id: string;
@@ -910,20 +852,16 @@ type RemoteAgent = {
   asleep?: boolean;
 };
 type Device = { device: string; label: string; kind?: "laptop" | "desktop" | "server"; at: number; agents: RemoteAgent[] };
-const SUBAGENTS_POLL_MS = 5_000;
 const subAge = (a: Subagent) => {
   const at = a.done ? a.updated_at : a.started_at;
   return at ? age(at) : "";
 };
 // the shell each fork was attached in from here, by job
 const attached = new Map<string, string>();
-const FORK_DONE_MS = 12 * 3600_000; // a finished fork stays listed this long
 // waiting on you first, then working, then finished
-const forkRank = (f: Fork) => (f.state === "blocked" ? 0 : f.state === "done" ? 2 : 1);
-const sinceMs = (iso: string | null) => (iso ? Date.now() - Date.parse(iso) : Infinity);
 // the harness logo for an `/advices` advisor
 // /advices advisor names → the CLI that runs them (collect.py: glm via pi, neon and gemini via agy)
-const ADVISOR_HARNESS: Record<string, string> = {
+export const ADVISOR_HARNESS: Record<string, string> = {
   fable: "claude",
   "vibe-large": "vibe",
   gemini: "agy",
@@ -934,7 +872,7 @@ const ADVISOR_HARNESS: Record<string, string> = {
 
 
 // a fork's or advice run's state: a spinner while it runs, a check once done, a cross if it failed, a question mark when it waits on you
-function ForkState({ state }: { state: string }) {
+export function ForkState({ state }: { state: string }) {
   const cls = "h-3 w-3 shrink-0";
   if (state === "done") {
     return (
@@ -977,7 +915,6 @@ function ForkState({ state }: { state: string }) {
 }
 
 // memory in the menu's units: MB below a gigabyte, else GB with one decimal
-export const fmtMem = (bytes: number) => bytes < 1e9 ? `${Math.round(bytes / 1e6)} MB` : `${(bytes / 1e9).toFixed(1)} GB`;
 
 export type MenuState = "idle" | "working" | "waiting" | "suspended" | "asleep";
 const STATE_LABEL: Record<MenuState, string> = { idle: "Idle", working: "Working", waiting: "Needs you", suspended: "Suspended", asleep: "Not resumed" };
@@ -1143,14 +1080,6 @@ const seen = (x: TermSession) => x.updated_at ?? x.started_at ?? 0;
 const LEFT_OVER_MS = 24 * 3600_000;
 // open follow-ups, untouched for over a day
 const isLeftOver = (x: TermSession, open: number) => open > 0 && seen(x) > 0 && Date.now() - seen(x) > LEFT_OVER_MS;
-// a follow-up and the agent started on it, if any: "started" is idle without having finished
-type FollowUp = { item: string; state: "todo" | "running" | "waiting" | "started" | "done"; term?: string };
-const openCount = (fu: FollowUp[]) => fu.filter((f) => f.state !== "done").length;
-const FOLLOW_CODEC = {
-  parse: (r: string) => Object.fromEntries(Object.entries(JSON.parse(r) as Record<string, unknown>).filter(([, v]) => typeof v === "string")) as Record<string, string>,
-  stringify: (v: Record<string, string>) => JSON.stringify(v),
-};
-const shellQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 // one notch per follow-up: done, under way, not started
 function FollowBar({ fu }: { fu: FollowUp[] }) {

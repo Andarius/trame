@@ -10,7 +10,14 @@ use std::{
 static CACHE: OnceLock<Mutex<HashMap<String, (Instant, Value)>>> = OnceLock::new();
 static DEFAULTS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 fn run(program: &str, args: &[&str], host: Option<&str>) -> Option<String> {
+    run_at(program, args, host, None)
+}
+/// `run` in folder `cwd`, for commands that read its checkout (`gh pr view` without a number).
+fn run_at(program: &str, args: &[&str], host: Option<&str>, cwd: Option<&str>) -> Option<String> {
     let mut command = Command::new(program);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
     command
         .args(args)
         .env("PATH", crate::cli::user_path())
@@ -285,6 +292,65 @@ pub fn merged_gitlab(host: &str, since: NaiveDate) -> Option<Vec<Merged>> {
     Some(out)
 }
 
+/// The pull request of the branch checked out in `cwd`, with its CI checks; null when there is none (or no `gh`).
+pub fn branch_pr(cwd: &str, offline: bool) -> Value {
+    if offline {
+        return Value::Null;
+    }
+    let key = format!("branch:{cwd}");
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((at, value)) = cache.lock().unwrap().get(&key) {
+        if at.elapsed() < Duration::from_mins(1) {
+            return value.clone();
+        }
+    }
+    let fields = "number,title,url,state,isDraft,headRefName,baseRefName,additions,deletions,statusCheckRollup";
+    let value = run_at("gh", &["pr", "view", "--json", fields], None, Some(cwd))
+        .and_then(|out| serde_json::from_str::<Value>(&out).ok())
+        .map_or(Value::Null, |pr| {
+            json!({
+                "number": pr["number"], "title": pr["title"], "url": pr["url"], "state": pr["state"],
+                "draft": pr["isDraft"], "head": pr["headRefName"], "base": pr["baseRefName"],
+                "additions": pr["additions"], "deletions": pr["deletions"],
+                "checks": checks(&pr["statusCheckRollup"]),
+            })
+        });
+    cache
+        .lock()
+        .unwrap()
+        .insert(key, (Instant::now(), value.clone()));
+    value
+}
+
+/// `gh`'s status check rollup as `{name, state: done|failed|running|skipped, seconds}`: check runs and commit statuses.
+fn checks(rollup: &Value) -> Vec<Value> {
+    let ms = |v: &Value| {
+        v.as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|t| t.timestamp_millis())
+    };
+    rollup
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            let name = c["name"].as_str().or(c["context"].as_str()).unwrap_or("check");
+            let state = match (c["status"].as_str(), c["conclusion"].as_str(), c["state"].as_str()) {
+                (Some(status), _, _) if status != "COMPLETED" => "running",
+                (_, Some("SUCCESS"), _) | (_, _, Some("SUCCESS")) => "done",
+                (_, Some("SKIPPED" | "NEUTRAL"), _) => "skipped",
+                (_, _, Some("PENDING" | "EXPECTED")) => "running",
+                _ => "failed",
+            };
+            let seconds = ms(&c["startedAt"])
+                .zip(ms(&c["completedAt"]))
+                .filter(|_| state != "running")
+                .map(|(a, b)| (b - a).max(0) / 1000);
+            json!({"name": name, "state": state, "seconds": seconds, "started": ms(&c["startedAt"])})
+        })
+        .collect()
+}
+
 pub fn pr_info(url: &str, offline: bool) -> Value {
     if offline {
         return json!({"state":"unknown"});
@@ -304,6 +370,40 @@ pub fn pr_info(url: &str, offline: bool) -> Value {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn checks_read_check_runs_and_commit_statuses() {
+        let rollup = json!([
+            {"__typename":"CheckRun","name":"rust","status":"COMPLETED","conclusion":"SUCCESS",
+             "startedAt":"2026-12-07T10:00:00Z","completedAt":"2026-12-07T10:04:12Z"},
+            {"__typename":"CheckRun","name":"macos","status":"IN_PROGRESS","conclusion":"","startedAt":"2026-12-07T10:00:00Z"},
+            {"__typename":"CheckRun","name":"package","status":"COMPLETED","conclusion":"SKIPPED"},
+            {"__typename":"CheckRun","name":"e2e","status":"COMPLETED","conclusion":"FAILURE"},
+            {"__typename":"StatusContext","context":"deploy","state":"PENDING"},
+            {"__typename":"StatusContext","context":"lint","state":"SUCCESS"},
+        ]);
+        let got: Vec<(String, String, Option<i64>)> = super::checks(&rollup)
+            .iter()
+            .map(|c| {
+                (
+                    c["name"].as_str().unwrap().into(),
+                    c["state"].as_str().unwrap().into(),
+                    c["seconds"].as_i64(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("rust".into(), "done".into(), Some(252)),
+                ("macos".into(), "running".into(), None),
+                ("package".into(), "skipped".into(), None),
+                ("e2e".into(), "failed".into(), None),
+                ("deploy".into(), "running".into(), None),
+                ("lint".into(), "done".into(), None),
+            ]
+        );
+    }
+
     use super::*;
     #[test]
     fn pr_repo_names_github_and_gitlab_repos() {

@@ -102,6 +102,9 @@ export function ClientChip(
   return <span className={cls} style={style}>{name}</span>;
 }
 
+// 412 MB, 1.2 GB
+export const fmtMem = (bytes: number) => bytes < 1e9 ? `${Math.round(bytes / 1e6)} MB` : `${(bytes / 1e9).toFixed(1)} GB`;
+
 export function timeAgo(iso: string): string {
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
   if (s < 90) return "now";
@@ -192,6 +195,9 @@ export function Modal(
 // topmost one (e.g. a Select open inside the PropertyEditor).
 const popoverStack: symbol[] = [];
 
+// a floating panel's frame (popover menus, hover cards); the border colour is the caller's
+export const POPOVER_FRAME = "rounded-lg border bg-panel-modal shadow-2xl shadow-black/60";
+
 export function Popover(
   { onClose, children, className, style, portal = false, focusOnOpen, point }: {
     onClose: () => void;
@@ -256,7 +262,7 @@ export function Popover(
       document.removeEventListener("keydown", k, true);
     };
   }, []);
-  const box = "min-w-[210px] rounded-lg border border-chipline bg-panel-modal p-1.5 shadow-2xl shadow-black/60";
+  const box = `min-w-[210px] border-chipline p-1.5 ${POPOVER_FRAME}`;
   if (portal) {
     return (
       <span ref={anchor} hidden>
@@ -1039,6 +1045,29 @@ export function MenuRow(
 
 // the green "live" / "data" pill shared by the html and folder blocks
 export const LIVE_PILL = "rounded-full border border-chip-active-border bg-chip-active-bg px-2 py-[1px] text-[10px] font-semibold text-active";
+
+// a small bordered mono label (a state, a flag, a count, a key); fill tints its background
+const PILL_TONE = {
+  plain: ["border-line text-ink-muted", "bg-hover"],
+  copper: ["border-copper/50 text-copper", "bg-copper/10"],
+  live: ["border-live/40 text-live", "bg-live/10"],
+  wait: ["border-wait/45 text-wait", "bg-wait/10"],
+  bad: ["border-blocked/50 text-blocked", "bg-blocked/10"],
+};
+export function Pill({ tone = "plain", fill, className = "", ...props }: { tone?: keyof typeof PILL_TONE; fill?: boolean } & ComponentProps<"span">) {
+  const [line, bg] = PILL_TONE[tone];
+  return <span {...props} className={`whitespace-nowrap rounded border px-1 font-mono text-[10px] leading-4 ${line} ${fill ? bg : ""} ${className}`.trim()} />;
+}
+
+// a count on the corner of an icon button; md for the rail's 36px buttons, sm for 28px ones; tone sets its colours
+const COUNT_SIZE = { md: "min-w-[15px] px-1 text-[9px] leading-[15px]", sm: "min-w-[12px] px-[3px] text-[8.5px] leading-[12px]" };
+export function CountBadge({ n, tone = "bg-chipline text-ink-soft", size = "md" }: { n: number; tone?: string; size?: keyof typeof COUNT_SIZE }) {
+  return (
+    <span className={`absolute -right-0.5 -top-0.5 rounded-full text-center font-semibold ring-2 ring-sidebar ${COUNT_SIZE[size]} ${tone}`}>
+      {n}
+    </span>
+  );
+}
 
 // live-agent status dot: working = live, waiting = wait, off = faint; sm 6px, md 7px
 export function PresenceDot(

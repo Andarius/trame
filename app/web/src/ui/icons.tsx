@@ -310,3 +310,15 @@ export const CloseIcon = ({ size = 14 }: { size?: number }) => (
 export const AgentViewIcon = ({ size = 14 }: { size?: number }) => (
   <DockSvg size={size}><path d="M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5v-2.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z" /><path d="M5 6.5h6M5 8.5h4" /></DockSvg>
 );
+
+// tool windows on the right stripe of the Terminals view
+export const CardIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><rect x="2.5" y="3" width="11" height="10" rx="1.5" /><path d="M5 6.5h6M5 9.5h4" /></DockSvg>
+);
+export const ChecklistIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><path d="M2.5 4.5l1 1 2-2M2.5 10.5l1 1 2-2M8 4.5h5.5M8 10.5h5.5" /></DockSvg>
+);
+// an agent's runs (subagents, forks, workers, /advices): a small tree
+export const RunsIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><circle cx="4" cy="3.5" r="1.5" /><circle cx="12" cy="8" r="1.5" /><circle cx="12" cy="12.5" r="1.5" /><path d="M4 5v6.5a1 1 0 0 0 1 1h5.5M4 8h6.5" /></DockSvg>
+);

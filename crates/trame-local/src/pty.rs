@@ -658,6 +658,22 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             .unwrap_or_default();
             json_response(200, json!(subs))
         }
+        // a subagent's prompt, models and progress, for its hover card
+        (Method::GET, ["", "api", "term", "subagents", session, id]) => {
+            let (session, id) = ((*session).to_owned(), (*id).to_owned());
+            let detail = crate::blocking::spawn(move || {
+                crate::claude_accounts::dirs()
+                    .iter()
+                    .find_map(|d| subagent_detail(&d.join("projects"), &session, &id))
+            })
+            .await
+            .ok()
+            .flatten();
+            match detail {
+                Some(d) => json_response(200, json!(d)),
+                None => json_response(404, json!({"error":"no such subagent"})),
+            }
+        }
         // the sidebar's footer: plan usage from settings' `usageCommand`, this host, the hosts that sync with it
         (Method::GET, ["", "api", "term", "usage"]) => json_response(200, usage_bar(root).await),
         // the recent `/advices` runs, by the session that asked them
@@ -1095,6 +1111,134 @@ fn subagents(projects: &Path, sessions: &[String]) -> Vec<Subagent> {
     out
 }
 
+/// What a subagent was asked and has done so far, from its meta file and transcript, for its hover card.
+#[derive(Debug, Default, PartialEq, serde::Serialize)]
+struct SubagentDetail {
+    prompt: Option<String>,
+    model: Option<String>,    // as asked, e.g. sonnet
+    resolved: Option<String>, // as run, e.g. claude-sonnet-5-5
+    effort: Option<String>,
+    background: bool,
+    depth: Option<u64>,
+    tools: Vec<(String, u64)>, // calls by tool, most first
+    now: Option<String>,       // the call it waits on, while it runs
+    context: Option<u64>,      // tokens in its latest request
+    output: u64,               // tokens it wrote
+}
+
+// a subagent's prompt is cut to this many characters
+const SUBAGENT_PROMPT_MAX: usize = 4000;
+
+/// The details of subagent `id` of session `session`; `None` when it is not on disk.
+fn subagent_detail(projects: &Path, session: &str, id: &str) -> Option<SubagentDetail> {
+    use std::io::BufRead;
+    let safe = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !safe(session) || !safe(id) {
+        return None;
+    }
+    let dir = std::fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .map(|p| p.path().join(session).join("subagents"))
+        .find(|d| d.is_dir())?;
+    let meta: Value =
+        serde_json::from_slice(&std::fs::read(dir.join(format!("agent-{id}.meta.json"))).ok()?)
+            .ok()?;
+    let text = |k: &str| meta[k].as_str().map(str::to_owned);
+    let mut d = SubagentDetail {
+        model: text("model"),
+        effort: text("effort"),
+        background: meta["requestShape"] == "background",
+        depth: meta["spawnDepth"].as_u64(),
+        ..SubagentDetail::default()
+    };
+    let mut tools: Vec<(String, u64)> = Vec::new();
+    let file = std::fs::File::open(dir.join(format!("agent-{id}.jsonl"))).ok()?;
+    for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+        let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let msg = &entry["message"];
+        if entry["type"] == "user" {
+            if d.prompt.is_none() {
+                let content = &msg["content"];
+                let prompt = content.as_str().map(str::to_owned).or_else(|| {
+                    content.as_array().map(|parts| {
+                        parts
+                            .iter()
+                            .filter_map(|p| p["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                });
+                d.prompt = prompt.map(|p| p.chars().take(SUBAGENT_PROMPT_MAX).collect());
+            } else {
+                d.now = None; // a tool's result came back
+            }
+            continue;
+        }
+        if entry["type"] != "assistant" {
+            continue;
+        }
+        if let Some(m) = msg["model"].as_str().filter(|m| !m.starts_with('<')) {
+            d.resolved = Some(m.to_owned());
+        }
+        let usage = &msg["usage"];
+        d.output += usage["output_tokens"].as_u64().unwrap_or(0);
+        if let Some(context) = usage_context(usage) {
+            d.context = Some(context);
+        }
+        for part in msg["content"].as_array().into_iter().flatten() {
+            if part["type"] != "tool_use" {
+                continue;
+            }
+            let name = part["name"].as_str().unwrap_or("tool");
+            match tools.iter_mut().find(|(n, _)| n == name) {
+                Some((_, n)) => *n += 1,
+                None => tools.push((name.to_owned(), 1)),
+            }
+            d.now = Some(tool_call(name, &part["input"]));
+        }
+    }
+    if meta["finished"] == true {
+        d.now = None;
+    }
+    tools.sort_by_key(|t| std::cmp::Reverse(t.1));
+    d.tools = tools;
+    Some(d)
+}
+
+/// `Grep("audit_event", src/reports)`: a tool call with its main argument, for a glance.
+fn tool_call(name: &str, input: &Value) -> String {
+    let arg = |k: &str| input[k].as_str().filter(|v| !v.is_empty());
+    let main = [
+        "command",
+        "pattern",
+        "file_path",
+        "path",
+        "url",
+        "query",
+        "description",
+        "prompt",
+    ]
+    .iter()
+    .find_map(|k| arg(k));
+    let Some(main) = main else {
+        return name.to_owned();
+    };
+    let main: String = main
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(120)
+        .collect();
+    match arg("path").filter(|_| arg("pattern").is_some()) {
+        Some(path) => format!("{name}(\"{main}\", {path})"),
+        None => format!("{name}({main})"),
+    }
+}
+
 /// The `timestamp` of a transcript's first entry, in epoch ms.
 fn first_timestamp(path: &Path) -> Option<u64> {
     use std::io::BufRead;
@@ -1123,17 +1267,60 @@ fn advices_dir() -> Option<PathBuf> {
 struct Advice {
     run: String,
     session: String,
-    question: String, // its first line
+    question: String, // without the standard no-tools preamble
     advisors: Vec<Advisor>,
     done: bool,
     dir: String,
     asked_at: Option<u64>, // epoch ms
+    context_bytes: Option<u64>,
+    prompt_bytes: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, serde::Serialize)]
 struct Advisor {
     name: String,
     status: String, // running, ok, failed, pending
+    model: Option<String>,
+    effort: Option<String>,
+    seconds: Option<u64>,
+    exit_code: Option<i64>,
+}
+
+// an advices question is cut to this many characters
+const QUESTION_MAX: usize = 2000;
+
+/// The question without the preamble the advices skill puts first (`Do not use any tools (…): …. `).
+fn strip_preamble(q: &str) -> &str {
+    let q = q.trim();
+    if !q.starts_with("Do not use any tools") {
+        return q;
+    }
+    q.find(". ")
+        .or_else(|| q.find(".\n"))
+        .map_or(q, |end| q[end + 1..].trim_start())
+}
+
+/// An advisor's `raw/<name>.meta` once it has answered: `<exit code> <seconds> <effort> [model]`.
+fn advisor_meta(path: &Path, name: String) -> Advisor {
+    let meta = std::fs::read_to_string(path).unwrap_or_default();
+    let mut f = meta.split_whitespace();
+    let exit_code = f.next().and_then(|v| v.parse::<i64>().ok());
+    let seconds = f.next().and_then(|v| v.parse().ok());
+    let effort = f.next().filter(|e| *e != "default").map(str::to_owned);
+    let model = f.next().map(str::to_owned);
+    Advisor {
+        name,
+        status: match exit_code {
+            None => "running",
+            Some(0) => "ok",
+            Some(_) => "failed",
+        }
+        .into(),
+        model,
+        effort,
+        seconds,
+        exit_code,
+    }
 }
 
 const USAGE_TTL: Duration = Duration::from_mins(5);
@@ -1247,9 +1434,15 @@ fn advice_runs(runs: &Path) -> Vec<Advice> {
                     .into_iter()
                     .flatten()
                     .filter_map(|a| {
+                        let text =
+                            |k: &str| a[k].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
                         Some(Advisor {
                             name: a["name"].as_str()?.to_owned(),
                             status: a["status"].as_str().unwrap_or("ok").to_owned(),
+                            model: text("model"),
+                            effort: text("effort").filter(|e| e != "default"),
+                            seconds: a["seconds"].as_u64(),
+                            exit_code: a["exit_code"].as_i64(),
                         })
                     })
                     .collect()
@@ -1267,23 +1460,19 @@ fn advice_runs(runs: &Path) -> Vec<Advice> {
                     })
                     .collect();
                 names.sort();
+                // an advisor that answered wrote its meta before the run's manifest
                 names
                     .into_iter()
-                    .map(|name| Advisor {
-                        name,
-                        status: "running".into(),
-                    })
+                    .map(|name| advisor_meta(&dir.join("raw").join(format!("{name}.meta")), name))
                     .collect()
             };
             Some(Advice {
                 run: d.file_name().into_string().ok()?,
                 session,
-                question: question
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned(),
+                question: strip_preamble(&question)
+                    .chars()
+                    .take(QUESTION_MAX)
+                    .collect(),
                 advisors,
                 done: manifest.is_some(),
                 dir: dir.to_string_lossy().into_owned(),
@@ -1291,6 +1480,12 @@ fn advice_runs(runs: &Path) -> Vec<Advice> {
                     .duration_since(std::time::UNIX_EPOCH)
                     .ok()
                     .and_then(|t| u64::try_from(t.as_millis()).ok()),
+                context_bytes: std::fs::metadata(dir.join("context.md"))
+                    .ok()
+                    .map(|m| m.len()),
+                prompt_bytes: std::fs::metadata(dir.join("prompt.md"))
+                    .ok()
+                    .map(|m| m.len()),
             })
         })
         .collect()
@@ -1314,6 +1509,9 @@ struct AgentSession {
     /// the config dir of the Claude account it runs on, when not the default
     #[serde(skip_serializing_if = "Option::is_none")]
     account: Option<String>,
+    /// tokens its latest reply was written with (prompt, cached or not), Claude only
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, serde::Serialize)]
@@ -1345,32 +1543,126 @@ struct Worker {
     agent: &'static str,
     model: Option<String>,
     cwd: Option<String>,
+    effort: Option<String>,
+    sandbox: Option<String>, // e.g. workspace-write, read-only; "none" when bypassed
+    flags: Vec<String>, // its options after `exec`, each with its value: `--sandbox workspace-write`
+    prompt: Option<String>,
+    started_at: Option<u64>, // epoch ms
+    rss: u64,
 }
 
-/// `codex exec …` (not its sandbox helpers), run directly or through node: a worker with the model it was given.
+// a worker's prompt is cut to this many characters
+const WORKER_PROMPT_MAX: usize = 2000;
+
+/// `codex exec …` (not its sandbox helpers), run directly or through node: a worker with the model and options it was given.
 fn codex_worker(p: &crate::diagnostics::Process) -> Option<Worker> {
-    let rest = if p.name == "codex" {
-        &p.args[..]
-    } else {
-        p.args
-            .first()
-            .filter(|a| a.rsplit('/').next() == Some("codex"))?;
-        &p.args[1..]
-    };
-    rest.first().filter(|a| *a == "exec")?;
-    let model = rest
-        .windows(2)
-        .find(|w| w[0] == "-m" || w[0] == "--model")
-        .map(|w| w[1].clone());
+    exec_args(&p.name, &p.args)?;
+    // the listing keeps a few arguments; the prompt and flags need the whole command line
+    let full: Vec<String> = std::fs::read(format!("/proc/{}/cmdline", p.pid))
+        .map(|raw| {
+            String::from_utf8_lossy(&raw)
+                .split('\0')
+                .filter(|a| !a.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let whole = full
+        .split_first()
+        .and_then(|(exe, args)| exec_args(exe.rsplit('/').next().unwrap_or(exe), args))
+        .or_else(|| exec_args(&p.name, &p.args))?;
     let cwd = std::fs::read_link(format!("/proc/{}/cwd", p.pid))
         .ok()
         .map(|c| c.to_string_lossy().into_owned());
     Some(Worker {
         pid: p.pid,
-        agent: "codex",
-        model,
         cwd,
+        started_at: p.started_at,
+        rss: p.rss,
+        ..codex_options(whole)
     })
+}
+
+/// The arguments after `codex exec`, for `codex` itself or node running its script.
+fn exec_args<'a>(name: &str, args: &'a [String]) -> Option<&'a [String]> {
+    let rest = if name == "codex" {
+        args
+    } else {
+        args.first()
+            .filter(|a| a.rsplit('/').next() == Some("codex"))?;
+        &args[1..]
+    };
+    rest.first().filter(|a| *a == "exec")?;
+    Some(&rest[1..])
+}
+
+/// A worker's model, effort, sandbox and prompt from its `codex exec` arguments.
+fn codex_options(args: &[String]) -> Worker {
+    // the options taking a value; the first other non-option argument is the prompt
+    const VALUED: &[&str] = &[
+        "-m",
+        "--model",
+        "-c",
+        "--config",
+        "-s",
+        "--sandbox",
+        "-C",
+        "--cd",
+        "-p",
+        "--profile",
+        "-i",
+        "--image",
+        "--color",
+        "-o",
+        "--output-last-message",
+        "--output-schema",
+        "--add-dir",
+        "--local-provider",
+    ];
+    let unquote = |v: &str| v.trim_matches(|c| c == '"' || c == '\'').to_owned();
+    let mut w = Worker {
+        pid: 0,
+        agent: "codex",
+        model: None,
+        cwd: None,
+        effort: None,
+        sandbox: None,
+        flags: Vec::new(),
+        prompt: None,
+        started_at: None,
+        rss: 0,
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        let value = args.get(i + 1).filter(|_| VALUED.contains(&a.as_str()));
+        match (a.as_str(), value) {
+            ("-m" | "--model", Some(v)) => w.model = Some(v.clone()),
+            ("-s" | "--sandbox", Some(v)) => w.sandbox = Some(v.clone()),
+            ("-c" | "--config", Some(v)) => {
+                if let Some(e) = v.strip_prefix("model_reasoning_effort=") {
+                    w.effort = Some(unquote(e));
+                }
+            }
+            ("--full-auto", _) => w.sandbox = w.sandbox.take().or(Some("workspace-write".into())),
+            ("--dangerously-bypass-approvals-and-sandbox" | "--yolo", _) => {
+                w.sandbox = Some("none".into());
+            }
+            _ => {}
+        }
+        if value.is_some() {
+            w.flags.push(format!("{a} {}", args[i + 1]));
+            i += 2;
+            continue;
+        }
+        if w.prompt.is_none() && !a.starts_with('-') {
+            w.prompt = Some(a.chars().take(WORKER_PROMPT_MAX).collect());
+        } else {
+            w.flags.push(a.clone());
+        }
+        i += 1;
+    }
+    w
 }
 
 /// Claude sessions alive now anywhere on this machine (a terminal, the background daemon), by transcript id:
@@ -1511,7 +1803,9 @@ fn claude_session(dirs: &[PathBuf], pid: u32) -> Option<AgentSession> {
     }
     let mut session = parse_claude_session(&file)?;
     session.account = account_at(dirs, at);
-    session.model = transcript_tail(dir, &session.id, 64 * 1024).and_then(|t| last_model(&t));
+    let tail = transcript_tail(dir, &session.id, 64 * 1024);
+    session.model = tail.as_deref().and_then(last_model);
+    session.context = tail.as_deref().and_then(last_context);
     // mid-turn, the follow-ups the turn works on stay listed
     let idle = !session.busy && session.waiting.is_none();
     session.follow_ups = last_reply(dir, &session.id, !idle).and_then(|text| follow_ups(&text));
@@ -1547,6 +1841,27 @@ fn transcript_path(dir: &Path, id: &str) -> Option<PathBuf> {
 }
 
 /// The model of the session's latest reply (`claude-opus-5-5`, …).
+/// The tokens a request sent (its prompt, cached or not): how full the context window was.
+fn usage_context(usage: &Value) -> Option<u64> {
+    let tokens = [
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ]
+    .iter()
+    .filter_map(|k| usage[*k].as_u64())
+    .sum::<u64>();
+    (tokens > 0).then_some(tokens)
+}
+
+/// The context its latest reply was written with, from a transcript's tail.
+fn last_context(tail: &str) -> Option<u64> {
+    tail.lines().rev().find_map(|line| {
+        let entry: Value = serde_json::from_str(line).ok()?;
+        (entry["type"] == "assistant").then(|| usage_context(&entry["message"]["usage"]))?
+    })
+}
+
 fn last_model(tail: &str) -> Option<String> {
     tail.lines().rev().find_map(|line| {
         let entry: Value = serde_json::from_str(line).ok()?;
@@ -1647,6 +1962,7 @@ fn parse_claude_session(file: &Value) -> Option<AgentSession> {
         follow_ups: None,
         model: None,
         account: None,
+        context: None,
     })
 }
 
@@ -1754,7 +2070,9 @@ fn asleep_details(dirs: &[PathBuf], session: &mut AgentSession) {
     };
     let dir = &dirs[at];
     session.account = account_at(dirs, at);
-    session.model = transcript_tail(dir, &session.id, 64 * 1024).and_then(|t| last_model(&t));
+    let tail = transcript_tail(dir, &session.id, 64 * 1024);
+    session.model = tail.as_deref().and_then(last_model);
+    session.context = tail.as_deref().and_then(last_context);
     session.follow_ups = last_reply(dir, &session.id, false).and_then(|text| follow_ups(&text));
     session.done = session.follow_ups.as_ref().is_some_and(Vec::is_empty);
     session.updated_at = transcript_path(dir, &session.id)
@@ -1790,6 +2108,7 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
             follow_ups: None,
             model: None,
             account: None,
+            context: None,
         },
         asleep: true,
         suspended: agent.suspended,
@@ -1835,6 +2154,7 @@ fn running_agents(
                     follow_ups: None,
                     model: None,
                     account: None,
+                    context: None,
                 })
             };
             let found = session_of(p.pid)
@@ -2572,9 +2892,9 @@ fn parse_ghostty(config: &str) -> Option<Value> {
 mod tests {
     use super::{
         AgentSession, Outside, Saved, SavedAgent, advice_runs, card_id, claude_session,
-        find_outside, follow_ups, last_model, parse_claude_session, parse_ghostty, preview_image,
-        process_cwd, process_name, reopen_plan, reply_text, repo_root, resolve_cwd, running_agents,
-        usage_rows,
+        codex_options, find_outside, follow_ups, last_context, last_model, parse_claude_session,
+        parse_ghostty, preview_image, process_cwd, process_name, reopen_plan, reply_text,
+        repo_root, resolve_cwd, running_agents, strip_preamble, subagent_detail, usage_rows,
     };
     use crate::diagnostics::Process;
     use serde_json::{Value, json};
@@ -2611,6 +2931,7 @@ mod tests {
             threads: None,
             fds: None,
             sockets: None,
+            started_at: None,
         }
     }
 
@@ -2621,16 +2942,150 @@ mod tests {
         let raw = runs.join("run1/raw");
         fs::create_dir_all(&raw).unwrap();
         fs::write(runs.join("run1/session.txt"), "s1").unwrap();
-        for f in ["codex.log", "vibe.log", "vibe.runner.log", "vibe.err"] {
+        for f in [
+            "codex.log",
+            "vibe.log",
+            "vibe.runner.log",
+            "vibe.err",
+            "glm.log",
+        ] {
             fs::write(raw.join(f), "").unwrap();
         }
-        let names: Vec<String> = advice_runs(&runs)[0]
+        // answered before the run's manifest lands
+        fs::write(raw.join("codex.meta"), "0 48 high gpt-5.6-sol\n").unwrap();
+        fs::write(raw.join("glm.meta"), "1 9 default\n").unwrap();
+        let advisors: Vec<Value> = advice_runs(&runs)[0]
             .advisors
             .iter()
-            .map(|a| a.name.clone())
+            .map(|a| json!([a.name, a.status, a.model, a.effort, a.seconds]))
             .collect();
         fs::remove_dir_all(&runs).unwrap();
-        assert_eq!(names, ["codex", "vibe"]);
+        assert_eq!(
+            advisors,
+            [
+                json!(["codex", "ok", "gpt-5.6-sol", "high", 48]),
+                json!(["glm", "failed", null, null, 9]),
+                json!(["vibe", "running", null, null, null]),
+            ]
+        );
+    }
+
+    #[test]
+    fn advice_question_drops_the_no_tools_preamble() {
+        for (question, shown) in [
+            (
+                "Do not use any tools (no file reads, no commands): all is in the context. Is it safe?\n",
+                "Is it safe?",
+            ),
+            ("Do not use any tools.\nIs it safe?", "Is it safe?"),
+            (
+                "Is it safe? Do not use any tools.",
+                "Is it safe? Do not use any tools.",
+            ),
+        ] {
+            assert_eq!(strip_preamble(question), shown, "{question}");
+        }
+    }
+
+    #[test]
+    fn codex_worker_options_come_from_its_command_line() {
+        for (args, expected) in [
+            (
+                &[
+                    "-m",
+                    "gpt-5.6-sol",
+                    "-c",
+                    "model_reasoning_effort=\"high\"",
+                    "--sandbox",
+                    "workspace-write",
+                    "--json",
+                    "Port the fixtures",
+                ][..],
+                json!([
+                    "gpt-5.6-sol",
+                    "high",
+                    "workspace-write",
+                    "Port the fixtures",
+                    [
+                        "-m gpt-5.6-sol",
+                        "-c model_reasoning_effort=\"high\"",
+                        "--sandbox workspace-write",
+                        "--json"
+                    ]
+                ]),
+            ),
+            (
+                &["--full-auto", "-C", "/repo", "-"][..], // the prompt on stdin
+                json!([
+                    null,
+                    null,
+                    "workspace-write",
+                    null,
+                    ["--full-auto", "-C /repo", "-"]
+                ]),
+            ),
+            (
+                &["--yolo", "fix it", "--json"][..],
+                json!([null, null, "none", "fix it", ["--yolo", "--json"]]),
+            ),
+        ] {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            let w = codex_options(&args);
+            assert_eq!(
+                json!([w.model, w.effort, w.sandbox, w.prompt, w.flags]),
+                expected,
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn subagent_detail_reads_its_meta_and_transcript() {
+        let projects =
+            std::env::temp_dir().join(format!("trame-subagents-{}", uuid::Uuid::new_v4().simple()));
+        let dir = projects.join("-repo/s1/subagents");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("agent-a1.meta.json"),
+            json!({"agentType":"Explore","model":"sonnet","effort":"high","requestShape":"background","spawnDepth":1}).to_string(),
+        )
+        .unwrap();
+        let call = |name: &str, input: Value, usage: Value| {
+            json!({"type":"assistant","message":{"model":"claude-sonnet-5-5","usage":usage,
+                "content":[{"type":"tool_use","name":name,"input":input}]}})
+            .to_string()
+        };
+        let lines = [
+            json!({"type":"user","message":{"content":"Find the audit writers."}}).to_string(),
+            call(
+                "Read",
+                json!({"file_path":"src/a.rs"}),
+                json!({"input_tokens":10,"cache_read_input_tokens":90,"output_tokens":5}),
+            ),
+            json!({"type":"user","message":{"content":[{"type":"tool_result"}]}}).to_string(),
+            call(
+                "Read",
+                json!({"file_path":"src/b.rs"}),
+                json!({"output_tokens":5}),
+            ),
+            json!({"type":"user","message":{"content":[{"type":"tool_result"}]}}).to_string(),
+            call(
+                "Grep",
+                json!({"pattern":"audit_event","path":"src/reports"}),
+                json!({"input_tokens":200,"output_tokens":7}),
+            ),
+        ];
+        fs::write(dir.join("agent-a1.jsonl"), lines.join("\n")).unwrap();
+        let d = subagent_detail(&projects, "s1", "a1").unwrap();
+        let outside = subagent_detail(&projects, "../s1", "a1");
+        fs::remove_dir_all(&projects).unwrap();
+        assert_eq!(
+            json!(d),
+            json!({"prompt":"Find the audit writers.","model":"sonnet","resolved":"claude-sonnet-5-5","effort":"high",
+                   "background":true,"depth":1,"tools":[["Read",2],["Grep",1]],
+                   "now":"Grep(\"audit_event\", src/reports)","context":200,"output":17})
+        );
+        assert_eq!(outside, None);
     }
 
     #[test]
@@ -2674,6 +3129,7 @@ mod tests {
             follow_ups: None,
             model: None,
             account: None,
+            context: None,
         };
         let session = |pid| match pid {
             11 => Some(claude("c-1")),
@@ -2687,7 +3143,8 @@ mod tests {
                 {"term":"t1","agent":"claude","id":"c-1","name":"test","named":true,"busy":true,"waiting":null,"started_at":1,"updated_at":2,"done":false,"follow_ups":null,
                  // the agent and every process below it: its fork daemon, scripts and workers (pids 11 to 16)
                  "rss":81000,
-                 "workers":[{"pid":15,"agent":"codex","model":"gpt-6.2-astra","cwd":null}]},
+                 "workers":[{"pid":15,"agent":"codex","model":"gpt-6.2-astra","cwd":null,"effort":null,"sandbox":null,
+                             "flags":["-m gpt-6.2-astra","-c"],"prompt":null,"started_at":null,"rss":15000}]},
                 {"term":"t2","agent":"codex","id":"x-2","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":21000},
             ])
         );
@@ -2707,6 +3164,20 @@ mod tests {
         .join("\n");
         assert_eq!(last_model(&tail).as_deref(), Some("claude-opus-5-5"));
         assert_eq!(last_model(""), None);
+    }
+
+    #[test]
+    fn last_context_is_the_latest_replys_whole_prompt() {
+        let reply =
+            |usage: Value| json!({"type":"assistant","message":{"usage":usage}}).to_string();
+        let tail = [
+            reply(json!({"input_tokens":5,"cache_read_input_tokens":1000,"output_tokens":9})),
+            reply(json!({"input_tokens":12,"cache_read_input_tokens":18000,"cache_creation_input_tokens":900})),
+            json!({"type":"user","message":{"content":"next"}}).to_string(),
+        ]
+        .join("\n");
+        assert_eq!(last_context(&tail), Some(18_912));
+        assert_eq!(last_context(&reply(json!({}))), None);
     }
 
     #[test]
