@@ -3,6 +3,7 @@ import { type BoardData, getBoard } from "../api";
 import { AgentIcon } from "../agents/agents";
 import { EntityIcon, IconButton } from "../ui/ui";
 import { DockIcon } from "../ui/icons";
+import { projectFor } from "./project-for";
 import { POPOUT_CLOSE } from "./TermPopout";
 import { adoptTerminals, GROUP_POPOUT, listTerms, POPOUT_CHANNEL, type PopoutMsg, repoName, revealTerminal, savedShells, sessionLabel, type TermInfo, type TermSession, useTermDock, useTermSessions } from "./term-api";
 
@@ -27,7 +28,7 @@ export function TermGroupPopout({ project }: { project: string }) {
   }, []);
   // its agents: a card's project, else the project its shell was opened for
   const cardProject = new Map(board?.sessions.map((s) => [s.id, s.client_id]));
-  const projectOf = (t: TermInfo | undefined) => (t?.card && cardProject.get(t.card)) || t?.project || null;
+  const projectOf = (t: TermInfo | undefined) => (t?.card && cardProject.get(t.card)) || t?.project || projectFor(board, t?.cwd)?.id || null;
   // as the sidebar: those waiting on you first, then the latest active
   const seen = (x: TermSession) => x.updated_at ?? x.started_at ?? 0;
   const mine = sessions

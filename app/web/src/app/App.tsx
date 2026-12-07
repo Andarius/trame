@@ -1158,7 +1158,7 @@ export function App() {
                   />
                 )
                 : termHistory
-                ? <AgentSessions board={board} onOpenSession={(id) => openSession(id)} embedded />
+                ? <AgentSessions board={board} onOpenSession={(id) => openSession(id)} onResumed={(term) => setTermSel(`term:${term}`)} embedded />
                 : termRecent
                 ? (
                   <RecentSession

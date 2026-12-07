@@ -1,8 +1,17 @@
 import type { BoardData, Project } from "../api.ts";
 
-// the project of the card working in this folder: the deepest repo match, then the latest card
-export function projectFor(board: BoardData | null | undefined, cwd: string | undefined): Project | null {
+// the project of this folder: a repo a project lists (the deepest), else the card working in it (the deepest repo,
+// then the latest card)
+export function projectFor(board: BoardData | null | undefined, cwd: string | null | undefined): Project | null {
   if (!board || !cwd) return null;
+  let listed: { depth: number; project: Project } | null = null;
+  for (const p of board.projects) {
+    for (const r of p.repos ?? []) {
+      const repo = r.path?.replace(/\/+$/, "");
+      if (repo && (cwd === repo || cwd.startsWith(`${repo}/`)) && (!listed || repo.length > listed.depth)) listed = { depth: repo.length, project: p };
+    }
+  }
+  if (listed) return listed.project;
   let best: { depth: number; touched: string; client: string } | null = null;
   for (const s of board.sessions) {
     const repo = s.repo_path?.replace(/\/+$/, "");

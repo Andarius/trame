@@ -79,6 +79,7 @@ function SessionRow(
     term,
     copied,
     onCopied,
+    onResumed,
     modePick,
     onOpenSession,
     onFilterRepo,
@@ -94,6 +95,7 @@ function SessionRow(
     term: string | undefined;
     copied: boolean;
     onCopied: () => void;
+    onResumed?: (term: string) => void;
     modePick: ModePick; // one for the whole list, so a pick on any row drives every row
     onOpenSession: (id: string) => void;
     onFilterRepo: () => void;
@@ -182,7 +184,7 @@ function SessionRow(
             tracked ↗
           </button>
         )}
-        <ResumeButton session={s} card={card?.id} onCopied={onCopied} modePick={modePick} />
+        <ResumeButton session={s} card={card?.id} onCopied={onCopied} onResumed={onResumed} modePick={modePick} />
       </div>
       {copied && (
         <div className="select-all break-all pl-8 pt-0.5 font-mono text-[10.5px] text-copper">
@@ -303,10 +305,11 @@ function LiveColumn(
 export type ModePick = readonly [ResumeMode, (m: ResumeMode) => void];
 
 export function ResumeButton(
-  { session, card, onCopied, modePick: [storedMode, setMode] }: {
+  { session, card, onCopied, onResumed, modePick: [storedMode, setMode] }: {
     session: ClaudeSession;
     card?: string;
     onCopied: () => void;
+    onResumed?: (term: string) => void; // opened in a Trame terminal: show it
     modePick: ModePick;
   },
 ) {
@@ -328,7 +331,7 @@ export function ResumeButton(
       : info?.desktop?.codex === false
       ? "Codex desktop app not installed"
       : null;
-  const mode = unavailable(storedMode) ? "window" : storedMode;
+  const mode = unavailable(storedMode) ? "embedded" : storedMode;
   const active = RESUME_MODES.find((m) => m.mode === mode) ?? RESUME_MODES[0];
   const flash = (text: string, ms = 2500) => {
     setMsg(text);
@@ -351,8 +354,9 @@ export function ResumeButton(
     try {
       if (m === "embedded") {
         const title = `${agentLabel(local.agent)} · ${session.title}`;
-        await openTerminal({ cwd: local.repoPath, command: agentCmd(session), title, card });
+        const info = await openTerminal({ cwd: local.repoPath, command: agentCmd(session), title, card });
         flash(RESUME_DONE.embedded);
+        onResumed?.(info.id);
         return;
       }
       const r = await resumeSession(session.claudeId, m, local);
@@ -434,9 +438,10 @@ export function ResumeButton(
 const starFirst = (a: ClaudeSession, b: ClaudeSession) => Number(!!b.starred) - Number(!!a.starred);
 
 export function AgentSessions(
-  { board, onOpenSession, slot, embedded = false }: {
+  { board, onOpenSession, onResumed, slot, embedded = false }: {
     board: BoardData;
     onOpenSession: (id: string) => void;
+    onResumed?: (term: string) => void; // a session resumed in a Trame terminal: show it
     // the sidebar column: the live agents go there instead of atop the list
     slot?: HTMLElement | null;
     embedded?: boolean; // inside the Agents view, whose sidebar already shows who is live
@@ -723,6 +728,7 @@ export function AgentSessions(
                   copied={s.claudeId in copiedAt}
                   onCopied={() => markCopied(s.claudeId)}
                   modePick={modePick}
+                  onResumed={onResumed}
                   onOpenSession={onOpenSession}
                   onFilterRepo={() => toggleRepoFilter(g.repoName)}
                   onFilterStatus={() => toggleStatusFilter(s.suggestedStatus)}
@@ -762,6 +768,7 @@ export function AgentSessions(
                   copied={s.claudeId in copiedAt}
                   onCopied={() => markCopied(s.claudeId)}
                   modePick={modePick}
+                  onResumed={onResumed}
                   onOpenSession={onOpenSession}
                   onFilterRepo={() => toggleRepoFilter(repoName)}
                   onFilterStatus={() => toggleStatusFilter(s.suggestedStatus)}

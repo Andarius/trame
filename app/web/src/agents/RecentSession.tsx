@@ -116,7 +116,7 @@ export function RecentSession(
           {session.live?.kind === "bg" ? "↻ Attach in a tab" : elsewhere ? "↘ Move into Trame" : "↻ Resume in a tab"}
         </button>
       )}
-      <ResumeButton session={session} card={card?.id} onCopied={() => setCopied(true)} modePick={modePick} />
+      <ResumeButton session={session} card={card?.id} onCopied={() => setCopied(true)} onResumed={onResumed} modePick={modePick} />
       <button type="button" className={btn} onClick={() => void copy()}>{copied ? "Copied" : "Copy command"}</button>
     </>
   );
