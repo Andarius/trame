@@ -1040,6 +1040,28 @@ export function MenuRow(
 // the green "live" / "data" pill shared by the html and folder blocks
 export const LIVE_PILL = "rounded-full border border-chip-active-border bg-chip-active-bg px-2 py-[1px] text-[10px] font-semibold text-active";
 
+// a small bordered mono label (a state, a flag, a count, a key); fill tints its background
+const PILL_TONE = {
+  plain: ["border-line text-ink-muted", "bg-hover"],
+  copper: ["border-copper/50 text-copper", "bg-copper/10"],
+  live: ["border-live/40 text-live", "bg-live/10"],
+  wait: ["border-wait/45 text-wait", "bg-wait/10"],
+  bad: ["border-blocked/50 text-blocked", "bg-blocked/10"],
+};
+export function Pill({ tone = "plain", fill, className = "", ...props }: { tone?: keyof typeof PILL_TONE; fill?: boolean } & ComponentProps<"span">) {
+  const [line, bg] = PILL_TONE[tone];
+  return <span {...props} className={`whitespace-nowrap rounded border px-1 font-mono text-[10px] leading-4 ${line} ${fill ? bg : ""} ${className}`.trim()} />;
+}
+
+// a count on the corner of an icon button (rail, tool stripe); tone sets its colours
+export function CountBadge({ n, tone = "bg-chipline text-ink-soft" }: { n: number; tone?: string }) {
+  return (
+    <span className={`absolute -right-0.5 -top-0.5 min-w-[15px] rounded-full px-1 text-center text-[9px] font-semibold leading-[15px] ring-2 ring-sidebar ${tone}`}>
+      {n}
+    </span>
+  );
+}
+
 // live-agent status dot: working = live, waiting = wait, off = faint; sm 6px, md 7px
 export function PresenceDot(
   { state, size = "sm", className = "" }: { state: "working" | "waiting" | "off"; size?: "sm" | "md"; className?: string },
