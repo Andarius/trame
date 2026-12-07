@@ -8,6 +8,7 @@ oauth_config:
     bot:
       - app_mentions:read
       - chat:write
+      - users:read
 settings:
   socket_mode_enabled: true
   interactivity:

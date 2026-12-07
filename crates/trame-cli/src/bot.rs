@@ -1,0 +1,307 @@
+use std::io::{BufRead, IsTerminal, Write};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use reqwest::Method;
+use serde_json::{Value, json};
+
+use crate::target::{RequestFailure, Target, local_target};
+
+const USAGE: &str =
+    "usage: tramecli bot list | slack <bot> [--team <T…>] [--allow <U…,U…> | --anyone]";
+const CONFIG_PAGE: &str = "https://api.slack.com/apps";
+/// connecting checks both tokens with Slack
+const SLOW: Duration = Duration::from_secs(30);
+
+/// `tramecli bot`: list the bots, or give one its own Slack app from the terminal.
+pub async fn main(args: &[String], json_out: bool) -> Result<i32> {
+    let Some(target) = local_target().await? else {
+        bail!("Trame app is not running: bots live in the desktop app");
+    };
+    let token = target.get("/api/term/token").await?["token"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let app = App { target, token };
+    match args.first().map(String::as_str) {
+        Some("list") => {
+            let bots = app.call(Method::GET, "/api/agent/bots", None).await?;
+            if json_out {
+                println!("{bots}");
+                return Ok(0);
+            }
+            for b in bots.as_array().into_iter().flatten() {
+                let slack = if b["slackApp"].is_null() {
+                    ""
+                } else {
+                    "  slack"
+                };
+                println!(
+                    "{}  {:<16}  {}{slack}",
+                    b["id"].as_str().unwrap_or_default(),
+                    b["name"].as_str().unwrap_or_default(),
+                    b["provider"].as_str().unwrap_or("claude"),
+                );
+            }
+            Ok(0)
+        }
+        Some("slack") => {
+            let Some(name) = args.get(1) else {
+                bail!(USAGE)
+            };
+            slack(&app, name, &Flags::parse(&args[2..])?).await
+        }
+        _ => bail!(USAGE),
+    }
+}
+
+struct App {
+    target: Target,
+    token: String,
+}
+
+impl App {
+    async fn call(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
+        let mut body = body.cloned().unwrap_or_else(|| json!({}));
+        body["token"] = json!(self.token);
+        let sep = if path.contains('?') { '&' } else { '?' };
+        let path = format!("{path}{sep}token={}", self.token);
+        let send = if method == Method::GET {
+            None
+        } else {
+            Some(&body)
+        };
+        self.target.request(method, &path, send, Some(SLOW)).await
+    }
+}
+
+/// The error the app gave, or `e` itself.
+fn reason(e: &anyhow::Error) -> String {
+    match e.downcast_ref::<RequestFailure>() {
+        Some(RequestFailure::Http { body, .. }) => serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|v| v["error"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| body.clone()),
+        _ => e.to_string(),
+    }
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct Flags {
+    team: Option<String>,
+    allowed: Vec<String>,
+    anyone: bool,
+}
+
+impl Flags {
+    fn parse(args: &[String]) -> Result<Self> {
+        let mut flags = Self::default();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--team" => flags.team = args.next().cloned(),
+                "--allow" => {
+                    let Some(list) = args.next() else {
+                        bail!(USAGE)
+                    };
+                    flags.allowed.extend(members(list));
+                }
+                "--anyone" => flags.anyone = true,
+                _ => bail!(USAGE),
+            }
+        }
+        Ok(flags)
+    }
+}
+
+fn members(list: &str) -> impl Iterator<Item = String> + '_ {
+    list.split([',', ' '])
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(str::to_owned)
+}
+
+/// Read one line; with the terminal's echo off when `hidden`.
+fn ask(prompt: &str, hidden: bool) -> Result<String> {
+    eprint!("{prompt}");
+    std::io::stderr().flush()?;
+    let tty = std::io::stdin().is_terminal();
+    let stty = |arg: &str| {
+        Command::new("stty")
+            .arg(arg)
+            .stdin(Stdio::inherit())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let quiet = hidden && tty && stty("-echo");
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line);
+    if quiet {
+        stty("echo");
+        eprintln!();
+    }
+    if read? == 0 {
+        bail!("no input");
+    }
+    Ok(line.trim().to_owned())
+}
+
+fn visit(url: &str, what: &str) {
+    if crate::open::launch(url) {
+        eprintln!("  opened {url}");
+    } else {
+        eprintln!("  open {url}");
+    }
+    eprintln!("  {what}");
+}
+
+async fn slack(app: &App, name: &str, flags: &Flags) -> Result<i32> {
+    let bots = app.call(Method::GET, "/api/agent/bots", None).await?;
+    let found = bots.as_array().into_iter().flatten().find(|b| {
+        b["id"] == name
+            || b["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    });
+    let Some(bot) = found else {
+        bail!("no bot named {name}: see tramecli bot list");
+    };
+    let (id, name) = (
+        bot["id"].as_str().unwrap_or_default(),
+        bot["name"].as_str().unwrap_or_default(),
+    );
+    let base = format!("/api/agent/bots/{id}/slack");
+    let status = app.call(Method::GET, &base, None).await?;
+    if status["connected"] == true {
+        eprintln!(
+            "@{} is already in {}; disconnect it in the app to start over",
+            status["botName"].as_str().unwrap_or(name),
+            status["teamName"].as_str().unwrap_or_default()
+        );
+        return Ok(0);
+    }
+    eprintln!("1. Create the {name} app in Slack");
+    let create = json!({"team": flags.team});
+    let made = match app
+        .call(Method::POST, &format!("{base}/app"), Some(&create))
+        .await
+    {
+        Ok(made) => made,
+        Err(e) if reason(&e).contains("configuration token") => {
+            eprintln!("  Trame needs this workspace's app configuration token, once:");
+            visit(
+                CONFIG_PAGE,
+                "under Your App Configuration Tokens, Generate Token for the workspace, then copy the Refresh Token",
+            );
+            let refresh = ask("  Refresh token (xoxe-…, hidden): ", true)?;
+            let held = app
+                .call(
+                    Method::PUT,
+                    "/api/agent/slack/config",
+                    Some(&json!({"refreshToken": refresh})),
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!(reason(&e)))?;
+            let team = held["team"].as_str().map(str::to_owned);
+            app.call(
+                Method::POST,
+                &format!("{base}/app"),
+                Some(&json!({"team": team})),
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!(reason(&e)))?
+        }
+        Err(e) => bail!(reason(&e)),
+    };
+    let app_id = made["appId"].as_str().unwrap_or_default();
+    eprintln!(
+        "  {} app {app_id}",
+        if made["created"] == true {
+            "created"
+        } else {
+            "reusing"
+        }
+    );
+
+    eprintln!(
+        "  optional: Download icon on {name}'s page, then upload it in Basic Information → Display Information"
+    );
+
+    eprintln!("2. In Basic Information, generate an App-Level Token");
+    visit(
+        made["tokensUrl"].as_str().unwrap_or_default(),
+        "under App-Level Tokens, Generate Token and Scopes with connections:write, then copy it",
+    );
+    let app_token = ask("  App-level token (xapp-…, hidden): ", true)?;
+
+    eprintln!("3. Install to Workspace, copy the Bot User OAuth Token");
+    visit(
+        made["installUrl"].as_str().unwrap_or_default(),
+        "Install to Workspace, Allow, then copy the Bot User OAuth Token",
+    );
+    let bot_token = ask("  Bot token (xoxb-…, hidden): ", true)?;
+
+    let (mut allowed, mut anyone) = (flags.allowed.clone(), flags.anyone);
+    if allowed.is_empty() && !anyone {
+        eprintln!("4. Choose who may ask");
+        let answer = ask(
+            "  Slack member IDs (Profile → ⋯ → Copy member ID), or `anyone`: ",
+            false,
+        )?;
+        anyone = answer.eq_ignore_ascii_case("anyone");
+        if !anyone {
+            allowed = members(&answer).collect();
+        }
+    }
+
+    let connect = json!({
+        "appToken": app_token, "botToken": bot_token, "allowed": allowed, "anyone": anyone,
+    });
+    let connected = app
+        .call(Method::PUT, &base, Some(&connect))
+        .await
+        .map_err(|e| anyhow::anyhow!(reason(&e)))?;
+    eprintln!(
+        "@{} is in {}: invite it to a channel and mention it",
+        connected["botName"].as_str().unwrap_or(name),
+        connected["teamName"].as_str().unwrap_or_default()
+    );
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn flags_say_where_and_who() {
+        let cases = [
+            ("", Some(Flags::default())),
+            (
+                "--team T1 --allow U1,U2 --allow U3",
+                Some(Flags {
+                    team: Some("T1".into()),
+                    allowed: vec!["U1".into(), "U2".into(), "U3".into()],
+                    anyone: false,
+                }),
+            ),
+            (
+                "--anyone",
+                Some(Flags {
+                    anyone: true,
+                    ..Flags::default()
+                }),
+            ),
+            ("--allow", None),
+            ("--nope", None),
+        ];
+        for (line, want) in cases {
+            assert_eq!(Flags::parse(&args(line)).ok(), want, "{line}");
+        }
+    }
+}

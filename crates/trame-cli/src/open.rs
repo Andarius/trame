@@ -67,7 +67,7 @@ fn scheme_installed() -> bool {
         .is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty())
 }
 
-fn launch(url: &str) -> bool {
+pub(crate) fn launch(url: &str) -> bool {
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {

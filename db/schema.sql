@@ -427,6 +427,24 @@ create table if not exists agent_bot_slack (
   created_at timestamptz not null default now()
 );
 
+-- A Slack workspace's app configuration token: lets Trame create each bot's app (local, not synced)
+create table if not exists agent_slack_config (
+  team_id text primary key,
+  user_id text not null,                  -- who generated it; apps it creates are theirs
+  refresh_token text not null,            -- xoxe-, single use: replaced by every rotation
+  access_token text not null,             -- xoxe.xoxp-, lasts 12 h
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+
+-- The Slack app Trame created for a bot, before and after it is connected (local, not synced)
+create table if not exists agent_bot_slack_app (
+  bot_id uuid primary key references agent_bots (id) on delete cascade,
+  team_id text not null,
+  app_id text not null,
+  created_at timestamptz not null default now()
+);
+
 create or replace function trame_session_done_at() returns trigger
 language plpgsql as $fn$
 begin

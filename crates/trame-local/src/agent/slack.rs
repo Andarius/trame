@@ -1,4 +1,5 @@
 pub(super) mod api;
+pub(crate) mod config;
 #[cfg(test)]
 mod e2e;
 pub(crate) mod own;
@@ -344,54 +345,61 @@ impl Ledger {
     }
 }
 
-/// The thread card in `mention`'s thread for `bot`'s run on `progress.machine`; `message` edits a
-/// posted one.
+/// The thread card in `mention`'s thread for `bot`'s run on `progress.machine`: its status, who
+/// asked, and the agent's latest reply; `message` edits a posted one.
 pub(super) fn status_card(
     mention: &Mention,
     bot: &str,
     progress: &Progress,
-    button: &str,
+    avatar: Option<&str>,
     message: Option<&str>,
 ) -> Value {
-    let plain = |s: &str| {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
-    let host = plain(&progress.machine);
+    let host = escape(&progress.machine);
     let summary = if progress.waiting {
         format!("{bot} is waiting for {}", progress.machine)
     } else {
         progress.status.summary(bot)
     };
+    let icon = match progress.status {
+        _ if progress.waiting => ":hourglass:",
+        Status::Starting => ":hourglass_flowing_sand:",
+        Status::Working => ":gear:",
+        Status::NeedsUser => ":raised_hand:",
+        Status::Stopping | Status::Stopped => ":black_square_for_stop:",
+        Status::Completed => ":white_check_mark:",
+        Status::Failed => ":x:",
+    };
+    let line = match &progress.activity {
+        Some(activity) if !progress.waiting && progress.status == Status::Working => activity,
+        _ => &summary,
+    };
     let mut context = format!("Asked by <@{}> · {bot} on {host}", mention.user);
     if let Some(model) = &progress.model {
-        let _ = write!(context, " · {}", plain(model));
+        let _ = write!(context, " · {}", escape(model));
     }
     if let Some(link) = &progress.link {
         let _ = write!(context, " · <{link}|View the run>");
     }
-    let mut blocks = vec![
-        json!({"type":"section","text":{"type":"plain_text","text":summary}}),
-        json!({"type":"context","elements":[{"type":"mrkdwn","text":context}]}),
-    ];
-    if !progress.waiting && matches!(progress.status, Status::Working | Status::NeedsUser) {
-        blocks.push(json!({"type":"actions","elements":[{
-            "type":"button","text":{"type":"plain_text","text":"Stop"},
-            "action_id":STOP,"value":button,
-        }]}));
+    let mut who = Vec::new();
+    if let Some(url) = avatar {
+        who.push(json!({"type":"image","image_url":url,"alt_text":"requester"}));
     }
-    // the answer is the agent's Markdown; Slack caps a markdown block at 12 000 characters
-    if let Some(answer) = progress
-        .answer
-        .as_deref()
-        .filter(|_| progress.status.terminal())
-    {
-        let cut: String = answer.chars().take(11_000).collect();
-        blocks.insert(0, json!({"type":"markdown","text":cut}));
-        // the answer says it finished; a failed or stopped run keeps its status line
+    who.push(json!({"type":"mrkdwn","text":context}));
+    let mut blocks = vec![
+        json!({"type":"context","elements":[{"type":"plain_text","text":format!("{icon} {line}"),"emoji":true}]}),
+        json!({"type":"context","elements":who}),
+    ];
+    // the agent's Markdown, capped by the connector under Slack's 12 000 characters
+    if let Some(answer) = &progress.answer {
+        // a reply never pings @channel or @here
+        let reply = json!({"type":"markdown","text":answer.replace("<!", "<\u{200b}!")});
         if progress.status == Status::Completed {
-            blocks.remove(1);
+            // the answer says it finished
+            blocks[0] = reply;
+        } else if progress.status.terminal() {
+            blocks.insert(0, reply);
+        } else {
+            blocks.push(reply);
         }
     }
     let mut body = json!({"channel":mention.channel,"text":summary,"blocks":blocks});
@@ -405,6 +413,23 @@ pub(super) fn status_card(
     body
 }
 
+/// The Stop button under the card while a turn runs; `button` names it.
+pub(super) fn stop_card(mention: &Mention, bot: &str, button: &str) -> Value {
+    let label = format!("Stop {bot}");
+    json!({
+        "channel":mention.channel,"thread_ts":mention.thread,"text":label,
+        "blocks":[{"type":"actions","elements":[{
+            "type":"button","text":{"type":"plain_text","text":label},"action_id":STOP,"value":button,
+        }]}],
+    })
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,6 +437,9 @@ mod tests {
     const THREAD: &str = "1750000000.001230";
     const MESSAGE: &str = "1750000001.000320";
     const BUTTON: &str = "f98544ccc0334e168f6c22bebb0d5ef4";
+    const AVATAR: &str = "https://avatars.example.com/u1.png";
+    /// a card without a reply: its status line, then who asked
+    const CARD: [&str; 2] = ["context", "context"];
 
     fn config() -> Config {
         Config {
@@ -571,7 +599,7 @@ mod tests {
     }
 
     #[test]
-    fn the_card_offers_stop_only_while_a_turn_runs() {
+    fn the_card_shows_what_the_agent_does_and_says() {
         let mention = Mention {
             event_id: "Ev1".into(),
             channel: "C1".into(),
@@ -580,33 +608,78 @@ mod tests {
             thread: THREAD.into(),
             text: "synthetic".into(),
         };
-        let progress = |waiting, status| Progress {
+        let progress = |waiting, status, activity: Option<&str>, answer: Option<&str>| Progress {
             machine: "m1".into(),
             waiting,
             status,
             run: None,
             epoch: None,
             link: Some("http://127.0.0.1:1354/open-agent/fixture".into()),
-            answer: None,
+            answer: answer.map(str::to_owned),
             model: None,
+            activity: activity.map(str::to_owned),
         };
-        for (waiting, status, text, blocks) in [
-            (true, Status::Starting, "fixture-bot is waiting for m1", 2),
-            (false, Status::NeedsUser, "fixture-bot needs your input", 3),
-            (false, Status::Completed, "fixture-bot finished", 2),
-            (false, Status::Failed, "fixture-bot failed", 2),
-        ] {
-            let card = status_card(
-                &mention,
-                "fixture-bot",
-                &progress(waiting, status),
-                BUTTON,
+        for (progress, line, answer, order) in [
+            (
+                progress(true, Status::Starting, Some("Running a command"), None),
+                Some(":hourglass: fixture-bot is waiting for m1"),
                 None,
-            );
+                &CARD[..],
+            ),
+            (
+                progress(
+                    false,
+                    Status::Working,
+                    Some("Running a command"),
+                    Some("Looking."),
+                ),
+                Some(":gear: Running a command"),
+                Some("Looking."),
+                &["context", "context", "markdown"][..],
+            ),
+            (
+                progress(false, Status::NeedsUser, None, None),
+                Some(":raised_hand: fixture-bot needs your input"),
+                None,
+                &CARD[..],
+            ),
+            // the answer takes the status line's place once it finished
+            (
+                progress(false, Status::Completed, None, Some("Done <!channel>")),
+                None,
+                Some("Done <\u{200b}!channel>"),
+                &["markdown", "context"][..],
+            ),
+            (
+                progress(false, Status::Failed, None, Some("Half")),
+                Some(":x: fixture-bot failed"),
+                Some("Half"),
+                &["markdown", "context", "context"][..],
+            ),
+        ] {
+            let card = status_card(&mention, "fixture-bot", &progress, Some(AVATAR), None);
+            let blocks = card["blocks"].as_array().unwrap();
+            let kinds: Vec<&str> = blocks.iter().filter_map(|b| b["type"].as_str()).collect();
+            let status = blocks
+                .iter()
+                .find(|b| b["elements"][0]["type"] == "plain_text");
+            let who = blocks
+                .iter()
+                .find(|b| b["elements"].to_string().contains("Asked by"));
+            let reply = blocks.iter().find(|b| b["type"] == "markdown");
             assert_eq!(card["thread_ts"], THREAD);
-            assert_eq!(card["text"], text);
-            assert_eq!(card["blocks"].as_array().map(Vec::len), Some(blocks));
-            assert!(card.to_string().contains("fixture-bot on m1"));
+            assert_eq!(
+                status.map(|b| &b["elements"][0]["text"]),
+                line.map(Value::from).as_ref()
+            );
+            assert_eq!(who.unwrap()["elements"][0]["image_url"], AVATAR);
+            assert!(who.unwrap().to_string().contains("fixture-bot on m1"));
+            assert_eq!(reply.map(|b| &b["text"]), answer.map(Value::from).as_ref());
+            assert_eq!(kinds, order, "{line:?}");
         }
+        let stop = stop_card(&mention, "fixture-bot", BUTTON);
+        assert_eq!(stop["thread_ts"], THREAD);
+        assert_eq!(stop["blocks"][0]["elements"][0]["value"], BUTTON);
+        assert_eq!(stop["blocks"][0]["elements"][0]["action_id"], STOP);
     }
 }

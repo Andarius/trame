@@ -20,10 +20,15 @@ use tokio::{
 use self::protocol::{Ack, AckState, Delivery, Event, Hello, Kind, Status, VERSION};
 use super::run::Provider;
 use super::runner::{self, Local, Offered};
-use super::slack::{Access, Config, Input, Ledger, Mention, api::Api, own, status_card, timestamp};
+use super::slack::{
+    Access, Config, Input, Ledger, Mention, api::Api, own, status_card, stop_card, timestamp,
+};
 
 const MAX_TRACKED_RUNS: usize = 8;
 const MAX_BOTS: usize = 64;
+/// under the 12,000 characters of Slack's markdown block
+const MAX_ANSWER: usize = 11_000;
+const MAX_ACTIVITY: usize = 64;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Timing {
@@ -59,8 +64,19 @@ pub(crate) struct Progress {
     pub run: Option<String>,
     pub epoch: Option<String>,
     pub link: Option<String>,
+    /// its latest reply; long ones end in an ellipsis
     pub answer: Option<String>,
     pub model: Option<String>,
+    /// what the agent is doing, while it works
+    pub activity: Option<String>,
+}
+
+/// `text` cut to `max` characters, ending in `…` when cut.
+fn clip(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.to_owned(),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -267,8 +283,13 @@ impl Connector {
                     run: event.run.clone().or_else(|| p.run.clone()),
                     epoch: event.epoch.clone().or_else(|| p.epoch.clone()),
                     link: event.link.clone().or_else(|| p.link.clone()),
-                    answer: event.answer.clone().or_else(|| p.answer.clone()),
+                    answer: event
+                        .answer
+                        .as_deref()
+                        .map(|a| clip(a, MAX_ANSWER))
+                        .or_else(|| p.answer.clone()),
                     model: event.model.clone().or_else(|| p.model.clone()),
+                    activity: event.activity.as_deref().map(|a| clip(a, MAX_ACTIVITY)),
                 };
                 let changed = !p.status.terminal() && *p != next;
                 if changed {
@@ -350,6 +371,7 @@ impl Connector {
             link: None,
             answer: None,
             model: None,
+            activity: None,
         });
         state.starts.insert(
             id.clone(),
@@ -599,31 +621,57 @@ async fn card(
         }
     };
     let from = format!("Slack user {}", mention.user);
+    let avatar = api.avatar(&mention.user).await;
     let (delivery, mut progress) = connector.start(&machine, bot.clone(), task, from, agent);
     let button = uuid::Uuid::new_v4().simple().to_string();
     let initial = progress.borrow_and_update().clone();
-    let first = status_card(&mention, &bot, &initial, &button, None);
+    let first = status_card(&mention, &bot, &initial, avatar.as_deref(), None);
     let Some(reply) = api.message(&first, false).await else {
         return;
     };
     let Some(message) = reply["ts"].as_str().filter(|ts| timestamp(ts)) else {
         return;
     };
-    if reply["channel"] != mention.channel || initial.status.terminal() {
+    if reply["channel"] != mention.channel {
         return;
     }
-    buttons.lock().unwrap().insert(
-        button.clone(),
-        (mention.channel.clone(), message.to_owned(), delivery),
-    );
-    while progress.changed().await.is_ok() {
-        let next = progress.borrow_and_update().clone();
-        let update = status_card(&mention, &bot, &next, &button, Some(message));
-        if api.message(&update, true).await.is_none() || next.status.terminal() {
+    let mut next = initial;
+    // the Stop message's ts, posted while a turn runs
+    let mut stop: Option<String> = None;
+    loop {
+        let running = !next.waiting && matches!(next.status, Status::Working | Status::NeedsUser);
+        if running && stop.is_none() {
+            let posted = api
+                .message(&stop_card(&mention, &bot, &button), false)
+                .await;
+            if let Some(ts) = posted
+                .as_ref()
+                .and_then(|r| r["ts"].as_str())
+                .filter(|ts| timestamp(ts))
+            {
+                buttons.lock().unwrap().insert(
+                    button.clone(),
+                    (mention.channel.clone(), ts.to_owned(), delivery.clone()),
+                );
+                stop = Some(ts.to_owned());
+            }
+        } else if !running && let Some(ts) = stop.take() {
+            buttons.lock().unwrap().remove(&button);
+            api.delete(&mention.channel, &ts).await;
+        }
+        if next.status.terminal() || progress.changed().await.is_err() {
+            break;
+        }
+        next = progress.borrow_and_update().clone();
+        let update = status_card(&mention, &bot, &next, avatar.as_deref(), Some(message));
+        if api.message(&update, true).await.is_none() {
             break;
         }
     }
-    buttons.lock().unwrap().remove(&button);
+    if let Some(ts) = stop {
+        buttons.lock().unwrap().remove(&button);
+        api.delete(&mention.channel, &ts).await;
+    }
 }
 
 #[cfg(test)]
@@ -733,10 +781,31 @@ mod tests {
             link: None,
             answer: None,
             model: None,
+            activity: None,
         };
         connector.events("m2", vec![event(Status::Working)]);
         assert_eq!(progress.borrow().status, Status::Starting, "not m2's run");
+        let long = Event {
+            activity: Some("a".repeat(100)),
+            answer: Some("é".repeat(MAX_ANSWER + 1)),
+            ..event(Status::Working)
+        };
+        connector.events("m1", vec![long]);
+        {
+            let progress = progress.borrow();
+            let answer = progress.answer.as_deref().unwrap();
+            assert_eq!(answer.chars().count(), MAX_ANSWER + 1);
+            assert!(answer.ends_with("é…"), "cut on a character, not a byte");
+            assert_eq!(
+                progress.activity.as_deref().map(|a| a.chars().count()),
+                Some(MAX_ACTIVITY + 1)
+            );
+        }
         connector.events("m1", vec![event(Status::Working)]);
+        assert!(
+            progress.borrow().answer.is_some(),
+            "a reply is kept until replaced"
+        );
         assert!(connector.stop(&id).is_ok());
         connector.events("m1", vec![event(Status::Completed), event(Status::Working)]);
         assert_eq!(progress.borrow().status, Status::Completed);
