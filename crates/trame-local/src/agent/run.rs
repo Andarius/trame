@@ -124,7 +124,7 @@ impl Provider {
 }
 
 /// `name` as the user's login shell finds it. An app launched from the desktop (a macOS app, a
-/// launchd job) gets a short PATH without `~/.local/bin`, where the agent CLIs install.
+/// launchd job, an `AppImage`) gets a short PATH without `~/.local/bin`, where the agent CLIs install.
 fn resolve(name: &str) -> Option<String> {
     static FOUND: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
     if let Some((_, path)) = FOUND.lock().unwrap().iter().find(|(n, _)| n == name) {
@@ -135,9 +135,15 @@ fn resolve(name: &str) -> Option<String> {
     if on_path {
         return Some(name.to_owned());
     }
+    // the shell's PATH, not `command -v`: that prints only the name when a function or alias wraps it
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let probe = std::process::Command::new(shell)
-        .args(["-l", "-i", "-c", &format!("command -v {name}")])
+        .args([
+            "-l",
+            "-i",
+            "-c",
+            &format!("printf '\\n{PATH_MARK}%s\\n' \"$PATH\""),
+        ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -155,20 +161,22 @@ fn resolve(name: &str) -> Option<String> {
         .ok()
         .and_then(Result::ok)
         .and_then(|out| String::from_utf8(out.stdout).ok())
-        .and_then(|out| {
-            out.lines()
-                .rev()
-                .map(str::trim)
-                .find(|line| line.starts_with('/'))
-                .map(str::to_owned)
-        });
-    match found {
-        Some(path) => {
-            FOUND.lock().unwrap().push((name.to_owned(), path.clone()));
-            Some(path)
-        }
-        None => None,
+        .and_then(|out| in_shell_path(&out, name));
+    if let Some(path) = &found {
+        FOUND.lock().unwrap().push((name.to_owned(), path.clone()));
     }
+    found
+}
+
+const PATH_MARK: &str = "TRAME_PATH=";
+
+/// `name`'s file in the PATH a login shell printed after [`PATH_MARK`], past any profile output.
+fn in_shell_path(out: &str, name: &str) -> Option<String> {
+    let path = out.lines().rev().find_map(|l| l.strip_prefix(PATH_MARK))?;
+    std::env::split_paths(path)
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_absolute() && p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 /// Identifies the operation when a JSON-RPC reply arrives.
@@ -1930,6 +1938,24 @@ fn signal_group(pid: i32, sig: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_shell_path_finds_the_binary_behind_a_shell_function() {
+        let dir =
+            std::env::temp_dir().join(format!("trame-path-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("claude"), "").unwrap();
+        let bin = dir.join("claude").to_string_lossy().into_owned();
+        // a profile's greeting, then the PATH; `command -v claude` would have printed just "claude"
+        let out = format!(
+            "Welcome back\nclaude\n{PATH_MARK}/nowhere:{}:relative\n",
+            dir.display()
+        );
+        assert_eq!(in_shell_path(&out, "claude"), Some(bin));
+        assert_eq!(in_shell_path(&out, "codex"), None);
+        assert_eq!(in_shell_path("claude\n", "claude"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn inbox_preserves_claimed_slots_and_limits_each_sender() {
