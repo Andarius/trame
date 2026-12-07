@@ -649,6 +649,8 @@ export const showGroupPopout = (project: string) => showPopout(`${GROUP_POPOUT}$
 // every agent in one window (`/?popout=g-all`), but those another window holds; a project id is a uuid, never "all"
 export const ALL_AGENTS = "all";
 export const popOutAgents = () => popOutGroup(ALL_AGENTS, sessions.map((x) => x.term));
+// asks this window's dock for its New terminal dialog (the agents' own window's +)
+export const NEW_TERMINAL = "trame:term-new";
 
 // a group window closed: its shells come back together, in one tab
 function popInGroup(project: string) {

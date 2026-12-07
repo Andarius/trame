@@ -18,6 +18,7 @@ import {
   focusPane,
   leaves,
   liveCwd,
+  NEW_TERMINAL,
   seeTerm,
   termNow,
   useTermSessions,
@@ -165,6 +166,14 @@ export default function TerminalDock(
   // its "Here" is the folder the focused shell is in now
   const openNew = async (agent?: string, into = false) =>
     setNewTerm({ agent, cwd: current ? await liveCwd(current.focus) : null, into });
+  // the agents' own window's + asks for it as the tab bar's + does
+  const latestNew = useRef(openNew);
+  latestNew.current = openNew;
+  useEffect(() => {
+    const on = () => void latestNew.current();
+    addEventListener(NEW_TERMINAL, on);
+    return () => removeEventListener(NEW_TERMINAL, on);
+  }, []);
   // the pane filling its tab (Konsole's Ctrl+Shift+E), the others kept mounted behind it
   const [zoomed, setZoomed] = useState<string | null>(null);
   const split = (dir: "row" | "col") => {
