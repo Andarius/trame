@@ -1185,15 +1185,7 @@ fn subagent_detail(projects: &Path, session: &str, id: &str) -> Option<SubagentD
         }
         let usage = &msg["usage"];
         d.output += usage["output_tokens"].as_u64().unwrap_or(0);
-        let context = [
-            "input_tokens",
-            "cache_read_input_tokens",
-            "cache_creation_input_tokens",
-        ]
-        .iter()
-        .filter_map(|k| usage[*k].as_u64())
-        .sum::<u64>();
-        if context > 0 {
+        if let Some(context) = usage_context(usage) {
             d.context = Some(context);
         }
         for part in msg["content"].as_array().into_iter().flatten() {
@@ -1517,6 +1509,9 @@ struct AgentSession {
     /// the config dir of the Claude account it runs on, when not the default
     #[serde(skip_serializing_if = "Option::is_none")]
     account: Option<String>,
+    /// tokens its latest reply was written with (prompt, cached or not), Claude only
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, serde::Serialize)]
@@ -1808,7 +1803,9 @@ fn claude_session(dirs: &[PathBuf], pid: u32) -> Option<AgentSession> {
     }
     let mut session = parse_claude_session(&file)?;
     session.account = account_at(dirs, at);
-    session.model = transcript_tail(dir, &session.id, 64 * 1024).and_then(|t| last_model(&t));
+    let tail = transcript_tail(dir, &session.id, 64 * 1024);
+    session.model = tail.as_deref().and_then(last_model);
+    session.context = tail.as_deref().and_then(last_context);
     // mid-turn, the follow-ups the turn works on stay listed
     let idle = !session.busy && session.waiting.is_none();
     session.follow_ups = last_reply(dir, &session.id, !idle).and_then(|text| follow_ups(&text));
@@ -1844,6 +1841,27 @@ fn transcript_path(dir: &Path, id: &str) -> Option<PathBuf> {
 }
 
 /// The model of the session's latest reply (`claude-opus-5-5`, …).
+/// The tokens a request sent (its prompt, cached or not): how full the context window was.
+fn usage_context(usage: &Value) -> Option<u64> {
+    let tokens = [
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ]
+    .iter()
+    .filter_map(|k| usage[*k].as_u64())
+    .sum::<u64>();
+    (tokens > 0).then_some(tokens)
+}
+
+/// The context its latest reply was written with, from a transcript's tail.
+fn last_context(tail: &str) -> Option<u64> {
+    tail.lines().rev().find_map(|line| {
+        let entry: Value = serde_json::from_str(line).ok()?;
+        (entry["type"] == "assistant").then(|| usage_context(&entry["message"]["usage"]))?
+    })
+}
+
 fn last_model(tail: &str) -> Option<String> {
     tail.lines().rev().find_map(|line| {
         let entry: Value = serde_json::from_str(line).ok()?;
@@ -1944,6 +1962,7 @@ fn parse_claude_session(file: &Value) -> Option<AgentSession> {
         follow_ups: None,
         model: None,
         account: None,
+        context: None,
     })
 }
 
@@ -2051,7 +2070,9 @@ fn asleep_details(dirs: &[PathBuf], session: &mut AgentSession) {
     };
     let dir = &dirs[at];
     session.account = account_at(dirs, at);
-    session.model = transcript_tail(dir, &session.id, 64 * 1024).and_then(|t| last_model(&t));
+    let tail = transcript_tail(dir, &session.id, 64 * 1024);
+    session.model = tail.as_deref().and_then(last_model);
+    session.context = tail.as_deref().and_then(last_context);
     session.follow_ups = last_reply(dir, &session.id, false).and_then(|text| follow_ups(&text));
     session.done = session.follow_ups.as_ref().is_some_and(Vec::is_empty);
     session.updated_at = transcript_path(dir, &session.id)
@@ -2087,6 +2108,7 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
             follow_ups: None,
             model: None,
             account: None,
+            context: None,
         },
         asleep: true,
         suspended: agent.suspended,
@@ -2132,6 +2154,7 @@ fn running_agents(
                     follow_ups: None,
                     model: None,
                     account: None,
+                    context: None,
                 })
             };
             let found = session_of(p.pid)
@@ -2869,9 +2892,9 @@ fn parse_ghostty(config: &str) -> Option<Value> {
 mod tests {
     use super::{
         AgentSession, Outside, Saved, SavedAgent, advice_runs, card_id, claude_session,
-        codex_options, find_outside, follow_ups, last_model, parse_claude_session, parse_ghostty,
-        preview_image, process_cwd, process_name, reopen_plan, reply_text, repo_root, resolve_cwd,
-        running_agents, strip_preamble, subagent_detail, usage_rows,
+        codex_options, find_outside, follow_ups, last_context, last_model, parse_claude_session,
+        parse_ghostty, preview_image, process_cwd, process_name, reopen_plan, reply_text,
+        repo_root, resolve_cwd, running_agents, strip_preamble, subagent_detail, usage_rows,
     };
     use crate::diagnostics::Process;
     use serde_json::{Value, json};
@@ -3106,6 +3129,7 @@ mod tests {
             follow_ups: None,
             model: None,
             account: None,
+            context: None,
         };
         let session = |pid| match pid {
             11 => Some(claude("c-1")),
@@ -3140,6 +3164,20 @@ mod tests {
         .join("\n");
         assert_eq!(last_model(&tail).as_deref(), Some("claude-opus-5-5"));
         assert_eq!(last_model(""), None);
+    }
+
+    #[test]
+    fn last_context_is_the_latest_replys_whole_prompt() {
+        let reply =
+            |usage: Value| json!({"type":"assistant","message":{"usage":usage}}).to_string();
+        let tail = [
+            reply(json!({"input_tokens":5,"cache_read_input_tokens":1000,"output_tokens":9})),
+            reply(json!({"input_tokens":12,"cache_read_input_tokens":18000,"cache_creation_input_tokens":900})),
+            json!({"type":"user","message":{"content":"next"}}).to_string(),
+        ]
+        .join("\n");
+        assert_eq!(last_context(&tail), Some(18_912));
+        assert_eq!(last_context(&reply(json!({}))), None);
     }
 
     #[test]

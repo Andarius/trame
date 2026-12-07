@@ -70,9 +70,10 @@ import { DatabaseView } from "../udb/DatabaseTable";
 import { buildClock } from "../build-info";
 import { resumeInTerminals } from "../term/resume-cards";
 import { TermCards } from "../term/TermCards";
-import { FollowUpsPanel, type Tool, type ToolButton, ToolStripe } from "../term/AgentTools";
+import { ciState, ContextRing, FollowUpsPanel, PrLine, PrPanel, RunsPanel, SessionPanel, type Tool, type ToolButton, TOOLS, ToolStripe, useBranchPr, useWide } from "../term/AgentTools";
+import { liveRuns, runsBySession, usePolledRuns } from "../term/children";
 import { followUpsOf, openCount, useFollowStarted } from "../term/follow-ups";
-import { CardIcon, ChecklistIcon } from "../ui/icons";
+import { CardIcon, ChecklistIcon, FolderIcon, PrIcon, RunsIcon } from "../ui/icons";
 import { readStore } from "../ui/storage";
 import { openLink } from "../term/open-link";
 import { projectFolders } from "../term/NewTerminalDialog";
@@ -171,10 +172,12 @@ export function App() {
   const [termTool, setTermTool] = useLocalStorage<Tool | "">(
     "trame:termTool",
     readStore("trame:termDetails") === "0" ? "" : "card",
-    enumCodec(["", "card", "followups"] as const),
+    enumCodec(["", ...TOOLS] as const),
   );
-  // beside the terminal, else slid over it until a click in the terminal
-  const [toolDocked, setToolDocked] = useLocalStorage("trame:termToolDocked", true, BOOL_CODEC);
+  // beside the terminal when pinned or on a wide window, else slid over it until a click in the terminal
+  const [toolPinned, setToolPinned] = useLocalStorage("trame:termToolPinned", false, BOOL_CODEC);
+  const wide = useWide();
+  const toolDocked = toolPinned || wide;
   const termToolsRef = useRef<HTMLDivElement>(null);
   const [cardId, setCardId] = useState<string | null>(
     params.get("card") ?? (params.get("full") !== "0" ? params.get("session") : null),
@@ -753,17 +756,27 @@ export function App() {
     (toolAgent
       ? board?.sessions.find((s) => s.id === termDock.terms[toolAgent.term]?.card || s.claude_id === toolAgent.id) ?? null
       : null);
+  const toolCwd = toolAgent ? termDock.terms[toolAgent.term]?.cwd ?? null : null;
+  const toolPr = useBranchPr(terminals ? toolCwd : null);
+  const toolRuns = runsBySession(usePolledRuns(toolAgent?.agent === "claude" ? [toolAgent.id] : []), toolAgent ? [toolAgent] : []);
+  const ci = toolPr && ciState(toolPr);
   const tools: ToolButton[] = [
-    ...(toolCard && !openId ? [{ id: "card" as const, label: "the card's details", icon: <CardIcon /> }] : []),
     ...(toolAgent
-      ? [{
-        id: "followups" as const,
-        label: "the follow-ups",
-        icon: <ChecklistIcon />,
-        badge: openCount(followUpsOf(toolAgent, followStarted, termDock.terms, termSessions, (x) => !!x.waiting)),
-      }]
+      ? [
+        {
+          id: "followups" as const,
+          label: "the follow-ups",
+          icon: <ChecklistIcon />,
+          badge: openCount(followUpsOf(toolAgent, followStarted, termDock.terms, termSessions, (x) => !!x.waiting)),
+        },
+        { id: "runs" as const, label: "its runs", icon: <RunsIcon />, badge: liveRuns(toolRuns.get(toolAgent.id), toolAgent), tone: "bg-live/25 text-live" },
+        { id: "pr" as const, label: "its PR and CI", icon: <PrIcon />, dot: ci ? ({ failed: "bg-blocked", running: "bg-wait", done: "bg-live" } as const)[ci] : undefined },
+      ]
       : []),
+    ...(toolCard && !openId ? [{ id: "card" as const, label: "the card's details", icon: <CardIcon /> }] : []),
+    ...(toolAgent ? [{ id: "session" as const, label: "its session", icon: <FolderIcon /> }] : []),
   ];
+  const prFooter = toolPr ? <PrLine pr={toolPr} /> : undefined;
   const shownTool = terminals && tools.some((t) => t.id === termTool) ? termTool || null : null;
   toggleTool.current = () => setTermTool(shownTool ? "" : tools[0]?.id ?? "");
   // slid over the terminal: a click back in the terminal hides it
@@ -1240,10 +1253,25 @@ export function App() {
                       onSaved={refresh}
                     />
                   )
-                  : toolAgent && <FollowUpsPanel key={toolAgent.term} x={toolAgent} onClose={() => setTermTool("")} />}
+                  : toolAgent && (
+                    shownTool === "runs"
+                      ? <RunsPanel key={toolAgent.term} x={toolAgent} footer={prFooter} onClose={() => setTermTool("")} />
+                      : shownTool === "pr"
+                      ? <PrPanel key={toolAgent.term} x={toolAgent} pr={toolPr} onClose={() => setTermTool("")} />
+                      : shownTool === "session"
+                      ? <SessionPanel key={toolAgent.term} x={toolAgent} cwd={toolCwd} pr={toolPr} footer={prFooter} onClose={() => setTermTool("")} />
+                      : <FollowUpsPanel key={toolAgent.term} x={toolAgent} footer={prFooter} onClose={() => setTermTool("")} />
+                  )}
               </div>
             )}
-            <ToolStripe tools={tools} open={shownTool} onOpen={(t) => setTermTool(t ?? "")} docked={toolDocked} onDocked={setToolDocked} />
+            <ToolStripe
+              tools={tools}
+              open={shownTool}
+              onOpen={(t) => setTermTool(t ?? "")}
+              pinned={toolPinned}
+              onPinned={setToolPinned}
+              foot={toolAgent?.context ? <ContextRing tokens={toolAgent.context} /> : undefined}
+            />
           </div>
         )}
         </div>

@@ -213,7 +213,7 @@ const Live = ({ children }: { children: ReactNode }) => <span className="inline-
 
 // the cards, one per kind
 
-export function SubagentCard({ a, parent, state, pinned }: { a: Subagent; parent: string; state: ReactNode; pinned: boolean }) {
+export function SubagentCard({ a, parent, state, pinned, inline }: { a: Subagent; parent: string; state: ReactNode; pinned: boolean; inline?: boolean }) {
   const [d, setD] = useState<SubagentDetail | null>(null);
   useEffect(() => {
     let gone = false;
@@ -230,8 +230,8 @@ export function SubagentCard({ a, parent, state, pinned }: { a: Subagent; parent
   const model = d?.model ?? a.model;
   return (
     <>
-      <Head state={state} title={a.description ?? a.kind ?? "subagent"} chips={a.kind && <Pill>{a.kind}</Pill>} />
-      <Sub>from {parent}{a.started_at ? ` · started ${clock(a.started_at)}` : ""}</Sub>
+      {!inline && <Head state={state} title={a.description ?? a.kind ?? "subagent"} chips={a.kind && <Pill>{a.kind}</Pill>} />}
+      {!inline && <Sub>from {parent}{a.started_at ? ` · started ${clock(a.started_at)}` : ""}</Sub>}
       <Facts
         model={<>{model ?? "default model"}{d?.resolved && d.resolved !== model && <span className="text-ink-faint">{` → ${d.resolved}`}</span>}</>}
         effort={d?.effort}
@@ -258,7 +258,7 @@ export function SubagentCard({ a, parent, state, pinned }: { a: Subagent; parent
         </div>
       )}
       {d?.prompt && <Folded label="Prompt" text={d.prompt} />}
-      <Foot pinned={pinned} />
+      {!inline && <Foot pinned={pinned} />}
     </>
   );
 }
@@ -269,27 +269,28 @@ const ADVISOR_STATE = (v: Advisor, askedAt: number | null) => {
   return <Live>{askedAt ? dur(Date.now() - askedAt) : v.status}</Live>;
 };
 
-export function AdviceCard({ a, parent, state, pinned, harness }: {
+export function AdviceCard({ a, parent, state, pinned, harness, inline }: {
   a: Advice;
   parent: string;
   state: ReactNode;
   pinned: boolean;
   harness: (name: string) => string;
+  inline?: boolean;
 }) {
   const answered = a.advisors.filter((v) => v.status === "ok").length;
   const failed = a.advisors.filter((v) => v.status === "failed").length;
   const sizes = [a.context_bytes !== null && `context ${kb(a.context_bytes)}`, a.prompt_bytes !== null && `prompt ${kb(a.prompt_bytes)}`].filter(Boolean);
   return (
     <>
-      <Head
+      {!inline && <Head
         state={state}
         title={`/advices · ${a.advisors.length} advisor${a.advisors.length === 1 ? "" : "s"}`}
         chips={<>
           <Pill tone="live">{`${answered}/${a.advisors.length} done`}</Pill>
           {failed > 0 && <Pill tone="bad">{`${failed} failed`}</Pill>}
         </>}
-      />
-      <Sub>from {parent}{a.asked_at ? ` · asked ${clock(a.asked_at)}` : ""}{!a.done && a.asked_at ? ` · running ${dur(Date.now() - a.asked_at)}` : ""}</Sub>
+      />}
+      {!inline && <Sub>from {parent}{a.asked_at ? ` · asked ${clock(a.asked_at)}` : ""}{!a.done && a.asked_at ? ` · running ${dur(Date.now() - a.asked_at)}` : ""}</Sub>}
       <Folded label="Question" text={a.question} />
       {sizes.length > 0 && <div className="-mt-1 px-0.5 font-mono text-[10.5px] text-ink-faint">{sizes.join(" · ")}</div>}
       <table className="w-full border-collapse text-[11.5px]">
@@ -309,12 +310,12 @@ export function AdviceCard({ a, parent, state, pinned, harness }: {
           ))}
         </tbody>
       </table>
-      <Foot click={a.done ? "click: read the answers" : "click: follow the advisors"} pinned={pinned} />
+      {!inline && <Foot click={a.done ? "click: read the answers" : "click: follow the advisors"} pinned={pinned} />}
     </>
   );
 }
 
-export function WorkerCard({ w, parent, state, pinned }: { w: Worker; parent: string; state: ReactNode; pinned: boolean }) {
+export function WorkerCard({ w, parent, state, pinned, inline }: { w: Worker; parent: string; state: ReactNode; pinned: boolean; inline?: boolean }) {
   const sandbox = w.sandbox;
   // model, effort and sandbox have their own place
   const others = w.flags.filter((f) =>
@@ -323,8 +324,8 @@ export function WorkerCard({ w, parent, state, pinned }: { w: Worker; parent: st
   const command = [`${w.agent} exec`, ...w.flags, ...(w.prompt ? [quote(w.prompt)] : [])].join(" ");
   return (
     <>
-      <Head state={state} title={`${w.agent} exec`} chips={<><Pill>worker</Pill><Pill>{`pid ${w.pid}`}</Pill></>} />
-      <Sub>from {parent}{w.started_at ? ` · started ${clock(w.started_at)}` : ""}</Sub>
+      {!inline && <Head state={state} title={`${w.agent} exec`} chips={<><Pill>worker</Pill><Pill>{`pid ${w.pid}`}</Pill></>} />}
+      {!inline && <Sub>from {parent}{w.started_at ? ` · started ${clock(w.started_at)}` : ""}</Sub>}
       <Facts
         model={w.model ?? "default model"}
         effort={w.effort}
@@ -341,25 +342,25 @@ export function WorkerCard({ w, parent, state, pinned }: { w: Worker; parent: st
       )}
       {w.cwd && <Row label="Folder"><span className="font-mono text-[11px]">{w.cwd.replace(/^\/home\/[^/]+|^\/Users\/[^/]+/, "~")}</span></Row>}
       <Folded label="Command and prompt" text={command} mono />
-      <Foot pinned={pinned} />
+      {!inline && <Foot pinned={pinned} />}
     </>
   );
 }
 const quote = (s: string) => `"${s.replace(/(["\\$`])/g, "\\$1")}"`;
 
-export function ForkCard({ f, parent, state, label, pinned }: { f: Fork; parent: string; state: ReactNode; label: string; pinned: boolean }) {
+export function ForkCard({ f, parent, state, label, pinned, inline }: { f: Fork; parent: string; state: ReactNode; label: string; pinned: boolean; inline?: boolean }) {
   const shown = f.state === "blocked" ? "waiting on you" : f.state ?? "running";
   return (
     <>
-      <Head
+      {!inline && <Head
         state={state}
         title={f.name ?? label}
         chips={<><Pill>fork</Pill><Pill tone={f.state === "blocked" ? "wait" : f.state === "done" ? "plain" : "live"}>{shown}</Pill></>}
-      />
-      <Sub>forked from {parent}{f.updated_at ? ` · updated ${dur(Date.now() - Date.parse(f.updated_at))} ago` : ""}</Sub>
+      />}
+      {!inline && <Sub>forked from {parent}{f.updated_at ? ` · updated ${dur(Date.now() - Date.parse(f.updated_at))} ago` : ""}</Sub>}
       {f.cwd && <Row label="Folder"><span className="font-mono text-[11px]">{f.cwd.replace(/^\/home\/[^/]+|^\/Users\/[^/]+/, "~")}</span></Row>}
       {f.intent && <Folded label="Its task" text={f.intent} />}
-      <Foot click={`click: attach (${claudeEnv(f.account)}claude attach ${f.job})`} pinned={pinned} />
+      {!inline && <Foot click={`click: attach (${claudeEnv(f.account)}claude attach ${f.job})`} pinned={pinned} />}
     </>
   );
 }
