@@ -82,12 +82,15 @@ pub(crate) struct Event {
     pub epoch: Option<String>,
     #[serde(default)]
     pub link: Option<String>,
-    /// what the agent last said, with a final status
-    #[serde(default)]
+    /// the agent's latest reply in the first turn
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
     /// the model the run answers with, once it says
     #[serde(default)]
     pub model: Option<String>,
+    /// what the agent is doing now, as "Running a command"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

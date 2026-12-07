@@ -1,6 +1,6 @@
 # Run bots from Slack
 
-Give a bot its own Slack app and mention it as `@ada` in any channel it is invited to, or mention the shared `@Trame` app in its configured channel with the bot's name. Either way a mention starts a fresh run of that bot. Trame posts a status card in the thread. **Open in Trame** opens the conversation on the machine named in the card. **Stop** interrupts that turn. When the agent needs a permission or an answer, open the run and respond in Trame.
+Give a bot its own Slack app and mention it as `@ada` in any channel it is invited to, or mention the shared `@Trame` app in its configured channel with the bot's name. Either way a mention starts a fresh run of that bot. Trame posts a card in the thread with what the agent is doing (`Running a command`, `Editing files`), who asked, the model, and the agent's latest reply, which ends up being its answer. While the agent works, a **Stop** button sits under the card and interrupts that turn. **View the run** opens the conversation on the machine named in the card. When the agent needs a permission or an answer, open the run and respond in Trame.
 
 ## Create a bot
 
@@ -18,7 +18,7 @@ The bot now appears under **BOTS**. Its page shows its recent runs and figures, 
 
 ![The bots overview, then a bot's page, wiring and settings](bot-page.gif)
 
-![Preview of the Slack thread as a run stops](slack-agent.gif)
+![Preview of a Slack thread: the card shows the command running, then the answer](slack-agent.gif)
 
 ## Give a bot its own Slack app
 
@@ -32,6 +32,17 @@ A bot with its own Slack app is a Slack user of its own: `@ada fix the flaky tes
 6. Invite the bot to a channel with `/invite @ada`.
 
 ![Connecting a bot to its own Slack app](bot-slack.gif)
+
+### From the terminal
+
+`tramecli bot slack ada --allow U0123ABCD` does the same setup, and creates the app itself. Run it while Trame runs:
+
+1. The first time, it opens [api.slack.com/apps](https://api.slack.com/apps). Under **Your App Configuration Tokens**, choose **Generate Token** for the workspace, then paste the **Refresh Token** (`xoxe-…`). Trame keeps it for every later bot and renews it every 12 hours.
+2. Trame creates the app. On the **Basic Information** page it opens, generate an app-level token with `connections:write`, then paste it. Slack creates these tokens only on that page.
+3. On the **OAuth & Permissions** page it opens, choose **Install to Workspace**, then paste the **Bot User OAuth Token**.
+4. Without `--allow` or `--anyone`, it asks who may ask.
+
+The terminal hides each token as you paste it. You should see `@ada is in <workspace>`. Running the command again reuses the app Trame created. `tramecli bot --help` lists the options.
 
 Trame checks both tokens with Slack before it keeps them, and keeps them on this machine only. The card then shows `@ada in <workspace>`. Send `@ada summarize the README` in that channel: a status card appears in the thread. Start with `with codex:` to run that task with another agent. The **Slack** switch pauses the bot's app; **Disconnect** forgets its tokens. A bot's own app listens while Trame runs on this machine; bots of remote runners answer through the shared app.
 
@@ -56,7 +67,7 @@ Quit any running Trame instance before starting the desktop executable with thes
 
 ## Try it
 
-In the configured channel, send `@Trame my-project: summarize the README`, where `my-project` is the bot's name. With a single bot offered to Slack, `@Trame summarize the README` is enough. The card identifies the requester and machine and updates when the run finishes, fails, or needs input. The transcript and tool approvals stay in the desktop app. Open the link from the named machine, then choose **Open in Trame**.
+In the configured channel, send `@Trame my-project: summarize the README`, where `my-project` is the bot's name. With a single bot offered to Slack, `@Trame summarize the README` is enough. The card shows the requester's picture, the machine, the model, what the agent is doing and its latest reply, up to 11,000 characters. The full transcript and tool approvals stay in the desktop app. The picture needs the app's `users:read` scope; without it the card shows the requester's name only. Open the link from the named machine, then choose **Open in Trame**.
 
 ## Connect another agent over the relay
 

@@ -57,14 +57,16 @@ impl Api {
     }
 
     async fn call(&self, method: &str, token: &str, body: &Value) -> Result<Value, Failure> {
-        let response = self
+        let request = self
             .client
             .post(format!("{}{method}", self.endpoint))
             .bearer_auth(token)
-            .json(body)
-            .send()
-            .await
-            .map_err(|_| Failure::Temporary)?;
+            .json(body);
+        Self::answer(request).await
+    }
+
+    async fn answer(request: reqwest::RequestBuilder) -> Result<Value, Failure> {
+        let response = request.send().await.map_err(|_| Failure::Temporary)?;
         if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
             return Err(Failure::RateLimited(retry_after(&response)));
         }
@@ -114,6 +116,33 @@ impl Api {
         } else {
             "chat.postMessage"
         };
+        self.send(method, body, update).await
+    }
+
+    pub(in crate::agent) async fn delete(&self, channel: &str, ts: &str) -> bool {
+        let body = json!({"channel":channel,"ts":ts});
+        self.send("chat.delete", &body, true).await.is_some()
+    }
+
+    /// `user`'s profile picture, when the app may read profiles (`users:read`).
+    pub(in crate::agent) async fn avatar(&self, user: &str) -> Option<String> {
+        if !slack_id(user, "UW") {
+            return None;
+        }
+        // users.info takes no JSON body
+        let request = self
+            .client
+            .get(format!("{}users.info?user={user}", self.endpoint))
+            .bearer_auth(&self.config.bot_token);
+        let body = Self::answer(request).await.ok()?;
+        body["user"]["profile"]["image_48"]
+            .as_str()
+            .filter(|url| url.starts_with("https://") && url.len() <= 1024)
+            .map(str::to_owned)
+    }
+
+    /// Post `body` to `method` one message at a time; `retry` also retries a temporary failure.
+    async fn send(&self, method: &str, body: &Value, retry: bool) -> Option<Value> {
         for attempt in 0..4 {
             let response = {
                 let mut next = self.next_message.lock().await;
@@ -129,7 +158,7 @@ impl Api {
             match response {
                 Ok(response) => return Some(response),
                 Err(Failure::RateLimited(_)) => {}
-                Err(Failure::Temporary) if update => sleep(backoff(attempt)).await,
+                Err(Failure::Temporary) if retry => sleep(backoff(attempt)).await,
                 _ => break,
             }
         }
@@ -244,7 +273,7 @@ pub(in crate::agent) struct Identity {
 }
 
 /// Slack's Web API; an isolated (dev or test) instance may point it at a loopback fake.
-fn endpoint() -> String {
+pub(super) fn endpoint() -> String {
     std::env::var("TRAME_SLACK_API_URL")
         .ok()
         .filter(|_| crate::isolated_mode())

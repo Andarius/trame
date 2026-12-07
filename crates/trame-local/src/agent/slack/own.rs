@@ -212,6 +212,22 @@ fn color(hue: i64) -> String {
     )
 }
 
+/// The manifest as JSON, for `apps.manifest.create`; the same app as [`manifest`].
+pub(in crate::agent) fn manifest_value(bot: &Bot) -> Value {
+    let hue = bot.hue.unwrap_or_else(|| bots::name_hue(&bot.name));
+    let role = bot.role.as_deref().unwrap_or("A Trame bot");
+    json!({
+        "display_information": {"name": bot.name, "description": role, "background_color": color(hue)},
+        "features": {"bot_user": {"display_name": bot.name, "always_online": true}},
+        "oauth_config": {"scopes": {"bot": ["app_mentions:read", "chat:write", "users:read"]}},
+        "settings": {
+            "socket_mode_enabled": true,
+            "interactivity": {"is_enabled": true},
+            "event_subscriptions": {"bot_events": ["app_mention"]},
+        },
+    })
+}
+
 /// The Slack app manifest that makes `bot` its own Slack app.
 pub(in crate::agent) fn manifest(bot: &Bot) -> String {
     let hue = bot.hue.unwrap_or_else(|| bots::name_hue(&bot.name));
@@ -232,6 +248,7 @@ oauth_config:
     bot:
       - app_mentions:read
       - chat:write
+      - users:read
 settings:
   socket_mode_enabled: true
   interactivity:
@@ -598,7 +615,7 @@ mod tests {
             "  description: \"Reviews \\\"PRs\\\": fast\"\n",
             "  background_color: \"#9e2e2e\"\n",
             "    display_name: \"ada\"\n",
-            "      - app_mentions:read\n      - chat:write\nsettings:",
+            "      - app_mentions:read\n      - chat:write\n      - users:read\nsettings:",
             "  socket_mode_enabled: true\n",
             "    bot_events:\n      - app_mention\n",
         ] {
