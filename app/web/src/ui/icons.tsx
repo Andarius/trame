@@ -322,3 +322,16 @@ export const ChecklistIcon = ({ size = 14 }: { size?: number }) => (
 export const RunsIcon = ({ size = 14 }: { size?: number }) => (
   <DockSvg size={size}><circle cx="4" cy="3.5" r="1.5" /><circle cx="12" cy="8" r="1.5" /><circle cx="12" cy="12.5" r="1.5" /><path d="M4 5v6.5a1 1 0 0 0 1 1h5.5M4 8h6.5" /></DockSvg>
 );
+// Settings' nav: the keymap, the sync hub, embeds and About
+export const KeyboardIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><rect x="1.5" y="4" width="13" height="8" rx="1.5" /><path d="M4 7h1M7 7h1M10 7h2M5 9.5h6" /></DockSvg>
+);
+export const SyncIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><path d="M3 6.5a5 5 0 0 1 9-1.5M13 9.5a5 5 0 0 1-9 1.5M12.5 2.5V5H10M3.5 13.5V11H6" /></DockSvg>
+);
+export const EmbedIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><rect x="2" y="3" width="12" height="10" rx="1.5" /><path d="M2 6h12M6.5 8.5L5 10l1.5 1.5M9.5 8.5L11 10l-1.5 1.5" /></DockSvg>
+);
+export const InfoIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><circle cx="8" cy="8" r="6" /><path d="M8 7.25v4M8 5v.25" /></DockSvg>
+);

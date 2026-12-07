@@ -26,9 +26,10 @@ const recorded = (e: React.KeyboardEvent): string | null | "cancel" => {
 };
 
 // Settings › Keymap: every shortcut by action, as PyCharm lists them; find by name or by pressing keys
-export function KeymapSettings() {
+// `initialQuery`: a Settings search hit, filtering to its action
+export function KeymapSettings({ initialQuery = "" }: { initialQuery?: string }) {
   const o = useKeymap();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [byKeys, setByKeys] = useState<string | null>(null); // the combo searched for, in key mode
   const [keyMode, setKeyMode] = useState(false);
   const [adding, setAdding] = useState<string | null>(null);

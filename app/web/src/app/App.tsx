@@ -65,7 +65,7 @@ import { BOOL_CODEC, Button, SegToggle, useLocalStorage, appConfirm, ConfirmHost
 import { focusBlock } from "../ui/due";
 import { FRONTEND_PLUGINS, setEnabledPlugins, useCardFaces } from "../plugins";
 import { hasTerm, queryValues, termOf, toggleTerm } from "../query";
-import { Settings, settingsSection, SettingsNav } from "./Settings";
+import { DEFAULT_SETTINGS_PAGE, Settings, settingsSection, SettingsNav } from "./Settings";
 import { DatabaseView } from "../udb/DatabaseTable";
 import { buildClock } from "../build-info";
 import { resumeInTerminals } from "../term/resume-cards";
@@ -234,16 +234,23 @@ export function App() {
   const [clientId, setClientId] = useState<string | null>(params.get("client"));
   const [plugins, setPlugins] = useState<PluginManifest[]>([]);
   const [pluginId, setPluginId] = useState<string | null>(params.get("plugin"));
-  // Settings is a view with pages; Cancel and Save go back to where it was opened from
+  // Settings is a view with pages, each change saved as it is made; Ctrl/Cmd+, opens it with its search focused
   const [settingsPage, setSettingsPage] = useState(() => settingsSection(params.get("section")));
-  const settingsBack = useRef<View>("board");
-  const openSettings = (section = "general") => {
+  const [settingsSearch, setSettingsSearch] = useState(0);
+  const openSettings = (section: string = DEFAULT_SETTINGS_PAGE) => {
     setSettingsPage(section);
-    setView((v) => {
-      if (v !== "settings") settingsBack.current = v;
-      return "settings";
-    });
+    setView("settings");
   };
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (!pressed("app.settings", e)) return;
+      e.preventDefault();
+      setView("settings");
+      setSettingsSearch((n) => n + 1);
+    };
+    addEventListener("keydown", h);
+    return () => removeEventListener("keydown", h);
+  }, []);
   // a plugin's settings opened from elsewhere than its panel (openPluginSettings)
   useEffect(() => {
     const h = (e: Event) => openSettings(`plugin:${(e as CustomEvent<string>).detail}`);
@@ -409,7 +416,7 @@ export function App() {
     put("plugin", view === "plugin" ? pluginId : null);
     put("card", view === "card" ? cardId : null);
     put("term", view === "terminals" ? termSel : null);
-    put("section", view === "settings" && settingsPage !== "general" ? settingsPage : null);
+    put("section", view === "settings" && settingsPage !== DEFAULT_SETTINGS_PAGE ? settingsPage : null);
     put("session", openId);
     put("full", openId ? (drawerFull ? "1" : "0") : null);
     put("group", group === "none" ? null : group);
@@ -885,7 +892,7 @@ export function App() {
           : view === "explore" || view === "agents" || (view === "plugin" && pluginColumn)
           ? <div ref={setColumnSlot} className="contents" />
           : view === "settings"
-          ? <SettingsNav section={settingsPage} onSection={setSettingsPage} />
+          ? <SettingsNav section={settingsPage} onSection={setSettingsPage} focusSearch={settingsSearch} version={update?.current} />
           : undefined}
         footer={terminals ? <UsageBar /> : undefined}
         wide={view === "explore"}
@@ -1147,7 +1154,6 @@ export function App() {
             <Settings
               section={settingsPage}
               onSection={setSettingsPage}
-              onClose={() => setView(settingsBack.current)}
               onSaved={() => setExploreEpoch((e) => e + 1)}
               onOpenDiagnostics={() => setView("diagnostics")}
               update={update}

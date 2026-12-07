@@ -2538,7 +2538,7 @@ async fn create(root: &Path, body: &Value) -> Response {
     if registry().terms.lock().unwrap().len() >= limit {
         return json_response(
             409,
-            json!({"error":format!("{limit} terminals open, the most allowed: close one, or raise the limit in Settings › General"),
+            json!({"error":format!("{limit} terminals open, the most allowed: close one, or raise the limit in Settings › Terminals"),
                    "code":"terminal_limit","limit":limit}),
         );
     }

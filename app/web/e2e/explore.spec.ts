@@ -22,14 +22,18 @@ test("published report renders in the viewer", async ({ page, request }) => {
   await expect(page.frameLocator("iframe").getByText("hello from e2e")).toBeVisible();
 });
 
-test("settings open as a view from the gear, Cancel goes back", async ({ page }) => {
+test("settings open as a view from the gear, and a report folder saves when its field is left", async ({ page, request }) => {
   await page.goto("/?view=explore");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(page).toHaveURL(/view=settings/);
   await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Explore folders" }).click();
-  await expect(page.getByText("Explore — report folders")).toBeVisible();
-  await page.getByRole("button", { name: "Cancel" }).click();
-  await expect(page).toHaveURL(/view=explore/);
+  await expect(page.getByRole("heading", { name: "Explore folders" })).toBeVisible();
+  const folder = page.getByPlaceholder("~/Projects or /absolute/path");
+  await folder.fill("/nonexistent/e2e-reports");
+  await folder.press("Enter");
+  await expect(page.locator('[data-setting="reports"]').getByText("✓ saved")).toBeVisible();
+  expect((await (await request.get("/api/settings")).json()).paths).toEqual(["/nonexistent/e2e-reports"]);
+  await request.post("/api/settings", { data: { reportPaths: [] } });
 });
 
 const publish = async (request: APIRequestContext, title: string) => {
