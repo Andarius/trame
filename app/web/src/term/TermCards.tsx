@@ -345,7 +345,7 @@ export function TermCards(
             <AgentLine l={l} x={x} fu={fu} repo={flat || grouping === "project" || grouping === "none" ? repoOf(x) : null} />
           </>
         ))}
-        {selectedTerm === x.term && !x.busy && fu.length > 0 && (
+        {selectedTerm === x.term && fu.length > 0 && (
           <ul aria-label="Follow-ups" className="ml-[19px] flex flex-col pb-0.5">
             {fu.map(({ item, state, term }) => (
               <li key={item}>

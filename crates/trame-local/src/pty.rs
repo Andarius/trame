@@ -1512,10 +1512,10 @@ fn claude_session(dirs: &[PathBuf], pid: u32) -> Option<AgentSession> {
     let mut session = parse_claude_session(&file)?;
     session.account = account_at(dirs, at);
     session.model = transcript_tail(dir, &session.id, 64 * 1024).and_then(|t| last_model(&t));
-    if !session.busy && session.waiting.is_none() {
-        session.follow_ups = last_reply(dir, &session.id).and_then(|text| follow_ups(&text));
-        session.done = session.follow_ups.as_ref().is_some_and(Vec::is_empty);
-    }
+    // mid-turn, the follow-ups the turn works on stay listed
+    let idle = !session.busy && session.waiting.is_none();
+    session.follow_ups = last_reply(dir, &session.id, !idle).and_then(|text| follow_ups(&text));
+    session.done = idle && session.follow_ups.as_ref().is_some_and(Vec::is_empty);
     Some(session)
 }
 
@@ -1556,23 +1556,36 @@ fn last_model(tail: &str) -> Option<String> {
     })
 }
 
-fn last_reply(dir: &Path, id: &str) -> Option<String> {
-    transcript_tail(dir, id, 256 * 1024)?
-        .lines()
-        .rev()
-        .find_map(|line| {
-            let entry: Value = serde_json::from_str(line).ok()?;
-            if entry["type"] != "assistant" {
-                return None;
-            }
-            entry["message"]["content"]
-                .as_array()?
-                .iter()
-                .rev()
-                .find_map(|c| {
-                    (c["type"] == "text").then(|| c["text"].as_str().map(str::to_owned))?
-                })
-        })
+fn last_reply(dir: &Path, id: &str, mid_turn: bool) -> Option<String> {
+    // a long turn's tool output can push its prompt far back
+    let bytes = if mid_turn { 2 << 20 } else { 256 * 1024 };
+    reply_text(&transcript_tail(dir, id, bytes)?, mid_turn)
+}
+
+/// The latest reply's text; `mid_turn`, the reply that ended the previous turn, before the prompt being worked on.
+fn reply_text(tail: &str, mid_turn: bool) -> Option<String> {
+    let mut prompted = !mid_turn;
+    tail.lines().rev().find_map(|line| {
+        let entry: Value = serde_json::from_str(line).ok()?;
+        let content = &entry["message"]["content"];
+        if entry["type"] == "user" {
+            // a typed prompt, not a tool's result or Claude Code's own note
+            prompted |= entry["isMeta"] != true
+                && (content.is_string()
+                    || content
+                        .as_array()
+                        .is_some_and(|c| c.iter().any(|c| c["type"] == "text")));
+            return None;
+        }
+        if !prompted || entry["type"] != "assistant" {
+            return None;
+        }
+        content
+            .as_array()?
+            .iter()
+            .rev()
+            .find_map(|c| (c["type"] == "text").then(|| c["text"].as_str().map(str::to_owned))?)
+    })
 }
 
 /// The items of the reply's last "Follow-ups…:" list: empty for "none", `None` without such a list.
@@ -1742,7 +1755,7 @@ fn asleep_details(dirs: &[PathBuf], session: &mut AgentSession) {
     let dir = &dirs[at];
     session.account = account_at(dirs, at);
     session.model = transcript_tail(dir, &session.id, 64 * 1024).and_then(|t| last_model(&t));
-    session.follow_ups = last_reply(dir, &session.id).and_then(|text| follow_ups(&text));
+    session.follow_ups = last_reply(dir, &session.id, false).and_then(|text| follow_ups(&text));
     session.done = session.follow_ups.as_ref().is_some_and(Vec::is_empty);
     session.updated_at = transcript_path(dir, &session.id)
         .and_then(|p| p.metadata().ok()?.modified().ok())
@@ -2560,7 +2573,8 @@ mod tests {
     use super::{
         AgentSession, Outside, Saved, SavedAgent, advice_runs, card_id, claude_session,
         find_outside, follow_ups, last_model, parse_claude_session, parse_ghostty, preview_image,
-        process_cwd, process_name, reopen_plan, repo_root, resolve_cwd, running_agents, usage_rows,
+        process_cwd, process_name, reopen_plan, reply_text, repo_root, resolve_cwd, running_agents,
+        usage_rows,
     };
     use crate::diagnostics::Process;
     use serde_json::{Value, json};
@@ -2774,6 +2788,27 @@ mod tests {
         ] {
             assert_eq!(usage_rows(&out), want);
         }
+    }
+
+    #[test]
+    fn reply_text_mid_turn_is_the_previous_turns_reply() {
+        let line = |v: Value| v.to_string();
+        let said = |t: &str| {
+            line(json!({"type":"assistant","message":{"content":[{"type":"text","text":t}]}}))
+        };
+        let tail = [
+            said("Follow-ups:\n- push"),
+            line(json!({"type":"user","message":{"content":"start the follow-ups"}})),
+            line(json!({"type":"user","isMeta":true,"message":{"content":"<system note>"}})),
+            said("Starting."),
+            line(json!({"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}})),
+        ]
+        .join("\n");
+        assert_eq!(reply_text(&tail, false).as_deref(), Some("Starting."));
+        assert_eq!(
+            reply_text(&tail, true).as_deref(),
+            Some("Follow-ups:\n- push")
+        );
     }
 
     #[test]
