@@ -1067,10 +1067,10 @@ export function LeftOverButton({ n, onClick }: { n: number; onClick: () => void 
     <button
       type="button"
       title="idle agents whose follow-ups have waited over a day: suspend or resume them"
-      className={`rounded px-1 ${SECTION_LABEL} tracking-normal hover:bg-hover hover:text-ink-soft`}
+      className={`whitespace-nowrap rounded px-1 ${SECTION_LABEL} tracking-normal hover:bg-hover hover:text-ink-soft`}
       onClick={onClick}
     >
-      {n} left over ⋯
+      {`${n} left over ⋯`}
     </button>
   );
 }
