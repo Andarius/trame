@@ -8,7 +8,7 @@ import { AgentIcon, Elapsed, type Live, useAgents } from "../agents/agents";
 import { GroupMenu } from "../ui/GroupMenu";
 import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, StopIcon } from "../ui/icons";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
-import { appConfirm, BOOL_CODEC, EntityIcon, enumCodec, MenuRow, Popover, SECTION_LABEL, SET_CODEC, useLocalStorage } from "../ui/ui";
+import { appConfirm, BOOL_CODEC, EntityIcon, enumCodec, MenuRow, Popover, PresenceDot, SECTION_LABEL, SET_CODEC, useLocalStorage } from "../ui/ui";
 import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { type Advice, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, termAdvices, termForks, termSubagents, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
@@ -276,8 +276,8 @@ export function TermCards(
     done
       ? <span className="w-[7px] shrink-0 text-center text-[10px] leading-none text-live" title="done: no follow-ups">✓</span>
       : !waiting && !working && open
-      ? <span className="h-[7px] w-[7px] shrink-0 rounded-full ring-[1.5px] ring-inset ring-copper" title={`Turn finished · ${open} follow-up${open > 1 ? "s" : ""} waiting for your go`} />
-      : <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${waiting ? "bg-wait" : working ? "bg-live" : "bg-ink-faint"}`} />;
+      ? <span className="h-[7px] w-[7px] shrink-0 rounded-full border-[1.5px] border-copper" title={`Turn finished · ${open} follow-up${open > 1 ? "s" : ""} waiting for your go`} />
+      : <PresenceDot size="md" state={waiting ? "waiting" : working ? "working" : "off"} className="shrink-0" />;
   // one agent running in a Trame shell
   const agentRow = (x: TermSession, flat = false) => {
     const key = `term:${x.term}:${x.id}`;
