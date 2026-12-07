@@ -1,18 +1,20 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { type BoardData, getBoard } from "../api";
 import { AgentIcon } from "../agents/agents";
-import { EntityIcon, IconButton } from "../ui/ui";
+import { EntityIcon, IconButton, PresenceDot } from "../ui/ui";
 import { DockIcon } from "../ui/icons";
 import { projectFor } from "./project-for";
+import { GROUP_HEAD } from "./TermCards";
 import { POPOUT_CLOSE } from "./TermPopout";
-import { adoptTerminals, GROUP_POPOUT, listTerms, POPOUT_CHANNEL, type PopoutMsg, repoName, revealTerminal, savedShells, sessionLabel, type TermInfo, type TermSession, useTermDock, useTermSessions } from "./term-api";
+import { adoptTerminals, ALL_AGENTS, GROUP_POPOUT, listTerms, POPOUT_CHANNEL, type PopoutMsg, repoName, revealTerminal, savedShells, sessionLabel, type TermInfo, type TermSession, useTermDock, useTermSessions } from "./term-api";
 
 const TerminalDock = lazy(() => import("./TerminalDock"));
 const POLL_MS = 3000;
 
-// a project's agents in a window of their own (`/?popout=g-<project>`): their list, and their shells in a dock of
-// this window's own (tabs, splits), laid out as it was left
+// a project's agents in a window of their own (`/?popout=g-<project>`), or every agent (`g-all`): their list, and
+// their shells in a dock of this window's own (tabs, splits), laid out as it was left
 export function TermGroupPopout({ project }: { project: string }) {
+  const all = project === ALL_AGENTS;
   const [board, setBoard] = useState<BoardData | null>(null);
   const [terms, setTerms] = useState<Record<string, TermInfo>>({});
   const sessions = useTermSessions();
@@ -29,11 +31,37 @@ export function TermGroupPopout({ project }: { project: string }) {
   // its agents: a card's project, else the project its shell was opened for
   const cardProject = new Map(board?.sessions.map((s) => [s.id, s.client_id]));
   const projectOf = (t: TermInfo | undefined) => (t?.card && cardProject.get(t.card)) || t?.project || projectFor(board, t?.cwd)?.id || null;
-  // as the sidebar: those waiting on you first, then the latest active
+  // every agent's window leaves the shells other windows hold, once they answered where they are
+  const [elsewhere, setElsewhere] = useState<ReadonlyMap<string, string>>(new Map());
+  const [ready, setReady] = useState(!all);
+  useEffect(() => {
+    if (!all) return;
+    const ch = new BroadcastChannel(POPOUT_CHANNEL);
+    ch.onmessage = (e: MessageEvent<PopoutMsg>) => {
+      const m = e.data;
+      setElsewhere((cur) => {
+        const next = new Map(cur);
+        if ("open" in m && m.group !== project) next.set(m.open, m.group ? `${GROUP_POPOUT}${m.group}` : m.open);
+        else if ("close" in m) [...next].filter(([, w]) => w === m.close).forEach(([id]) => next.delete(id));
+        return next.size === cur.size && [...next].every(([k, v]) => cur.get(k) === v) ? cur : next;
+      });
+    };
+    ch.postMessage({ ping: true } satisfies PopoutMsg);
+    const t = setTimeout(() => setReady(true), 300);
+    return () => {
+      clearTimeout(t);
+      ch.close();
+    };
+  }, [all, project]);
+  const name = (id: string | null) => (id && board?.projects.find((x) => x.id === id)?.name) || "No project";
+  // as the sidebar: those waiting on you first, then the latest active; every agent's window by project first
   const seen = (x: TermSession) => x.updated_at ?? x.started_at ?? 0;
   const mine = sessions
-    .filter((x) => terms[x.term] && projectOf(terms[x.term]) === project)
-    .sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || seen(b) - seen(a));
+    .filter((x) => terms[x.term] && (all ? ready && !elsewhere.has(x.term) : projectOf(terms[x.term]) === project))
+    .sort((a, b) =>
+      (all ? name(projectOf(terms[a.term])).localeCompare(name(projectOf(terms[b.term]))) : 0) ||
+      Number(!!b.waiting) - Number(!!a.waiting) || seen(b) - seen(a)
+    );
   // this window's dock takes in its agents' shells as they appear, and the others it was left holding
   const self = `${GROUP_POPOUT}${project}`;
   const [kept] = useState(() => savedShells(`trame:termLayout:${self}`));
@@ -75,7 +103,8 @@ export function TermGroupPopout({ project }: { project: string }) {
   }, [self]);
 
   const p = board?.projects.find((x) => x.id === project);
-  useEffect(() => void (document.title = `${p?.name ?? "Project"} · agents`), [p?.name]);
+  const title = all ? "Agents" : p?.name ?? "Project";
+  useEffect(() => void (document.title = all ? "Agents" : `${title} · agents`), [all, title]);
   const back = () => {
     const ch = new BroadcastChannel(POPOUT_CHANNEL);
     ch.postMessage({ close: self } satisfies PopoutMsg);
@@ -89,7 +118,7 @@ export function TermGroupPopout({ project }: { project: string }) {
       <aside className="flex w-56 shrink-0 flex-col border-r border-line bg-sidebar">
         <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-line pl-2.5 pr-1 text-[11px] font-medium tracking-[0.8px] text-ink-muted">
           {p && <EntityIcon icon={p.icon} size={14} />}
-          <span className="min-w-0 flex-1 truncate">{(p?.name ?? "Project").toUpperCase()}</span>
+          <span className="min-w-0 flex-1 truncate">{title.toUpperCase()}</span>
           <span className="tabular-nums text-ink-faint">{mine.length}</span>
           <IconButton
             tone="close"
@@ -102,11 +131,19 @@ export function TermGroupPopout({ project }: { project: string }) {
           </IconButton>
         </div>
         <nav aria-label="Agents" className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-1.5">
-          {mine.length === 0 && <p className="px-2 py-1 text-[11.5px] text-ink-muted">No agent running in this project.</p>}
-          {mine.map((x) => {
+          {mine.length === 0 && <p className="px-2 py-1 text-[11.5px] text-ink-muted">No agent running{all ? "" : " in this project"}.</p>}
+          {mine.map((x, i) => {
             const t = terms[x.term];
+            const group = all ? name(projectOf(t)) : null;
+            const head = group !== null && (i === 0 || name(projectOf(terms[mine[i - 1].term])) !== group);
             const state = x.waiting ? "waiting" : x.asleep ? (x.suspended ? "suspended" : "not resumed") : x.busy ? "working" : x.done ? "done" : "idle";
-            return (
+            return [
+              head && (
+                <div key={`head:${group}`} className={`${GROUP_HEAD} ${i ? "mt-2" : ""}`}>
+                  <EntityIcon icon={board?.projects.find((p) => p.id === projectOf(t))?.icon} size={14} />
+                  <span className="truncate">{group!.toUpperCase()}</span>
+                </div>
+              ),
               <button
                 key={x.term}
                 type="button"
@@ -116,21 +153,21 @@ export function TermGroupPopout({ project }: { project: string }) {
                 } ${x.waiting ? "bg-wait/[0.14]" : ""}`}
               >
                 <span className="flex items-center gap-2">
-                  <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${x.waiting ? "bg-wait" : x.busy ? "bg-live" : "bg-ink-faint"}`} />
+                  <PresenceDot size="md" state={x.waiting ? "waiting" : x.busy ? "working" : "off"} className="shrink-0" />
                   <span className="min-w-0 flex-1 truncate">{sessionLabel(x)}</span>
                 </span>
                 <span className="flex items-center gap-1.5 pl-[15px] text-[11px] text-ink-muted">
                   <AgentIcon a={{ harness: x.agent, icon: null }} />
                   <span className="truncate">{[repoName(t?.cwd ?? null), state].filter(Boolean).join(" · ")}</span>
                 </span>
-              </button>
-            );
+              </button>,
+            ];
           })}
         </nav>
       </aside>
       <main className="flex min-w-0 flex-1 flex-col">
         <Suspense fallback={null}>
-          <TerminalDock board={board} scope={{ all: true, card: null, project, cwd: null }} />
+          <TerminalDock board={board} scope={{ all: true, card: null, project: all ? null : project, cwd: null }} />
         </Suspense>
       </main>
     </div>
