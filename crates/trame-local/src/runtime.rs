@@ -17,7 +17,11 @@ pub fn owns(method: &str, path: &str) -> bool {
         || (method == "POST"
             && matches!(
                 path,
-                "/api/sync" | "/api/hub/test" | "/api/pr-state" | "/api/update/restart"
+                "/api/sync"
+                    | "/api/hub/test"
+                    | "/api/pr-state"
+                    | "/api/pr-branch"
+                    | "/api/update/restart"
             ))
 }
 
@@ -90,6 +94,20 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
         })
         .await
         .unwrap_or(Value::Null);
+        return json_response(200, value);
+    }
+    if path == "/api/pr-branch" {
+        let Some(cwd) = body["cwd"]
+            .as_str()
+            .filter(|s| s.starts_with('/'))
+            .map(str::to_owned)
+        else {
+            return json_response(400, json!({"error":"invalid cwd"}));
+        };
+        let offline = state.sync.offline;
+        let value = crate::blocking::spawn(move || crate::forge::branch_pr(&cwd, offline))
+            .await
+            .unwrap_or(Value::Null);
         return json_response(200, value);
     }
     let mut url = trame_core::trim(body["hubApi"].as_str().unwrap_or("")).to_owned();

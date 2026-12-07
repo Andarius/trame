@@ -93,7 +93,7 @@ export default function TerminalDock(
     board?: BoardData | null;
     scope?: DockScope | null;
     onScope?: (card: string | null, project: string | null) => void; // show another card's or project's shells
-    details?: boolean | null; // the side panel (card details, follow-ups) is shown; null = nothing to show in it
+    details?: boolean | null; // the side panel (a tool window of the right stripe) is shown; null = nothing to show in it
     onToggleDetails?: () => void;
     cover?: React.ReactNode; // shown over the panes (a past session, All sessions); the tabs stay above it
     onUncover?: (term: string) => void; // a tab clicked while covered: show that shell's group
@@ -433,7 +433,7 @@ export default function TerminalDock(
           <IconButton
             tone="close"
             className="grid h-7 w-7 place-items-center rounded-md hover:bg-hover"
-            title={`${details ? "hide" : "show"} the side panel (${navigator.platform.startsWith("Mac") ? "⌘⇧\\" : "Ctrl+Shift+\\"})`}
+            title={`${details ? "hide" : "show"} the side panel (${keysOf("app.details").map((k) => showCombo(k)).join(", ")})`}
             aria-label={details ? "Hide the side panel" : "Show the side panel"}
             onClick={onToggleDetails}
           >

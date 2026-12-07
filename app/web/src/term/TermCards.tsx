@@ -12,10 +12,11 @@ import { appConfirm, BOOL_CODEC, EntityIcon, enumCodec, fmtMem, MenuRow, Popover
 import { AdviceCard, ChildCard, ForkCard, SubagentCard, useChildHover, WorkerCard } from "./ChildCard";
 import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
+import { runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
 import { projectFor } from "./project-for";
 import { claudeEnv } from "./shell-quote";
-import { type Advice, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, termAdvices, termForks, termSubagents, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), or not at all
 const GROUPINGS = ["tree", "paths", "project", "none"] as const;
@@ -130,14 +131,6 @@ export function TermCards(
   // a child row's hover card (subagent, /advices run, worker, fork), by row key; the rows fill it as they render
   const hover = useChildHover();
   const cards = new Map<string, () => React.ReactNode>();
-  // `/fork` background sessions, under the agent they came from; stopped ones and those attached in a shell left out
-  const [forks, setForks] = useState<Fork[]>([]);
-  useEffect(() => {
-    const load = () => !document.hidden && termForks().then(setForks).catch(() => {});
-    load();
-    const t = setInterval(load, FORKS_POLL_MS);
-    return () => clearInterval(t);
-  }, []);
   // the agents running in Trame on other devices, through the hub
   const [fleet, setFleet] = useState<Device[]>([]);
   useEffect(() => {
@@ -148,38 +141,8 @@ export function TermCards(
     const t = setInterval(load, FLEET_POLL_MS);
     return () => clearInterval(t);
   }, []);
-  // `/advices` runs, under the agent that asked them
-  const [advices, setAdvices] = useState<Advice[]>([]);
-  useEffect(() => {
-    const load = () => !document.hidden && termAdvices().then(setAdvices).catch(() => {});
-    load();
-    const t = setInterval(load, FORKS_POLL_MS);
-    return () => clearInterval(t);
-  }, []);
-  const advicesOf = new Map<string, Advice[]>();
-  for (const a of [...advices].sort((a, b) => (b.asked_at ?? 0) - (a.asked_at ?? 0))) {
-    advicesOf.set(a.session, [...(advicesOf.get(a.session) ?? []), a]);
-  }
-  // the subagents of the Claude sessions in shells, running ones first
-  const claudeIds = termSessions.filter((x) => x.agent === "claude").map((x) => x.id).sort().join(",");
-  const [subs, setSubs] = useState<Subagent[]>([]);
-  useEffect(() => {
-    if (!claudeIds) return setSubs([]);
-    const load = () => !document.hidden && termSubagents(claudeIds.split(",")).then(setSubs).catch(() => {});
-    load();
-    const t = setInterval(load, SUBAGENTS_POLL_MS);
-    return () => clearInterval(t);
-  }, [claudeIds]);
-  const subsOf = new Map<string, Subagent[]>();
-  for (const a of [...subs].sort((a, b) => Number(a.done) - Number(b.done) || (b.updated_at ?? 0) - (a.updated_at ?? 0))) {
-    subsOf.set(a.session, [...(subsOf.get(a.session) ?? []), a]);
-  }
-  const inShell = new Set(termSessions.map((x) => x.id));
-  const forksOf = new Map<string, Fork[]>();
-  for (const f of forks) {
-    if (f.state === "stopped" || inShell.has(f.id) || (f.state === "done" && sinceMs(f.updated_at) > FORK_DONE_MS)) continue;
-    forksOf.set(f.parent, [...(forksOf.get(f.parent) ?? []), f]);
-  }
+  // each agent's /fork jobs, /advices runs and subagents (polled with the Runs tool window)
+  const runs = runsBySession(usePolledRuns(termSessions.filter((x) => x.agent === "claude").map((x) => x.id)), termSessions);
   // the hooks report model, step and question per card: an agent gets its shell's card's
   const liveOf = (x: TermSession) => {
     const c = terms[x.term]?.card;
@@ -340,10 +303,10 @@ export function TermCards(
             <AgentLine l={l} x={x} fu={fu} repo={flat || grouping === "project" || grouping === "none" ? repoOf(x) : null} />
           </>
         ))}
-        {(forksOf.get(x.id) ?? []).sort((a, b) => forkRank(a) - forkRank(b)).map((f) => forkRow(f, x))}
+        {(runs.get(x.id)?.forks ?? []).map((f) => forkRow(f, x))}
         {(x.workers ?? []).map((w) => workerRow(w, x))}
-        {(subsOf.get(x.id) ?? []).map((a) => subRow(a, x))}
-        {(advicesOf.get(x.id) ?? []).map((a) => adviceRow(a, x))}
+        {(runs.get(x.id)?.subs ?? []).map((a) => subRow(a, x))}
+        {(runs.get(x.id)?.advices ?? []).map((a) => adviceRow(a, x))}
         <button
           type="button"
           onClick={() => flip(pinned, setPinned, x.id)}
@@ -880,7 +843,6 @@ export function TermCards(
 
 // the repo a folder belongs to, by name: a worktree <repo>/.scratch/<wt> (or .worktrees/, .claude/worktrees/) is <repo>
 
-const FORKS_POLL_MS = 10_000;
 const FLEET_POLL_MS = 5_000;
 type RemoteAgent = {
   id: string;
@@ -895,20 +857,16 @@ type RemoteAgent = {
   asleep?: boolean;
 };
 type Device = { device: string; label: string; kind?: "laptop" | "desktop" | "server"; at: number; agents: RemoteAgent[] };
-const SUBAGENTS_POLL_MS = 5_000;
 const subAge = (a: Subagent) => {
   const at = a.done ? a.updated_at : a.started_at;
   return at ? age(at) : "";
 };
 // the shell each fork was attached in from here, by job
 const attached = new Map<string, string>();
-const FORK_DONE_MS = 12 * 3600_000; // a finished fork stays listed this long
 // waiting on you first, then working, then finished
-const forkRank = (f: Fork) => (f.state === "blocked" ? 0 : f.state === "done" ? 2 : 1);
-const sinceMs = (iso: string | null) => (iso ? Date.now() - Date.parse(iso) : Infinity);
 // the harness logo for an `/advices` advisor
 // /advices advisor names → the CLI that runs them (collect.py: glm via pi, neon and gemini via agy)
-const ADVISOR_HARNESS: Record<string, string> = {
+export const ADVISOR_HARNESS: Record<string, string> = {
   fable: "claude",
   "vibe-large": "vibe",
   gemini: "agy",

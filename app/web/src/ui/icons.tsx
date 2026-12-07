@@ -318,3 +318,7 @@ export const CardIcon = ({ size = 14 }: { size?: number }) => (
 export const ChecklistIcon = ({ size = 14 }: { size?: number }) => (
   <DockSvg size={size}><path d="M2.5 4.5l1 1 2-2M2.5 10.5l1 1 2-2M8 4.5h5.5M8 10.5h5.5" /></DockSvg>
 );
+// an agent's runs (subagents, forks, workers, /advices): a small tree
+export const RunsIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><circle cx="4" cy="3.5" r="1.5" /><circle cx="12" cy="8" r="1.5" /><circle cx="12" cy="12.5" r="1.5" /><path d="M4 5v6.5a1 1 0 0 0 1 1h5.5M4 8h6.5" /></DockSvg>
+);

@@ -396,6 +396,24 @@ export const prInfo = (url: string) =>
   )
     .then((r) => r.json() as Promise<PrInfo>)
     .catch(() => ({ state: "unknown" } as PrInfo));
+// the pull request of the branch checked out in a folder, with its CI checks (null: none, or no `gh`)
+export type PrCheck = { name: string; state: "done" | "failed" | "running" | "skipped"; seconds: number | null; started: number | null };
+export type BranchPr = {
+  number: number;
+  title: string;
+  url: string;
+  state: string; // OPEN, MERGED, CLOSED
+  draft: boolean;
+  head: string;
+  base: string;
+  additions: number;
+  deletions: number;
+  checks: PrCheck[];
+};
+export const branchPr = (cwd: string) =>
+  isLinkView() ? Promise.resolve(null) : post("/api/pr-branch", { cwd })
+    .then((r) => r.json() as Promise<BranchPr | null>)
+    .catch(() => null);
 export const completePath = (path: string) =>
   fetch(`/api/fs/complete?path=${encodeURIComponent(path)}`)
     .then((r) => r.json() as Promise<{ dirs: string[] }>)

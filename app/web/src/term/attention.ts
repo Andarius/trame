@@ -26,6 +26,7 @@ export type TermSession = {
   done: boolean; // idle, and its last reply ended with "Follow-ups: none"
   follow_ups?: string[] | null; // idle: the items of its last reply's follow-ups list
   model?: string | null; // its latest reply's model (`claude-opus-5-5`), Claude only
+  context?: number; // tokens its latest reply was written with (prompt, cached or not), Claude only
   account?: string; // the config dir of its Claude account, when not the default
   workers?: Worker[]; // headless runs it started (`codex exec`)
   asleep?: boolean; // restored at launch, resumes when its shell is first shown
