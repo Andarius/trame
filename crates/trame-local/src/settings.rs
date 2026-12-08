@@ -89,6 +89,13 @@ pub fn normalize_agent_presence(raw: &Value) -> Value {
         "chip":raw["chip"]!=false,"tint":raw["tint"]!=false,"timer":raw["timer"]!=false,"motion":raw["motion"]!=false,"liveMinutes":live as u32,"staleMinutes":bounded(&raw["staleMinutes"],30.0,live.max(5.0),240.0) as u32})
 }
 
+/// The most shells kept open: settings' `terminalLimit`, 32 when unset, clamped to 8..=256.
+pub fn terminal_limit(raw: &Value) -> usize {
+    raw.as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(32, |n| n.clamp(8, 256))
+}
+
 pub fn expand(value: &str) -> PathBuf {
     let value = trim(value);
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
@@ -167,7 +174,7 @@ pub fn explore(path: &Path) -> Result<Value> {
             .collect()
     };
     Ok(
-        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"boardViews":normalize_board_views(&s["boardViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
+        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"boardViews":normalize_board_views(&s["boardViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
     )
 }
 
@@ -204,6 +211,9 @@ pub fn save_explore(path: &Path, patch: &Value) -> Result<()> {
         }
         if let Some(v) = patch.get("agentPresence") {
             s["agentPresence"] = normalize_agent_presence(v);
+        }
+        if patch["terminalLimit"].is_number() {
+            s["terminalLimit"] = json!(terminal_limit(&patch["terminalLimit"]));
         }
         if let Some(url) = patch["hubApi"].as_str() {
             let url = trim(url).strip_suffix('/').unwrap_or(trim(url));
@@ -362,5 +372,18 @@ mod tests {
         assert_eq!(v["activity"], "off");
         assert!(v.get("unknown").is_none());
         assert_eq!(normalize_agent_presence(&Value::Null)["liveMinutes"], 2);
+    }
+    #[test]
+    fn terminal_limit_defaults_and_clamps() {
+        for (raw, limit) in [
+            (Value::Null, 32),
+            (json!(-1), 32),
+            (json!(2.5), 32),
+            (json!(0), 8),
+            (json!(64), 64),
+            (json!(100_000), 256),
+        ] {
+            assert_eq!(terminal_limit(&raw), limit, "{raw}");
+        }
     }
 }

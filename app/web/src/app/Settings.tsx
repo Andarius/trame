@@ -174,6 +174,9 @@ const SECTIONS = [
   ["explore", "Explore folders"],
 ] as const;
 // the pages saved by the footer; plugin pages save themselves
+// mirrors settings::terminal_limit
+const TERM_LIMIT = { min: 8, max: 256 };
+const clampTermLimit = (n: number) => Math.min(TERM_LIMIT.max, Math.max(TERM_LIMIT.min, Math.round(n)));
 const FORM_SECTIONS = new Set<string>(["general", "presence", "hub", "embeds", "explore"]);
 export const settingsSection = (s: string | null) =>
   s && (SECTIONS.some(([id]) => id === s) || s.startsWith("plugin:")) ? s : "general";
@@ -258,11 +261,13 @@ export function Settings(
   const [authorAvatar, setAuthorAvatar] = useState("");
   const demoAvailable = useDemoAvailable();
   const [presence, setPresence] = useState<AgentPresenceSettings | null>(null);
+  const [termLimit, setTermLimit] = useState<number | null>(null);
   const setP = (patch: Partial<AgentPresenceSettings>) => setPresence((p) => p && { ...p, ...patch });
 
   useEffect(() => {
     getSettings().then((s) => {
       setPresence(s.agentPresence);
+      setTermLimit(s.terminalLimit);
       setPaths(s.paths.length ? s.paths : [""]);
       setIgnore(s.ignore ?? []);
       setEmbedHosts(s.embedHosts?.length ? s.embedHosts : [""]);
@@ -319,6 +324,7 @@ export function Settings(
       authorName: authorName.trim(),
       authorAvatar: authorAvatar.trim(),
       agentPresence: presence ?? undefined,
+      terminalLimit: termLimit ? clampTermLimit(termLimit) : undefined, // blank: keep the saved one
     }).then(() => {
       if (hubUrl.trim()) syncNow().catch(() => {}); // first sync right away
       onSaved();
@@ -433,6 +439,26 @@ export function Settings(
           </div>
           <span className="text-[12px] text-ink-muted/70">applies instantly</span>
         </div>
+
+        <div className="h-px bg-line" />
+        <div className={HEADING}>Terminals</div>
+        <label className="flex items-center gap-2 text-[13px] text-ink-soft">
+          Keep at most
+          <input
+            type="number"
+            min={TERM_LIMIT.min}
+            max={TERM_LIMIT.max}
+            className={`${pill} w-16`}
+            value={termLimit ?? ""}
+            disabled={termLimit === null}
+            onChange={(e) => setTermLimit(Number(e.target.value))}
+            onBlur={() => setTermLimit((n) => n && clampTermLimit(n))}
+          />
+          shells open
+          <span className="text-[12px] text-ink-muted/70">
+            {TERM_LIMIT.min}–{TERM_LIMIT.max}; each keeps up to 1 MB of scrollback
+          </span>
+        </label>
 
         <div className="h-px bg-line" />
         <div className={HEADING}>Terminal image preview</div>
