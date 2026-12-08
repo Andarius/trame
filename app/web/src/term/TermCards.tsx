@@ -14,6 +14,7 @@ import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
+import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { projectFor } from "./project-for";
 import { claudeEnv, claudeFork } from "./shell-quote";
 import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
@@ -161,6 +162,11 @@ export function TermCards(
   const running = termSessions.filter((x) => !inWindow(x))
     .sort((a, b) => Number(isWaiting(b)) - Number(isWaiting(a)) || Number(left(a)) - Number(left(b)) || seen(b) - seen(a));
   const pins = running.filter((x) => pinned.has(x.id));
+  // idle past the cut-off: folded into one row at the bottom of their section, opened per section until a reload
+  const [foldOlder] = useFoldOlder();
+  const [olderOpen, setOlderOpen] = useState(new Set<string>());
+  const older = (x: TermSession) =>
+    !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && seen(x) > 0 && Date.now() - seen(x) > foldAfterMs(foldOlder);
   const leftOver = running.filter((x) => !pinned.has(x.id) && left(x));
   // an agent's project: its card's, else its shell's
   // as the dock: the card's project, else the shell's own, else its folder's
@@ -220,6 +226,11 @@ export function TermCards(
   const closeShell = async (term: string) => {
     if (!(await appConfirm("Close this shell? The agent running in it stops.", "Close"))) return;
     await closeTerminal(term);
+  };
+  const closeShells = async (xs: TermSession[]) => {
+    const msg = `Close these ${xs.length} shells? Their agents stop; Claude conversations stay in Recent, to resume.`;
+    if (!(await appConfirm(msg, "Close all"))) return;
+    await Promise.all(xs.map((x) => closeTerminal(x.term)));
   };
   const row = (key: string, active: boolean, onClick: () => void, children: React.ReactNode) => (
     <button
@@ -584,6 +595,37 @@ export function TermCards(
     );
   };
 
+  // "6 older · 2d–6d": the agents of a section idle past the cut-off, opened in place; Close all frees their shells
+  const olderRow = (key: string, xs: TermSession[]) => {
+    const open = olderOpen.has(key);
+    const [newest, oldest] = [age(Math.max(...xs.map(seen))), age(Math.min(...xs.map(seen)))];
+    const idle = `idle for over ${FOLD_OLDER[foldOlder].toLowerCase()}`;
+    return (
+      <div className="group/older flex items-center gap-1 pl-2 pr-1">
+        <button
+          type="button"
+          aria-expanded={open}
+          title={open ? `fold the agents ${idle}` : `show the agents ${idle}`}
+          onClick={() => flip(olderOpen, setOlderOpen, key)}
+          className="group/fold flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left text-[11.5px] text-ink-faint hover:text-ink-soft"
+        >
+          <span className="truncate">
+            {xs.length} older · {newest === oldest ? newest : `${newest}–${oldest}`}
+          </span>
+          <FoldMark folded={!open} />
+        </button>
+        <button
+          type="button"
+          onClick={() => void closeShells(xs)}
+          title="close these shells: their agents stop, Claude conversations stay in Recent"
+          className="shrink-0 rounded px-1 text-[11px] text-ink-faint opacity-0 hover:bg-active-row hover:text-ink focus-visible:opacity-100 group-hover/older:opacity-100"
+        >
+          Close all
+        </button>
+      </div>
+    );
+  };
+
   return (
     <nav aria-label="Running agents" className="flex flex-col gap-3">
       <Bots selected={bot} onSelect={onSelectBot} />
@@ -748,7 +790,7 @@ export function TermCards(
             <PoppedLink n={windowed(project)} onShow={() => showGroupPopout(project)} title="show the window holding this project's agents" />
           )}
           {!folded.has(gkey(key)) && !(project && popped.has(project)) && (grouping === "tree"
-            ? byRepo(xs).map(([r, rs]) =>
+            ? byRepo(xs.filter((x) => !older(x))).map(([r, rs]) =>
               r === null ? rs.map((x) => agentRow(x)) : (
                 <div key={r} className={`flex flex-col ${gap}`}>
                   <div className="flex items-center gap-1.5 px-2 pt-0.5 text-[11.5px] text-ink-faint" title={`agents in ${r}`}>
@@ -759,7 +801,15 @@ export function TermCards(
                 </div>
               )
             )
-            : xs.map((x) => agentRow(x)))}
+            : xs.filter((x) => !older(x)).map((x) => agentRow(x)))}
+          {/* the older ones in one list, newest first, each with its repo */}
+          {!folded.has(gkey(key)) && !(project && popped.has(project)) && xs.some(older) && (
+            <>
+              {olderRow(key, xs.filter(older))}
+              {olderOpen.has(key) &&
+                xs.filter(older).sort((a, b) => seen(b) - seen(a)).map((x) => agentRow(x, grouping !== "paths"))}
+            </>
+          )}
         </section>
       ))}
       {outside.length > 0 && (
