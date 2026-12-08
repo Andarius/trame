@@ -30,7 +30,7 @@ import {
   usePoll,
 } from "./bot-api";
 import { AGENTS } from "./bot-types";
-import { BotAvatar, bumpBotImage, FACE_STYLES, Glyph, hueWash, type BotState, Switch, TRIGGER_TONE } from "./bot-faces";
+import { BotAvatar, type BotState, botState, bumpBotImage, FACE_STYLES, Glyph, hueWash, Switch, TRIGGER_TONE } from "./bot-faces";
 import {
   botFolder,
   fmtSeconds,
@@ -69,10 +69,6 @@ const CHIP = `${CHIP_SHAPE} border-chipline text-ink-soft`;
 export const CARD = "rounded-xl border border-line bg-panel";
 const CARD_HEAD = "flex items-center justify-between gap-2 border-b border-line px-3.5 py-[11px]";
 const fail = (set: (e: string) => void) => (e: unknown) => set(e instanceof Error ? e.message : String(e));
-
-// what a bot is doing now, from its live count and recent runs
-export const botState = (bot: Pick<Bot, "working">, runs: BotRun[] | null): BotState =>
-  runs?.some((r) => r.needsYou) ? "needs you" : bot.working > 0 || runs?.some((r) => runLabel(r) === "working") ? "working" : "idle";
 
 // A bot in the main pane: its identity, activity and triggers (Overview), how it is wired, its settings.
 // `botId` null is a new bot's draft: the quick create form.

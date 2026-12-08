@@ -1,60 +1,100 @@
-import { SECTION_LABEL } from "../ui/ui";
-import { useAgentDest } from "./agent-run";
-import { useBots } from "./bot-api";
-import { BotAvatar, Glyph } from "./bot-faces";
+import { ChartIcon } from "../ui/icons";
+import { NewChip, PresenceDot, SECTION_LABEL, shortAge } from "../ui/ui";
+import { type Bot, useBots } from "./bot-api";
+import { BotAvatar, type BotState, botState, Glyph } from "./bot-faces";
 import { botFolder } from "./bot-stats";
 
-// The bots in the agents column, above the runs they start; hidden until the agent view is on or a bot exists.
-// `selected` is the main pane's bot selection: "bots", "bot:<id>" or "bot:new".
-export function Bots({ selected, onSelect }: { selected: string | null; onSelect: (sel: string) => void }) {
-  const [claude] = useAgentDest("claude");
-  const [codex] = useAgentDest("codex");
-  const { bots } = useBots(true);
-  if (!bots.length && claude !== "agent" && codex !== "agent" && !selected) return null;
+// the ones that need you first, then the working ones; otherwise as the API lists them
+const RANK: Record<BotState, number> = { "needs you": 0, working: 1, idle: 2 };
+const byState = (a: Bot, b: Bot) => RANK[botState(a)] - RANK[botState(b)];
+const ROW = "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[12.5px]";
+
+// The Bots view's column: All bots, then every bot with what it is doing.
+// `selected` is the main pane's: null for All bots, "new" for a draft, else a bot id.
+export function BotsColumn({ selected, onSelect }: { selected: string | null; onSelect: (sel: string | null) => void }) {
+  const { bots, loaded } = useBots(true);
+  const working = bots.filter((b) => botState(b) === "working").length;
+  const asking = bots.filter((b) => botState(b) === "needs you").length;
   return (
-    <section className="flex flex-col gap-0.5">
-      <div className="flex items-center px-2 pb-1">
+    <nav aria-label="Bots" className="flex flex-col gap-3">
+      {bots.length > 0 && (
         <button
           type="button"
-          title="all bots: their activity over four weeks"
-          className={`${SECTION_LABEL} hover:text-ink-soft ${selected === "bots" ? "text-ink-soft" : ""}`}
-          onClick={() => onSelect("bots")}
+          title="every bot's activity over four weeks"
+          className={`${ROW} ${selected === null ? "bg-active-row text-ink" : "text-ink-soft hover:bg-hover hover:text-ink"}`}
+          onClick={() => onSelect(null)}
         >
-          BOTS
-        </button>
-        <button
-          type="button"
-          title="new bot: an agent that Slack, a hook or you can start in one folder"
-          aria-label="new bot"
-          className={`ml-auto rounded px-1 text-[12px] leading-none hover:bg-hover hover:text-ink ${
-            selected === "bot:new" ? "text-ink" : "text-ink-faint"
-          }`}
-          onClick={() => onSelect("bot:new")}
-        >
-          +
-        </button>
-      </div>
-      {bots.map((b) => (
-        <button
-          key={b.id}
-          type="button"
-          title={b.cwd ?? b.workspace}
-          className={`flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[12.5px] ${
-            selected === `bot:${b.id}` ? "bg-active-row text-ink" : "text-ink-soft hover:bg-hover hover:text-ink"
-          }`}
-          onClick={() => onSelect(`bot:${b.id}`)}
-        >
-          <BotAvatar bot={b} state={b.working > 0 ? "working" : "idle"} ring="border-sidebar" />
-          <span className="flex min-w-0 flex-col">
-            <span className="truncate font-medium">{b.name}</span>
-            <span className="truncate text-[11px] text-ink-faint">{b.role || botFolder(b)}</span>
+          <span className="grid h-[22px] w-[22px] shrink-0 place-items-center text-ink-muted">
+            <ChartIcon size={14} />
           </span>
-          <span className="ml-auto flex shrink-0 gap-1 text-ink-faint">
-            {b.slack && <span title="Slack mentions start it"><Glyph name="slack" /></span>}
-            <span title="a hook can start it"><Glyph name="hook" /></span>
-          </span>
+          <span className="font-medium">All bots</span>
         </button>
-      ))}
-    </section>
+      )}
+      <section className="flex flex-col gap-0.5">
+        <div className="flex items-center px-2 pb-1">
+          <span className={`flex min-w-0 flex-1 items-center gap-1 whitespace-nowrap ${SECTION_LABEL}`}>
+            BOTS
+            {bots.length > 0 && <span>· {bots.length}</span>}
+            {asking > 0 && (
+              <span className="inline-flex items-center gap-1 tracking-normal text-wait" title={`${asking} need${asking === 1 ? "s" : ""} you`}>
+                · <PresenceDot state="waiting" size="md" />
+                {asking}
+              </span>
+            )}
+            {working > 0 && <span className="tracking-normal text-live">· {working} working</span>}
+          </span>
+          <button
+            type="button"
+            title="new bot: an agent that Slack, a hook or you can start in one folder"
+            aria-label="new bot"
+            className={`mr-1 flex h-5 w-5 items-center justify-center rounded text-[15px] leading-none hover:bg-active-row hover:text-ink ${
+              selected === "new" ? "bg-active-row text-ink" : "text-ink-muted"
+            }`}
+            onClick={() => onSelect("new")}
+          >
+            +
+          </button>
+        </div>
+        {loaded && bots.length === 0 && <NewChip label="New bot" indent={8} onClick={() => onSelect("new")} />}
+        {[...bots].sort(byState).map((b) => {
+          const state = botState(b);
+          return (
+            <button
+              key={b.id}
+              type="button"
+              title={b.cwd ?? b.workspace}
+              className={`${ROW} ${
+                selected === b.id
+                  ? "bg-active-row text-ink"
+                  : `${state === "needs you" ? "bg-wait/[0.14] " : ""}text-ink-soft hover:bg-hover hover:text-ink`
+              }`}
+              onClick={() => onSelect(b.id)}
+            >
+              <BotAvatar bot={b} state={state === "idle" ? null : state} ring="border-sidebar" />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="flex items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate font-medium">{b.name}</span>
+                  {state === "idle" && b.lastRunAt && (
+                    <span className="shrink-0 font-mono text-[10px] tabular-nums text-ink-faint" title="its latest run started">
+                      {shortAge(b.lastRunAt)}
+                    </span>
+                  )}
+                </span>
+                <span className="flex min-w-0 items-center gap-1 text-[11px] text-ink-faint">
+                  {state === "idle" && b.slack && (
+                    <span className="shrink-0" title="Slack mentions start it">
+                      <Glyph name="slack" className="h-2.5 w-2.5" />
+                    </span>
+                  )}
+                  <span className={`truncate ${state === "needs you" ? "text-wait" : state === "working" ? "text-live" : ""}`}>
+                    {state === "idle" ? b.role || botFolder(b) : state}
+                  </span>
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </section>
+    </nav>
   );
 }

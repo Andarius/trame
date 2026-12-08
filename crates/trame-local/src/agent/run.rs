@@ -1229,6 +1229,11 @@ impl Run {
         inner.state.status == "ready" && inner.pending.is_empty()
     }
 
+    /// Waiting on a person: a permission or a question is pending.
+    pub fn asking(&self) -> bool {
+        !self.inner.lock().unwrap().state.interactions.is_empty()
+    }
+
     /// Stop the child and wait for it to be reaped, up to `limit`.
     pub async fn stop_and_wait(&self, limit: Duration) -> bool {
         self.stop();

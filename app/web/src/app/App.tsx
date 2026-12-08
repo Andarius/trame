@@ -33,8 +33,8 @@ import { closeWorkspaces, onWorkspaceNavigate, openWorkspace, save, setWorkspace
 import { AgentSessions } from "../agents/AgentSessions";
 import { RecentSession } from "../agents/RecentSession";
 import { AgentView } from "../agents/AgentView";
-import { AllBots } from "../agents/AllBots";
-import { BotPage } from "../agents/BotPage";
+import { BotsColumn } from "../agents/Bots";
+import { BotsPane, useRunBot } from "../agents/BotsView";
 import { cachedScan } from "../agents/scan";
 import { Board } from "../sessions/Board";
 import { Drawer, TOPBAR_SLOT } from "../sessions/Drawer";
@@ -162,6 +162,15 @@ export function App() {
   // the Terminals view's card: an id, "plain" for shells opened for no card, null to pick the first
   const [termSel, setTermSel] = useState<string | null>(params.get("term"));
   const [recentPick, setRecentPick] = useState<ClaudeSession | null>(null); // the past session clicked in Recent
+  // the Bots view's selection: null for All bots, "new", "run:<id>", else a bot id
+  const [botSel, setBotSel] = useState<string | null>(params.get("bot"));
+  // bots lived in the Agents view ("bots", "bot:<id>"); their old links land in the Bots view
+  useEffect(() => {
+    if (view !== "terminals" || !(termSel === "bots" || termSel?.startsWith("bot:"))) return;
+    setBotSel(termSel === "bots" ? null : termSel.slice("bot:".length));
+    setTermSel(null);
+    setView("bots");
+  }, [view, termSel]);
   // AI Sessions lives on as Agents → All sessions; its old links land there
   useEffect(() => {
     if (view !== "agents") return;
@@ -396,11 +405,11 @@ export function App() {
   // drawer only rewrite the current one
   const locKey = (
     v: View,
-    ids: { page?: string | null; db?: string | null; client?: string | null; plugin?: string | null; card?: string | null; term?: string | null },
+    ids: { page?: string | null; db?: string | null; client?: string | null; plugin?: string | null; card?: string | null; term?: string | null; bot?: string | null },
   ) =>
     [v, v === "page" ? ids.page : "", v === "database" ? ids.db : "", v === "client" ? ids.client : "",
-      v === "plugin" ? ids.plugin : "", v === "card" ? ids.card : "", v === "terminals" ? ids.term : ""].join("|");
-  const lastLoc = useRef(locKey(view, { page: pageId, db: dbId, client: clientId, plugin: pluginId, card: cardId, term: termSel }));
+      v === "plugin" ? ids.plugin : "", v === "card" ? ids.card : "", v === "terminals" ? ids.term : "", v === "bots" ? ids.bot : ""].join("|");
+  const lastLoc = useRef(locKey(view, { page: pageId, db: dbId, client: clientId, plugin: pluginId, card: cardId, term: termSel, bot: botSel }));
   // mirror the navigational state into the URL so a refresh/reload restores it
   useEffect(() => {
     const u = new URL(location.href);
@@ -416,6 +425,7 @@ export function App() {
     put("plugin", view === "plugin" ? pluginId : null);
     put("card", view === "card" ? cardId : null);
     put("term", view === "terminals" ? termSel : null);
+    put("bot", view === "bots" ? botSel : null);
     put("section", view === "settings" && settingsPage !== DEFAULT_SETTINGS_PAGE ? settingsPage : null);
     put("session", openId);
     put("full", openId ? (drawerFull ? "1" : "0") : null);
@@ -424,13 +434,13 @@ export function App() {
     put("nospecs", null);
     put("q", sessionQuery.trim() || null);
     put("zen", zen ? "1" : null);
-    const k = locKey(view, { page: pageId, db: dbId, client: clientId, plugin: pluginId, card: cardId, term: termSel });
+    const k = locKey(view, { page: pageId, db: dbId, client: clientId, plugin: pluginId, card: cardId, term: termSel, bot: botSel });
     if (k !== lastLoc.current) {
       lastLoc.current = k;
       history.pushState(null, "", u);
     } else history.replaceState(null, "", u);
     setWorkspaces((s) => save(s, u.search)); // the active workspace keeps where it is
-  }, [view, pageId, dbId, clientId, pluginId, cardId, termSel, settingsPage, openId, drawerFull, group, sessionQuery, zen]);
+  }, [view, pageId, dbId, clientId, pluginId, cardId, termSel, botSel, settingsPage, openId, drawerFull, group, sessionQuery, zen]);
   // Browser Back from the full-screen ticket returns to the view behind it (the
   // board for a direct link) instead of leaving the app: the underlying view is
   // written as its own history entry beneath the ticket, and popstate closes it.
@@ -450,6 +460,7 @@ export function App() {
       plugin: q.get("plugin"),
       card: q.get("card"),
       term: q.get("term"),
+      bot: q.get("bot"),
     });
     setView(v);
     if (v === "page") setPageId(q.get("page"));
@@ -458,6 +469,7 @@ export function App() {
     if (v === "plugin") setPluginId(q.get("plugin"));
     if (v === "card") setCardId(q.get("card"));
     if (v === "terminals") setTermSel(q.get("term"));
+    if (v === "bots") setBotSel(q.get("bot"));
     if (v === "settings") setSettingsPage(settingsSection(q.get("section")));
     setOpenId(q.get("session"));
     setDrawerFull(false);
@@ -522,6 +534,8 @@ export function App() {
       ? plugins.find((p) => p.id === pluginId)?.label
       : view === "diagnostics"
       ? "Diagnostics"
+      : view === "bots"
+      ? "Bots"
       : null;
     document.title = t ? `${t} — Trame` : "Trame";
   }, [view, pageId, dbId, clientId, pluginId, cardId, openId, drawerFull, board, pages, udbs, plugins]);
@@ -745,13 +759,14 @@ export function App() {
   const termRecentId = termSel?.startsWith("recent:") ? termSel.slice("recent:".length) : null;
   // a run Trame owns in the agent view ("agent:<run id>")
   const termAgentId = termSel?.startsWith("agent:") ? termSel.slice("agent:".length) : null;
-  // a bot's page ("bot:<id>", "bot:new" for a draft) or every bot's activity ("bots")
-  const termBot = termSel === "bots" || termSel?.startsWith("bot:") ? termSel : null;
+  // the Bots view's run, and the bot that started it (the column marks that bot)
+  const botRunId = view === "bots" && botSel?.startsWith("run:") ? botSel.slice("run:".length) : null;
+  const botOfRun = useRunBot(botRunId);
   const termRecent = termRecentId
     ? (recentPick?.claudeId === termRecentId ? recentPick : null) ??
       cachedScan(7)?.groups.flatMap((g) => g.sessions).find((s) => s.claudeId === termRecentId) ?? null
     : null;
-  const termCard = termSel === "plain" || termAll || termProject || termShell || termHistory || termRecentId || termAgentId || termBot
+  const termCard = termSel === "plain" || termAll || termProject || termShell || termHistory || termRecentId || termAgentId
     ? null
     : termSel ?? board?.sessions.find((s) => Object.values(termDock.terms).some((t) => t.card === s.id))?.id ?? null;
   const termSession = termCard ? board?.sessions.find((s) => s.id === termCard) ?? null : null;
@@ -885,10 +900,10 @@ export function App() {
               onSelectHistory={() => setTermSel("history")}
               agentRun={termAgentId}
               onSelectAgent={(id) => setTermSel(`agent:${id}`)}
-              bot={termBot}
-              onSelectBot={setTermSel}
             />
           )
+          : view === "bots"
+          ? <BotsColumn selected={botRunId ? botOfRun : botSel} onSelect={setBotSel} />
           : view === "explore" || view === "agents" || (view === "plugin" && pluginColumn)
           ? <div ref={setColumnSlot} className="contents" />
           : view === "settings"
@@ -913,7 +928,7 @@ export function App() {
             <ExpandIcon open />
           </button>
         )}
-        {!zen && !terminals && (
+        {!zen && !terminals && view !== "bots" && (
         <header className="flex flex-col gap-2 border-b border-line px-6 py-3">
           <div className="flex items-center gap-3">
             <HeaderTitle
@@ -1141,6 +1156,17 @@ export function App() {
           })()
           : view === "terminals"
           ? null // the dock is the view (below)
+          : view === "bots"
+          ? (
+            <BotsPane
+              sel={botSel}
+              onSelect={setBotSel}
+              onTerminal={(term) => {
+                setTermSel(`term:${term}`);
+                setView("terminals");
+              }}
+            />
+          )
           : view === "insights"
           ? <Insights board={board} onOpenSession={(id) => openSession(id)} />
           : view === "timeline"
@@ -1181,7 +1207,7 @@ export function App() {
               board={board}
               scope={terminals
                 ? {
-                  all: termAll || termHistory || !!termRecentId || !!termAgentId || !!termBot,
+                  all: termAll || termHistory || !!termRecentId || !!termAgentId,
                   term: termShell,
                   card: termCard,
                   project: termProject,
@@ -1200,24 +1226,6 @@ export function App() {
                     runId={termAgentId}
                     onClosed={() => setTermSel(null)}
                     onTerminal={(term) => setTermSel(`term:${term}`)}
-                  />
-                )
-                : termBot === "bots"
-                ? (
-                  <AllBots
-                    onOpenBot={(id) => setTermSel(`bot:${id}`)}
-                    onOpenRun={(run) => setTermSel(`agent:${run}`)}
-                    onNew={() => setTermSel("bot:new")}
-                  />
-                )
-                : termBot
-                ? (
-                  <BotPage
-                    key={termBot}
-                    botId={termBot === "bot:new" ? null : termBot.slice("bot:".length)}
-                    onOpenRun={(run) => setTermSel(`agent:${run}`)}
-                    onCreated={(id) => setTermSel(`bot:${id}`)}
-                    onDeleted={() => setTermSel("bots")}
                   />
                 )
                 : termHistory

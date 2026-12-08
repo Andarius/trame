@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import type { BoardData, ClaudeSession } from "../api";
 import { RecentList } from "../agents/RecentList";
 import { AgentRuns } from "../agents/AgentRuns";
-import { Bots } from "../agents/Bots";
 import { terminalToRun } from "../agents/agent-run";
 import { AgentIcon, Elapsed, type Live, useAgents } from "../agents/agents";
 import { GroupMenu } from "../ui/GroupMenu";
@@ -67,8 +66,6 @@ export function TermCards(
     onSelectHistory,
     agentRun,
     onSelectAgent,
-    bot,
-    onSelectBot,
   }: {
     board: BoardData | null;
     selected: string | null;
@@ -85,8 +82,6 @@ export function TermCards(
     onSelectHistory: () => void;
     agentRun: string | null; // the agent-view run shown
     onSelectAgent: (run: string) => void;
-    bot: string | null; // the bot selection shown: "bots", "bot:<id>" or "bot:new"
-    onSelectBot: (sel: string) => void;
   },
 ) {
   const { terms: dockTerms, out } = useTermDock();
@@ -629,7 +624,6 @@ export function TermCards(
 
   return (
     <nav aria-label="Running agents" className="flex flex-col gap-3">
-      <Bots selected={bot} onSelect={onSelectBot} />
       <div className="-mb-1 flex items-center px-2">
         <button
           type="button"

@@ -5,6 +5,7 @@ use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -55,16 +56,24 @@ pub(crate) struct Bot {
     pub slack_app: Option<Value>,
 }
 
+/// A bot's runs now: still running, mid-turn, and waiting on a person.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Load {
+    pub live: usize,
+    pub working: usize,
+    pub waiting: usize,
+}
+
 impl Bot {
     /// What the app shows; the hook secret only through its own route.
-    pub(crate) fn summary(&self, root: &Path, (live, working): (usize, usize)) -> Value {
+    pub(crate) fn summary(&self, root: &Path, load: Load) -> Value {
         json!({
             "id":self.id,"name":self.name,"provider":self.provider.name(),"cwd":self.cwd,
             "workspace":workspace(root, &self.id),
             "mode":self.mode,"model":self.model,"effort":self.effort,"slack":self.slack,"sandbox":self.sandbox,
             // why its runs could not start sandboxed on this machine, asked for or not
             "sandboxProblem":super::sandbox::ready(self.provider).err(),
-            "live":live,"working":working,
+            "live":load.live,"working":load.working,"waiting":load.waiting,
             "role":self.role,"face":self.face,"hue":self.hue.unwrap_or_else(|| name_hue(&self.name)),
             "hasImage":self.has_image,
             "slackApp":self.slack_app.as_ref().map(|a| json!({
@@ -529,6 +538,18 @@ pub(crate) fn history(db: &mut Db, id: &str, limit: i64) -> Result<Vec<Value>> {
             order by started_at desc, run_id desc limit $2::int"#,
         &[json!(id), json!(limit)],
     )
+}
+
+/// When each bot's latest run started, by bot id; bots that never ran are absent.
+pub(crate) fn last_runs(db: &mut Db) -> Result<HashMap<String, Value>> {
+    let rows = db.query(
+        "select bot_id::text as bot, max(started_at) as last from agent_bot_runs group by bot_id",
+        &[],
+    )?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| Some((r["bot"].as_str()?.to_owned(), r["last"].clone())))
+        .collect())
 }
 
 /// Per bot (every bot, or only `bot`): run counts over the last `days` local dates, each day

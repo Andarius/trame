@@ -6,7 +6,7 @@ Give a bot its own Slack app and mention it as `@ada` in any channel it is invit
 
 A bot is a named agent setup: Claude Code or Codex, a project folder, a permission mode, a role and a face. Each trigger starts a fresh run of it.
 
-1. In the **Agents** column, choose **+** next to **BOTS**.
+1. In the rail, choose **Bots**, then **+** next to **BOTS**.
 2. Choose the folder, name the bot and choose **Create bot**.
 3. On the bot's page, under **Started by**, turn on **Slack**, or choose **Copy hook command** for a cron job, CI or a script.
 
@@ -14,7 +14,7 @@ A bot without a folder works in a workspace of its own, which Trame creates in i
 
 ![Starting a bot run with another agent and mode](bot-start.gif)
 
-The bot now appears under **BOTS**. Its page shows its recent runs and figures, how it is wired, and **Run now**. Choose **BOTS** itself for every bot's last four weeks.
+The bot now appears in the **Bots** column. Its page shows its recent runs and figures, how it is wired, and **Run now**; a run opened there stays in the Bots view. Choose **All bots** for every bot's last four weeks. The **Bots** rail icon shows an amber count when a bot's run waits on you, and a green dot while one works.
 
 ![The bots overview, then a bot's page, wiring and settings](bot-page.gif)
 
