@@ -286,7 +286,7 @@ export function TermCards(
                   });
                 }
                 : undefined}
-              onAgentView={x.agent === "claude"
+              onAgentView={x.agent === "claude" || x.agent === "agy"
                 ? () => terminalToRun(x.term).then((r) => onSelectAgent(r.id), (e: Error) => setHandoffError(e.message))
                 : undefined}
               onStop={() => void interruptTerminal(x.term)}

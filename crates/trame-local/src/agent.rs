@@ -1083,22 +1083,26 @@ fn alive(pid: u32) -> bool {
     i32::try_from(pid).is_ok_and(|p| unsafe { libc::kill(p, 0) } == 0)
 }
 
-/// `{term}`: move the idle Claude conversation of a Trame shell into the agent view. The shell's
-/// Claude exits first (Ctrl+C, as a user would), then the same conversation resumes in its folder.
+/// `{term}`: move the idle Claude or Gemini (`agy`) conversation of a Trame shell into the agent
+/// view. The CLI exits first (Ctrl+C, as a user would), then the same conversation resumes in its folder.
 async fn from_terminal(native: &Native, body: &Value) -> Response {
     let Some(term) = body["term"].as_str() else {
         return json_response(400, json!({"error":"term required"}));
     };
-    let Some(agent) = crate::pty::claude_in_shell(term).await else {
+    let Some(agent) = crate::pty::agent_in_shell(term).await else {
         return json_response(
             404,
-            json!({"error":"no Claude conversation runs in that shell"}),
+            json!({"error":"no handoff-capable agent runs in that shell"}),
         );
     };
+    let Some(provider) = Provider::parse(agent.agent) else {
+        return json_response(409, json!({"error":"unsupported agent for handoff"}));
+    };
+    let label = provider.label();
     if !agent.idle {
         return json_response(
             409,
-            json!({"error":"Claude is working or waiting in that shell: let it finish first"}),
+            json!({"error":format!("{label} is working or waiting in that shell: let it finish first")}),
         );
     }
     let Some(cwd) = agent.cwd.map(PathBuf::from).filter(|p| p.is_dir()) else {
@@ -1115,26 +1119,26 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while alive(agent.pid) {
         if tokio::time::Instant::now() > deadline {
-            return json_response(409, json!({"error":"Claude didn't exit in that shell"}));
+            return json_response(
+                409,
+                json!({"error":format!("{label} didn't exit in that shell")}),
+            );
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let started = start_run(
         native,
-        Provider::Claude,
+        provider,
         cwd,
         Some(agent.id.clone()),
         Launch::default(),
     )
     .await;
-    // Claude has left the shell: resume the conversation there rather than lose it
-    if !started.status().is_success() && Provider::Claude.valid_session(&agent.id) {
-        let resume = format!(
-            "{}claude --resume {}\r",
-            crate::claude_accounts::resume_prefix(&agent.id),
-            agent.id
-        );
-        crate::pty::type_into(term, resume.as_bytes());
+    // the CLI has left the shell: resume the conversation there rather than lose it
+    if !started.status().is_success() && provider.valid_session(&agent.id) {
+        if let Some(resume) = provider.resume_command(&agent.id) {
+            crate::pty::type_into(term, format!("{resume}\r").as_bytes());
+        }
     }
     started
 }
