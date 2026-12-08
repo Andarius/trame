@@ -259,6 +259,7 @@ struct State {
     commands: Vec<Value>,
     can_load: Option<bool>,
     terminal_resume: bool,
+    agy_sandbox: bool,
     queued: u64,
     relay: bool,
     relay_error: Option<String>,
@@ -380,6 +381,7 @@ impl Run {
                     model: launch.model,
                     effort: launch.effort,
                     account: launch.account,
+                    agy_sandbox: launch.agy_sandbox,
                     items,
                     ..State::default()
                 },
@@ -453,6 +455,7 @@ impl Run {
                 model: st.model.clone(),
                 effort: st.effort.clone(),
                 account: st.account.clone(),
+                agy_sandbox: st.agy_sandbox,
             };
             (st.session.clone(), launch)
         };
@@ -460,7 +463,17 @@ impl Run {
         let args = match self.provider {
             Provider::Claude => claude::args(resume.then_some(session.as_str()), &session, &launch),
             Provider::Codex => vec!["app-server".into()],
-            Provider::Acp(p) => p.args.iter().map(|a| (*a).to_owned()).collect(),
+            Provider::Acp(p) => {
+                let mut args: Vec<String> = p.args.iter().map(|a| (*a).to_owned()).collect();
+                if p.name == "agy" && launch.agy_sandbox {
+                    args.extend(
+                        crate::settings::AGY_SANDBOX_ARGS
+                            .iter()
+                            .map(|a| (*a).to_owned()),
+                    );
+                }
+                args
+            }
             Provider::Pi => pi::args(&session, &launch),
         };
         let sandbox = self.inner.lock().unwrap().sandbox.clone();
@@ -545,6 +558,8 @@ impl Run {
                         Some((std::mem::take(&mut inner.state.items), inner.state.dropped));
                     inner.state.dropped = 0;
                 }
+                inner.acp.desired_mode.clone_from(&launch.mode);
+                inner.acp.desired_model.clone_from(&launch.model);
                 inner.state.commands.clear();
                 inner.state.models.clear();
                 inner.state.modes.clear();

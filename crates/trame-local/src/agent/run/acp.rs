@@ -91,6 +91,8 @@ fn permission_options(options: &Value) -> (serde_json::Map<String, Value>, Value
 #[derive(Default)]
 pub(super) struct Stream {
     pub(super) previous: Option<(VecDeque<Value>, u64)>,
+    pub(super) desired_mode: Option<String>,
+    pub(super) desired_model: Option<String>,
     chunk: Option<(&'static str, Option<String>)>,
     text: String,
     tool_output: HashMap<String, String>,
@@ -391,6 +393,8 @@ impl Run {
                 if let Some(e) = error {
                     return self.acp_failed(inner, &e);
                 }
+                let desired_mode = inner.acp.desired_mode.take();
+                let desired_model = inner.acp.desired_model.take();
                 let mut info = inner.acp.choices(result, true);
                 if !inner.resuming {
                     let Some(session) = result["sessionId"].as_str().filter(|s| valid_session(s))
@@ -402,6 +406,15 @@ impl Run {
                 inner.acp.previous = None;
                 self.acp_flush(inner);
                 self.emit(inner, "run.info", info);
+                for (field, desired, current) in [
+                    ("mode", desired_mode, inner.state.mode.clone()),
+                    ("model", desired_model, inner.state.model.clone()),
+                ] {
+                    if let Some(value) = desired.filter(|v| current.as_deref() != Some(v.as_str()))
+                    {
+                        let _ = send_acp_choice(inner, field, &value);
+                    }
+                }
                 self.emit(inner, "run.state", json!({"status":"ready"}));
                 self.pump(inner);
             }
@@ -448,31 +461,7 @@ impl Run {
 
     pub(super) fn acp_choice(&self, field: &'static str, value: &str) -> Reply {
         let mut inner = self.inner.lock().unwrap();
-        let choices = if field == "mode" {
-            &inner.state.modes
-        } else {
-            &inner.state.models
-        };
-        if !choices.iter().any(|c| c["value"] == value) {
-            return Err("choice was not advertised");
-        }
-        let (method, params) = if let Some(id) = inner.acp.config_ids.get(field) {
-            (
-                "session/set_config_option",
-                json!({"sessionId":inner.state.session,"configId":id,"value":value}),
-            )
-        } else if field == "mode" {
-            (
-                "session/set_mode",
-                json!({"sessionId":inner.state.session,"modeId":value}),
-            )
-        } else {
-            (
-                "session/set_model",
-                json!({"sessionId":inner.state.session,"modelId":value}),
-            )
-        };
-        send_request(&mut inner, Rpc::Choice(field, value.into()), method, params)
+        send_acp_choice(&mut inner, field, value)
     }
 
     pub(super) fn acp_answer(&self, key: &str, decision: &Value) -> Reply {
@@ -513,6 +502,34 @@ impl Run {
             self.emit(inner, "interaction.cancelled", json!({"requestId":key}));
         }
     }
+}
+
+fn send_acp_choice(inner: &mut Inner, field: &'static str, value: &str) -> Reply {
+    let choices = if field == "mode" {
+        &inner.state.modes
+    } else {
+        &inner.state.models
+    };
+    if !choices.iter().any(|c| c["value"] == value) {
+        return Err("choice was not advertised");
+    }
+    let (method, params) = if let Some(id) = inner.acp.config_ids.get(field) {
+        (
+            "session/set_config_option",
+            json!({"sessionId":inner.state.session,"configId":id,"value":value}),
+        )
+    } else if field == "mode" {
+        (
+            "session/set_mode",
+            json!({"sessionId":inner.state.session,"modeId":value}),
+        )
+    } else {
+        (
+            "session/set_model",
+            json!({"sessionId":inner.state.session,"modelId":value}),
+        )
+    };
+    send_request(inner, Rpc::Choice(field, value.into()), method, params)
 }
 
 pub(super) fn valid_session(id: &str) -> bool {

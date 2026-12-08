@@ -696,9 +696,13 @@ const clampMinutes = (p: AgentPresenceSettings) => {
 
 function AgentsPage({ data, saver, local }: PageProps) {
   const [p, setP] = useState<AgentPresenceSettings | null>(null);
+  const [agySandbox, setAgySandbox] = useState(false);
   const [foldOlder, setFoldOlder] = useFoldOlder();
   useEffect(() => {
-    if (data) setP(data.agentPresence);
+    if (data) {
+      setP(data.agentPresence);
+      setAgySandbox(!!data.agySandboxSkipPermissions);
+    }
   }, [data]);
   // each presence change saves the whole block, marked on the row that changed
   const set = (id: Key, patch: Partial<AgentPresenceSettings>) => {
@@ -723,7 +727,15 @@ function AgentsPage({ data, saver, local }: PageProps) {
   ];
   return (
     <SettingsPage title="Agents" lede="How each agent runs, the accounts it uses, and how it shows on your todos. Changes save as you make them.">
-      <AgentRunCard saved={local} />
+      <AgentRunCard
+        saved={local}
+        agySandbox={agySandbox}
+        agySandboxStatus={saver.status("agySandboxSkipPermissions")}
+        onAgySandbox={(v) => {
+          setAgySandbox(v);
+          void saver.save("agySandboxSkipPermissions", { agySandboxSkipPermissions: v });
+        }}
+      />
       <ClaudeAccountsCard />
       {p && (
         <Card title="ON YOUR TODOS">

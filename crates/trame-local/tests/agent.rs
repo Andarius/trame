@@ -902,7 +902,12 @@ fn acp_runs_tool_permissions_cancels_approval_and_reloads_the_session() {
             .unwrap();
         assert_eq!(restarted.status(), 200);
         until(&mut ws, status("ready")).await;
+        until(&mut ws, |frame| {
+            frame["kind"] == "run.info" && frame["payload"]["mode"] == "interactive"
+        })
+        .await;
         let restored = run_snapshot(&base, &token, &run).await;
+        assert_eq!(restored["state"]["mode"], "interactive");
         assert_eq!(restored["state"]["sessionId"], state["sessionId"]);
         let items = restored["state"]["items"].as_array().unwrap();
         let texts = |kind: &str| {

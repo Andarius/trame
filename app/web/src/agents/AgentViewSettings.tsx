@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { Card, Row, track, type useSaved } from "../app/settings-ui";
+import { Card, Row, type Status, track, type useSaved } from "../app/settings-ui";
 import { seg } from "../modals/modal-ui";
 import { Toggle } from "../plugins/PluginsPage";
 import { termToken } from "../term/term-api";
-import { type AgentDest, isProvider, type Provider, PROVIDER_LABEL, useAgentDest } from "./agent-run";
+import {
+  type AgentDest,
+  isProvider,
+  type Provider,
+  PROVIDER_LABEL,
+  PROVIDER_MODES,
+  useAgentDest,
+  useAgentMode,
+} from "./agent-run";
 import { AgentIcon } from "./agents";
 import {
   ACCOUNT_COLOR,
@@ -18,17 +26,52 @@ import {
 type Saved = ReturnType<typeof useSaved>;
 
 // Settings › Agents: per provider, where new and resumed sessions open; absent means the terminal
-export function AgentRunCard({ saved }: { saved: Saved }) {
+export function AgentRunCard(
+  { saved, agySandbox, agySandboxStatus, onAgySandbox }: {
+    saved: Saved;
+    agySandbox?: boolean;
+    agySandboxStatus?: Status;
+    onAgySandbox?: (next: boolean) => void;
+  },
+) {
+  const providers = Object.keys(PROVIDER_LABEL).filter(isProvider);
+  const modeProviders = providers.filter((p) => PROVIDER_MODES[p]?.length);
   return (
-    <Card title="RUN EACH AGENT IN">
-      <p className="m-0 px-4 pb-2 pt-1 text-[12px] leading-relaxed text-ink-muted">
-        The agent view (beta) runs the agent without a terminal: Trame shows its conversation, asks you to approve tools,
-        answer its questions and review plans. The installed CLI still signs in by itself; Trame never handles its login.
-      </p>
-      {Object.keys(PROVIDER_LABEL).filter(isProvider).map((provider) => (
-        <ProviderRow key={provider} provider={provider} saved={saved} />
-      ))}
-    </Card>
+    <>
+      <Card title="RUN EACH AGENT IN">
+        <p className="m-0 px-4 pb-2 pt-1 text-[12px] leading-relaxed text-ink-muted">
+          The agent view (beta) runs the agent without a terminal: Trame shows its conversation, asks you to approve tools,
+          answer its questions and review plans. The installed CLI still signs in by itself; Trame never handles its login.
+        </p>
+        {providers.map((provider) => (
+          <ProviderRow key={provider} provider={provider} saved={saved} />
+        ))}
+      </Card>
+      <Card title="DEFAULT PERMISSION MODE">
+        <p className="m-0 px-4 pb-2 pt-1 text-[12px] leading-relaxed text-ink-muted">
+          Permission mode applied when starting or handing off an Agent View run. You can still change it per run from the footer.
+        </p>
+        {modeProviders.map((provider) => (
+          <ModeRow key={provider} provider={provider} saved={saved} />
+        ))}
+        {onAgySandbox && (
+          <Row
+            id="agySandboxSkipPermissions"
+            label={
+              <span className="flex items-center gap-1.5">
+                <AgentIcon a={{ harness: "agy", icon: null }} />
+                Gemini sandbox + skip permissions
+              </span>
+            }
+            help="Launch Gemini with --sandbox --dangerously-skip-permissions (always together) in both Agent View and Terminal."
+            scope="machine"
+            status={agySandboxStatus ?? null}
+          >
+            <Toggle on={!!agySandbox} onChange={onAgySandbox} />
+          </Row>
+        )}
+      </Card>
+    </>
   );
 }
 
@@ -163,6 +206,42 @@ function ProviderRow({ provider, saved }: { provider: Provider; saved: Saved }) 
             }}
           >
             {d === "terminal" ? "Terminal" : "Agent view (beta)"}
+          </button>
+        ))}
+      </div>
+    </Row>
+  );
+}
+
+function ModeRow({ provider, saved }: { provider: Provider; saved: Saved }) {
+  const choices = PROVIDER_MODES[provider] ?? [];
+  const [mode, setMode] = useAgentMode(provider);
+  const id = `mode:${provider}`;
+  return (
+    <Row
+      id={id}
+      label={
+        <span className="flex items-center gap-1.5">
+          <AgentIcon a={{ harness: provider, icon: null }} />
+          {PROVIDER_LABEL[provider]}
+        </span>
+      }
+      scope="browser"
+      status={saved.status(id)}
+    >
+      <div className={track}>
+        {choices.map((c) => (
+          <button
+            key={c.value}
+            type="button"
+            aria-pressed={mode === c.value}
+            className={seg(mode === c.value)}
+            onClick={() => {
+              setMode(c.value);
+              saved.mark(id, { state: "saved" });
+            }}
+          >
+            {c.label}
           </button>
         ))}
       </div>

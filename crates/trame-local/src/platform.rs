@@ -14,6 +14,7 @@ use base64::Engine;
 use serde_json::{Value, json};
 use std::{
     fs,
+    path::Path,
     process::{Command, Stdio},
 };
 
@@ -68,7 +69,7 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
             &state.origin,
             Some(state.settings),
         )?;
-        db.exclusive(|db| handle(db, state.port, &path, &body))
+        db.exclusive(|db| handle_in(db, Some(&state.root), state.port, &path, &body))
     })
     .await;
     match result {
@@ -114,6 +115,20 @@ fn open(target: &str) -> Result<()> {
     reason = "case-sensitive match is intentional for parity"
 )]
 pub fn handle(db: &mut Db, port: u16, path: &str, body: &Value) -> Result<(u16, Value)> {
+    handle_in(db, None, port, path, body)
+}
+
+#[allow(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "case-sensitive match is intentional for parity"
+)]
+fn handle_in(
+    db: &mut Db,
+    root: Option<&Path>,
+    port: u16,
+    path: &str,
+    body: &Value,
+) -> Result<(u16, Value)> {
     let result = match path {
         "/api/open" => {
             let Some(target) = open_target(body["target"].as_str().unwrap_or(""), port) else {
@@ -145,8 +160,8 @@ pub fn handle(db: &mut Db, port: u16, path: &str, body: &Value) -> Result<(u16, 
                 Err(e) => (400, json!({"error":e.to_string()})),
             });
         }
-        "/api/resume" => return resume(db, body),
-        "/api/resume-all" => return resume_all(body),
+        "/api/resume" => return resume(db, root, body),
+        "/api/resume-all" => return resume_all(root, body),
         "/api/watcher/start" => return watcher(db, body),
         _ => {
             let id = path.split('/').nth(3).unwrap_or("");
@@ -336,7 +351,7 @@ fn pick_image() -> Value {
     json!({"dataUri":format!("data:{mime};base64,{}",base64::engine::general_purpose::STANDARD.encode(bytes))})
 }
 
-fn resume(db: &mut Db, body: &Value) -> Result<(u16, Value)> {
+fn resume(db: &mut Db, root: Option<&Path>, body: &Value) -> Result<(u16, Value)> {
     let Some(id) = body["id"].as_str().filter(|id| valid_uuid(id)) else {
         return Ok((400, json!({"error":"invalid id"})));
     };
@@ -439,6 +454,9 @@ fn resume(db: &mut Db, body: &Value) -> Result<(u16, Value)> {
             crate::claude_accounts::resume_prefix(&cid)
         )
     };
+    let command = root.map_or(command.clone(), |r| {
+        crate::settings::agy_command(r, &command)
+    });
     let cwd = repo
         .as_ref()
         .and_then(Value::as_str)
@@ -596,7 +614,7 @@ fn agent_prompt(agent: &str, id: &str, row: &Value) -> String {
     clippy::unnecessary_wraps,
     reason = "signature kept for parity with sibling handlers"
 )]
-fn resume_all(body: &Value) -> Result<(u16, Value)> {
+fn resume_all(root: Option<&Path>, body: &Value) -> Result<(u16, Value)> {
     let Some(items) = body["sessions"]
         .as_array()
         .filter(|items| !items.is_empty())
@@ -614,7 +632,10 @@ fn resume_all(body: &Value) -> Result<(u16, Value)> {
                 repo,
                 match s["agent"].as_str() {
                     Some("codex") => format!("codex resume {id}"),
-                    Some("agy") => format!("agy --resume {id}"),
+                    Some("agy") => {
+                        let cmd = format!("agy --resume {id}");
+                        root.map_or(cmd.clone(), |r| crate::settings::agy_command(r, &cmd))
+                    }
                     _ => format!(
                         "{}claude --resume {id}",
                         crate::claude_accounts::resume_prefix(id)

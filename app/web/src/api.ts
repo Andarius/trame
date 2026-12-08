@@ -224,6 +224,7 @@ export type Settings = {
   authorAvatar: string;
   agentPresence: AgentPresenceSettings;
   terminalLimit: number; // the most shells open at once; the server clamps it to 8–256
+  agySandboxSkipPermissions?: boolean;
   boardViews: import("./sessions/views").BoardView[]; // saved session queries, this machine only
 };
 // mirrors app/files.ts — the server fills defaults and clamps
@@ -292,6 +293,7 @@ export const patchSettings = (
     authorAvatar?: string;
     agentPresence?: AgentPresenceSettings;
     terminalLimit?: number;
+    agySandboxSkipPermissions?: boolean;
     boardViews?: import("./sessions/views").BoardView[];
   },
 ) =>

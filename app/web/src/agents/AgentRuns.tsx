@@ -1,5 +1,5 @@
 import { SECTION_LABEL } from "../ui/ui";
-import { deleteRun, PROVIDER_NAME, type RunStatus, useAgentDest, useAgentRuns } from "./agent-run";
+import { deleteRun, PROVIDER_NAME, type RunStatus, useAgentRuns } from "./agent-run";
 import { AgentIcon } from "./agents";
 import { AccountTag } from "./claude-accounts";
 
@@ -14,11 +14,7 @@ const MARK: Record<RunStatus, { mark: string; tone: string }> = {
 
 // The runs Trame owns in the agent view, above Recent.
 export function AgentRuns({ selected, onSelect }: { selected: string | null; onSelect: (run: string) => void }) {
-  const [claude] = useAgentDest("claude");
-  const [codex] = useAgentDest("codex");
-  const [agy] = useAgentDest("agy");
-  const [vibe] = useAgentDest("vibe");
-  const runs = useAgentRuns([claude, codex, agy, vibe].includes("agent") || selected !== null);
+  const runs = useAgentRuns(true);
   if (!runs.length) return null;
   return (
     <section className="flex flex-col gap-0.5">
