@@ -90,6 +90,35 @@ pub fn normalize_agent_presence(raw: &Value) -> Value {
 }
 
 /// The most shells kept open: settings' `terminalLimit`, 32 when unset, clamped to 8..=256.
+/// Flags passed together to Gemini (`agy`) when the user opts into sandboxed auto-approval.
+pub const AGY_SANDBOX_ARGS: &[&str] = &["--sandbox", "--dangerously-skip-permissions"];
+
+pub fn agy_sandbox_skip_permissions(root: &Path) -> bool {
+    read(&crate::settings_file(root))["agySandboxSkipPermissions"].as_bool() == Some(true)
+}
+
+/// Inserts `--sandbox --dangerously-skip-permissions` into an `agy` command when opted in.
+pub fn agy_command(root: &Path, command: &str) -> String {
+    agy_command_with(agy_sandbox_skip_permissions(root), command)
+}
+
+fn agy_command_with(enabled: bool, command: &str) -> String {
+    if !enabled {
+        return command.to_owned();
+    }
+    let flags = AGY_SANDBOX_ARGS.join(" ");
+    if command == "agy" {
+        return format!("agy {flags}");
+    }
+    if let Some(rest) = command.strip_prefix("agy ") {
+        if rest.split_whitespace().any(|a| a == "--sandbox") {
+            return command.to_owned();
+        }
+        return format!("agy {flags} {rest}");
+    }
+    command.to_owned()
+}
+
 pub fn terminal_limit(raw: &Value) -> usize {
     raw.as_u64()
         .and_then(|n| usize::try_from(n).ok())
@@ -174,7 +203,7 @@ pub fn explore(path: &Path) -> Result<Value> {
             .collect()
     };
     Ok(
-        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"boardViews":normalize_board_views(&s["boardViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
+        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"agySandboxSkipPermissions":s["agySandboxSkipPermissions"].as_bool() == Some(true),"boardViews":normalize_board_views(&s["boardViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
     )
 }
 
@@ -214,6 +243,9 @@ pub fn save_explore(path: &Path, patch: &Value) -> Result<()> {
         }
         if patch["terminalLimit"].is_number() {
             s["terminalLimit"] = json!(terminal_limit(&patch["terminalLimit"]));
+        }
+        if let Some(v) = patch["agySandboxSkipPermissions"].as_bool() {
+            s["agySandboxSkipPermissions"] = json!(v);
         }
         if let Some(url) = patch["hubApi"].as_str() {
             let url = trim(url).strip_suffix('/').unwrap_or(trim(url));
@@ -385,5 +417,26 @@ mod tests {
         ] {
             assert_eq!(terminal_limit(&raw), limit, "{raw}");
         }
+    }
+
+    #[test]
+    fn agy_command_always_adds_sandbox_and_skip_permissions_together() {
+        assert_eq!(agy_command_with(false, "agy"), "agy");
+        assert_eq!(
+            agy_command_with(true, "agy"),
+            "agy --sandbox --dangerously-skip-permissions"
+        );
+        assert_eq!(
+            agy_command_with(true, "agy --resume abc"),
+            "agy --sandbox --dangerously-skip-permissions --resume abc"
+        );
+        assert_eq!(
+            agy_command_with(true, "agy --sandbox --resume abc"),
+            "agy --sandbox --resume abc"
+        );
+        assert_eq!(
+            agy_command_with(true, "claude --resume abc"),
+            "claude --resume abc"
+        );
     }
 }

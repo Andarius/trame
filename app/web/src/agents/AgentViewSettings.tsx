@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Card, Row, track, type useSaved } from "../app/settings-ui";
+import { Card, Row, type Status, track, type useSaved } from "../app/settings-ui";
 import { seg } from "../modals/modal-ui";
 import { Toggle } from "../plugins/PluginsPage";
 import { termToken } from "../term/term-api";
@@ -26,7 +26,14 @@ import {
 type Saved = ReturnType<typeof useSaved>;
 
 // Settings › Agents: per provider, where new and resumed sessions open; absent means the terminal
-export function AgentRunCard({ saved }: { saved: Saved }) {
+export function AgentRunCard(
+  { saved, agySandbox, agySandboxStatus, onAgySandbox }: {
+    saved: Saved;
+    agySandbox?: boolean;
+    agySandboxStatus?: Status;
+    onAgySandbox?: (next: boolean) => void;
+  },
+) {
   const providers = Object.keys(PROVIDER_LABEL).filter(isProvider);
   const modeProviders = providers.filter((p) => PROVIDER_MODES[p]?.length);
   return (
@@ -47,6 +54,22 @@ export function AgentRunCard({ saved }: { saved: Saved }) {
         {modeProviders.map((provider) => (
           <ModeRow key={provider} provider={provider} saved={saved} />
         ))}
+        {onAgySandbox && (
+          <Row
+            id="agySandboxSkipPermissions"
+            label={
+              <span className="flex items-center gap-1.5">
+                <AgentIcon a={{ harness: "agy", icon: null }} />
+                Gemini sandbox + skip permissions
+              </span>
+            }
+            help="Launch Gemini with --sandbox --dangerously-skip-permissions (always together) in both Agent View and Terminal."
+            scope="machine"
+            status={agySandboxStatus ?? null}
+          >
+            <Toggle on={!!agySandbox} onChange={onAgySandbox} />
+          </Row>
+        )}
       </Card>
     </>
   );

@@ -286,7 +286,15 @@ impl Term {
                 None
             }
         } else {
-            resume_command(&agent)
+            let root = SAVED_FILE
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|p| p.parent().map(Path::to_path_buf));
+            resume_command(&agent).map(|cmd| {
+                root.as_deref()
+                    .map_or(cmd.clone(), |r| crate::settings::agy_command(r, &cmd))
+            })
         };
         drop(state);
         if agent.osc.is_some() {
@@ -2751,7 +2759,7 @@ async fn create(root: &Path, body: &Value) -> Response {
     let command = body["command"]
         .as_str()
         .filter(|c| !c.trim().is_empty())
-        .map(str::to_owned);
+        .map(|c| crate::settings::agy_command(root, c));
     let title = body["title"]
         .as_str()
         .map(trame_core::trim)

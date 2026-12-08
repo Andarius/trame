@@ -9,6 +9,8 @@ pub struct Launch {
     pub effort: Option<String>,
     /// Claude Code's config dir for an account other than the default (`CLAUDE_CONFIG_DIR`)
     pub account: Option<PathBuf>,
+    /// Launch `agy acp` with `--sandbox --dangerously-skip-permissions` (always together).
+    pub agy_sandbox: bool,
 }
 
 /// Arguments for a Claude Code child speaking NDJSON on stdio, resuming `resume` or starting `session`.

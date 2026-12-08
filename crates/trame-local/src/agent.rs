@@ -222,6 +222,8 @@ pub async fn restore(native: &Native) -> usize {
                 .or_else(|| crate::claude_accounts::holding(session))
                 .and_then(|a| a.config_dir().map(Path::to_path_buf))
                 .filter(|_| provider == Provider::Claude),
+            agy_sandbox: matches!(provider, Provider::Acp(p) if p.name == "agy")
+                && crate::settings::agy_sandbox_skip_permissions(&native.root),
         };
         let run = Run::new(
             id.to_owned(),
@@ -524,7 +526,9 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
                 Err(e) => json_response(409, json!({"error":e})),
             }
         }
-        (Method::POST, ["", "api", "agent", "runs", id, "handoff"]) => to_terminal(id).await,
+        (Method::POST, ["", "api", "agent", "runs", id, "handoff"]) => {
+            to_terminal(&native, id).await
+        }
         // `{on}`: this run takes the agent relay's incoming messages; one run at a time does
         (Method::POST, ["", "api", "agent", "runs", id, "relay"]) => {
             let Some(run) = get(id) else {
@@ -652,6 +656,7 @@ async fn start(native: &Native, body: &Value) -> Response {
         model: model.map(str::to_owned),
         effort: effort.map(str::to_owned),
         account,
+        agy_sandbox: false,
     };
     if let Some(taken) = resume.as_deref().and_then(|s| owner(provider, s)) {
         return json_response(409, taken);
@@ -674,6 +679,8 @@ async fn start_run(
         launch.account = crate::claude_accounts::holding(session)
             .and_then(|a| a.config_dir().map(Path::to_path_buf));
     }
+    launch.agy_sandbox = matches!(provider, Provider::Acp(p) if p.name == "agy")
+        && crate::settings::agy_sandbox_skip_permissions(&native.root);
     let history = match &resume {
         Some(session) => history(native, provider, session).await,
         None => Vec::new(),
@@ -1164,6 +1171,7 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
             None => Some(agent.agent.to_owned()),
         };
         if let Some(cmd) = cmd {
+            let cmd = crate::settings::agy_command(&native.root, &cmd);
             crate::pty::type_into(term, format!("{cmd}\r").as_bytes());
         }
     }
@@ -1171,7 +1179,7 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
 }
 
 /// Move an idle run back to a Trame shell: stop it, then resume the same conversation there.
-async fn to_terminal(id: &str) -> Response {
+async fn to_terminal(native: &Native, id: &str) -> Response {
     let Some(run) = get(id) else {
         return json_response(404, json!({"error":"no such run"}));
     };
@@ -1194,6 +1202,7 @@ async fn to_terminal(id: &str) -> Response {
             json!({"error":"terminal resume is unavailable for this session"}),
         );
     };
+    let command = crate::settings::agy_command(&native.root, &command);
     if run.running() && !run.stop_and_wait(Duration::from_secs(6)).await {
         return json_response(409, json!({"error":"the agent didn't stop"}));
     }

@@ -110,7 +110,7 @@ impl Bot {
             mode: self.mode.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
-            account: None,
+            ..Launch::default()
         }
     }
 }
