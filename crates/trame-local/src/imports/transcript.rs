@@ -66,6 +66,59 @@ fn first_line(text: &str, codex: bool) -> Option<String> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Claude,
+    Codex,
+    Agy,
+}
+
+impl Source {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "codex" => Self::Codex,
+            "agy" => Self::Agy,
+            _ => Self::Claude,
+        }
+    }
+}
+
+pub(crate) fn agy_user_raw(event: &Value) -> Option<String> {
+    if event["type"] != "USER_INPUT" {
+        return None;
+    }
+    let raw = event["content"].as_str()?;
+    let body = if let Some((_, after)) = raw.split_once("<USER_REQUEST>") {
+        after
+            .split_once("</USER_REQUEST>")
+            .map_or(after, |(b, _)| b)
+    } else {
+        raw
+    };
+    let trimmed = body.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+pub(crate) fn agy_user(event: &Value) -> Option<String> {
+    agy_user_raw(event).and_then(|t| first_line(&t, false))
+}
+
+fn agy_arg(input: &Value, key: &str) -> Option<String> {
+    let raw = input.get(key)?.as_str()?;
+    Some(serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.to_owned()))
+}
+
+fn agy_question(input: &Value) -> Option<String> {
+    let parsed;
+    let list = if let Some(arr) = input["questions"].as_array() {
+        arr
+    } else {
+        parsed = serde_json::from_str::<Value>(input["questions"].as_str()?).ok()?;
+        parsed.as_array()?
+    };
+    list.first()?.get("question")?.as_str().map(str::to_owned)
+}
+
 pub(crate) fn claude_user(event: &Value) -> Option<String> {
     if event["type"] != "user" {
         return None;
@@ -141,6 +194,7 @@ pub(crate) fn harness_note(text: &str) -> Option<&'static str> {
 
 /// A tool call as Claude Code prints it: `Bash(cargo test)`, `Edit(pty.rs)`, or the bare name.
 fn tool_label(name: &str, input: &Value) -> String {
+    let basename = |p: String| p.rsplit('/').next().unwrap_or(&p).to_owned();
     let arg = match name {
         "Bash" | "shell" | "exec_command" => input["command"]
             .as_str()
@@ -152,13 +206,24 @@ fn tool_label(name: &str, input: &Value) -> String {
                     parts.join(" ")
                 })
             }),
+        "run_command" => agy_arg(input, "CommandLine"),
         "Edit" | "Write" | "Read" | "NotebookEdit" => input["file_path"]
             .as_str()
             .map(|p| p.rsplit('/').next().unwrap_or(p).to_owned()),
+        "read_file" | "view_file" | "edit_file" | "write_file" => agy_arg(input, "Path")
+            .or_else(|| agy_arg(input, "AbsolutePath"))
+            .or_else(|| agy_arg(input, "TargetFile"))
+            .map(basename),
+        "list_dir" => agy_arg(input, "DirectoryPath").map(basename),
         "Grep" | "Glob" => input["pattern"].as_str().map(str::to_owned),
+        "grep_search" => agy_arg(input, "Query"),
         "Agent" | "Task" => input["description"].as_str().map(str::to_owned),
+        "invoke_subagent" => agy_arg(input, "Role"),
         "WebFetch" => input["url"].as_str().map(str::to_owned),
+        "read_url_content" => agy_arg(input, "Url"),
         "WebSearch" => input["query"].as_str().map(str::to_owned),
+        "search_web" => agy_arg(input, "query"),
+        "ask_question" => agy_question(input),
         "Skill" => input["skill"].as_str().map(str::to_owned),
         _ => None,
     };
@@ -176,7 +241,7 @@ const TOOL_ARG: usize = 60;
 const TAIL_TEXT: usize = 600;
 
 /// One step of the conversation: who spoke and what, with tool calls folded into one `tools` step.
-fn steps(event: &Value, codex: bool) -> Vec<Value> {
+fn steps(event: &Value, source: Source) -> Vec<Value> {
     let texts = |parts: &Value, kind: &str| -> Option<String> {
         let joined = parts
             .as_array()?
@@ -187,7 +252,30 @@ fn steps(event: &Value, codex: bool) -> Vec<Value> {
             .join("\n");
         said(&joined)
     };
-    if codex {
+    if source == Source::Agy {
+        return match event["type"].as_str() {
+            Some("USER_INPUT") => agy_user_raw(event)
+                .and_then(|t| said(&t))
+                .map(|t| vec![json!({"role":"user","text":t})])
+                .unwrap_or_default(),
+            Some("PLANNER_RESPONSE") => {
+                let mut out = Vec::new();
+                if let Some(t) = event["content"].as_str().and_then(said) {
+                    out.push(json!({"role":"agent","text":t}));
+                }
+                if let Some(calls) = event["tool_calls"].as_array() {
+                    for tc in calls {
+                        if let Some(n) = tc["name"].as_str() {
+                            out.push(json!({"role":"tools","tools":[tool_label(n, &tc["args"])]}));
+                        }
+                    }
+                }
+                out
+            }
+            _ => Vec::new(),
+        };
+    }
+    if source == Source::Codex {
         let p = &event["payload"];
         if event["type"] != "response_item" {
             return Vec::new();
@@ -247,7 +335,7 @@ fn steps(event: &Value, codex: bool) -> Vec<Value> {
 }
 
 /// How a session's last turn ended: `asked` you something, `done`, or `stopped` mid-work (a tool call or your prompt unanswered, an interrupt).
-pub fn ending(tail: &str, codex: bool) -> Value {
+pub fn ending(tail: &str, source: Source) -> Value {
     let mut end = json!({"kind":"stopped","text":null});
     // a reply whose last line is a question asked you something
     let replied = |text: &str| match text
@@ -261,11 +349,37 @@ pub fn ending(tail: &str, codex: bool) -> Value {
     };
     let interrupted = json!({"kind":"stopped","text":"interrupted"});
     for event in lines(tail) {
-        if codex {
+        if source == Source::Agy {
+            if event["status"] == "CANCELED" {
+                end = interrupted.clone();
+                continue;
+            }
+            if event["type"] == "PLANNER_RESPONSE" {
+                if let Some(t) = event["content"].as_str().and_then(said) {
+                    end = replied(&t);
+                }
+                if let Some(calls) = event["tool_calls"].as_array().filter(|c| !c.is_empty()) {
+                    if let Some(q) = calls
+                        .iter()
+                        .find(|tc| tc["name"] == "ask_question")
+                        .map(|tc| agy_question(&tc["args"]))
+                    {
+                        let text = q.map(|s| s.chars().take(ENDING_TEXT).collect::<String>());
+                        end = json!({"kind":"asked","text":text});
+                    } else {
+                        end = json!({"kind":"stopped","text":null});
+                    }
+                }
+            } else if event["type"] == "USER_INPUT" && agy_user_raw(&event).is_some() {
+                end = json!({"kind":"stopped","text":null});
+            }
+            continue;
+        }
+        if source == Source::Codex {
             if event["type"] == "event_msg" && event["payload"]["type"] == "turn_aborted" {
                 end = interrupted.clone();
             }
-            for step in steps(&event, true) {
+            for step in steps(&event, Source::Codex) {
                 end = match step["role"].as_str() {
                     Some("agent") => replied(step["text"].as_str().unwrap_or("")),
                     _ => json!({"kind":"stopped","text":null}),
@@ -292,7 +406,7 @@ pub fn ending(tail: &str, codex: bool) -> Value {
             end = interrupted.clone();
             continue;
         }
-        for step in steps(&event, false) {
+        for step in steps(&event, Source::Claude) {
             end = match step["role"].as_str() {
                 Some("agent") => replied(step["text"].as_str().unwrap_or("")),
                 Some("note") => continue,
@@ -303,10 +417,48 @@ pub fn ending(tail: &str, codex: bool) -> Value {
     end
 }
 
+/// Live `(busy, waiting)` state of a running Antigravity session from its transcript tail.
+pub fn agy_live_state(tail: &str) -> (bool, Option<String>) {
+    let mut state = (false, None);
+    for event in lines(tail) {
+        if event["status"] == "CANCELED" {
+            state = (false, None);
+            continue;
+        }
+        match event["type"].as_str() {
+            Some("USER_INPUT") => {
+                if agy_user_raw(&event).is_some() {
+                    state = (true, None);
+                }
+            }
+            Some("PLANNER_RESPONSE") => {
+                let calls = event["tool_calls"].as_array().filter(|c| !c.is_empty());
+                if let Some(calls) = calls {
+                    if let Some(ask) = calls.iter().find(|tc| tc["name"] == "ask_question") {
+                        let q = agy_question(&ask["args"])
+                            .map(|s| s.chars().take(ENDING_TEXT).collect::<String>())
+                            .unwrap_or_else(|| "input needed".to_owned());
+                        state = (false, Some(q));
+                    } else {
+                        state = (true, None);
+                    }
+                } else {
+                    state = (event["status"] == "RUNNING", None);
+                }
+            }
+            Some("GENERIC" | "RUN_COMMAND" | "VIEW_FILE" | "LIST_DIRECTORY") => {
+                state = (true, None);
+            }
+            _ => {}
+        }
+    }
+    state
+}
+
 const ENDING_TEXT: usize = 120;
 
 /// The last `limit` turns of a transcript tail: what you said (or a harness note), its tool calls folded, then the agent's final reply.
-pub fn conversation_tail(tail: &str, codex: bool, limit: usize) -> Value {
+pub fn conversation_tail(tail: &str, source: Source, limit: usize) -> Value {
     #[derive(Default)]
     struct Turn {
         user: Option<Value>,
@@ -314,7 +466,7 @@ pub fn conversation_tail(tail: &str, codex: bool, limit: usize) -> Value {
         reply: Option<Value>,
     }
     let mut turns: Vec<Turn> = Vec::new();
-    for step in lines(tail).flat_map(|e| steps(&e, codex)) {
+    for step in lines(tail).flat_map(|e| steps(&e, source)) {
         if step["role"] == "user" || step["role"] == "note" || turns.is_empty() {
             turns.push(Turn::default());
         }
@@ -448,4 +600,30 @@ pub fn claude_meta(head: &str, tail: &str) -> Value {
         branch = None;
     }
     json!({"cwd":cwd,"name":name,"aiTitle":title,"lastPrompt":last_prompt,"firstPrompt":prompt,"branch":branch,"lastTs":last,"hasActivity":active})
+}
+
+pub fn agy_meta(head: &str, tail: &str) -> Value {
+    let mut prompt = None;
+    for event in lines(head) {
+        if prompt.is_none() {
+            prompt = agy_user(&event);
+            if prompt.is_some() {
+                break;
+            }
+        }
+    }
+    let (mut last_prompt, mut last) = (None, None);
+    let mut active = prompt.is_some();
+    for event in lines(tail) {
+        if let Some(p) = agy_user(&event) {
+            last_prompt = Some(p);
+            active = true;
+        } else if event["type"] == "PLANNER_RESPONSE" {
+            active = true;
+        }
+        if let Some(s) = event["created_at"].as_str() {
+            last = Some(s.to_owned());
+        }
+    }
+    json!({"firstPrompt":prompt,"lastPrompt":last_prompt,"lastTs":last,"hasActivity":active})
 }

@@ -162,9 +162,36 @@ fn scan_uses_only_scratch_transcripts_and_filters_windows_and_subagents() {
         json!({"type":"session_meta","payload":{"id":codex_id,"cwd":"/repo/codex-project","thread_source":"user","git":{"branch":"feat/codex-import"}}}),
         json!({"type":"event_msg","timestamp":chrono::Utc::now().to_rfc3339(),"payload":{"type":"user_message","message":"parse rollout sessions"}})
     ])).unwrap();
+    let agy_id = "77777777-7777-4777-8777-777777777777";
+    let agy_root = t.root.join("agy-sessions");
+    let agy_logs = agy_root.join(format!("brain/{agy_id}/.system_generated/logs"));
+    fs::create_dir_all(&agy_logs).unwrap();
+    fs::create_dir_all(agy_root.join("annotations")).unwrap();
+    fs::write(
+        agy_root.join("history.jsonl"),
+        jsonl(&[
+            json!({"conversationId":agy_id,"workspace":"/repo/agy-project","display":"add agy"}),
+        ]),
+    )
+    .unwrap();
+    fs::write(
+        agy_root.join(format!("annotations/{agy_id}.pbtxt")),
+        "title:\"Gemini Sessions\"\n",
+    )
+    .unwrap();
+    fs::write(
+        agy_logs.join("transcript.jsonl"),
+        jsonl(&[
+            json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":chrono::Utc::now().to_rfc3339(),"content":"<USER_REQUEST>\nadd agy support\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>"}),
+            json!({"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":chrono::Utc::now().to_rfc3339(),"content":"All wired."}),
+        ]),
+    )
+    .unwrap();
     assert!(imports::transcript_is_local(&t.db, "claude", recent).unwrap());
     assert!(imports::transcript_is_local(&t.db, "codex", codex_id).unwrap());
+    assert!(imports::transcript_is_local(&t.db, "agy", agy_id).unwrap());
     assert!(!imports::transcript_is_local(&t.db, "claude", codex_id).unwrap());
+    assert!(!imports::transcript_is_local(&t.db, "agy", codex_id).unwrap());
     assert!(!imports::transcript_is_local(&t.db, "codex", "../bad").unwrap());
     let scan = |t: &mut TestDb, days: &str| {
         imports::handle(
@@ -179,7 +206,7 @@ fn scan_uses_only_scratch_transcripts_and_filters_windows_and_subagents() {
         .1
     };
     let seven = scan(&mut t, "7");
-    assert_eq!(seven["total"], 2);
+    assert_eq!(seven["total"], 3);
     // a starred session stays listed past the window
     let star = |t: &mut TestDb, on: bool| {
         imports::handle(
@@ -195,7 +222,7 @@ fn scan_uses_only_scratch_transcripts_and_filters_windows_and_subagents() {
     };
     assert_eq!(star(&mut t, true), json!({"starred":true}));
     let starred = scan(&mut t, "7");
-    assert_eq!(starred["total"], 3);
+    assert_eq!(starred["total"], 4);
     let old_item = starred["groups"]
         .as_array()
         .unwrap()
@@ -204,9 +231,9 @@ fn scan_uses_only_scratch_transcripts_and_filters_windows_and_subagents() {
         .find(|s| s["claudeId"] == old);
     assert_eq!(old_item.unwrap()["starred"], true);
     star(&mut t, false);
-    assert_eq!(scan(&mut t, "7")["total"], 2);
+    assert_eq!(scan(&mut t, "7")["total"], 3);
     let thirty = scan(&mut t, "30");
-    assert_eq!(thirty["total"], 3);
+    assert_eq!(thirty["total"], 4);
     let items: Vec<&Value> = thirty["groups"]
         .as_array()
         .unwrap()
@@ -220,6 +247,26 @@ fn scan_uses_only_scratch_transcripts_and_filters_windows_and_subagents() {
     );
     assert!(items.iter().any(|s| s["title"] == "alpha — retry-fix"));
     assert!(items.iter().any(|s| s["claudeId"] == codex_id));
+    assert!(items.iter().any(|s| {
+        s["claudeId"] == agy_id
+            && s["source"] == "agy"
+            && s["title"] == "agy-project — Gemini Sessions"
+            && s["ended"] == json!({"kind":"done","text":null})
+    }));
+    let agy_tail = imports::handle(
+        &mut t.db,
+        "GET",
+        "/api/import/claude/tail",
+        &format!("source=agy&id={agy_id}"),
+        &Value::Null,
+    )
+    .unwrap()
+    .unwrap()
+    .1;
+    assert_eq!(
+        agy_tail,
+        json!({"more":false,"steps":[{"role":"user","text":"add agy support"},{"role":"agent","text":"All wired."}]})
+    );
     assert!(
         !items
             .iter()
@@ -349,10 +396,10 @@ fn conversation_tail_keeps_each_turns_ask_and_final_reply() {
     let codex_args = jsonl(&[
         json!({"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"cargo\",\"test\"]}"}}),
     ]);
-    for (tail, is_codex, limit, expected) in [
+    for (tail, source, limit, expected) in [
         (
             &harness,
-            false,
+            transcript::Source::Claude,
             10,
             json!({"more":false,"steps":[
                 {"role":"note","text":"message from another session"},
@@ -363,13 +410,13 @@ fn conversation_tail_keeps_each_turns_ask_and_final_reply() {
         ),
         (
             &codex_args,
-            true,
+            transcript::Source::Codex,
             10,
             json!({"more":false,"steps":[{"role":"tools","tools":["shell(cargo test)"]}]}),
         ),
         (
             &claude,
-            false,
+            transcript::Source::Claude,
             10,
             json!({"more":false,"steps":[
                 {"role":"user","text":"run the tests"},
@@ -381,7 +428,7 @@ fn conversation_tail_keeps_each_turns_ask_and_final_reply() {
         ),
         (
             &claude,
-            false,
+            transcript::Source::Claude,
             1,
             json!({"more":true,"steps":[
                 {"role":"user","text":"push the branch"},
@@ -391,7 +438,7 @@ fn conversation_tail_keeps_each_turns_ask_and_final_reply() {
         ),
         (
             &codex,
-            true,
+            transcript::Source::Codex,
             10,
             json!({"more":false,"steps":[
                 {"role":"user","text":"can i host this in dedicated scaleway\nmore details"},
@@ -399,65 +446,110 @@ fn conversation_tail_keeps_each_turns_ask_and_final_reply() {
                 {"role":"agent","text":"Done."},
             ]}),
         ),
+        (
+            &jsonl(&[
+                json!({"type":"USER_INPUT","content":"<USER_REQUEST>\nfix the build\n</USER_REQUEST>"}),
+                json!({"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"cargo test\""}},{"name":"read_file","args":{"Path":"\"/repo/src/lib.rs\""}}]}),
+                json!({"type":"GENERIC","content":"ok"}),
+                json!({"type":"PLANNER_RESPONSE","content":"Fixed."}),
+            ]),
+            transcript::Source::Agy,
+            10,
+            json!({"more":false,"steps":[
+                {"role":"user","text":"fix the build"},
+                {"role":"tools","tools":["run_command(cargo test)","read_file(lib.rs)"]},
+                {"role":"agent","text":"Fixed."},
+            ]}),
+        ),
     ] {
-        assert_eq!(
-            transcript::conversation_tail(tail, is_codex, limit),
-            expected
-        );
+        assert_eq!(transcript::conversation_tail(tail, source, limit), expected);
     }
 }
 
 #[test]
 fn session_ending_says_asked_done_or_stopped() {
+    use transcript::Source;
     let said = |text: &str| json!({"type":"assistant","message":{"content":[{"type":"text","text":text}]}});
     let ask = json!({"type":"user","message":{"content":"ship it"}});
     let tool = json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}});
     let interrupt = json!({"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}});
     let codex_said = |text: &str| json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}});
     let aborted = json!({"type":"event_msg","payload":{"type":"turn_aborted"}});
-    for (events, codex, expected) in [
+    let agy_user =
+        json!({"type":"USER_INPUT","content":"<USER_REQUEST>\nship it\n</USER_REQUEST>"});
+    let agy_said = |text: &str| json!({"type":"PLANNER_RESPONSE","status":"DONE","content":text});
+    let agy_ask = json!({"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"ask_question","args":{"questions":"[{\"question\":\"Deploy to staging?\"}]"}}]});
+    let agy_cancel = json!({"type":"GENERIC","status":"CANCELED"});
+    for (events, source, expected) in [
         (
             vec![ask.clone(), said("Merged.\nStaging or a dev host?")],
-            false,
+            Source::Claude,
             json!({"kind":"asked","text":"Staging or a dev host?"}),
         ),
         (
             vec![ask.clone(), said("Is it ok?\nDone, merged.")],
-            false,
+            Source::Claude,
             json!({"kind":"done","text":null}),
         ),
         (
             vec![ask.clone(), tool.clone()],
-            false,
+            Source::Claude,
             json!({"kind":"stopped","text":null}),
         ),
         (
             vec![said("Done."), ask.clone()],
-            false,
+            Source::Claude,
             json!({"kind":"stopped","text":null}),
         ),
         (
             vec![ask.clone(), tool, interrupt],
-            false,
+            Source::Claude,
             json!({"kind":"stopped","text":"interrupted"}),
         ),
         (
             vec![codex_said("Which region?")],
-            true,
+            Source::Codex,
             json!({"kind":"asked","text":"Which region?"}),
         ),
         (
             vec![codex_said("Done."), aborted],
-            true,
+            Source::Codex,
+            json!({"kind":"stopped","text":"interrupted"}),
+        ),
+        (
+            vec![agy_user.clone(), agy_ask.clone()],
+            Source::Agy,
+            json!({"kind":"asked","text":"Deploy to staging?"}),
+        ),
+        (
+            vec![agy_user.clone(), agy_said("All set.")],
+            Source::Agy,
+            json!({"kind":"done","text":null}),
+        ),
+        (
+            vec![agy_user.clone(), agy_cancel],
+            Source::Agy,
             json!({"kind":"stopped","text":"interrupted"}),
         ),
     ] {
         assert_eq!(
-            transcript::ending(&jsonl(&events), codex),
+            transcript::ending(&jsonl(&events), source),
             expected,
             "{events:?}"
         );
     }
+    assert_eq!(
+        transcript::agy_live_state(&jsonl(std::slice::from_ref(&agy_user))),
+        (true, None)
+    );
+    assert_eq!(
+        transcript::agy_live_state(&jsonl(&[agy_user.clone(), agy_ask])),
+        (false, Some("Deploy to staging?".into()))
+    );
+    assert_eq!(
+        transcript::agy_live_state(&jsonl(&[agy_user, agy_said("All set.")])),
+        (false, None)
+    );
 }
 
 fn history_file(text: &str) -> std::path::PathBuf {
@@ -501,10 +593,14 @@ fn history_keeps_full_turns_tool_pairs_and_ids() {
         "{{\"kind\":\"result\",\"toolId\":\"tu1\",\"text\":\"{}\",\"error\":true,\"truncated\":true}}",
         "x".repeat(8192)
     );
-    for (text, codex_fmt, expected) in [
+    let agy = jsonl(&[
+        json!({"step_index":0,"type":"USER_INPUT","created_at":"t1","content":"<USER_REQUEST>\nfix the bug\n</USER_REQUEST>"}),
+        json!({"step_index":1,"type":"PLANNER_RESPONSE","created_at":"t2","thinking":"look at pty.rs","tool_calls":[{"name":"read_file","args":{"Path":"\"/r/pty.rs\""}}],"content":"Fixed."}),
+    ]);
+    for (text, source, expected) in [
         (
             &claude,
-            false,
+            transcript::Source::Claude,
             json!([
                 {"kind":"user","ts":"t1","text":"fix the bug","truncated":false},
                 {"kind":"thinking","text":"look at pty.rs","truncated":false},
@@ -516,7 +612,7 @@ fn history_keeps_full_turns_tool_pairs_and_ids() {
         ),
         (
             &codex,
-            true,
+            transcript::Source::Codex,
             json!([
                 {"kind":"user","ts":"2026-09-03T14:11:12.000Z","text":"can i host this in dedicated scaleway\nmore details","truncated":false},
                 {"kind":"thinking","text":"plan","truncated":false},
@@ -527,9 +623,19 @@ fn history_keeps_full_turns_tool_pairs_and_ids() {
                 {"kind":"compaction"},
             ]),
         ),
+        (
+            &agy,
+            transcript::Source::Agy,
+            json!([
+                {"kind":"user","ts":"t1","text":"fix the bug","truncated":false},
+                {"kind":"thinking","ts":"t2","text":"look at pty.rs","truncated":false},
+                {"kind":"tool","ts":"t2","id":"1-0","name":"read_file","input":{"Path":"/r/pty.rs"}},
+                {"kind":"assistant","ts":"t2","text":"Fixed.","truncated":false},
+            ]),
+        ),
     ] {
         let path = history_file(text);
-        let page = history::before(&path, None, codex_fmt).unwrap();
+        let page = history::before(&path, None, source).unwrap();
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         assert_eq!(Value::Array(page.items), expected);
         assert_eq!((page.start, page.end), (0, text.len() as u64));
@@ -548,7 +654,7 @@ fn history_follows_the_active_claude_branch_across_pages_and_compaction() {
         json!({"type":"assistant","uuid":"discarded","parentUuid":"rewound","message":{"content":[{"type":"text","text":"x".repeat(1 << 20)}]}}),
     ]);
     let path = history_file(&initial);
-    let last = history::before(&path, None, false).unwrap();
+    let last = history::before(&path, None, transcript::Source::Claude).unwrap();
     assert!(
         last.items
             .iter()
@@ -566,7 +672,7 @@ fn history_follows_the_active_claude_branch_across_pages_and_compaction() {
         json!({"type":"assistant","uuid":"side","parentUuid":"continued","isSidechain":true,"message":{"content":[{"type":"text","text":"subagent reply"}]}}),
     ]);
     file.write_all(compacted.as_bytes()).unwrap();
-    let next = history::after(&path, last.end, false).unwrap();
+    let next = history::after(&path, last.end, transcript::Source::Claude).unwrap();
     assert_eq!(next.to_json()["reset"], true);
     assert_eq!(
         Value::Array(next.items),
@@ -575,7 +681,7 @@ fn history_follows_the_active_claude_branch_across_pages_and_compaction() {
             {"kind":"user","text":"next prompt","truncated":false},
         ]),
     );
-    let earlier = history::before(&path, Some(next.start), false).unwrap();
+    let earlier = history::before(&path, Some(next.start), transcript::Source::Claude).unwrap();
     assert_eq!(
         Value::Array(earlier.items),
         json!([
@@ -589,7 +695,7 @@ fn history_follows_the_active_claude_branch_across_pages_and_compaction() {
         json!({"type":"system","subtype":"compact_boundary","uuid":"compact-again","parentUuid":null,"logicalParentUuid":"reply"}),
     ]);
     file.write_all(appended.as_bytes()).unwrap();
-    let followed = history::after(&path, next.end, false).unwrap();
+    let followed = history::after(&path, next.end, transcript::Source::Claude).unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     assert!(!followed.reset);
     assert_eq!(
@@ -616,14 +722,14 @@ fn history_pages_back_and_follows_whole_lines_only() {
             .collect()
     };
     // the newest page stops before the line still being written
-    let last = history::before(&path, None, false).unwrap();
+    let last = history::before(&path, None, transcript::Source::Claude).unwrap();
     assert_eq!(last.end, full.len() as u64);
     assert!(last.start > 0 && texts(&last).last().unwrap() == "m11");
     // paging back meets the first page exactly, with no line lost or repeated
     let mut seen = texts(&last);
     let mut at = last.start;
     while at > 0 {
-        let page = history::before(&path, Some(at), false).unwrap();
+        let page = history::before(&path, Some(at), transcript::Source::Claude).unwrap();
         assert_eq!(page.end, at);
         seen.splice(0..0, texts(&page));
         at = page.start;
@@ -631,7 +737,9 @@ fn history_pages_back_and_follows_whole_lines_only() {
     assert_eq!(seen, (0..12).map(|i| format!("m{i}")).collect::<Vec<_>>());
     // following: nothing until the partial line ends
     assert_eq!(
-        history::after(&path, last.end, false).unwrap().items,
+        history::after(&path, last.end, transcript::Source::Claude)
+            .unwrap()
+            .items,
         Vec::<Value>::new()
     );
     std::fs::OpenOptions::new()
@@ -640,7 +748,7 @@ fn history_pages_back_and_follows_whole_lines_only() {
         .unwrap()
         .write_all(b"\"}}\n")
         .unwrap();
-    let next = history::after(&path, last.end, false).unwrap();
+    let next = history::after(&path, last.end, transcript::Source::Claude).unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     assert_eq!(texts(&next), ["hal"]);
 }

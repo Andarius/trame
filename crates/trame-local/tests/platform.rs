@@ -122,6 +122,7 @@ fn open_in_agent_resumes_own_transcript_else_starts_with_card_context() {
     for (open, cmd) in [
         ("codex", format!("cd '/scratch/repo' && codex {prompt}")),
         ("claude", format!("cd '/scratch/repo' && claude {prompt}")),
+        ("agy", format!("cd '/scratch/repo' && agy -i {prompt}")),
     ] {
         let r = probe(&mut t, open);
         assert_eq!(
@@ -146,6 +147,26 @@ fn open_in_agent_resumes_own_transcript_else_starts_with_card_context() {
         )
     );
     assert_eq!(probe(&mut t, "codex")["fresh"], true);
+    let agy_local = platform::handle(
+        &mut t.db,
+        0,
+        "/api/resume",
+        &json!({"id":id,"probe":true,"repoPath":"/scratch/repo","agent":"agy"}),
+    )
+    .unwrap()
+    .1;
+    assert_eq!(
+        (
+            agy_local["cmd"].as_str().unwrap(),
+            &agy_local["agent"],
+            &agy_local["desktop"]["agy"]
+        ),
+        (
+            format!("cd '/scratch/repo' && agy --resume {id}").as_str(),
+            &json!("agy"),
+            &json!(false)
+        )
+    );
     // desktop apps: Claude Desktop can't resume a CLI transcript, so it gets the card instead
     for (open, base, folder, text) in [
         ("claude", "claude://code/new", "folder", "q"),

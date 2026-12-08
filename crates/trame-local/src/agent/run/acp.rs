@@ -15,7 +15,7 @@ pub struct Preset {
 pub const ACP_PRESETS: &[Preset] = &[
     Preset {
         name: "agy",
-        label: "Antigravity",
+        label: "Gemini",
         bin: "agy",
         env: "TRAME_AGY_BIN",
         args: &["acp"],

@@ -26,6 +26,7 @@ pub(crate) fn transcript_dir(db: &Db, key: &str, fallback: &str) -> Result<PathB
         home.join(match key {
             "TRACKER_CLAUDE_DIR" => ".claude/projects",
             "TRACKER_VIBE_DIR" => ".vibe/logs/session",
+            "TRACKER_AGY_DIR" => ".gemini/antigravity-cli",
             _ => ".codex/sessions",
         })
     };
@@ -190,7 +191,108 @@ fn codex_files(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
         }
     }
 }
-/// The transcript file of a Claude or Codex session on this machine.
+/// Title from `<agy_dir>/annotations/<id>.pbtxt` (`title:"..."`), when present.
+pub(crate) fn agy_annotation_title(dir: &Path, id: &str) -> Option<String> {
+    let text = fs::read_to_string(dir.join("annotations").join(format!("{id}.pbtxt"))).ok()?;
+    for line in text.lines() {
+        let Some(rest) = line.trim().strip_prefix("title:") else {
+            continue;
+        };
+        let rest = rest.trim();
+        let title = serde_json::from_str::<String>(rest)
+            .ok()
+            .unwrap_or_else(|| rest.trim_matches('"').to_owned());
+        if !title.is_empty() {
+            return Some(title);
+        }
+    }
+    None
+}
+
+struct AgySummary {
+    cwd: Option<String>,
+    title: Option<String>,
+    subagent: bool,
+}
+
+fn agy_uri_path(uris: &str) -> Option<String> {
+    let arr: Vec<String> = serde_json::from_str(uris).ok()?;
+    arr.into_iter().find_map(|uri| {
+        reqwest::Url::parse(&uri)
+            .ok()?
+            .to_file_path()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+    })
+}
+
+/// Workspace paths recorded by interactive `agy` prompts in `history.jsonl`.
+fn agy_history_workspaces(dir: &Path) -> HashMap<String, String> {
+    let Ok(text) = fs::read_to_string(dir.join("history.jsonl")) else {
+        return HashMap::new();
+    };
+    let mut out = HashMap::new();
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(id) = v["conversationId"].as_str().filter(|s| valid_uuid(s)) else {
+            continue;
+        };
+        if let Some(ws) = v["workspace"].as_str().filter(|s| !s.is_empty()) {
+            out.insert(id.to_owned(), ws.to_owned());
+        }
+    }
+    out
+}
+
+/// Best-effort read of `conversation_summaries.db` via `sqlite3` CLI for workspace URIs, titles and parent links.
+fn agy_db_summaries(dir: &Path) -> HashMap<String, AgySummary> {
+    let db_path = dir.join("conversation_summaries.db");
+    if !db_path.is_file() {
+        return HashMap::new();
+    }
+    let Ok(out) = std::process::Command::new("sqlite3")
+        .args(["-readonly", "-cmd", ".timeout 1000", "-json"])
+        .arg(&db_path)
+        .arg("SELECT conversation_id, title, workspace_uris, parent_conversation_id FROM conversation_summaries")
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return HashMap::new();
+    };
+    if !out.status.success() {
+        return HashMap::new();
+    }
+    let Ok(rows) = serde_json::from_slice::<Vec<Value>>(&out.stdout) else {
+        return HashMap::new();
+    };
+    rows.into_iter()
+        .filter_map(|r| {
+            let id = r["conversation_id"].as_str()?.to_owned();
+            let title = r["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let cwd = r["workspace_uris"].as_str().and_then(agy_uri_path);
+            let subagent = r["parent_conversation_id"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty());
+            Some((
+                id,
+                AgySummary {
+                    cwd,
+                    title,
+                    subagent,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The transcript file of a Claude, Codex, or Antigravity session on this machine.
 pub(crate) fn transcript_path(db: &Db, source: &str, id: &str) -> Result<Option<PathBuf>> {
     if !valid_uuid(id) {
         return Ok(None);
@@ -215,6 +317,13 @@ pub(crate) fn transcript_path(db: &Db, source: &str, id: &str) -> Result<Option<
                 .find(|path| path.is_file())
         }));
     }
+    if source == "agy" {
+        let path = transcript_dir(db, "TRACKER_AGY_DIR", "agy-sessions")?
+            .join("brain")
+            .join(id)
+            .join(".system_generated/logs/transcript.jsonl");
+        return Ok(path.is_file().then_some(path));
+    }
     Ok(None)
 }
 pub fn transcript_is_local(db: &Db, source: &str, id: &str) -> Result<bool> {
@@ -230,7 +339,7 @@ fn tail(db: &Db, source: &str, id: &str) -> Result<Option<Value>> {
     let tail = transcript::read_tail(&path, 4 << 20)?;
     Ok(Some(transcript::conversation_tail(
         &tail,
-        source == "codex",
+        transcript::Source::parse(source),
         TAIL_TURNS,
     )))
 }
@@ -241,6 +350,7 @@ fn tail(db: &Db, source: &str, id: &str) -> Result<Option<Value>> {
 fn scan(db: &mut Db, days: f64) -> Result<Value> {
     let claude_dirs = claude_dirs(db)?;
     let codex_dir = transcript_dir(db, "TRACKER_CODEX_DIR", "codex-sessions")?;
+    let agy_dir = transcript_dir(db, "TRACKER_AGY_DIR", "agy-sessions")?;
     let now = now_ms();
     let cutoff = now - (days * 86_400_000.0) as i64;
     let flags = flags(db)?;
@@ -292,7 +402,7 @@ fn scan(db: &mut Db, days: f64) -> Result<Value> {
             &flags,
             now,
         );
-        item["ended"] = transcript::ending(&tail, true);
+        item["ended"] = transcript::ending(&tail, transcript::Source::Codex);
         found.push(item);
     }
     // a session still running elsewhere is attached to (background) rather than resumed
@@ -358,7 +468,7 @@ fn scan(db: &mut Db, days: f64) -> Result<Value> {
                     &flags,
                     now,
                 );
-                item["ended"] = transcript::ending(&tail, false);
+                item["ended"] = transcript::ending(&tail, transcript::Source::Claude);
                 // the config dir `claude --resume` needs, for an account other than the default
                 if let Some(account) = account {
                     item["account"] = json!(account);
@@ -368,6 +478,56 @@ fn scan(db: &mut Db, days: f64) -> Result<Value> {
                 }
                 found.push(item);
             }
+        }
+    }
+    if let Ok(brains) = fs::read_dir(agy_dir.join("brain")) {
+        let history = agy_history_workspaces(&agy_dir);
+        let summaries = agy_db_summaries(&agy_dir);
+        for entry in brains.flatten() {
+            let id = entry.file_name().to_string_lossy().into_owned();
+            if !valid_uuid(&id) || !entry.path().is_dir() {
+                continue;
+            }
+            let summary = summaries.get(&id);
+            if summary.is_some_and(|s| s.subagent) {
+                continue;
+            }
+            let path = entry.path().join(".system_generated/logs/transcript.jsonl");
+            if !path.is_file() {
+                continue;
+            }
+            let Ok(mtime) = modified_ms(&path) else {
+                continue;
+            };
+            if !kept("agy", Some(&id), mtime) {
+                continue;
+            }
+            let Some(cwd) = summary
+                .and_then(|s| s.cwd.as_deref())
+                .or_else(|| history.get(&id).map(String::as_str))
+            else {
+                continue;
+            };
+            let Ok((head, tail)) = transcript::read_chunks(&path) else {
+                continue;
+            };
+            let meta = transcript::agy_meta(&head, &tail);
+            if meta["hasActivity"] != true {
+                continue;
+            }
+            let last = timestamp_ms(&meta["lastTs"], mtime);
+            if !kept("agy", Some(&id), last) {
+                continue;
+            }
+            let title = agy_annotation_title(&agy_dir, &id);
+            let topic = title
+                .as_deref()
+                .or_else(|| summary.and_then(|s| s.title.as_deref()))
+                .or_else(|| meta["firstPrompt"].as_str())
+                .or_else(|| meta["lastPrompt"].as_str());
+            let mut item = make_item("agy", &id, cwd, &Value::Null, topic, last, &flags, now);
+            item["ended"] = transcript::ending(&tail, transcript::Source::Agy);
+            found.push(item);
         }
     }
     if !found.is_empty() {
@@ -412,15 +572,15 @@ fn scan(db: &mut Db, days: f64) -> Result<Value> {
             .cmp(&a["sessions"][0]["lastActive"].as_str())
     });
     Ok(
-        json!({"groups":groups,"total":found.len(),"dir":claude_dirs.iter().map(|(d, _)| d.display().to_string()).chain([codex_dir.display().to_string()]).collect::<Vec<_>>().join(" + "),"node":db.origin}),
+        json!({"groups":groups,"total":found.len(),"dir":claude_dirs.iter().map(|(d, _)| d.display().to_string()).chain([codex_dir.display().to_string(), agy_dir.display().to_string()]).collect::<Vec<_>>().join(" + "),"node":db.origin}),
     )
 }
 /// Adds or removes the transcript's `source:id` key in a settings list; `field` names the body's boolean.
 fn set_flag(db: &mut Db, body: &Value, setting: &str, field: &str) -> Result<Value> {
-    let source = if body["source"] == "codex" {
-        "codex"
-    } else {
-        "claude"
+    let source = match body["source"].as_str() {
+        Some("codex") => "codex",
+        Some("agy") => "agy",
+        _ => "claude",
     };
     let id = trame_core::js_string(&body["claudeId"]);
     let value = trame_core::truthy(&body[field]);
@@ -470,10 +630,10 @@ fn import(db: &mut Db, body: &Value) -> Result<Value> {
             card["page"] = json!(project);
         }
         sessions::upsert(db, &card, None)?;
-        let label = if source == "codex" {
-            "Codex"
-        } else {
-            "Claude Code"
+        let label = match source {
+            "codex" => "Codex",
+            "agy" => "Gemini",
+            _ => "Claude Code",
         };
         sessions::add_event(
             db,
@@ -547,10 +707,10 @@ pub fn handle(
                 else {
                     return Ok((404, json!({"error":"transcript not found"})));
                 };
-                let codex = source == "codex";
+                let source = transcript::Source::parse(&source);
                 match offset("after") {
-                    Some(at) => history::after(&path, at, codex)?,
-                    None => history::before(&path, offset("before"), codex)?,
+                    Some(at) => history::after(&path, at, source)?,
+                    None => history::before(&path, offset("before"), source)?,
                 }
                 .to_json()
             }

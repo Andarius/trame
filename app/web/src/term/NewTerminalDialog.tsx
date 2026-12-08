@@ -156,7 +156,7 @@ export function NewTerminalDialog(
   // past sessions of the chosen agent in these folders, not running now: picked up with --resume
   const running = new Set(useTermSessions().map((x) => x.id));
   const where = new Set([...folders, ...(project === null && here?.cwd ? [here.cwd] : [])].map((f) => f.replace(/\/+$/, "")));
-  const resumable = source === "claude" || source === "codex"
+  const resumable = source === "claude" || source === "codex" || source === "agy"
     ? (scan?.groups ?? []).flatMap((g) => g.sessions)
       .filter((x) => x.source === source && !x.ignored && !running.has(x.claudeId))
       .filter((x) => chosen?.account === undefined || (x.account ?? null) === chosen.account)

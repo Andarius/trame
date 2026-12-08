@@ -43,9 +43,9 @@ export function RecentSession(
     };
   }, [session.source, session.claudeId]);
   const card = board?.sessions.find((s) => s.id === session.claudeId || s.claude_id === session.claudeId);
-  const agent = session.source === "codex" ? "codex" : "claude";
+  const agent = session.source;
   // open in another terminal: resuming beside it would fork the conversation, so it moves here instead
-  const elsewhere = !!session.live && session.live.kind !== "bg" && session.source !== "codex";
+  const elsewhere = !!session.live && session.live.kind !== "bg" && session.source === "claude";
   const resume = async () => {
     try {
       if (elsewhere) {

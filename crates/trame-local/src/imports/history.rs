@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use super::transcript::harness_note;
+use super::transcript::{Source, agy_user_raw, harness_note};
 
 /// Bytes read per page when paging back; doubled while one line is longer.
 const PAGE: u64 = 1 << 20;
@@ -33,27 +33,29 @@ impl Page {
 }
 
 /// The page ending at byte `before` (or the end of the file), reaching back about one page of whole lines.
-pub fn before(path: &Path, before: Option<u64>, codex: bool) -> std::io::Result<Page> {
+pub fn before(path: &Path, before: Option<u64>, source: Source) -> std::io::Result<Page> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
     // a partial last line is still being written: stop at the last newline
     let tail = last_newline(&mut file, size)?;
     let end = before.unwrap_or(tail).min(tail);
-    page_before(&mut file, end, tail, codex)
+    page_before(&mut file, end, tail, source)
 }
 
-fn page_before(file: &mut File, end: u64, tail: u64, codex: bool) -> std::io::Result<Page> {
+fn page_before(file: &mut File, end: u64, tail: u64, source: Source) -> std::io::Result<Page> {
     let (start, bytes) = window_before(file, 0, end)?;
-    let items = if codex {
-        items(&bytes, codex_items)
-    } else {
-        let mut lineage = Lineage::default();
-        // Older pages use the current tip so rewound branches stay out of every page.
-        visit_links(file, end, tail, |link| {
-            lineage.includes(link);
-            !lineage.found_tip || lineage.parent.is_some()
-        })?;
-        lineage.items(&bytes)
+    let items = match source {
+        Source::Codex => items(&bytes, codex_items),
+        Source::Agy => items(&bytes, agy_items),
+        Source::Claude => {
+            let mut lineage = Lineage::default();
+            // Older pages use the current tip so rewound branches stay out of every page.
+            visit_links(file, end, tail, |link| {
+                lineage.includes(link);
+                !lineage.found_tip || lineage.parent.is_some()
+            })?;
+            lineage.items(&bytes)
+        }
     };
     Ok(Page {
         items,
@@ -86,34 +88,36 @@ fn window_before(file: &mut File, floor: u64, end: u64) -> std::io::Result<(u64,
 }
 
 /// Every whole line appended since byte `after`, for following a live session.
-pub fn after(path: &Path, after: u64, codex: bool) -> std::io::Result<Page> {
+pub fn after(path: &Path, after: u64, source: Source) -> std::io::Result<Page> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
     let end = last_newline(&mut file, size)?;
     if after > end {
-        let mut page = page_before(&mut file, end, end, codex)?;
+        let mut page = page_before(&mut file, end, end, source)?;
         page.reset = true;
         return Ok(page);
     }
     let bytes = read_range(&mut file, after, end)?;
-    let items = if codex {
-        items(&bytes, codex_items)
-    } else {
-        let mut lineage = Lineage::default();
-        let items = lineage.items(&bytes);
-        if lineage.found_tip {
-            let mut previous = None;
-            visit_links(&mut file, 0, after, |link| {
-                previous = link.uuid;
-                false
-            })?;
-            if previous.is_some() && previous != lineage.parent {
-                let mut page = page_before(&mut file, end, end, codex)?;
-                page.reset = true;
-                return Ok(page);
+    let items = match source {
+        Source::Codex => items(&bytes, codex_items),
+        Source::Agy => items(&bytes, agy_items),
+        Source::Claude => {
+            let mut lineage = Lineage::default();
+            let items = lineage.items(&bytes);
+            if lineage.found_tip {
+                let mut previous = None;
+                visit_links(&mut file, 0, after, |link| {
+                    previous = link.uuid;
+                    false
+                })?;
+                if previous.is_some() && previous != lineage.parent {
+                    let mut page = page_before(&mut file, end, end, source)?;
+                    page.reset = true;
+                    return Ok(page);
+                }
             }
+            items
         }
-        items
     };
     Ok(Page {
         items,
@@ -259,7 +263,10 @@ fn cap(text: &str, max: usize) -> (String, bool) {
 fn item(kind: &str, event: &Value, fields: Value) -> Value {
     let mut out = Map::new();
     out.insert("kind".into(), kind.into());
-    if let Some(ts) = event["timestamp"].as_str() {
+    if let Some(ts) = event["timestamp"]
+        .as_str()
+        .or_else(|| event["created_at"].as_str())
+    {
         out.insert("ts".into(), ts.into());
     }
     if let Value::Object(fields) = fields {
@@ -466,6 +473,63 @@ fn codex_items(event: &Value) -> Vec<Value> {
                 &text,
                 false,
             )))
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn agy_unwrap_args(args: &Value) -> Value {
+    match args {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| {
+                    let val = v
+                        .as_str()
+                        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                        .unwrap_or_else(|| v.clone());
+                    (k.clone(), val)
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn agy_items(event: &Value) -> Vec<Value> {
+    if event["status"] == "CANCELED" {
+        return vec![item("note", event, json!({"text": "interrupted"}))];
+    }
+    match event["type"].as_str() {
+        Some("USER_INPUT") => agy_user_raw(event)
+            .and_then(|t| user_item(event, &t))
+            .into_iter()
+            .collect(),
+        Some("PLANNER_RESPONSE") => {
+            let mut out = Vec::new();
+            if let Some(thinking) = event["thinking"].as_str() {
+                if let Some(t) = text_item("thinking", event, thinking) {
+                    out.push(t);
+                }
+            }
+            if let Some(calls) = event["tool_calls"].as_array() {
+                let step = event["step_index"].as_u64().unwrap_or(0);
+                for (i, tc) in calls.iter().enumerate() {
+                    if let Some(name) = tc["name"].as_str() {
+                        let input = capped_input(&agy_unwrap_args(&tc["args"]));
+                        out.push(item(
+                            "tool",
+                            event,
+                            json!({"id": format!("{step}-{i}"), "name": name, "input": input}),
+                        ));
+                    }
+                }
+            }
+            if let Some(content) = event["content"].as_str() {
+                if let Some(t) = text_item("assistant", event, content) {
+                    out.push(t);
+                }
+            }
+            out
         }
         _ => Vec::new(),
     }

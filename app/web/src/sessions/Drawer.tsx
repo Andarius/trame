@@ -35,10 +35,11 @@ import { openTerminal, TermError } from "../term/term-api";
 import { type MissingFolder, MissingFolderDialog } from "../term/MissingFolderDialog";
 import { agentLabel, notLaunched, RESUME_DONE, RESUME_MODES, useResumeMode } from "../agents/resume-modes";
 
-const AGENT_CODEC = enumCodec<AgentKind>(["claude", "codex"]);
+const AGENT_CODEC = enumCodec<AgentKind>(["claude", "codex", "agy"]);
 const AGENTS: { agent: AgentKind; label: string }[] = [
   { agent: "claude", label: "Claude Code" },
   { agent: "codex", label: "Codex" },
+  { agent: "agy", label: "Gemini" },
 ];
 
 const rowLbl = "shrink-0 pt-[5px] text-[11px] text-ink-muted";
@@ -460,9 +461,9 @@ export function Drawer(
     const resumable = resumeInfo?.local === true;
     const foreign = resumeInfo?.local === false && !!resumeInfo.homeNode; // transcript on another device
     const open = openAgent;
-    // Claude Desktop can't pick up a CLI transcript, so there it starts on the card
+    // Claude Desktop and Gemini CLI can't resume via desktop app
     const resumes = (agent: AgentKind, mode = resumeMode) =>
-      resumable && resumeInfo?.agent === agent && !(mode === "desktop" && agent === "claude");
+      resumable && resumeInfo?.agent === agent && !(mode === "desktop" && (agent === "claude" || agent === "agy"));
     const active = RESUME_MODES.find((m) => m.mode === resumeMode) ?? RESUME_MODES[0];
     const mainLabel = `${resumes(open) ? "Resume" : "Open in"} ${agentLabel(open)} · ${active.label}`;
     const btn = "border-copper/40 bg-copper/[0.06] text-copper transition-colors hover:border-copper/60 hover:bg-copper/10";

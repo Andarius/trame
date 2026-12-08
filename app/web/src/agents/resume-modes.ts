@@ -1,7 +1,7 @@
 import type { AgentKind, ResumeInfo, ResumeMode } from "../api";
 import { enumCodec, useLocalStorage } from "../ui/ui";
 
-export const agentLabel = (a?: AgentKind) => (a === "codex" ? "Codex" : "Claude");
+export const agentLabel = (a?: AgentKind) => (a === "codex" ? "Codex" : a === "agy" ? "Gemini" : "Claude");
 
 // How a Resume button places the session: a Trame terminal unless another mode was picked (remembered).
 const ALL_RESUME_MODES: { mode: ResumeMode; label: string; hint: string }[] = [
