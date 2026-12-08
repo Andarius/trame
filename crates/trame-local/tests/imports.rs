@@ -539,7 +539,7 @@ fn session_ending_says_asked_done_or_stopped() {
         );
     }
     assert_eq!(
-        transcript::agy_live_state(&jsonl(&[agy_user.clone()])),
+        transcript::agy_live_state(&jsonl(std::slice::from_ref(&agy_user))),
         (true, None)
     );
     assert_eq!(
