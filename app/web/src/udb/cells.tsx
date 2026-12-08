@@ -17,6 +17,7 @@ import {
   type UdbRow,
   updateUdbProp,
 } from "../api";
+import { showCombo } from "../app/keymap";
 
 export const OPTION_COLORS = [
   "#7a9ee7",
@@ -565,7 +566,7 @@ export function IconPicker(
               🖼 Upload an image
             </button>
             <span className="text-[10.5px] text-ink-muted/70">
-              or Ctrl+V to paste an image or link
+              or {showCombo("Mod+V")} to paste an image or link
             </span>
             {uploadErr && (
               <span className="text-[10.5px] text-blocked">{uploadErr}</span>

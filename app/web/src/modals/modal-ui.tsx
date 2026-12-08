@@ -1,3 +1,4 @@
+import { showCombo } from "../app/keymap";
 export const label = "text-[10px] font-medium tracking-[0.8px] text-ink-muted/80";
 export const input =
   "w-full bg-transparent outline-none placeholder:text-ink-faint border-none p-0 text-ink";
@@ -27,7 +28,7 @@ export function Footer(
           onClick={onSubmit}
           disabled={disabled}
         >
-          {action} <span className="text-[10.5px] opacity-70">⌘↵</span>
+          {action} <span className="text-[10.5px] opacity-70">{showCombo("Mod+Enter")}</span>
         </button>
       </div>
     </>
