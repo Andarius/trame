@@ -7,6 +7,7 @@
 pub mod agent;
 pub mod banner;
 pub mod board;
+pub mod bot;
 pub mod claude_hook;
 pub mod cli;
 pub mod comment;

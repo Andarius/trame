@@ -699,12 +699,7 @@ export function TermCards(
                   {label(project)}
                   {repo && <span className="normal-case tracking-normal text-ink-soft">{` / ${repo}`}</span>}
                 </span>
-                <span
-                  aria-hidden="true"
-                  className={`text-[10px] leading-none ${folded.has(gkey(key)) ? "" : "opacity-0 group-hover/fold:opacity-100"}`}
-                >
-                  {folded.has(gkey(key)) ? "▸" : "▾"}
-                </span>
+                <FoldMark folded={folded.has(gkey(key))} />
                 {xs.some(isWaiting) && (
                   <span className="ml-auto tracking-normal tabular-nums text-wait" title="agents waiting on you">
                     {xs.filter(isWaiting).length} waiting
@@ -770,11 +765,18 @@ export function TermCards(
       {outside.length > 0 && (
         <section className={`flex flex-col ${gap}`}>
           <div className="mx-2 mb-1 border-t border-dashed border-line" />
-          <div className={`flex items-center px-2 pb-1 ${SECTION_LABEL}`} title="agents running in a terminal outside Trame">
+          <button
+            type="button"
+            className={`group/fold flex items-center gap-1.5 px-2 pb-1 text-left ${SECTION_LABEL} hover:text-ink-soft`}
+            aria-expanded={!folded.has("outside")}
+            title={folded.has("outside") ? "show the agents running outside Trame" : "fold the agents running in a terminal outside Trame"}
+            onClick={() => flip(folded, setFolded, "outside")}
+          >
             OUTSIDE TRAME
+            <FoldMark folded={folded.has("outside")} />
             <span className="ml-auto tracking-normal tabular-nums">{outside.length}</span>
-          </div>
-          {outside.map(outsideRow)}
+          </button>
+          {!folded.has("outside") && outside.map(outsideRow)}
         </section>
       )}
       {fleet.filter((d) => d.agents.length > 0).map((d) => {
@@ -782,15 +784,32 @@ export function TermCards(
         for (const a of [...d.agents].sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting))) {
           by.set(remoteProject(a), [...(by.get(remoteProject(a)) ?? []), a]);
         }
+        // folded per device, remembered; the waiting count stays in the header
+        const fold = `device:${d.device}`;
+        const waiting = d.agents.filter((a) => a.waiting).length;
         return (
           <section key={`device:${d.device}`} className={`flex flex-col ${gap}`} aria-label={`Agents on ${d.label}`}>
             <div className="mx-2 mb-1 border-t border-dashed border-line" />
-            <div className={`flex items-center gap-1.5 px-2 pb-1 ${SECTION_LABEL}`} title={`agents running in Trame on another device (${d.kind ?? "desktop"})`}>
+            <button
+              type="button"
+              className={`group/fold flex items-center gap-1.5 px-2 pb-1 text-left ${SECTION_LABEL} hover:text-ink-soft`}
+              aria-expanded={!folded.has(fold)}
+              title={folded.has(fold)
+                ? `show the agents on ${d.label}`
+                : `fold the agents running in Trame on another device (${d.kind ?? "desktop"})`}
+              onClick={() => flip(folded, setFolded, fold)}
+            >
               <DeviceIcon kind={d.kind} />
-              ON {d.label.toUpperCase()}
-              <span className="ml-auto tracking-normal tabular-nums">{d.agents.length}</span>
-            </div>
-            {[...by].map(([project, as]) => (
+              <span className="min-w-0 truncate">ON {d.label.toUpperCase()}</span>
+              <FoldMark folded={folded.has(fold)} />
+              {waiting > 0 && (
+                <span className="ml-auto shrink-0 whitespace-nowrap tracking-normal tabular-nums text-wait" title="agents waiting on you">
+                  {waiting} waiting
+                </span>
+              )}
+              <span className={`${waiting > 0 ? "" : "ml-auto "}shrink-0 tracking-normal tabular-nums`}>{d.agents.length}</span>
+            </button>
+            {!folded.has(fold) && [...by].map(([project, as]) => (
               <div key={project ?? ""} className={`flex flex-col ${gap}`}>
                 <div className="px-2 text-[10.5px] text-ink-faint">{project ? projectName(board, project) : "No project"}</div>
                 {as.map((a) => remoteRow(d.device, a))}
@@ -809,9 +828,7 @@ export function TermCards(
             onClick={() => setShellsOpen(!shellsOpen)}
           >
             SHELLS
-            <span aria-hidden="true" className={`text-[10px] leading-none ${shellsOpen ? "opacity-0 group-hover/fold:opacity-100" : ""}`}>
-              {shellsOpen ? "▾" : "▸"}
-            </span>
+            <FoldMark folded={!shellsOpen} />
             <span className="ml-auto pr-1 tracking-normal tabular-nums text-ink-faint">{plain.length}</span>
           </button>
           {shellsOpen && plain.map(shellRow)}
@@ -845,6 +862,12 @@ export function TermCards(
 // the repo a folder belongs to, by name: a worktree <repo>/.scratch/<wt> (or .worktrees/, .claude/worktrees/) is <repo>
 
 const FLEET_POLL_MS = 5_000;
+// a section header's fold arrow: ▸ while folded, ▾ on hover while open
+const FoldMark = ({ folded }: { folded: boolean }) => (
+  <span aria-hidden="true" className={`text-[10px] leading-none ${folded ? "" : "opacity-0 group-hover/fold:opacity-100"}`}>
+    {folded ? "▸" : "▾"}
+  </span>
+);
 type RemoteAgent = {
   id: string;
   agent?: string;

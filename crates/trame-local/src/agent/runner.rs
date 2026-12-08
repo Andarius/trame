@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, VecDeque},
     future::{Future, ready},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 
@@ -285,15 +285,14 @@ impl<T: Transport> Start<T> {
         match run {
             Err(error) => {
                 eprintln!("Slack run for {bot} not started: {error}");
-                let (_, updates) = watch::channel(Status::Failed);
-                self.report(None, None, updates, &Mutex::new(None)).await;
+                let (_, updates) = watch::channel(Report::new(Status::Failed));
+                self.report(None, None, updates).await;
             }
             Ok((run, epoch)) => {
-                let (sender, updates) = watch::channel(Status::Starting);
-                let answer = Mutex::new(None);
+                let (sender, updates) = watch::channel(Report::new(Status::Starting));
                 tokio::join!(
-                    observe(&run, epoch.clone(), sender, Some(&answer)),
-                    self.report(Some(&run), Some(&epoch), updates, &answer)
+                    observe(&run, epoch.clone(), sender),
+                    self.report(Some(&run), Some(&epoch), updates)
                 );
             }
         }
@@ -311,18 +310,22 @@ impl<T: Transport> Start<T> {
         &self,
         run: Option<&Run>,
         epoch: Option<&str>,
-        mut updates: watch::Receiver<Status>,
-        answer: &Mutex<Option<String>>,
+        mut updates: watch::Receiver<Report>,
     ) {
         loop {
-            let status = *updates.borrow_and_update();
+            let Report {
+                status,
+                activity,
+                answer,
+            } = updates.borrow_and_update().clone();
             let event = Event {
                 delivery: self.delivery.clone(),
                 status,
                 run: run.map(|r| r.id.clone()),
                 epoch: epoch.map(str::to_owned),
                 link: run.map(|r| format!("http://127.0.0.1:{}/open-agent/{}", self.port, r.id)),
-                answer: answer.lock().unwrap().clone().filter(|_| status.terminal()),
+                activity: activity.map(str::to_owned),
+                answer,
                 model: run.and_then(|r| r.snapshot()["state"]["model"].as_str().map(str::to_owned)),
             };
             for _ in 0..EVENT_ATTEMPTS {
@@ -353,13 +356,45 @@ impl Status {
     }
 }
 
+/// What a start's card shows of its run's first turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Report {
+    pub status: Status,
+    pub activity: Option<&'static str>,
+    pub answer: Option<String>,
+}
+
+impl Report {
+    fn new(status: Status) -> Self {
+        Self {
+            status,
+            activity: None,
+            answer: None,
+        }
+    }
+}
+
+/// The card's words for a tool the agent runs.
+fn activity(tool: &str) -> &'static str {
+    match tool {
+        "Bash" | "exec_command" | "BashOutput" => "Running a command",
+        "Read" | "NotebookRead" => "Reading files",
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "apply_patch" => "Editing files",
+        "Grep" | "Glob" | "LS" => "Searching the code",
+        "WebFetch" | "WebSearch" | "web_search" => "Searching the web",
+        "Task" | "Agent" => "Running a subagent",
+        "TodoWrite" => "Planning",
+        _ => "Using a tool",
+    }
+}
+
 /// The first turn of a run, as its card shows it.
 struct Turn {
     epoch: String,
     index: u64,
     waiting: usize,
     status: Status,
-    /// what the agent last said in it
+    activity: Option<&'static str>,
     answer: Option<String>,
 }
 
@@ -382,6 +417,16 @@ impl Turn {
                 (1, Some("busy")) => Status::Working,
                 _ => Status::Starting,
             };
+            if self.index == 1 {
+                self.answer = state["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .rev()
+                    .find(|i| i["kind"] == "assistant")
+                    .and_then(|i| i["text"].as_str())
+                    .map(str::to_owned);
+            }
         } else {
             match frame["kind"].as_str() {
                 Some("turn.started") => {
@@ -391,11 +436,6 @@ impl Turn {
                     } else {
                         Status::Stopped
                     };
-                }
-                Some("item.completed")
-                    if self.index == 1 && frame["payload"]["kind"] == "assistant" =>
-                {
-                    self.answer = frame["payload"]["text"].as_str().map(str::to_owned);
                 }
                 Some("turn.finished") if self.index == 1 => {
                     self.status = Status::outcome(&frame["payload"]["outcome"]);
@@ -420,18 +460,31 @@ impl Turn {
                     Some("interrupting") if self.index == 1 => self.status = Status::Stopping,
                     _ => {}
                 },
+                Some("item.completed") if self.index == 1 => {
+                    let item = &frame["payload"];
+                    match item["kind"].as_str() {
+                        Some("tool") => {
+                            self.activity =
+                                Some(activity(item["name"].as_str().unwrap_or_default()));
+                        }
+                        Some("assistant") => {
+                            self.activity = None;
+                            self.answer = item["text"]
+                                .as_str()
+                                .filter(|t| !t.trim().is_empty())
+                                .map(str::to_owned)
+                                .or(self.answer.take());
+                        }
+                        _ => {}
+                    }
+                }
                 _ => {}
             }
         }
     }
 }
 
-async fn observe(
-    run: &Run,
-    epoch: String,
-    updates: watch::Sender<Status>,
-    answer: Option<&Mutex<Option<String>>>,
-) {
+async fn observe(run: &Run, epoch: String, updates: watch::Sender<Report>) {
     let attached = run.attach(Some(&epoch), Some(0), false);
     let mut events = attached.rx;
     let mut turn = Turn {
@@ -439,18 +492,21 @@ async fn observe(
         index: 0,
         waiting: 0,
         status: Status::Starting,
+        activity: None,
         answer: None,
     };
     for event in attached.first {
         turn.apply(&event);
     }
     loop {
-        if let Some(answer) = answer {
-            answer.lock().unwrap().clone_from(&turn.answer);
-        }
-        updates.send_if_modified(|status| {
-            let changed = *status != turn.status;
-            *status = turn.status;
+        updates.send_if_modified(|report| {
+            let next = Report {
+                status: turn.status,
+                activity: turn.activity.filter(|_| turn.status == Status::Working),
+                answer: turn.answer.clone(),
+            };
+            let changed = *report != next;
+            *report = next;
             changed
         });
         if turn.status.terminal() {
@@ -467,7 +523,10 @@ async fn observe(
         }
         turn.apply(&event);
     }
-    updates.send_replace(Status::Stopped);
+    updates.send_modify(|report| {
+        report.status = Status::Stopped;
+        report.activity = None;
+    });
 }
 
 /// How `run`'s first turn ended, once it has: `success`, `error` or `interrupted`.
@@ -475,9 +534,9 @@ pub(super) async fn first_turn(run: &Run) -> &'static str {
     let Some(epoch) = run.snapshot()["epoch"].as_str().map(str::to_owned) else {
         return "error";
     };
-    let (sender, updates) = watch::channel(Status::Starting);
-    observe(run, epoch, sender, None).await;
-    match *updates.borrow() {
+    let (sender, updates) = watch::channel(Report::new(Status::Starting));
+    observe(run, epoch, sender).await;
+    match updates.borrow().status {
         Status::Completed => "success",
         Status::Failed => "error",
         _ => "interrupted",
@@ -495,6 +554,7 @@ mod tests {
             index: 0,
             waiting: 0,
             status: Status::Starting,
+            activity: None,
             answer: None,
         }
     }
@@ -518,6 +578,51 @@ mod tests {
         ] {
             turn.apply(&frame);
             assert_eq!(turn.status, status);
+        }
+    }
+
+    #[test]
+    fn the_first_turn_reports_its_tool_and_latest_reply() {
+        let mut turn = turn();
+        let item = |payload| json!({"type":"event","epoch":"first","kind":"item.completed","payload":payload});
+        for (frame, activity, answer) in [
+            (
+                item(json!({"kind":"assistant","text":"too early"})),
+                None,
+                None,
+            ),
+            (
+                json!({"type":"event","epoch":"first","kind":"turn.started","payload":{}}),
+                None,
+                None,
+            ),
+            (
+                item(json!({"kind":"tool","name":"Bash"})),
+                Some("Running a command"),
+                None,
+            ),
+            (
+                item(json!({"kind":"assistant","text":"Looking."})),
+                None,
+                Some("Looking."),
+            ),
+            (
+                item(json!({"kind":"tool","name":"mcp__db__query"})),
+                Some("Using a tool"),
+                Some("Looking."),
+            ),
+            (
+                item(json!({"kind":"assistant","text":" "})),
+                None,
+                Some("Looking."),
+            ),
+        ] {
+            turn.apply(&frame);
+            assert_eq!(
+                (turn.activity, turn.answer.as_deref()),
+                (activity, answer),
+                "{frame}"
+            );
         }
     }
 

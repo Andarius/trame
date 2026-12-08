@@ -463,6 +463,16 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
                 .map(|channel| json!({"connected":true,"channel":channel}));
             json_response(200, json!({"shared":shared}))
         }
+        // the workspaces whose configuration token lets Trame create bot apps
+        (Method::GET, ["", "api", "agent", "slack", "config"]) => {
+            slack::config::route(&native, &Method::GET, None, &body).await
+        }
+        (Method::PUT, ["", "api", "agent", "slack", "config"]) => {
+            slack::config::route(&native, &Method::PUT, None, &body).await
+        }
+        (Method::DELETE, ["", "api", "agent", "slack", "config", team]) => {
+            slack::config::route(&native, &Method::DELETE, Some(team), &body).await
+        }
         (Method::GET, ["", "api", "agent", "runs"]) => {
             let list: Vec<Value> = runs()
                 .lock()
@@ -879,6 +889,7 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
         (&(Method::GET | Method::PUT | Method::PATCH | Method::DELETE), [id, "slack"]) => {
             slack::own::route(native, method, id, &body).await
         }
+        (&Method::POST, [id, "slack", "app"]) => slack::config::app(native, id, &body).await,
         (&Method::GET, ["activity"]) => {
             let days = query_int(query, "days", 28, 1..=90);
             match with_db(native, move |db| bots::stats(db, None, days)).await {

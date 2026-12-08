@@ -72,8 +72,10 @@ struct FakeSlack {
     app: App,
     addr: SocketAddr,
     socket: WebSocket,
-    /// each post, with the token it came with as `_token`
+    /// each post, with the token it came with as `_token` and its method as `_method`
     posted: mpsc::Receiver<Value>,
+    /// the `chat.delete`s `posted` skipped
+    deleted: usize,
     server: JoinHandle<()>,
 }
 
@@ -114,8 +116,11 @@ impl FakeSlack {
         self.click_from(id, "U1", card).await;
     }
 
+    /// Click the Stop message `card`.
     async fn click_from(&mut self, id: &str, user: &str, card: &Value) {
-        let button = &card["blocks"][2]["elements"][0];
+        // Trame registers the button once Slack has answered the post
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let button = &card["blocks"][0]["elements"][0];
         let channel = &card["channel"];
         let action = json!({"type":"block_actions","team":{"id":"T1"},"user":{"id":user},"channel":{"id":channel},
             "container":{"type":"message","channel_id":channel,"message_ts":MESSAGE},
@@ -127,7 +132,23 @@ impl FakeSlack {
     async fn posted(&mut self, text: &str) -> Value {
         loop {
             let msg = self.posted.recv().await.unwrap();
-            if msg["text"] == text {
+            if msg["_method"] == "chat.delete" {
+                self.deleted += 1;
+            } else if msg["text"] == text {
+                return msg;
+            }
+        }
+    }
+
+    /// Wait for a `chat.delete` of message `ts`.
+    async fn deleted(&mut self) -> Value {
+        if self.deleted > 0 {
+            self.deleted -= 1;
+            return json!({"ts":MESSAGE});
+        }
+        loop {
+            let msg = self.posted.recv().await.unwrap();
+            if msg["_method"] == "chat.delete" {
                 return msg;
             }
         }
@@ -146,8 +167,14 @@ async fn serve(
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = tcp.local_addr().unwrap();
     let (connections, incoming) = mpsc::channel(1);
-    let (posts, posted) = mpsc::channel::<Value>(16);
+    let (posts, posted) = mpsc::channel::<Value>(64);
     let router = Router::new()
+        .route(
+            "/api/users.info",
+            get(|| async {
+                Json(json!({"ok":true,"user":{"profile":{"image_48":"https://avatars.example.com/u.png"}}}))
+            }),
+        )
         .route(
             "/socket",
             get(move |ws: WebSocketUpgrade| async move {
@@ -171,7 +198,7 @@ async fn serve(
                             "apps.connections.open" => {
                                 json!({"ok":true,"url":format!("ws://{addr}/socket")})
                             }
-                            "chat.postMessage" | "chat.update" => {
+                            "chat.postMessage" | "chat.update" | "chat.delete" => {
                                 let channel = body["channel"].clone();
                                 let token = headers
                                     .get("authorization")
@@ -180,6 +207,7 @@ async fn serve(
                                     .unwrap_or_default()
                                     .to_owned();
                                 body["_token"] = json!(token);
+                                body["_method"] = json!(method);
                                 posts.send(body).await.unwrap();
                                 json!({"ok":true,"channel":channel,"ts":MESSAGE})
                             }
@@ -217,6 +245,7 @@ async fn fake_slack(connector: Arc<Connector>) -> (FakeSlack, JoinHandle<()>) {
         addr,
         socket,
         posted,
+        deleted: 0,
         server,
     };
     (fake, slack)
@@ -278,10 +307,21 @@ fn slack_mention_and_stop_drive_one_child() {
             slack.mention("Ev1", "hang").await;
             let card = slack.posted("fixture is working").await;
             assert!(card.to_string().contains("fixture on Workshop"));
-            slack.click("clicked", &card).await;
+            assert_eq!(
+                card["blocks"][1]["elements"][0]["image_url"],
+                "https://avatars.example.com/u.png"
+            );
+            let stop = slack.posted("Stop fixture").await;
+            assert_eq!(stop["thread_ts"], "1700000000.000000");
+            slack.click("clicked", &stop).await;
             let stopped = slack.posted("fixture stopped").await;
             assert_eq!(stopped["ts"], MESSAGE);
             assert_eq!(stopped["blocks"].as_array().unwrap().len(), 2);
+            assert_eq!(
+                slack.deleted().await["ts"],
+                MESSAGE,
+                "the Stop message goes"
+            );
             assert_eq!(started(&root), 1);
             for task in [holder, runner, slack.server] {
                 task.abort();
@@ -372,10 +412,13 @@ fn one_connector_drives_two_machines() {
         };
         assert_eq!(started(&root), 1);
 
-        slack.click("clicked", &card).await;
+        let stop = slack.posted("Stop alpha").await;
+        slack.click("clicked", &stop).await;
         let stopped = slack.posted("alpha stopped").await;
-        let link = stopped["blocks"][1]["elements"][0]["text"]
-            .as_str()
+        let link = stopped["blocks"][1]["elements"]
+            .as_array()
+            .and_then(|e| e.last())
+            .and_then(|e| e["text"].as_str())
             .unwrap();
         let run = link
             .split("/open-agent/")
@@ -395,8 +438,7 @@ fn one_connector_drives_two_machines() {
 
         // beta waits for m2, then runs once m2 polls over HTTP
         slack.mention("Ev3", "beta: hello").await;
-        let waiting = slack.posted.recv().await.unwrap();
-        assert_eq!(waiting["text"], "beta is waiting for m2");
+        slack.posted("beta is waiting for m2").await;
         let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", tcp.local_addr().unwrap());
         let tokens = http::server::Tokens::from([("token-m2".to_owned(), "m2".to_owned())]);
@@ -425,6 +467,10 @@ fn one_connector_drives_two_machines() {
         ));
         let finished = slack.posted("beta finished").await;
         assert!(finished.to_string().contains("beta on m2"));
+        assert_eq!(
+            finished["blocks"][0]["type"], "markdown",
+            "the answer heads the card"
+        );
         assert_eq!(started(&root), 2);
         for task in [holder, m1, m2, server, slack.server] {
             task.abort();
@@ -474,6 +520,7 @@ fn a_bots_own_app_starts_it_for_its_people_only() {
                 addr,
                 socket: incoming.recv().await.unwrap(),
                 posted,
+                deleted: 0,
                 server,
             };
             let runner = tokio::spawn(runner::serve(
@@ -495,8 +542,9 @@ fn a_bots_own_app_starts_it_for_its_people_only() {
                 (&json!("ada is starting"), &json!("C7"), &json!("xoxb-own"))
             );
             assert!(card.to_string().contains("Asked by <@U5>"));
-            let working = own_slack.posted("ada is working").await;
-            own_slack.click_from("clicked", "U5", &working).await;
+            own_slack.posted("ada is working").await;
+            let stop = own_slack.posted("Stop ada").await;
+            own_slack.click_from("clicked", "U5", &stop).await;
             own_slack.posted("ada stopped").await;
             assert_eq!(started(&root), 1);
             assert!(

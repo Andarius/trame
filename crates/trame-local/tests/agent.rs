@@ -1763,20 +1763,43 @@ fn a_bots_page_keeps_its_look_history_stats_and_image() {
     let _ = std::fs::remove_file(&log);
 }
 
-/// A fake Slack Web API: `xoxb-good` and `xapp-1-A0FIX-1-good` are the only tokens it accepts.
+/// A fake Slack Web API: `xoxb-good` and `xapp-1-A0FIX-1-good` are the only bot tokens it
+/// accepts; the configuration refresh token `xoxe-1-good` rotates to `xoxe.xoxp-1-cfg`.
 async fn fake_slack_api() -> std::net::SocketAddr {
-    use axum::{Json, Router, extract::Path, http::HeaderMap, routing::post};
+    use axum::{
+        Json, Router,
+        extract::{Path, Query},
+        http::HeaderMap,
+        routing::post,
+    };
+    use std::collections::HashMap;
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = tcp.local_addr().unwrap();
     let router = Router::new().route(
         "/api/{method}",
-        post(|Path(method): Path<String>, headers: HeaderMap| async move {
+        post(|Path(method): Path<String>, Query(query): Query<HashMap<String, String>>, headers: HeaderMap, body: String| async move {
             let token = headers
                 .get("authorization")
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or_default()
                 .to_owned();
+            let exp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + 43_200;
             Json(match (method.as_str(), token.as_str()) {
+                ("tooling.tokens.rotate", "") if query.get("refresh_token").is_some_and(|t| t.starts_with("xoxe-1-good")) => {
+                    json!({"ok":true,"token":"xoxe.xoxp-1-cfg","refresh_token":"xoxe-1-good-next","team_id":"T0FIX","user_id":"U0FIX","exp":exp})
+                }
+                ("apps.manifest.create", "Bearer xoxe.xoxp-1-cfg") => {
+                    let manifest: Value = serde_json::from_str(
+                        serde_json::from_str::<Value>(&body).unwrap()["manifest"].as_str().unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(manifest["settings"]["socket_mode_enabled"], true);
+                    json!({"ok":true,"app_id":"A0NEW","oauth_authorize_url":"https://slack.com/oauth/v2/authorize?client_id=1"})
+                }
                 ("auth.test", "Bearer xoxb-good") => {
                     json!({"ok":true,"team_id":"T0FIX","team":"Fixture","user":"ada","user_id":"U0FIX","bot_id":"B0FIX"})
                 }
@@ -1945,4 +1968,105 @@ fn a_bot_gets_its_own_slack_app_without_its_tokens_leaking() {
         let listed: Value = app(http.get(&bots)).await.unwrap().json().await.unwrap();
         assert_eq!(listed[0]["slackApp"], Value::Null);
     });
+}
+
+#[test]
+fn a_configuration_token_creates_each_bots_app_once() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let slack = rt.block_on(fake_slack_api());
+    let url = format!("http://{slack}/api/");
+    let mut t = TestDb::with_env(&[("TRAME_SLACK_API_URL", &url)]);
+    let base = t.base_url();
+    let held = rt.block_on(async {
+        let http = reqwest::Client::new();
+        let token = reqwest::get(format!("{base}/api/term/token"))
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let app = |req: reqwest::RequestBuilder| req.header(TOKEN_HEADER, &token).send();
+        let bot: Value = app(http
+            .post(format!("{base}/api/agent/bots"))
+            .json(&json!({"name":"ada"})))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let create = format!(
+            "{base}/api/agent/bots/{}/slack/app",
+            bot["id"].as_str().unwrap()
+        );
+        let config = format!("{base}/api/agent/slack/config");
+
+        let none = app(http.post(&create).json(&json!({}))).await.unwrap();
+        assert_eq!(none.status(), 400);
+        assert!(
+            none.text()
+                .await
+                .unwrap()
+                .contains("no Slack configuration token")
+        );
+        for (body, status) in [
+            (json!({"refreshToken":"xoxb-1-good"}), 400),
+            (json!({"refreshToken":"xoxe-1-spent"}), 400),
+            (json!({"refreshToken":"xoxe-1-good"}), 200),
+        ] {
+            assert_eq!(
+                app(http.put(&config).json(&body)).await.unwrap().status(),
+                status,
+                "{body}"
+            );
+        }
+        let listed = app(http.get(&config)).await.unwrap().text().await.unwrap();
+        assert_eq!(
+            listed, r#"[{"team":"T0FIX","user":"U0FIX"}]"#,
+            "no token leaves"
+        );
+        assert_eq!(
+            reqwest::get(&config).await.unwrap().status(),
+            401,
+            "only the app reads it"
+        );
+
+        let first = app(http.post(&create).json(&json!({}))).await.unwrap();
+        assert_eq!(first.status(), 201);
+        let first: Value = first.json().await.unwrap();
+        assert_eq!(
+            (&first["appId"], &first["created"], &first["installUrl"]),
+            (
+                &json!("A0NEW"),
+                &json!(true),
+                &json!("https://api.slack.com/apps/A0NEW/oauth")
+            )
+        );
+        let again: Value = app(http.post(&create).json(&json!({})))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            (&again["appId"], &again["created"]),
+            (&json!("A0NEW"), &json!(false))
+        );
+        token
+    });
+    let rows = std::thread::scope(|s| {
+        s.spawn(|| {
+            t.db.query("select refresh_token from agent_slack_config", &[])
+        })
+        .join()
+        .unwrap()
+        .unwrap()
+    });
+    assert_eq!(
+        rows[0]["refresh_token"], "xoxe-1-good-next",
+        "the spent token is replaced"
+    );
+    drop(held);
 }
