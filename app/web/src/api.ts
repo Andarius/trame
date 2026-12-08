@@ -438,15 +438,15 @@ export type ResumeInfo = {
   agent?: AgentKind;
   fresh?: boolean; // started the agent on the card's context instead of resuming
 };
-export type AgentKind = "claude" | "codex";
+export type AgentKind = "claude" | "codex" | "agy";
 // `local` carries {repoPath, agent} for a transcript found by scanning this machine's
-// own ~/.claude/~.codex (the Sessions view) — skips the sessions-table lookup entirely,
+// own ~/.claude/~.codex/~.gemini/antigravity-cli (the Agents view) — skips the sessions-table lookup entirely,
 // so it works whether or not the session has ever been tracked as a Trame card.
 // `open` picks the agent for a card: its own local transcript resumes, else it starts fresh.
 export const resumeSession = (
   id: string,
   mode?: ResumeMode,
-  local?: { repoPath: string; agent: "claude" | "codex" },
+  local?: { repoPath: string; agent: AgentKind },
   open?: AgentKind,
 ) =>
   post("/api/resume", {
@@ -458,7 +458,7 @@ export const resumeSession = (
   }).then((r) => r.json() as Promise<ResumeInfo>);
 export const probeResume = (
   id: string,
-  local?: { repoPath: string; agent: "claude" | "codex" },
+  local?: { repoPath: string; agent: AgentKind },
 ) =>
   post("/api/resume", {
     id,
@@ -472,7 +472,7 @@ export const resumeCommand = (id: string, open?: AgentKind) =>
 // Bulk resume: konsole → one window with a tab per session; ghostty/others → one
 // window per session.
 export const resumeAllSessions = (
-  sessions: { id: string; repoPath: string; agent: "claude" | "codex" }[],
+  sessions: { id: string; repoPath: string; agent: AgentKind }[],
 ) =>
   post("/api/resume-all", { sessions }).then((r) =>
     r.json() as Promise<
@@ -948,9 +948,9 @@ export const importPage = (parentId: string | null = null) =>
       r.json() as Promise<{ id?: string; cancelled?: boolean; error?: string }>
     );
 
-// Claude Code + Codex import
+// Claude Code + Codex + Gemini (Antigravity) import
 export type ClaudeSession = {
-  source: "claude" | "codex";
+  source: AgentKind;
   claudeId: string;
   title: string;
   repoPath: string | null;
@@ -981,7 +981,7 @@ export type ClaudeScan = {
   node: string;
 };
 export type ClaudeImportItem = {
-  source: "claude" | "codex";
+  source: AgentKind;
   claudeId: string;
   title: string;
   repoPath: string | null;
@@ -1027,12 +1027,12 @@ export const runClaudeImport = (items: ClaudeImportItem[]) =>
   post("/api/import/claude", { items }).then((r) =>
     r.json() as Promise<{ imported: number; skipped: number }>
   );
-export const setClaudeStarred = (claudeId: string, starred: boolean, source: "claude" | "codex" = "claude") =>
+export const setClaudeStarred = (claudeId: string, starred: boolean, source: AgentKind = "claude") =>
   post("/api/import/claude/star", { claudeId, starred, source });
 export const setClaudeIgnored = (
   claudeId: string,
   ignored: boolean,
-  source: "claude" | "codex" = "claude",
+  source: AgentKind = "claude",
 ) => post("/api/import/claude/ignore", { claudeId, ignored, source });
 
 // Plugins — first-party panels, compile-time registered (web/src/plugins/),

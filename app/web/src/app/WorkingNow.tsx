@@ -12,7 +12,8 @@ type Open = {
   onOpenPage: (id: string) => void;
 };
 
-const harnessLabel = (h: string) => (h.startsWith("claude") ? "Claude" : h === "codex" ? "Codex" : h);
+const harnessLabel = (h: string) =>
+  h.startsWith("claude") ? "Claude" : h === "codex" ? "Codex" : h === "agy" || h === "antigravity" ? "Gemini" : h;
 const row = "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-[4px] text-left hover:bg-active-row";
 // children line up under their parent's title; the guide line runs under the parent's icon
 const storyNest = "ml-[34px] border-l border-line pl-[5px]";

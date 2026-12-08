@@ -1,6 +1,6 @@
 import type { HistoryItem } from "../api";
 
-export const PROVIDER_LABEL = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", vibe: "Mistral Vibe", pi: "Pi" };
+export const PROVIDER_LABEL = { claude: "Claude Code", codex: "Codex", agy: "Gemini", vibe: "Mistral Vibe", pi: "Pi" };
 export type Provider = keyof typeof PROVIDER_LABEL;
 export const PROVIDERS = Object.keys(PROVIDER_LABEL) as Provider[];
 // the shorter name running text uses

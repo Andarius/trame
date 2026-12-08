@@ -529,6 +529,7 @@ pub(crate) fn agent_host_var(key: &str) -> bool {
         "ANTHROPIC_",
         "CODEX_",
         "OPENAI_",
+        "ANTIGRAVITY_",
         "TRAME_SLACK_",
         "TRAME_RELAY_TOKEN",
     ]
@@ -945,10 +946,12 @@ fn suspend(term: &Term) -> Result<(), &'static str> {
         .and_then(|pid| u32::try_from(pid).ok())
         .ok_or("the shell has exited")?;
     let dirs = crate::claude_accounts::dirs();
+    let agy = agy_dir();
     let running = running_agents(
         &crate::diagnostics::processes(),
         &[(term.id.clone(), shell)],
         |pid| claude_session(&dirs, pid),
+        |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
     );
     let mut state = term.resume.lock().unwrap();
     if state.suspending || state.asleep.is_some() {
@@ -2063,9 +2066,13 @@ async fn running_in_shells() -> Vec<Running> {
             .filter_map(|t| Some((t.id.clone(), u32::try_from(t.pid?).ok()?)))
             .collect();
         let dirs = crate::claude_accounts::dirs();
-        let mut running = running_agents(&crate::diagnostics::processes(), &shells, |pid| {
-            claude_session(&dirs, pid)
-        });
+        let agy = agy_dir();
+        let mut running = running_agents(
+            &crate::diagnostics::processes(),
+            &shells,
+            |pid| claude_session(&dirs, pid),
+            |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
+        );
         for term in terms {
             let state = term.resume.lock().unwrap();
             let item = if let Some(agent) = &state.asleep {
@@ -2128,6 +2135,7 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
         match agent.kind.as_str() {
             "claude" => "claude",
             "codex" => "codex",
+            "agy" => "agy",
             _ => return None,
         }
     };
@@ -2157,12 +2165,137 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
     })
 }
 
-/// The Claude (by `session_of`) and `codex resume` runs under each shell; not what an agent started
+/// Antigravity CLI's data dir (`~/.gemini/antigravity-cli`), where `brain/` and `annotations/` live.
+fn agy_dir() -> Option<PathBuf> {
+    std::env::var_os("TRACKER_AGY_DIR")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".gemini/antigravity-cli")))
+}
+
+fn is_agy_process(p: &crate::diagnostics::Process) -> bool {
+    let exe = p.name.rsplit('/').next().unwrap_or(&p.name);
+    let argv0 = p.args.first().and_then(|a| a.rsplit('/').next());
+    (exe == "agy" || argv0 == Some("agy")) && !p.args.iter().any(|a| a == "--hub")
+}
+
+/// Conversation UUID passed on an `agy` command line (`--conversation`, `--resume`, `-r`).
+fn agy_arg_id(p: &crate::diagnostics::Process) -> Option<&str> {
+    let mut iter = p.args.iter();
+    while let Some(arg) = iter.next() {
+        for flag in ["--conversation=", "--resume=", "-r="] {
+            if let Some(id) = arg
+                .strip_prefix(flag)
+                .filter(|s| crate::routes::valid_uuid(s))
+            {
+                return Some(id);
+            }
+        }
+        if matches!(arg.as_str(), "--conversation" | "--resume" | "-r") {
+            if let Some(id) = iter.next().filter(|s| crate::routes::valid_uuid(s)) {
+                return Some(id.as_str());
+            }
+        }
+    }
+    None
+}
+
+/// Conversation UUID from an open Antigravity lock/db path (`presence/<uuid>.lock`, `conversations/<uuid>.db`).
+fn agy_id_from_path(path: &str) -> Option<&str> {
+    for (dir, suffix) in [("/presence/", ".lock"), ("/conversations/", ".db")] {
+        if let Some((_, rest)) = path.rsplit_once(dir) {
+            if let Some(id) = rest.strip_suffix(suffix) {
+                if crate::routes::valid_uuid(id) {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Conversation UUID held open by a running `agy` process (for fresh sessions started without `--resume`).
+fn agy_open_id(pid: u32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        for entry in std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.flatten() {
+            if let Ok(target) = std::fs::read_link(entry.path()) {
+                if let Some(id) = target.to_str().and_then(agy_id_from_path) {
+                    return Some(id.to_owned());
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let out = std::process::Command::new("lsof")
+            .args(["-Fn", "-p", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        text.lines()
+            .filter_map(|l| l.strip_prefix('n'))
+            .find_map(agy_id_from_path)
+            .map(str::to_owned)
+    }
+}
+
+fn agy_live_session(dir: Option<&Path>, pid: u32, arg_id: Option<&str>) -> Option<AgentSession> {
+    let id = arg_id.map(str::to_owned).or_else(|| agy_open_id(pid))?;
+    let name = dir.and_then(|d| crate::imports::agy_annotation_title(d, &id));
+    let named = name.is_some();
+    let tr_path = dir.map(|d| {
+        d.join("brain")
+            .join(&id)
+            .join(".system_generated/logs/transcript.jsonl")
+    });
+    let updated_at = tr_path
+        .as_deref()
+        .and_then(|p| p.metadata().ok()?.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| u64::try_from(d.as_millis()).ok());
+    let tail = tr_path
+        .as_deref()
+        .and_then(|p| crate::imports::transcript::read_tail(p, 65_536).ok());
+    let (busy, waiting) = tail
+        .as_deref()
+        .map(crate::imports::transcript::agy_live_state)
+        .unwrap_or((false, None));
+    let model = tail.as_deref().and_then(|t| {
+        t.lines()
+            .rev()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find_map(|e| {
+                (e["type"] == "PLANNER_RESPONSE")
+                    .then(|| e["model"].as_str().map(str::to_owned))
+                    .flatten()
+            })
+    });
+    Some(AgentSession {
+        id,
+        name,
+        named,
+        busy,
+        waiting,
+        started_at: None,
+        updated_at,
+        done: false,
+        follow_ups: None,
+        follow_ups_done: Vec::new(),
+        model,
+        account: None,
+        context: None,
+    })
+}
+
+/// The Claude (by `session_of`), `codex resume`, and `agy` runs under each shell; not what an agent started
 /// itself (Claude runs a `/fork` in a daemon below it): those are listed as its forks.
 fn running_agents(
     all: &[crate::diagnostics::Process],
     shells: &[(String, u32)],
     session_of: impl Fn(u32) -> Option<AgentSession>,
+    agy_of: impl Fn(u32, Option<&str>) -> Option<AgentSession>,
 ) -> Vec<Running> {
     let mut out: Vec<Running> = Vec::new();
     for (term, pid) in shells {
@@ -2198,9 +2331,15 @@ fn running_agents(
                     context: None,
                 })
             };
+            let agy = || {
+                is_agy_process(&p)
+                    .then(|| agy_of(p.pid, agy_arg_id(&p)))
+                    .flatten()
+            };
             let found = session_of(p.pid)
                 .map(|s| ("claude", s))
-                .or_else(|| codex().map(|s| ("codex", s)));
+                .or_else(|| codex().map(|s| ("codex", s)))
+                .or_else(|| agy().map(|s| ("agy", s)));
             if let Some((agent, session)) = found {
                 below_agent.insert(p.pid, out.len());
                 out.push(Running {
@@ -2307,9 +2446,13 @@ fn snapshot() -> Vec<Saved> {
         .filter_map(|t| Some((t.id.clone(), u32::try_from(t.pid?).ok()?)))
         .collect();
     let dirs = crate::claude_accounts::dirs();
-    let running = running_agents(&crate::diagnostics::processes(), &shells, |pid| {
-        claude_session(&dirs, pid)
-    });
+    let agy = agy_dir();
+    let running = running_agents(
+        &crate::diagnostics::processes(),
+        &shells,
+        |pid| claude_session(&dirs, pid),
+        |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
+    );
     terms
         .iter()
         .filter_map(|t| {
@@ -2433,6 +2576,7 @@ fn resume_command(agent: &SavedAgent) -> Option<String> {
             crate::claude_accounts::resume_prefix(id)
         )),
         "codex" => Some(format!("codex resume {id}")),
+        "agy" => Some(format!("agy --resume {id}")),
         _ => None,
     }
 }
@@ -2773,12 +2917,7 @@ fn process_cwd(pid: i32) -> Option<String> {
 }
 
 /// Agent CLIs the launcher offers, as (command, label).
-const AGENTS: [(&str, &str); 4] = [
-    ("claude", "Claude Code"),
-    ("codex", "Codex"),
-    ("gemini", "Gemini"),
-    ("pi", "Pi"),
-];
+const AGENTS: [(&str, &str); 3] = [("claude", "Claude Code"), ("codex", "Codex"), ("pi", "Pi")];
 
 /// The agents on the user's login-shell PATH (a GUI app's own PATH misses ~/.local/bin, nvm, …).
 fn installed_agents() -> Vec<Value> {
@@ -2949,11 +3088,11 @@ fn parse_ghostty(config: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentSession, Outside, Saved, SavedAgent, advice_runs, card_id, claude_session,
-        codex_options, find_outside, follow_ups, last_context, last_model, parse_claude_session,
-        parse_ghostty, preview_image, process_cwd, process_name, reopen_plan, reply_follow_ups,
-        reply_text, repo_root, resolve_cwd, running_agents, strip_preamble, subagent_detail,
-        usage_rows,
+        AgentSession, Outside, Saved, SavedAgent, advice_runs, agy_id_from_path, card_id,
+        claude_session, codex_options, find_outside, follow_ups, last_context, last_model,
+        parse_claude_session, parse_ghostty, preview_image, process_cwd, process_name, reopen_plan,
+        reply_follow_ups, reply_text, repo_root, resolve_cwd, running_agents, strip_preamble,
+        subagent_detail, usage_rows,
     };
     use crate::diagnostics::Process;
     use serde_json::{Value, json};
@@ -3174,8 +3313,26 @@ mod tests {
             proc(30, 1, "zsh", &[]),
             proc(31, 30, "git", &["resume", "nope"]),
             proc(40, 1, "claude", &[]), // outside any Trame shell
+            proc(50, 1, "zsh", &[]),
+            proc(
+                51,
+                50,
+                "agy",
+                &["--conversation=74a67752-48a8-4e2b-a787-19ad98d013a8"],
+            ),
+            proc(52, 50, "agy", &["--hub", "--hub-port=1234"]),
+            proc(60, 1, "zsh", &[]),
+            proc(61, 60, "agy", &["agy"]),
         ];
-        let shells = [("t1".into(), 10), ("t2".into(), 20), ("t3".into(), 30)];
+        let agy_id = "74a67752-48a8-4e2b-a787-19ad98d013a8";
+        let agy_fresh = "3420149f-3b9f-48a4-9c71-8cba238b26bc";
+        let shells = [
+            ("t1".into(), 10),
+            ("t2".into(), 20),
+            ("t3".into(), 30),
+            ("t4".into(), 50),
+            ("t5".into(), 60),
+        ];
         let claude = |id: &str| AgentSession {
             id: id.into(),
             name: Some("test".into()),
@@ -3197,8 +3354,28 @@ mod tests {
             40 => Some(claude("c-out")),
             _ => None,
         };
+        let agy = |pid, arg_id: Option<&str>| {
+            let id = arg_id
+                .map(str::to_owned)
+                .or_else(|| (pid == 61).then(|| agy_fresh.to_owned()))?;
+            Some(AgentSession {
+                id,
+                name: None,
+                named: false,
+                busy: false,
+                waiting: None,
+                started_at: None,
+                updated_at: None,
+                done: false,
+                follow_ups: None,
+                follow_ups_done: Vec::new(),
+                model: None,
+                account: None,
+                context: None,
+            })
+        };
         assert_eq!(
-            json!(running_agents(&all, &shells, session)),
+            json!(running_agents(&all, &shells, session, agy)),
             json!([
                 {"term":"t1","agent":"claude","id":"c-1","name":"test","named":true,"busy":true,"waiting":null,"started_at":1,"updated_at":2,"done":false,"follow_ups":null,
                  // the agent and every process below it: its fork daemon, scripts and workers (pids 11 to 16)
@@ -3206,8 +3383,23 @@ mod tests {
                  "workers":[{"pid":15,"agent":"codex","model":"gpt-6.2-astra","cwd":null,"effort":null,"sandbox":null,
                              "flags":["-m gpt-6.2-astra","-c"],"prompt":null,"started_at":null,"rss":15000}]},
                 {"term":"t2","agent":"codex","id":"x-2","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":21000},
+                {"term":"t4","agent":"agy","id":agy_id,"name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":51000},
+                {"term":"t5","agent":"agy","id":agy_fresh,"name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":61000},
             ])
         );
+        assert_eq!(
+            agy_id_from_path(&format!(
+                "/u/.gemini/antigravity-cli/presence/{agy_id}.lock"
+            )),
+            Some(agy_id)
+        );
+        assert_eq!(
+            agy_id_from_path(&format!(
+                "/u/.gemini/antigravity-cli/conversations/{agy_id}.db"
+            )),
+            Some(agy_id)
+        );
+        assert_eq!(agy_id_from_path("/u/presence/not-a-uuid.lock"), None);
     }
 
     #[test]
@@ -3478,6 +3670,7 @@ mod tests {
             vec![
                 saved(t1, &cwd, Some(("claude", s1)), Some(card)),
                 saved("not-a-uuid", &cwd, Some(("codex", s1)), Some("bad")),
+                saved(t1, &cwd, Some(("agy", s1)), None),
                 saved(t1, &cwd, Some(("claude", "x; rm -rf ~")), None),
                 saved(t1, &cwd, Some(("gemini", s1)), None),
                 saved(t1, "/no/such/folder/anywhere", None, None),
@@ -3511,6 +3704,7 @@ mod tests {
             vec![
                 shell(Some(t1), agent("claude"), Some(card)),
                 shell(None, agent("codex"), None),
+                shell(Some(t1), agent("agy"), None),
                 shell(Some(t1), None, None),
                 shell(Some(t1), None, None),
             ]

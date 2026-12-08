@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  type AgentKind,
   type BoardData,
   type ClaudeGroup,
   type ClaudeImportItem,
@@ -50,7 +51,7 @@ export function ImportClaudeModal(
     };
   }, [days]);
 
-  const ignore = (id: string, source: "claude" | "codex", ignored: boolean) => {
+  const ignore = (id: string, source: AgentKind, ignored: boolean) => {
     setClaudeIgnored(id, ignored, source);
     setScan((prev) =>
       prev

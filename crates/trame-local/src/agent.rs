@@ -263,9 +263,13 @@ async fn history(native: &Native, provider: Provider, session: &str) -> Vec<Valu
         .ok()?;
         let path = crate::imports::transcript_path(&db, provider.name(), &session).ok()??;
         Some(
-            crate::imports::history::before(&path, None, provider == Provider::Codex)
-                .ok()?
-                .items,
+            crate::imports::history::before(
+                &path,
+                None,
+                crate::imports::transcript::Source::parse(provider.name()),
+            )
+            .ok()?
+            .items,
         )
     })
     .await

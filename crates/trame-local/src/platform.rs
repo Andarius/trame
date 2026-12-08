@@ -349,17 +349,17 @@ fn resume(db: &mut Db, body: &Value) -> Result<(u16, Value)> {
     // `open` picks the agent: resume its own local transcript, else start it on the card
     let pick = body["open"]
         .as_str()
-        .filter(|a| matches!(*a, "claude" | "codex"));
+        .filter(|a| matches!(*a, "claude" | "codex" | "agy"));
     let transcript_repo = body["repoPath"].as_str().filter(|s| !s.is_empty());
     let probe = trame_core::truthy(&body["probe"]);
     let (repo, cid, agent, local, home, fresh) = if let Some(repo) = transcript_repo {
         (
             Some(json!(repo)),
             id.to_owned(),
-            if body["agent"] == "codex" {
-                "codex"
-            } else {
-                "claude"
+            match body["agent"].as_str() {
+                Some("codex") => "codex",
+                Some("agy") => "agy",
+                _ => "claude",
             },
             true,
             Value::Null,
@@ -387,6 +387,11 @@ fn resume(db: &mut Db, body: &Value) -> Result<(u16, Value)> {
             || summary.starts_with("Imported from Codex")
         {
             "codex"
+        } else if row.is_some_and(|r| r["agent"] == "agy")
+            || summary.starts_with("Imported from Gemini")
+            || summary.starts_with("Imported from Antigravity")
+        {
+            "agy"
         } else {
             "claude"
         };
@@ -419,9 +424,15 @@ fn resume(db: &mut Db, body: &Value) -> Result<(u16, Value)> {
         }
     };
     let command = if let Some(prompt) = &fresh {
-        format!("{agent} {}", terminal::shq(prompt))
+        if agent == "agy" {
+            format!("agy -i {}", terminal::shq(prompt))
+        } else {
+            format!("{agent} {}", terminal::shq(prompt))
+        }
     } else if agent == "codex" {
         format!("codex resume {cid}")
+    } else if agent == "agy" {
+        format!("agy --resume {cid}")
     } else {
         format!(
             "{}claude --resume {cid}",
@@ -444,10 +455,13 @@ fn resume(db: &mut Db, body: &Value) -> Result<(u16, Value)> {
     if probe && transcript_repo.is_none() && local && fresh.is_none() {
         result["transcriptId"] = json!(cid);
     }
-    result["desktop"] =
-        json!({"claude":desktop_installed("claude"),"codex":desktop_installed("codex")});
+    result["desktop"] = json!({
+        "claude": desktop_installed("claude"),
+        "codex": desktop_installed("codex"),
+        "agy": false,
+    });
     let url = cwd
-        .filter(|_| mode == "desktop")
+        .filter(|_| mode == "desktop" && agent != "agy")
         .map(|cwd| desktop_url(agent, cwd, fresh.as_deref(), &cid));
     if let Some(url) = &url {
         result["url"] = json!(url);
@@ -455,6 +469,13 @@ fn resume(db: &mut Db, body: &Value) -> Result<(u16, Value)> {
     if probe || cwd.is_none() || !local {
         result["ok"] = json!(local && cwd.is_some());
         result["launched"] = json!(false);
+        return Ok((200, result));
+    }
+    if mode == "desktop" && agent == "agy" {
+        result["ok"] = json!(false);
+        result["launched"] = json!(false);
+        result["mode"] = json!(mode);
+        result["reason"] = json!("no-desktop-app");
         return Ok((200, result));
     }
     if let Some(url) = url {
@@ -526,17 +547,21 @@ fn desktop_installed(agent: &str) -> bool {
 }
 /// Opening prompt for a freshly started agent: the `trame` skill on the card, else its context inline.
 fn agent_prompt(agent: &str, id: &str, row: &Value) -> String {
-    let (dir, sigil) = if agent == "codex" {
-        (".agents/skills/trame", '$')
-    } else {
-        (".claude/skills/trame", '/')
+    let (dirs, sigil): (&[&str], char) = match agent {
+        "codex" => (&[".agents/skills/trame"], '$'),
+        "agy" => (
+            &[".gemini/config/skills/trame", ".agents/skills/trame"],
+            '/',
+        ),
+        _ => (&[".claude/skills/trame"], '/'),
     };
     let home = std::env::var("HOME").unwrap_or_default();
-    if std::path::Path::new(&home)
-        .join(dir)
-        .join("SKILL.md")
-        .is_file()
-    {
+    if dirs.iter().any(|dir| {
+        std::path::Path::new(&home)
+            .join(dir)
+            .join("SKILL.md")
+            .is_file()
+    }) {
         return format!("{sigil}trame {id}");
     }
     let field = |key: &str| {
@@ -587,13 +612,13 @@ fn resume_all(body: &Value) -> Result<(u16, Value)> {
                 .filter(|r| r.starts_with('/') && std::path::Path::new(r).is_dir())?;
             Some((
                 repo,
-                if s["agent"] == "codex" {
-                    format!("codex resume {id}")
-                } else {
-                    format!(
+                match s["agent"].as_str() {
+                    Some("codex") => format!("codex resume {id}"),
+                    Some("agy") => format!("agy --resume {id}"),
+                    _ => format!(
                         "{}claude --resume {id}",
                         crate::claude_accounts::resume_prefix(id)
-                    )
+                    ),
                 },
             ))
         })
