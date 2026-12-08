@@ -10,7 +10,7 @@ export const ACTIONS: readonly KeyAction[] = [
   { id: "app.findTerminal", label: "Find a terminal", group: "App", keys: ["Mod+Shift+P"] },
   { id: "app.sidebar", label: "Hide or show the sidebar", group: "App", keys: ["Mod+\\"] },
   { id: "app.details", label: "Hide or show the side panel", group: "App", keys: ["Mod+]", "Mod+Shift+\\"] },
-  { id: "app.agents", label: "Show the terminals", group: "App", keys: ["Ctrl+`"] },
+  { id: "app.agents", label: "Show the agents, or go back", group: "App", keys: ["Ctrl+`"] },
   { id: "app.settings", label: "Open settings", group: "App", keys: ["Mod+,"] },
   { id: "app.reload", label: "Reload the window", group: "App", keys: ["Mod+R", "F5"] },
   { id: "app.back", label: "Back", group: "App", keys: ["Alt+ArrowLeft", "Ctrl+Alt+ArrowLeft"] },

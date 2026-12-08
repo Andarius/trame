@@ -290,18 +290,6 @@ export function App() {
     });
     return watchPopouts();
   }, []);
-  // Ctrl+` shows the Agents view (opening a home shell when there is none)
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      if (!pressed("app.agents", e)) return;
-      e.preventDefault();
-      if (termDock.tabs.length === 0) void openTerminal({ cwd: null });
-      else setDockOpen(true);
-    };
-    addEventListener("keydown", h);
-    return () => removeEventListener("keydown", h);
-  }, [termDock]);
-
   // Ctrl/Cmd+Shift+\\ hides or shows the tool window right of the terminals
   const toggleTool = useRef(() => {});
   useEffect(() => {
@@ -410,6 +398,8 @@ export function App() {
     [v, v === "page" ? ids.page : "", v === "database" ? ids.db : "", v === "client" ? ids.client : "",
       v === "plugin" ? ids.plugin : "", v === "card" ? ids.card : "", v === "terminals" ? ids.term : "", v === "bots" ? ids.bot : ""].join("|");
   const lastLoc = useRef(locKey(view, { page: pageId, db: dbId, client: clientId, plugin: pluginId, card: cardId, term: termSel, bot: botSel }));
+  // the last place outside the Agents view, where Ctrl+` returns
+  const away = useRef<string | null>(null);
   // mirror the navigational state into the URL so a refresh/reload restores it
   useEffect(() => {
     const u = new URL(location.href);
@@ -434,6 +424,7 @@ export function App() {
     put("nospecs", null);
     put("q", sessionQuery.trim() || null);
     put("zen", zen ? "1" : null);
+    if (view !== "terminals") away.current = u.search;
     const k = locKey(view, { page: pageId, db: dbId, client: clientId, plugin: pluginId, card: cardId, term: termSel, bot: botSel });
     if (k !== lastLoc.current) {
       lastLoc.current = k;
@@ -728,6 +719,22 @@ export function App() {
 
   const isSessions = view === "board" || view === "list" || view === "graph" || view === "timeline";
   const terminals = view === "terminals";
+  // Ctrl+` shows the Agents view (opening a home shell when there is none); from there, it goes back
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (!pressed("app.agents", e)) return;
+      e.preventDefault();
+      if (terminals && away.current !== null) {
+        const u = new URL(location.href);
+        u.search = away.current;
+        history.pushState(null, "", u);
+        applyLocation(u.searchParams);
+      } else if (termDock.tabs.length === 0) void openTerminal({ cwd: null });
+      else setDockOpen(true);
+    };
+    addEventListener("keydown", h);
+    return () => removeEventListener("keydown", h);
+  }, [termDock, terminals]);
   // no bottom dock: a shell opened or revealed from another view shows in the Agents view
   const shown = termDock.tabs.find((t) => t.id === termDock.active)?.focus ?? null;
   const shownCard = shown ? termDock.terms[shown]?.card ?? null : null;
