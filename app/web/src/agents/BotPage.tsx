@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { pickTermFolder } from "../term/term-api";
 import { ChevronIcon } from "../ui/icons";
 import { appConfirm, Button, Popover, EmptyState, ErrorNote, Field, MenuRow, SegToggle, TextArea, TextInput, timeAgo } from "../ui/ui";
@@ -128,15 +128,26 @@ function QuickCreate({ onCreated }: { onCreated: (b: Bot) => void }) {
   const [open, setOpen] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // a picture to upload once the bot exists: shrunk already, with a URL for the preview
+  const [picture, setPicture] = useState<{ blob: Blob; url: string } | null>(null);
+  const [lookError, setLookError] = useState<string | null>(null);
+  const [created, setCreated] = useState<Bot | null>(null); // made, but its picture failed
+  useEffect(() => () => {
+    if (picture) URL.revokeObjectURL(picture.url);
+  }, [picture]);
   const shownHue = hue ?? nameHue(name || "bot");
   const valid = BOT_NAME.test(name);
   const preview = { id: "", hue: shownHue, face, hasImage: false, provider };
   const toggle = (d: Draft) => setOpen(open === d ? null : d);
   const chip = `${CHIP} hover:border-copper hover:text-copper`;
+  // a face picked, by hand or shuffled, replaces the picture
+  const pickFace = (f: Face) => (setFace(f), setPicture(null));
   const shuffle = () => {
-    setFace(ALL_FACES[Math.floor(Math.random() * ALL_FACES.length)]);
+    pickFace(ALL_FACES[Math.floor(Math.random() * ALL_FACES.length)]);
     setHue(Math.floor(Math.random() * 360));
   };
+  const choosePicture = (f: File) =>
+    fitBotImage(f).then((blob) => (setLookError(null), setPicture({ blob, url: URL.createObjectURL(blob) })), fail(setLookError));
   const choose = async () => {
     setOpen(null);
     const picked = await pickTermFolder(cwd).catch((e: Error) => ({ error: e.message }));
@@ -147,10 +158,20 @@ function QuickCreate({ onCreated }: { onCreated: (b: Bot) => void }) {
     } else if (picked && "error" in picked) setError(picked.error);
   };
   const create = () => {
+    if (created) return onCreated(created);
     if (!valid || busy) return;
     setBusy(true);
-    createBot({ name, cwd, provider, mode: provider === "claude" ? mode : null, role: role.trim(), face, hue: shownHue })
-      .then(onCreated, (e) => (setBusy(false), fail(setError)(e)));
+    createBot({ name, cwd, provider, mode: provider === "claude" ? mode : null, role: role.trim(), face, hue: shownHue }).then(
+      (b) =>
+        picture
+          ? putBotImage(b.id, picture.blob).then(() => (bumpBotImage(b.id), onCreated(b)), (e) => {
+            setCreated(b);
+            setBusy(false);
+            fail(setError)(new Error(`${b.name} is created, but its picture was not saved: ${e instanceof Error ? e.message : e}`));
+          })
+          : onCreated(b),
+      (e) => (setBusy(false), fail(setError)(e)),
+    );
   };
   return (
     <form
@@ -169,7 +190,7 @@ function QuickCreate({ onCreated }: { onCreated: (b: Bot) => void }) {
               className="relative block rounded-[24%] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-copper"
               onClick={() => toggle("look")}
             >
-              <BotAvatar bot={preview} size="xl" />
+              <BotAvatar bot={preview} size="xl" src={picture?.url} />
               <span className="absolute -bottom-1 -right-1 grid h-[22px] w-[22px] place-items-center rounded-full border border-chipline bg-panel text-ink-soft">
                 <Glyph name="acceptEdits" />
               </span>
@@ -181,9 +202,13 @@ function QuickCreate({ onCreated }: { onCreated: (b: Bot) => void }) {
                     <span className="text-[13px] font-semibold text-ink">Look</span>
                     <Button size="sm" onClick={shuffle}>Shuffle</Button>
                   </div>
-                  <FacePicker bot={preview} picked={face} onPick={setFace} />
+                  <FacePicker bot={preview} picked={picture ? null : face} onPick={pickFace} />
                   <HueSlider value={shownHue} onChange={setHue} />
-                  <span className="text-[10.5px] text-ink-faint">A picture can replace it once the bot exists.</span>
+                  <PictureButtons has={!!picture} onFile={(f) => void choosePicture(f)} onRemove={() => setPicture(null)} onError={setLookError} />
+                  <span className="text-[10.5px] text-ink-faint">
+                    {picture ? "Uploaded when you create the bot · PNG, JPEG or WebP" : "PNG, JPEG or WebP · large ones are shrunk"}
+                  </span>
+                  {lookError && <ErrorNote>{lookError}</ErrorNote>}
                 </div>
               </Popover>
             )}
@@ -266,8 +291,8 @@ function QuickCreate({ onCreated }: { onCreated: (b: Bot) => void }) {
             </div>
           </Field>
           {error && <ErrorNote>{error}</ErrorNote>}
-          <Button type="submit" variant="primary" className="justify-center py-1.5" disabled={!valid || busy}>
-            {name ? `Create ${name}` : "Create bot"}
+          <Button type="submit" variant="primary" className="justify-center py-1.5" disabled={!created && (!valid || busy)}>
+            {created ? `Open ${created.name}` : name ? `Create ${name}` : "Create bot"}
           </Button>
         </div>
         <div className="flex flex-col items-center gap-2">
@@ -315,19 +340,42 @@ function FacePicker(
   );
 }
 
+// Upload or replace a bot's picture, and remove it; `onFile` only gets a PNG, JPEG or WebP.
+function PictureButtons({ has, onFile, onRemove, onError }: {
+  has: boolean;
+  onFile: (f: File) => void;
+  onRemove: () => void;
+  onError: (message: string) => void;
+}) {
+  const file = useRef<HTMLInputElement>(null);
+  const pick = (f: File | undefined) => f && (BOT_IMAGE_TYPES.includes(f.type) ? onFile(f) : onError("Use a PNG, JPEG or WebP image."));
+  return (
+    <div className="flex gap-1.5">
+      <Button size="sm" className="inline-flex items-center gap-1.5" onClick={() => file.current?.click()}>
+        <Glyph name="folder" />
+        {has ? "Replace picture…" : "Upload picture…"}
+      </Button>
+      {has && <Button size="sm" variant="danger" onClick={onRemove}>Remove</Button>}
+      <input
+        ref={file}
+        type="file"
+        accept={BOT_IMAGE_TYPES.join(",")}
+        className="hidden"
+        onChange={(e) => (pick(e.target.files?.[0]), (e.target.value = ""))}
+      />
+    </div>
+  );
+}
+
 // The hero's face: a click picks another face, color or image, saved at once.
 function AvatarMenu({ bot, state, reload }: { bot: Bot; state: BotState; reload: () => void }) {
   const [open, setOpen] = useState(false);
   const [hue, setHue] = useState(bot.hue);
   const [error, setError] = useState<string | null>(null);
-  const file = useRef<HTMLInputElement>(null);
   const failed = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
   const save = (b: Parameters<typeof updateBot>[1]) => updateBot(bot.id, b).then(() => (setError(null), reload()), failed);
-  const upload = (f: File | undefined) => {
-    if (!f) return;
-    if (!BOT_IMAGE_TYPES.includes(f.type)) return setError("Use a PNG, JPEG or WebP image.");
+  const upload = (f: File) =>
     fitBotImage(f).then((img) => putBotImage(bot.id, img)).then(() => (bumpBotImage(bot.id), setError(null), reload()), failed);
-  };
   return (
     <span className="relative shrink-0">
       <button
@@ -351,24 +399,12 @@ function AvatarMenu({ bot, state, reload }: { bot: Bot; state: BotState; reload:
               onPick={(face) => void save({ face })}
             />
             <HueSlider value={hue} onChange={setHue} onCommit={() => void save({ hue })} />
-            <div className="flex gap-1.5">
-              <Button size="sm" className="inline-flex items-center gap-1.5" onClick={() => file.current?.click()}>
-                <Glyph name="folder" />
-                {bot.hasImage ? "Replace picture…" : "Upload picture…"}
-              </Button>
-              {bot.hasImage && (
-                <Button size="sm" variant="danger" onClick={() => void deleteBotImage(bot.id).then(() => (bumpBotImage(bot.id), reload()), failed)}>
-                  Remove
-                </Button>
-              )}
-              <input
-                ref={file}
-                type="file"
-                accept={BOT_IMAGE_TYPES.join(",")}
-                className="hidden"
-                onChange={(e) => (upload(e.target.files?.[0]), (e.target.value = ""))}
-              />
-            </div>
+            <PictureButtons
+              has={bot.hasImage}
+              onFile={(f) => void upload(f)}
+              onRemove={() => void deleteBotImage(bot.id).then(() => (bumpBotImage(bot.id), reload()), failed)}
+              onError={setError}
+            />
             <span className="text-[10.5px] text-ink-faint">PNG, JPEG or WebP · large ones are shrunk</span>
             {error && <ErrorNote>{error}</ErrorNote>}
           </div>

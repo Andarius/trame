@@ -252,24 +252,25 @@ const DOT: Record<BotState, string> = { working: "bg-live", "needs you": "bg-wai
 
 // A bot's generated avatar, or its uploaded image; with a run-state dot and the agent's logo in a corner.
 export function BotAvatar(
-  { bot, size = "s", state, provider, ring = "border-panel" }: {
+  { bot, size = "s", state, provider, ring = "border-panel", src }: {
     bot: Pick<Bot, "id" | "hue" | "face" | "hasImage" | "provider">;
     size?: keyof typeof SIZE;
     state?: BotState | null;
     provider?: boolean;
     ring?: string; // the dot's border, to match the background it sits on
+    src?: string; // a picture not uploaded yet (a new bot's), shown instead of the face
   },
 ) {
   const token = useTermTokenValue();
   const big = size === "l" || size === "xl";
-  const image = bot.hasImage && token && bot.id;
+  const image = src ?? (bot.hasImage && token && bot.id ? botImageUrl(bot.id, token, imageEpoch.get(bot.id)) : null);
   return (
     <span
       className={`relative grid shrink-0 place-items-center ${SIZE[size]}`}
       style={image || artStyle(bot.face ?? "f1") ? undefined : { background: flat(bot.hue) }}
     >
       {image
-        ? <img src={botImageUrl(bot.id, token, imageEpoch.get(bot.id))} alt="" className="h-full w-full rounded-[inherit] object-cover" />
+        ? <img src={image} alt="" className="h-full w-full rounded-[inherit] object-cover" />
         : <BotFace face={bot.face} hue={bot.hue} detail={size !== "s"} />}
       {state && (
         <span
