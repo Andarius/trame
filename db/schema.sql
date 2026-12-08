@@ -359,6 +359,40 @@ create table if not exists project_repos (
 );
 create index if not exists project_repos_remote on project_repos (remote) where not deleted;
 alter table sessions add column if not exists repo_id uuid;
+-- Interactive HTML apps agents publish: every version kept, state saved per key
+create table if not exists artifacts (
+  id uuid primary key default uuidv7(),
+  title text not null default '',
+  client_id uuid,                         -- the project page; no FK (LWW pull order)
+  session_id uuid,                        -- the card that published it
+  created_at timestamptz not null default now(),
+  origin text not null default 'seed',
+  updated_at timestamptz not null default now(),
+  deleted boolean not null default false
+);
+create table if not exists artifact_versions (
+  id uuid primary key default uuidv7(),
+  artifact_id uuid not null,
+  version int not null,
+  html text not null default '',
+  note text not null default '',
+  created_at timestamptz not null default now(),
+  origin text not null default 'seed',
+  updated_at timestamptz not null default now(),
+  deleted boolean not null default false
+);
+create index if not exists artifact_versions_artifact on artifact_versions (artifact_id, version);
+create table if not exists artifact_state (
+  id uuid primary key,                    -- uuid v5 of (artifact_id, key)
+  artifact_id uuid not null,
+  key text not null,
+  value text,                             -- JSON text; jsonb would sync a bare string as invalid JSON
+  origin text not null default 'seed',
+  updated_at timestamptz not null default now(),
+  deleted boolean not null default false
+);
+create index if not exists artifact_state_artifact on artifact_state (artifact_id) where not deleted;
+
 -- this machine's checkout of each repo (NOT synced)
 create table if not exists repo_checkouts (
   repo_id uuid primary key,
@@ -533,7 +567,8 @@ do $$
 declare t text;
 begin
   foreach t in array array['users','devices','pages','page_shares','page_links','page_comments','comment_agent_status','statuses','tags','sessions',
-                           'session_events','reports','udb_databases','udb_properties','udb_rows','udb_links','project_repos'] loop
+                           'session_events','reports','udb_databases','udb_properties','udb_rows','udb_links','project_repos',
+                           'artifacts','artifact_versions','artifact_state'] loop
     execute format(
       'create or replace trigger %I after insert or update or delete on %I for each row execute function trame_log_change()',
       t || '_change_log', t
@@ -601,6 +636,10 @@ comment on column session_events.kind is 'track (from /project:track) | log (man
 comment on table reports is 'Claude-published HTML reports, browsable in Explore. html is the full self-contained document.';
 comment on column reports.page_id is 'Page this report belongs to.';
 
+comment on table artifacts is 'Interactive HTML apps agents publish, served on an opaque origin at /artifact/<id>. The current version is the highest in artifact_versions.';
+comment on table artifact_versions is 'Every published version of an artifact (512 KB of HTML at most). Restoring one publishes it again, so versions only grow. Two machines publishing offline can share a number; readers order by version, then created_at.';
+comment on table artifact_state is 'What an artifact saved through trame.storage: one JSON text value per key (64 KB), 1 MB per artifact. The id is derived from (artifact_id, key) so every machine writes the same row.';
+
 comment on table udb_databases is 'User-defined databases (Notion-style): the definition row. User schemas are DATA in udb_* — fixed physical tables so the sync TABLES list never changes.';
 comment on column udb_databases.icon is 'Emoji glyph, or an image URL / data URI (sidebar + header).';
 comment on column udb_databases.page_id is 'Page this database lives under (sidebar child of that page).';
@@ -636,7 +675,8 @@ do $$
 declare t text;
 begin
   foreach t in array array['pages','page_comments','comment_agent_status','statuses','sessions','session_events','reports',
-                           'udb_databases','udb_properties','udb_rows','udb_links','users','devices','page_shares','page_links','project_repos'] loop
+                           'udb_databases','udb_properties','udb_rows','udb_links','users','devices','page_shares','page_links','project_repos',
+                           'artifacts','artifact_versions','artifact_state'] loop
     execute format('comment on column %I.id is %L', t, 'PK. uuidv7() on newer tables (time-ordered), gen_random_uuid() v4 on the originals — minted per node, no sequence (offline multi-writer).');
     execute format('comment on column %I.origin is %L', t, 'NODE_ID that wrote the row — push only sends own-origin rows (not ones just pulled).');
     execute format('comment on column %I.updated_at is %L', t, 'LWW clock: on conflict the newer updated_at wins, on both ends of the sync.');

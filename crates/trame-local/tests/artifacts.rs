@@ -1,0 +1,276 @@
+mod common;
+use common::TestDb;
+use serde_json::{Value, json};
+
+fn create(t: &mut TestDb, body: Value) -> String {
+    let (status, r) = t.request("POST", "/api/artifacts", body);
+    assert_eq!(status, 200, "{r}");
+    r["id"].as_str().unwrap().to_owned()
+}
+
+// through the HTTP front door: status, CSP header, body
+fn serve(t: &TestDb, path: &str) -> (u16, String, String) {
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let r = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("{}{path}", t.base_url()))
+            .send()
+            .await
+            .unwrap();
+        let csp = r
+            .headers()
+            .get("content-security-policy")
+            .map(|v| v.to_str().unwrap().to_owned())
+            .unwrap_or_default();
+        (r.status().as_u16(), csp, r.text().await.unwrap())
+    })
+}
+
+#[test]
+fn versions_grow_and_restore_publishes_again() {
+    let mut t = TestDb::new();
+    let project = t
+        .request(
+            "POST",
+            "/api/pages",
+            json!({"title":"Acme","kind":"project"}),
+        )
+        .1["id"]
+        .clone();
+    let card = t
+        .request(
+            "POST",
+            "/api/sessions",
+            json!({"title":"Picker","client_id":project}),
+        )
+        .1["id"]
+        .clone();
+    let id = create(
+        &mut t,
+        json!({"title":"Size picker","html":"<p>one</p>","session_id":card}),
+    );
+    let (_, r) = t.request(
+        "POST",
+        &format!("/api/artifacts/{id}"),
+        json!({"html":"<p>two</p>","title":"Size picker v2","note":"bigger"}),
+    );
+    assert_eq!(r["version"], 2);
+    let (_, r) = t.request(
+        "POST",
+        &format!("/api/artifacts/{id}/restore/1"),
+        json!(null),
+    );
+    assert_eq!(r["version"], 3);
+
+    let (_, a) = t.request("GET", &format!("/api/artifacts/{id}"), json!(null));
+    assert_eq!(a["title"], "Size picker v2");
+    // a card's artifact files under the card's project
+    assert_eq!((&a["client_id"], &a["project"]), (&project, &json!("Acme")));
+    assert_eq!(a["version"], 3);
+    let notes: Vec<_> = a["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| (v["version"].clone(), v["note"].clone()))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            (json!(3), json!("Restored v1")),
+            (json!(2), json!("bigger")),
+            (json!(1), json!(""))
+        ]
+    );
+    let (_, list) = t.request("GET", "/api/artifacts", json!(null));
+    assert_eq!(list[0]["id"], json!(id));
+    assert_eq!(list[0]["version"], 3);
+
+    // served on an opaque origin: the latest by default, any version with ?v=
+    for (query, want) in [("", "<p>one</p>"), ("?v=2", "<p>two</p>")] {
+        let (status, csp, body) = serve(&t, &format!("/artifact/{id}{query}"));
+        assert_eq!((status, body.as_str()), (200, want), "{query}");
+        assert!(csp.starts_with("sandbox allow-scripts"), "{csp}");
+        assert!(!csp.contains("allow-same-origin"), "{csp}");
+    }
+    for query in ["?v=9", "?v=x"] {
+        assert_eq!(serve(&t, &format!("/artifact/{id}{query}")).0, 404);
+    }
+
+    let (status, _) = t.request("POST", &format!("/api/artifacts/{id}/delete"), json!(null));
+    assert_eq!(status, 200);
+    assert_eq!(serve(&t, &format!("/artifact/{id}")).0, 404);
+    for (method, path, body) in [
+        ("GET", format!("/api/artifacts/{id}"), json!(null)),
+        ("POST", format!("/api/artifacts/{id}"), json!({"html":"x"})),
+        ("POST", format!("/api/artifacts/{id}/delete"), json!(null)),
+        (
+            "POST",
+            format!("/api/artifacts/{id}/state"),
+            json!({"key":"k","value":1}),
+        ),
+    ] {
+        assert_eq!(t.request(method, &path, body).0, 404, "{method} {path}");
+    }
+    let (_, list) = t.request("GET", "/api/artifacts", json!(null));
+    assert_eq!(list, json!([]));
+}
+
+#[test]
+fn rejects_invalid_artifacts() {
+    let mut t = TestDb::new();
+    let missing = "aaf9a808-4376-4bd3-b90b-645bb0fd634d";
+    let big = "x".repeat(512 * 1024 + 1);
+    for (body, status) in [
+        (json!({"html":"<p/>"}), 400),
+        (json!({"title":"T"}), 400),
+        (json!({"title":"T","html":"  "}), 400),
+        (json!({"title":"T","html":big}), 413),
+        (
+            json!({"title":"T","html":"<p/>","session_id":"card-1"}),
+            400,
+        ),
+        (json!({"title":"T","html":"<p/>","session_id":missing}), 404),
+        (json!({"title":"T","html":"<p/>","project_id":missing}), 404),
+    ] {
+        let (got, r) = t.request("POST", "/api/artifacts", body.clone());
+        assert_eq!(got, status, "{body:.80} → {r}");
+    }
+    let id = create(&mut t, json!({"title":"T","html":"<p/>"}));
+    let (got, _) = t.request("POST", &format!("/api/artifacts/{id}"), json!({"html":big}));
+    assert_eq!(got, 413);
+    let (got, _) = t.request(
+        "POST",
+        &format!("/api/artifacts/{id}/restore/2"),
+        json!(null),
+    );
+    assert_eq!(got, 404);
+    assert_eq!(
+        t.request("GET", &format!("/api/artifacts/{missing}"), json!(null))
+            .0,
+        404
+    );
+}
+
+#[test]
+fn saved_state_keeps_one_value_per_key_within_limits() {
+    let mut t = TestDb::new();
+    let id = create(&mut t, json!({"title":"Notes","html":"<p/>"}));
+    let state = format!("/api/artifacts/{id}/state");
+    for (key, value) in [
+        ("draft:a", json!({"size":"M"})),
+        ("draft:b", json!([1, 2])),
+        ("name", json!("Sam")),
+        ("name", json!("Alex")),
+        ("draft:b", json!(null)),
+    ] {
+        let (status, r) = t.request("POST", &state, json!({"key":key,"value":value}));
+        assert_eq!(status, 200, "{key}: {r}");
+    }
+    for (query, want) in [
+        ("", json!({"draft:a":{"size":"M"},"name":"Alex"})),
+        ("?key=name", json!({"name":"Alex"})),
+        ("?key=draft:b", json!({})),
+        ("?prefix=draft:", json!({"draft:a":{"size":"M"}})),
+    ] {
+        assert_eq!(
+            t.request("GET", &format!("{state}{query}"), json!(null)).1,
+            want,
+            "{query}"
+        );
+    }
+    // a key overwritten or removed stays one row, so every machine merges into it
+    let rows =
+        t.db.query(
+            "select count(*)::int as n from artifact_state where artifact_id = $1",
+            &[json!(id)],
+        )
+        .unwrap();
+    assert_eq!(rows[0]["n"], 3);
+
+    let chunk = "x".repeat(63 * 1024);
+    for (body, status) in [
+        (json!({"value":1}), 400),
+        (json!({"key":"k".repeat(257),"value":1}), 400),
+        (json!({"key":"big","value":"x".repeat(64 * 1024)}), 413),
+    ] {
+        assert_eq!(
+            t.request("POST", &state, body.clone()).0,
+            status,
+            "{body:.80}"
+        );
+    }
+    for i in 0..17 {
+        let (status, _) = t.request(
+            "POST",
+            &state,
+            json!({"key":format!("chunk:{i}"),"value":chunk}),
+        );
+        assert_eq!(status, if i < 16 { 200 } else { 413 }, "chunk {i}");
+    }
+    // rewriting a key counts its new size, not old + new
+    let (status, _) = t.request("POST", &state, json!({"key":"chunk:0","value":chunk}));
+    assert_eq!(status, 200);
+}
+
+#[test]
+fn pulled_artifacts_serve_and_keep_their_state() {
+    let mut t = TestDb::new();
+    let (id, key) = ("01900000-0000-7000-8000-0000000000a1", "name");
+    let state_id = uuid::Uuid::new_v5(&id.parse().unwrap(), key.as_bytes()).to_string();
+    let row = |v: Value| v.as_object().cloned();
+    let at = "2026-12-01T10:00:00.000Z";
+    let changes = [
+        (
+            "artifacts",
+            id.to_owned(),
+            json!({"id":id,"title":"From laptop","client_id":null,"session_id":null,"created_at":at,"origin":"laptop","updated_at":at,"deleted":false}),
+        ),
+        (
+            "artifact_versions",
+            "01900000-0000-7000-8000-0000000000b1".to_owned(),
+            json!({"id":"01900000-0000-7000-8000-0000000000b1","artifact_id":id,"version":1,"html":"<p>hi</p>","note":"","created_at":at,"origin":"laptop","updated_at":at,"deleted":false}),
+        ),
+        // a saved string travels as JSON text
+        (
+            "artifact_state",
+            state_id.clone(),
+            json!({"id":state_id,"artifact_id":id,"key":key,"value":"\"Sam\"","origin":"laptop","updated_at":at,"deleted":false}),
+        ),
+    ];
+    trame_local::sync::apply_changes(
+        &mut t.db,
+        changes
+            .into_iter()
+            .zip(1..)
+            .map(|((entity, id, value), rev)| trame_protocol::Change {
+                rev,
+                entity: entity.into(),
+                id,
+                value: row(value),
+            })
+            .collect(),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(serve(&t, &format!("/artifact/{id}")).2, "<p>hi</p>");
+    assert_eq!(
+        t.request("GET", &format!("/api/artifacts/{id}/state"), json!(null))
+            .1,
+        json!({"name":"Sam"})
+    );
+    // the same key written here lands on the pulled row
+    t.request(
+        "POST",
+        &format!("/api/artifacts/{id}/state"),
+        json!({"key":key,"value":"Alex"}),
+    );
+    let rows =
+        t.db.query(
+            "select id, value from artifact_state where artifact_id = $1",
+            &[json!(id)],
+        )
+        .unwrap();
+    assert_eq!(rows, [json!({"id":state_id,"value":"\"Alex\""})]);
+}
