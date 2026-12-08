@@ -25,6 +25,7 @@ export type TermSession = {
   updated_at: number | null; // epoch ms of its last status change, Claude only
   done: boolean; // idle, and its last reply ended with "Follow-ups: none"
   follow_ups?: string[] | null; // idle: the items of its last reply's follow-ups list
+  follow_ups_done?: string[]; // the items its reply before listed and the last one no longer does: done, or dropped
   model?: string | null; // its latest reply's model (`claude-opus-5-5`), Claude only
   context?: number; // tokens its latest reply was written with (prompt, cached or not), Claude only
   account?: string; // the config dir of its Claude account, when not the default

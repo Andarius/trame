@@ -4,11 +4,12 @@ import { type BranchPr, branchPr, openInBrowser, type PrCheck } from "../api";
 import { keysOf, showCombo } from "../app/keymap";
 import { BranchIcon, CloseIcon, PinIcon, PrIcon } from "../ui/icons";
 import { Button, CountBadge, FIELD_LABEL, fmtMem, IconButton, Pill } from "../ui/ui";
-import { type FollowUp, followUpsOf, openCount, startFollowUp, useFollowStarted } from "./follow-ups";
+import { type FollowUp, followUpsOf, startFollowUp, useFollowStarted } from "./follow-ups";
 import { revealTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 import { AdviceCard, ForkCard, SubagentCard, WorkerCard } from "./ChildCard";
 import { runsBySession, usePolledRuns } from "./children";
 import { ADVISOR_HARNESS, ForkState } from "./TermCards";
+import { FollowBar } from "./FollowBar";
 
 // the tool windows of the Terminals view's right stripe
 export const TOOLS = ["followups", "runs", "pr", "card", "session"] as const;
@@ -179,17 +180,30 @@ export function FollowUpsPanel({ x, footer, onClose }: { x: TermSession; footer?
   const byCard = new Map(live.map((l) => [l.a.session_id, l]));
   const waiting = (s: TermSession) => !!s.waiting || byCard.get(terms[s.term]?.card ?? "")?.state === "waiting";
   const fu = followUpsOf(x, started, terms, sessions, waiting);
-  const open = openCount(fu);
+  // done: the ones its last reply dropped (see follow_ups_done) and the ones whose agent finished; listed on the header's hover
+  const done = [...(x.follow_ups_done ?? []), ...fu.filter((f) => f.state === "done").map((f) => f.item)];
+  const open = fu.filter((f) => f.state !== "done");
   const from = terms[x.term];
   return (
-    <ToolWindow label="Follow-ups" title="Follow-ups" count={open > 0 && <Pill tone="copper">{open} left</Pill>} x={x} footer={footer} onClose={onClose}>
-      {!fu.length
-        ? <p className="px-1 py-2 text-[12px] text-ink-muted">{x.busy ? "Working. Its last reply listed no follow-ups." : "Its last reply listed no follow-ups."}</p>
+    <ToolWindow
+      label="Follow-ups"
+      title="Follow-ups"
+      count={done.length + open.length > 0 && <FollowProgress done={done} open={open} />}
+      x={x}
+      footer={footer}
+      onClose={onClose}
+    >
+      {!open.length
+        ? (
+          <p className="px-1 py-2 text-[12px] text-ink-muted">
+            {done.length ? "Nothing left to do." : x.busy ? "Working. Its last reply listed no follow-ups." : "Its last reply listed no follow-ups."}
+          </p>
+        )
         : (
           <>
             {x.busy && <p className="px-1 pb-2 text-[11.5px] text-ink-faint">From its previous reply, while it works on a new turn.</p>}
             <ul className="flex flex-col gap-1.5">
-              {fu.map(({ item, state, term }) => (
+              {open.map(({ item, state, term }) => (
                 <li key={item}>
                   <FollowUpRow
                     item={item}
@@ -204,6 +218,49 @@ export function FollowUpsPanel({ x, footer, onClose }: { x: TermSession; footer?
           </>
         )}
     </ToolWindow>
+  );
+}
+
+// the header's progress: a notch per follow-up and "2/5"; hovering or focusing it gives the counts and the done ones
+function FollowProgress({ done, open }: { done: string[]; open: FollowUp[] }) {
+  const [shown, setShown] = useState(false);
+  const all: FollowUp[] = [...done.map((item) => ({ item, state: "done" as const })), ...open];
+  const started = open.filter((f) => f.state !== "todo").length;
+  const counts = [
+    `${done.length} done`,
+    started > 0 && `${started} in progress`,
+    open.length - started > 0 && `${open.length - started} to start`,
+  ].filter(Boolean).join(" · ");
+  return (
+    <span className="relative" onMouseEnter={() => setShown(true)} onMouseLeave={() => setShown(false)}>
+      <button
+        type="button"
+        aria-label={counts}
+        aria-expanded={shown}
+        onClick={() => setShown(!shown)}
+        onFocus={() => setShown(true)}
+        onBlur={() => setShown(false)}
+        className="flex items-center gap-1.5 rounded px-1 py-0.5 hover:bg-hover"
+      >
+        <FollowBar fu={all} />
+        <span className="font-mono text-[10px] text-ink-faint">{done.length}/{all.length}</span>
+      </button>
+      {shown && (
+        <div role="tooltip" className="absolute left-0 top-full z-20 mt-1 w-60 rounded-md border border-line bg-panel p-2 shadow-lg">
+          <div className={`text-[11.5px] text-ink-soft ${done.length ? "pb-1" : ""}`}>{counts}</div>
+          {done.length > 0 && (
+            <ul className="flex flex-col">
+              {done.map((item, i) => (
+                <li key={i} className="flex items-start gap-2 py-0.5">
+                  <span className="mt-[3px]"><ForkState state="done" /></span>
+                  <span className="text-[12px] leading-[1.4] text-ink-faint line-through">{item}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </span>
   );
 }
 
