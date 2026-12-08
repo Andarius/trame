@@ -1502,6 +1502,9 @@ struct AgentSession {
     updated_at: Option<u64>, // epoch ms of its last status change, Claude only
     done: bool,              // idle, and its last reply ended with "Follow-ups: none"
     follow_ups: Option<Vec<String>>, // idle: the items of its last reply's follow-ups list
+    /// the items its reply before listed and the last one no longer does: done, or dropped
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    follow_ups_done: Vec<String>,
     /// the model of its latest reply, Claude only
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
@@ -1807,7 +1810,7 @@ fn claude_session(dirs: &[PathBuf], pid: u32) -> Option<AgentSession> {
     session.context = tail.as_deref().and_then(last_context);
     // mid-turn, the follow-ups the turn works on stay listed
     let idle = !session.busy && session.waiting.is_none();
-    session.follow_ups = last_reply(dir, &session.id, !idle).and_then(|text| follow_ups(&text));
+    (session.follow_ups, session.follow_ups_done) = reply_follow_ups(dir, &session.id, !idle);
     session.done = idle && session.follow_ups.as_ref().is_some_and(Vec::is_empty);
     Some(session)
 }
@@ -1870,20 +1873,51 @@ fn last_model(tail: &str) -> Option<String> {
     })
 }
 
-fn last_reply(dir: &Path, id: &str, mid_turn: bool) -> Option<String> {
-    // a long turn's tool output can push its prompt far back
-    let bytes = if mid_turn { 2 << 20 } else { 256 * 1024 };
-    reply_text(&transcript_tail(dir, id, bytes)?, mid_turn)
+/// The follow-ups of the latest reply (see `reply_text`), and those the reply before it listed that it no longer does.
+fn reply_follow_ups(dir: &Path, id: &str, mid_turn: bool) -> (Option<Vec<String>>, Vec<String>) {
+    // a long turn's tool output can push its prompt, and the reply before it, far back
+    let Some(tail) = transcript_tail(dir, id, 2 << 20) else {
+        return (None, Vec::new());
+    };
+    let list = |back| reply_text(&tail, mid_turn, back).and_then(|text| follow_ups(&text));
+    let Some(now) = list(0) else {
+        return (None, Vec::new());
+    };
+    let done = list(1)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|item| !now.iter().any(|n| same_item(n, item)))
+        .collect();
+    (Some(now), done)
+}
+
+/// The same follow-up in two replies: case, backticks, spacing and a closing period aside.
+fn same_item(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        s.replace('`', "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .trim_end_matches('.')
+            .to_lowercase()
+    };
+    norm(a) == norm(b)
 }
 
 /// The latest reply's text; `mid_turn`, the reply that ended the previous turn, before the prompt being worked on.
-fn reply_text(tail: &str, mid_turn: bool) -> Option<String> {
+/// `back` replies further back: 1 is the reply that ended the turn before.
+fn reply_text(tail: &str, mid_turn: bool, back: usize) -> Option<String> {
     let mut prompted = !mid_turn;
+    let mut back = back;
     tail.lines().rev().find_map(|line| {
+        // a tool's result is neither a prompt nor a reply, and the bulk of a turn: not parsed
+        if line.contains(r#""type":"tool_result""#) {
+            return None;
+        }
         let entry: Value = serde_json::from_str(line).ok()?;
         let content = &entry["message"]["content"];
         if entry["type"] == "user" {
-            // a typed prompt, not a tool's result or Claude Code's own note
+            // a typed prompt, not Claude Code's own note
             prompted |= entry["isMeta"] != true
                 && (content.is_string()
                     || content
@@ -1894,11 +1928,16 @@ fn reply_text(tail: &str, mid_turn: bool) -> Option<String> {
         if !prompted || entry["type"] != "assistant" {
             return None;
         }
-        content
-            .as_array()?
-            .iter()
-            .rev()
-            .find_map(|c| (c["type"] == "text").then(|| c["text"].as_str().map(str::to_owned))?)
+        let text = content.as_array()?.iter().rev().find_map(|c| {
+            (c["type"] == "text").then(|| c["text"].as_str().map(str::to_owned))?
+        })?;
+        if back == 0 {
+            return Some(text);
+        }
+        // the reply that ended this turn: go on past the prompt that started it
+        back -= 1;
+        prompted = false;
+        None
     })
 }
 
@@ -1959,6 +1998,7 @@ fn parse_claude_session(file: &Value) -> Option<AgentSession> {
         updated_at: file["updatedAt"].as_u64(),
         done: false,
         follow_ups: None,
+        follow_ups_done: Vec::new(),
         model: None,
         account: None,
         context: None,
@@ -2072,7 +2112,7 @@ fn asleep_details(dirs: &[PathBuf], session: &mut AgentSession) {
     let tail = transcript_tail(dir, &session.id, 64 * 1024);
     session.model = tail.as_deref().and_then(last_model);
     session.context = tail.as_deref().and_then(last_context);
-    session.follow_ups = last_reply(dir, &session.id, false).and_then(|text| follow_ups(&text));
+    (session.follow_ups, session.follow_ups_done) = reply_follow_ups(dir, &session.id, false);
     session.done = session.follow_ups.as_ref().is_some_and(Vec::is_empty);
     session.updated_at = transcript_path(dir, &session.id)
         .and_then(|p| p.metadata().ok()?.modified().ok())
@@ -2105,6 +2145,7 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
             updated_at: None,
             done: false,
             follow_ups: None,
+            follow_ups_done: Vec::new(),
             model: None,
             account: None,
             context: None,
@@ -2151,6 +2192,7 @@ fn running_agents(
                     updated_at: None,
                     done: false,
                     follow_ups: None,
+                    follow_ups_done: Vec::new(),
                     model: None,
                     account: None,
                     context: None,
@@ -2909,8 +2951,9 @@ mod tests {
     use super::{
         AgentSession, Outside, Saved, SavedAgent, advice_runs, card_id, claude_session,
         codex_options, find_outside, follow_ups, last_context, last_model, parse_claude_session,
-        parse_ghostty, preview_image, process_cwd, process_name, reopen_plan, reply_text,
-        repo_root, resolve_cwd, running_agents, strip_preamble, subagent_detail, usage_rows,
+        parse_ghostty, preview_image, process_cwd, process_name, reopen_plan, reply_follow_ups,
+        reply_text, repo_root, resolve_cwd, running_agents, strip_preamble, subagent_detail,
+        usage_rows,
     };
     use crate::diagnostics::Process;
     use serde_json::{Value, json};
@@ -3143,6 +3186,7 @@ mod tests {
             updated_at: Some(2),
             done: false,
             follow_ups: None,
+            follow_ups_done: Vec::new(),
             model: None,
             account: None,
             context: None,
@@ -3291,11 +3335,53 @@ mod tests {
             line(json!({"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}})),
         ]
         .join("\n");
-        assert_eq!(reply_text(&tail, false).as_deref(), Some("Starting."));
+        assert_eq!(reply_text(&tail, false, 0).as_deref(), Some("Starting."));
         assert_eq!(
-            reply_text(&tail, true).as_deref(),
+            reply_text(&tail, true, 0).as_deref(),
             Some("Follow-ups:\n- push")
         );
+        assert_eq!(
+            reply_text(&tail, false, 1).as_deref(),
+            Some("Follow-ups:\n- push")
+        );
+        assert_eq!(reply_text(&tail, true, 1), None);
+    }
+
+    #[test]
+    fn reply_follow_ups_lists_the_ones_the_last_reply_dropped() {
+        let dir = std::env::temp_dir().join(format!(
+            "trame-follow-ups-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let line = |v: Value| v.to_string();
+        let said = |t: &str| {
+            line(json!({"type":"assistant","message":{"content":[{"type":"text","text":t}]}}))
+        };
+        let asked = |t: &str| line(json!({"type":"user","message":{"content":t}}));
+        let transcript = [
+            said("Follow-ups:\n- Push `feat/x`.\n- tag v1\n- check CI"),
+            asked("do the follow ups"),
+            said("Working."),
+            line(json!({"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}})),
+            said("Pushed and tagged.\n\nFollow-ups:\n- push feat/x\n- watch the release"),
+        ]
+        .join("\n");
+        fs::create_dir_all(dir.join("projects/p")).unwrap();
+        fs::write(dir.join("projects/p/s1.jsonl"), transcript).unwrap();
+        // "Push `feat/x`." is still listed, reworded; "tag v1" and "check CI" are gone
+        assert_eq!(
+            reply_follow_ups(&dir, "s1", false),
+            (
+                Some(vec![
+                    "push feat/x".to_owned(),
+                    "watch the release".to_owned()
+                ]),
+                vec!["tag v1".to_owned(), "check CI".to_owned()]
+            )
+        );
+        // mid-turn, the list on show is the earlier reply's, with nothing before it
+        assert_eq!(reply_follow_ups(&dir, "s1", true).1, Vec::<String>::new());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

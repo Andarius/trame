@@ -14,6 +14,7 @@ import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
+import { FollowBar } from "./FollowBar";
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { projectFor } from "./project-for";
 import { claudeEnv, claudeFork } from "./shell-quote";
@@ -1159,17 +1160,6 @@ const seen = (x: TermSession) => x.updated_at ?? x.started_at ?? 0;
 const LEFT_OVER_MS = 24 * 3600_000;
 // open follow-ups, untouched for over a day
 const isLeftOver = (x: TermSession, open: number) => open > 0 && seen(x) > 0 && Date.now() - seen(x) > LEFT_OVER_MS;
-
-// one notch per follow-up: done, under way, not started
-function FollowBar({ fu }: { fu: FollowUp[] }) {
-  const tone = (f: FollowUp) =>
-    f.state === "done" ? "bg-live" : f.state === "todo" ? "bg-ink-faint/35" : "bg-wait";
-  return (
-    <span aria-label={`${fu.length - openCount(fu)} of ${fu.length} done`} className="inline-flex items-center gap-[2px]">
-      {fu.map((f) => <span key={f.item} className={`h-[5px] w-[7px] rounded-[1px] ${tone(f)}`} />)}
-    </span>
-  );
-}
 
 // under an agent's name: its model and state, how long, then what it does (or asks) on a second line;
 // `l` is its card's presence from the hooks, `x` what Trame reads from the process itself
