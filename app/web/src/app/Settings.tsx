@@ -20,6 +20,7 @@ import { KeyBindingsSettings } from "../term/KeyBindingsSettings";
 import { KeymapSettings } from "./KeymapSettings";
 import { ACTIONS } from "./keymap";
 import { useSelectionBubble } from "../term/selection-bubble";
+import { FOLD_OLDER, type FoldOlder, useFoldOlder } from "../term/fold-older";
 import { getPreviewSize, PREVIEW_SIZES, type PreviewSize, setPreviewSize } from "../term/preview-size";
 import { applyTheme, getTheme, type Theme } from "../ui/theme";
 import { pill, seg } from "../modals/modal-ui";
@@ -248,6 +249,12 @@ const S = {
     label: "Live, then stale",
     help: "Minutes since an agent was last seen before it shows as live, then as stale.",
     words: "presence",
+  },
+  foldOlder: {
+    page: "agents",
+    label: "Fold idle agents after",
+    help: "In the sidebar, agents idle longer than this fold into one row at the bottom of their project.",
+    words: "older hide collapse sidebar stale",
   },
   relay: { page: "agents", label: "Manage the relay with Trame", words: "agent relay" },
   hub: { page: "hub", label: "Hub address", help: "The hub's API URL.", words: "sync url" },
@@ -689,6 +696,7 @@ const clampMinutes = (p: AgentPresenceSettings) => {
 
 function AgentsPage({ data, saver, local }: PageProps) {
   const [p, setP] = useState<AgentPresenceSettings | null>(null);
+  const [foldOlder, setFoldOlder] = useFoldOlder();
   useEffect(() => {
     if (data) setP(data.agentPresence);
   }, [data]);
@@ -766,6 +774,26 @@ function AgentsPage({ data, saver, local }: PageProps) {
           </div>
         </Card>
       )}
+      <Card title="IN THE SIDEBAR">
+        <Row id="foldOlder" label={S.foldOlder.label} help={S.foldOlder.help} scope="browser" status={local.status("foldOlder")}>
+          <div className={track}>
+            {(Object.keys(FOLD_OLDER) as FoldOlder[]).map((v) => (
+              <button
+                key={v}
+                type="button"
+                aria-pressed={v === foldOlder}
+                className={seg(v === foldOlder)}
+                onClick={() => {
+                  setFoldOlder(v);
+                  local.mark("foldOlder", { state: "saved" });
+                }}
+              >
+                {FOLD_OLDER[v]}
+              </button>
+            ))}
+          </div>
+        </Row>
+      </Card>
       <RelayCard />
     </SettingsPage>
   );
