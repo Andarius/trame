@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { termToken } from "../term/term-api";
 import { appConfirm } from "../ui/ui";
 import type { RunSummary } from "./agent-run-state";
@@ -18,6 +18,8 @@ export type Bot = {
   sandboxProblem: string | null; // why this machine could not start it sandboxed now, on or off
   live: number; // its runs still running (idle or not), against its cap
   working: number; // of those, the ones mid-turn
+  waiting: number; // of those, the ones asking a person something
+  lastRunAt?: string | null; // when its latest run started; only the list carries it
   role: string | null;
   face: Face | null; // a style letter and a variant; null: f1
   hue: number; // the backend derives one from the name when unset
@@ -140,22 +142,37 @@ export function usePoll<T>(load: () => Promise<T>, ms: number, key: string) {
 export const hookCommand = (h: BotHook) =>
   `curl -X POST ${h.url} -H '${h.header}: ${h.token}' -H 'content-type: application/json' -d '{"text":"…","from":"my-hook"}'`;
 
-// The bots, refreshed while something shows them; `reload` after a change.
-export function useBots(enabled: boolean) {
-  const [bots, setBots] = useState<Bot[] | null>(null);
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    if (!enabled) return;
-    let alive = true;
-    const load = () => !document.hidden && listBots().then((b) => alive && setBots(b), () => {});
-    void load();
-    const timer = setInterval(load, 5000);
-    return () => {
-      alive = false;
+// The bot list, one copy for every view: polled every 5 s while anything shows it.
+let shared: Bot[] | null = null;
+const listeners = new Set<() => void>();
+let timer: ReturnType<typeof setInterval> | null = null;
+const fetchBots = () =>
+  listBots().then((b) => {
+    shared = b;
+    for (const l of listeners) l();
+  }, () => {});
+// refetch now, after a change, so the rail, the column and the page agree at once
+export const reloadBots = () => void fetchBots();
+function subscribe(l: () => void) {
+  listeners.add(l);
+  if (!timer) {
+    void fetchBots();
+    timer = setInterval(() => !document.hidden && void fetchBots(), 5000);
+  }
+  return () => {
+    listeners.delete(l);
+    if (!listeners.size && timer) {
       clearInterval(timer);
-    };
-  }, [enabled, tick]);
-  return { bots: bots ?? [], loaded: bots !== null, reload: () => setTick((t) => t + 1) };
+      timer = null;
+    }
+  };
+}
+const off = () => () => {};
+
+// The bots, refreshed while something shows them; `reload` after a change.
+export function useBots(enabled = true) {
+  const bots = useSyncExternalStore(enabled ? subscribe : off, () => (enabled ? shared : null));
+  return { bots: bots ?? [], loaded: bots !== null, reload: reloadBots };
 }
 
 // a name is how Slack addresses the bot: `name: task`

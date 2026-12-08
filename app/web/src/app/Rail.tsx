@@ -1,17 +1,20 @@
 import type { ReactNode } from "react";
 import type { AppStatus, PluginManifest, Session, UpdateInfo } from "../api";
 import { useAgents } from "../agents/agents";
+import { useBots } from "../agents/bot-api";
+import { botState } from "../agents/bot-faces";
 import { FRONTEND_PLUGINS } from "../plugins";
 import { droppedOutside, popOutAgents, useTermDock, useTermSessions } from "../term/term-api";
-import { BoardIcon, CalendarIcon, ChartIcon, GearIcon, LogoMark, SidebarIcon } from "../ui/icons";
+import { BoardIcon, BotIcon, CalendarIcon, ChartIcon, GearIcon, LogoMark, SidebarIcon } from "../ui/icons";
 import { CountBadge } from "../ui/ui";
 import type { View } from "./view";
 import { WorkspaceBar } from "./WorkspaceBar";
 import { keysOf, showCombo, useKeymap } from "./keymap";
 
-export const NAV: { key: "sessions" | "agents" | "terminals" | "explore" | "insights"; glyph: ReactNode; label: string; view: View }[] = [
+export const NAV: { key: "sessions" | "agents" | "terminals" | "bots" | "explore" | "insights"; glyph: ReactNode; label: string; view: View }[] = [
   { key: "sessions", glyph: <BoardIcon />, label: "Sessions", view: "board" },
   { key: "terminals", glyph: "›_", label: "Agents", view: "terminals" },
+  { key: "bots", glyph: <BotIcon />, label: "Bots", view: "bots" },
   { key: "explore", glyph: "✦", label: "Explore", view: "explore" },
   { key: "insights", glyph: <ChartIcon />, label: "Insights", view: "insights" },
 ];
@@ -109,8 +112,18 @@ export function Rail(
   ]).size;
   const active = due.open ? "due" : railKey(view, pluginId);
   const synced = status?.remote && status.lastSync;
+  // the bots' runs: counted here only, never in the Agents badge
+  const states = useBots().bots.map((b) => botState(b));
+  const botsAsking = states.filter((s) => s === "needs you").length;
+  const botsWorking = states.filter((s) => s === "working").length;
   const hintOf = (key: string) =>
-    key !== "terminals"
+    key === "bots"
+      ? botsAsking
+        ? `${botsAsking} need${botsAsking > 1 ? "" : "s"} you`
+        : botsWorking
+        ? `${botsWorking} working`
+        : undefined
+      : key !== "terminals"
       ? undefined
       : asking
       ? `${asking} need${asking > 1 ? "" : "s"} you`
@@ -119,7 +132,13 @@ export function Rail(
         undefined;
   // amber count when agents need you, else a green dot while any works, else the shell count
   const badgeOf = (key: string) =>
-    key !== "terminals"
+    key === "bots"
+      ? botsAsking
+        ? count(botsAsking, "bg-wait text-black")
+        : botsWorking
+        ? dot("var(--color-live)")
+        : undefined
+      : key !== "terminals"
       ? undefined
       : asking
       ? count(asking, "bg-wait text-black")

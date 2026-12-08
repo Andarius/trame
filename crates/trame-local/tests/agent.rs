@@ -1639,6 +1639,7 @@ fn a_bots_page_keeps_its_look_history_stats_and_image() {
             (&listed[0]["role"], &listed[0]["face"], &listed[0]["hue"]),
             (&json!("Reviews CI"), &json!("f3"), &json!(200))
         );
+        assert!(listed[0]["lastRunAt"].is_null(), "{listed}");
 
         // a hook-started run is recorded, then its first turn's outcome
         let hook: Value = app(http.get(format!("{bots}/{id}/hook")))
@@ -1691,6 +1692,9 @@ fn a_bots_page_keeps_its_look_history_stats_and_image() {
             (&json!("success"), &json!(false))
         );
         assert!(row["endedAt"].is_string() && row["live"].is_boolean());
+        // the list says when its latest run started
+        let listed: Value = app(http.get(&bots)).await.unwrap().json().await.unwrap();
+        assert_eq!(listed[0]["lastRunAt"], row["startedAt"]);
 
         // stats and activity: `days` zero-filled entries, today last
         let stats: Value = app(http.get(format!("{bots}/{id}/stats?days=7")))

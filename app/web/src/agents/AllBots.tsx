@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Button, EmptyState, ErrorNote, timeAgo } from "../ui/ui";
 import { type Bot, botRuns, botsActivity, type BotRun, useBots, usePoll } from "./bot-api";
-import { BotAvatar, Glyph } from "./bot-faces";
+import { BotAvatar, botState, Glyph } from "./bot-faces";
 import { heatLevel, mondayMark, pct, sumSources } from "./bot-stats";
 import { CARD, SOURCE } from "./BotPage";
 
@@ -18,11 +18,12 @@ export function AllBots({ onOpenBot, onOpenRun, onNew }: {
 }) {
   const { bots, loaded } = useBots(true);
   const activity = usePoll(() => botsActivity(DAYS), 30_000, "activity");
-  const busy = bots.filter((b) => b.working > 0);
+  // only the bots with a run asking you something: which runs, for the Needs you list
+  const asking = bots.filter((b) => b.waiting > 0);
   const waiting = usePoll(
-    () => Promise.all(busy.map((b) => botRuns(b.id, 20).then((rs) => rs.filter((r) => r.needsYou).map((r) => ({ bot: b, run: r }))))),
+    () => Promise.all(asking.map((b) => botRuns(b.id, 20).then((rs) => rs.filter((r) => r.needsYou).map((r) => ({ bot: b, run: r }))))),
     5000,
-    busy.map((b) => b.id).join(),
+    asking.map((b) => b.id).join(),
   );
   if (!loaded) return null;
   if (!bots.length) {
@@ -130,7 +131,7 @@ function BotRow({ bot, onOpen, children }: { bot: Bot; onOpen: () => void; child
         className="flex min-w-0 items-center gap-2 rounded-md text-left text-[12.5px] font-medium text-ink hover:text-copper"
         onClick={onOpen}
       >
-        <BotAvatar bot={bot} state={bot.working > 0 ? "working" : "idle"} ring="border-canvas" />
+        <BotAvatar bot={bot} state={botState(bot) === "idle" ? null : botState(bot)} ring="border-canvas" />
         <span className="truncate">{bot.name}</span>
       </button>
       {children}

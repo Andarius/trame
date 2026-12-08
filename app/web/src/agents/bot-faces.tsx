@@ -3,6 +3,8 @@ import { termToken } from "../term/term-api";
 import { AgentIcon } from "./agents";
 import { type Bot, botImageUrl, type Face } from "./bot-api";
 import { artStyle, BotArt } from "./bot-art";
+import { runLabel } from "./bot-stats";
+import type { BotRun } from "./bot-types";
 
 const INK = "#1b1d24";
 const SKIN = { fill: "#fff", fillOpacity: 0.92 };
@@ -233,6 +235,13 @@ const imageEpoch = new Map<string, number>();
 export const bumpBotImage = (id: string) => imageEpoch.set(id, (imageEpoch.get(id) ?? 0) + 1);
 
 export type BotState = "working" | "needs you" | "idle";
+// what a bot is doing now, from its live counts and, on its page, its recent runs
+export const botState = (bot: Pick<Bot, "working" | "waiting">, runs: BotRun[] | null = null): BotState =>
+  bot.waiting > 0 || runs?.some((r) => r.needsYou)
+    ? "needs you"
+    : bot.working > 0 || runs?.some((r) => runLabel(r) === "working")
+    ? "working"
+    : "idle";
 const SIZE = {
   s: "h-[26px] w-[26px] rounded-[30%]",
   m: "h-10 w-10 rounded-[30%]",

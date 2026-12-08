@@ -812,21 +812,27 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
     }
     let body = body.clone();
     match (method, rest) {
-        (&Method::GET, []) => match with_db(native, bots::list).await {
-            Ok(list) => json_response(
-                200,
-                Value::Array(
-                    list.iter()
-                        .map(|b| b.summary(&native.root, bot_counts(&b.id)))
-                        .collect(),
+        (&Method::GET, []) => {
+            match with_db(native, |db| Ok((bots::list(db)?, bots::last_runs(db)?))).await {
+                Ok((list, last)) => json_response(
+                    200,
+                    Value::Array(
+                        list.iter()
+                            .map(|b| {
+                                let mut row = b.summary(&native.root, bot_counts(&b.id));
+                                row["lastRunAt"] = last.get(&b.id).cloned().unwrap_or(Value::Null);
+                                row
+                            })
+                            .collect(),
+                    ),
                 ),
-            ),
-            Err(_) => db_failed(),
-        },
+                Err(_) => db_failed(),
+            }
+        }
         (&Method::POST, []) => {
             let root = native.root.clone();
             match with_db(native, move |db| Ok(bots::upsert(db, &root, None, &body))).await {
-                Ok(Ok(bot)) => json_response(201, bot.summary(&native.root, (0, 0))),
+                Ok(Ok(bot)) => json_response(201, bot.summary(&native.root, bots::Load::default())),
                 Ok(Err(r)) => refused(r),
                 Err(_) => db_failed(),
             }
@@ -912,11 +918,7 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
                 Ok(Some(mut list)) => {
                     for row in &mut list {
                         let run = row["id"].as_str().and_then(get).filter(|r| r.running());
-                        let waiting = run.as_ref().is_some_and(|r| {
-                            r.snapshot()["state"]["interactions"]
-                                .as_array()
-                                .is_some_and(|i| !i.is_empty())
-                        });
+                        let waiting = run.as_ref().is_some_and(|r| r.asking());
                         row["live"] = json!(run.is_some());
                         row["needsYou"] = json!(waiting);
                     }
@@ -1045,13 +1047,17 @@ fn start_overrides(
 }
 
 /// Bot `id`'s runs still running, and those of them mid-turn (working or waiting on you).
-fn bot_counts(id: &str) -> (usize, usize) {
+fn bot_counts(id: &str) -> bots::Load {
     let runs = runs().lock().unwrap();
     let mine: Vec<_> = runs
         .values()
         .filter(|r| r.running() && r.bot().as_deref() == Some(id))
         .collect();
-    (mine.len(), mine.iter().filter(|r| !r.idle()).count())
+    bots::Load {
+        live: mine.len(),
+        working: mine.iter().filter(|r| !r.idle()).count(),
+        waiting: mine.iter().filter(|r| r.asking()).count(),
+    }
 }
 
 /// The runs of bot `id` still running, against its cap.

@@ -4,6 +4,7 @@ export type View =
   | "graph"
   | "agents"
   | "terminals"
+  | "bots"
   | "explore"
   | "insights"
   | "timeline"

@@ -10,30 +10,7 @@ import { recentRows } from "./recents";
 import type { View } from "./view";
 import { Rail } from "./Rail";
 import { ArchivedFold, isSharedIn, type LiveCount, LiveCounts, LiveMarker, PageNode, RECENTS_KEY, RECENTS_LONG, RECENTS_SHORT, splitArchived, UnfiledZone } from "./sidebar-tree";
-import { BOOL_CODEC, SET_CODEC, useLocalStorage, EntityIcon, FoldLabel, pageGlyph, SECTION_LABEL, timeAgo, PresenceDot, useFold } from "../ui/ui";
-
-
-// "New …" affordance under a sidebar section — a subtle dashed chip. `indent` is
-// the x of the section's icon column (tree rows: 26 = 8px pad + 14px chevron + 4px
-// gap; flat rows: 8); the chip shifts by its own padding+border so the ＋ lines up.
-function NewChip(
-  { label, indent, onClick }: {
-    label: string;
-    indent: number;
-    onClick: () => void;
-  },
-) {
-  return (
-    <button
-      type="button"
-      className="mt-0.5 flex w-fit items-center gap-1.5 rounded-md border border-dashed border-chipline px-2 py-1 text-[12px] text-ink-muted/70 hover:border-copper/60 hover:text-copper"
-      style={{ marginLeft: indent - 9 }}
-      onClick={onClick}
-    >
-      <span className="text-[11px]">＋</span> {label}
-    </button>
-  );
-}
+import { BOOL_CODEC, SET_CODEC, useLocalStorage, EntityIcon, FoldLabel, NewChip, pageGlyph, SECTION_LABEL, timeAgo, PresenceDot, useFold } from "../ui/ui";
 
 
 export function Sidebar(

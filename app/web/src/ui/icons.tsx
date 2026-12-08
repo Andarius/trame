@@ -94,6 +94,27 @@ export function BoardIcon({ size = 16 }: { size?: number }) {
   );
 }
 
+// a robot head: the Bots view in the rail
+export function BotIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <rect x="2.5" y="5" width="11" height="8.5" rx="2.5" />
+      <path d="M8 2.5V5" />
+      <path d="M6 9v.5" />
+      <path d="M10 9v.5" />
+    </svg>
+  );
+}
+
 export function CalendarIcon({ size = 16 }: { size?: number }) {
   return (
     <svg
