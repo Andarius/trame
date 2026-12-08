@@ -11,6 +11,7 @@ export const ACTIONS: readonly KeyAction[] = [
   { id: "app.sidebar", label: "Hide or show the sidebar", group: "App", keys: ["Mod+\\"] },
   { id: "app.details", label: "Hide or show the side panel", group: "App", keys: ["Mod+]", "Mod+Shift+\\"] },
   { id: "app.agents", label: "Show the terminals", group: "App", keys: ["Ctrl+`"] },
+  { id: "app.settings", label: "Open settings", group: "App", keys: ["Mod+,"] },
   { id: "app.reload", label: "Reload the window", group: "App", keys: ["Mod+R", "F5"] },
   { id: "app.back", label: "Back", group: "App", keys: ["Alt+ArrowLeft", "Ctrl+Alt+ArrowLeft"] },
   { id: "app.forward", label: "Forward", group: "App", keys: ["Alt+ArrowRight", "Ctrl+Alt+ArrowRight"] },

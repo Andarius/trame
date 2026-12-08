@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { Card, Row, track, type useSaved } from "../app/settings-ui";
+import { seg } from "../modals/modal-ui";
+import { Toggle } from "../plugins/PluginsPage";
 import { termToken } from "../term/term-api";
 import { type AgentDest, isProvider, type Provider, PROVIDER_LABEL, useAgentDest } from "./agent-run";
 import { AgentIcon } from "./agents";
@@ -12,20 +15,20 @@ import {
   useClaudeAccounts,
 } from "./claude-accounts";
 
-// Per-provider choice of where new and resumed sessions open; absent means the terminal.
-export function AgentViewSettings() {
+type Saved = ReturnType<typeof useSaved>;
+
+// Settings › Agents: per provider, where new and resumed sessions open; absent means the terminal
+export function AgentRunCard({ saved }: { saved: Saved }) {
   return (
-    <div className="flex max-w-[620px] flex-col gap-4">
-      <div className="text-[14px] font-semibold">Agent view</div>
-      <p className="m-0 text-[12.5px] leading-relaxed text-ink-muted">
-        The agent view runs the agent without a terminal: Trame shows its conversation, asks you to approve tools, answer its
-        questions and review plans, and keeps typing local. It is experimental. The installed CLI still signs in by itself;
-        Trame never handles its login.
+    <Card title="RUN EACH AGENT IN">
+      <p className="m-0 px-4 pb-2 pt-1 text-[12px] leading-relaxed text-ink-muted">
+        The agent view (beta) runs the agent without a terminal: Trame shows its conversation, asks you to approve tools,
+        answer its questions and review plans. The installed CLI still signs in by itself; Trame never handles its login.
       </p>
-      {Object.keys(PROVIDER_LABEL).filter(isProvider).map((provider) => <Row key={provider} provider={provider} />)}
-      <ClaudeAccounts />
-      <RelaySettings />
-    </div>
+      {Object.keys(PROVIDER_LABEL).filter(isProvider).map((provider) => (
+        <ProviderRow key={provider} provider={provider} saved={saved} />
+      ))}
+    </Card>
   );
 }
 
@@ -49,7 +52,7 @@ async function relayRequest(action?: RelayAction): Promise<RelayStatus> {
   return data as RelayStatus;
 }
 
-function RelaySettings() {
+export function RelayCard() {
   const [status, setStatus] = useState<RelayStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
@@ -98,67 +101,77 @@ function RelaySettings() {
   };
 
   const button =
-    "rounded-md border border-line px-2.5 py-1 text-[12.5px] text-ink-soft hover:text-ink disabled:opacity-50";
+    "rounded-md border border-line px-2.5 py-1 text-[12px] text-ink-soft hover:text-ink disabled:opacity-50";
   const canRestart = status?.enabled && (
     status.phase === "running" || status.phase === "setupRequired" || status.phase === "error"
   );
   return (
-    <section className="flex flex-col gap-2 border-t border-line pt-4">
-      <h3 className="text-[14px] font-semibold">Agent relay</h3>
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          role="switch"
-          aria-checked={status?.enabled ?? false}
-          disabled={working || !(status?.available || status?.enabled)}
-          className={`${button} ${status?.enabled ? "border-copper/50 bg-copper/10 text-ink" : ""}`}
-          onClick={() => void change(status?.enabled ? "disable" : "enable")}
-        >
-          Manage relay with Trame
-        </button>
+    <Card title="AGENT RELAY">
+      <Row
+        id="relay"
+        label="Manage the relay with Trame"
+        scope="machine"
+        help={
+          <span role="status" className={error || status?.phase === "error" ? "text-blocked" : ""}>
+            {error ?? status?.detail ?? "Checking relay…"}
+          </span>
+        }
+      >
         {canRestart && (
           <button type="button" className={button} disabled={working} onClick={() => void change("restart")}>
-            {status.phase === "running" ? "Restart relay" : "Retry relay"}
+            {status.phase === "running" ? "Restart" : "Retry"}
           </button>
         )}
-      </div>
-      <p role="status" className={`m-0 text-[12.5px] ${error || status?.phase === "error" ? "text-blocked" : "text-ink-muted"}`}>
-        {error ?? status?.detail ?? "Checking relay…"}
-      </p>
-      {status?.setupCommand && <code className="select-all break-all text-[11.5px] text-ink-soft">{status.setupCommand}</code>}
-    </section>
+        <span className={working || !(status?.available || status?.enabled) ? "pointer-events-none opacity-50" : ""}>
+          <Toggle on={status?.enabled ?? false} onChange={() => void change(status?.enabled ? "disable" : "enable")} />
+        </span>
+      </Row>
+      {status?.setupCommand && (
+        <div className="px-4 py-2.5">
+          <code className="select-all break-all text-[11.5px] text-ink-soft">{status.setupCommand}</code>
+        </div>
+      )}
+    </Card>
   );
 }
 
-function Row({ provider }: { provider: Provider }) {
+function ProviderRow({ provider, saved }: { provider: Provider; saved: Saved }) {
   const [dest, setDest] = useAgentDest(provider);
-  const seg = (on: boolean) =>
-    `rounded-md px-3 py-1 text-[12.5px] ${on ? "bg-copper/15 text-ink" : "text-ink-muted hover:text-ink"}`;
+  const id = `run:${provider}`;
   return (
-    <div className="flex items-center gap-4">
-      <span className="flex w-28 items-center gap-1.5 text-[13px] text-ink-soft">
-        <AgentIcon a={{ harness: provider, icon: null }} />
-        {PROVIDER_LABEL[provider]}
-      </span>
-      <div className="flex gap-1 rounded-lg border border-line p-0.5">
+    <Row
+      id={id}
+      label={
+        <span className="flex items-center gap-1.5">
+          <AgentIcon a={{ harness: provider, icon: null }} />
+          {PROVIDER_LABEL[provider]}
+        </span>
+      }
+      scope="browser"
+      status={saved.status(id)}
+    >
+      <div className={track}>
         {(["terminal", "agent"] as AgentDest[]).map((d) => (
           <button
             key={d}
             type="button"
             aria-pressed={dest === d}
             className={seg(dest === d)}
-            onClick={() => setDest(d)}
+            onClick={() => {
+              setDest(d);
+              saved.mark(id, { state: "saved" });
+            }}
           >
             {d === "terminal" ? "Terminal" : "Agent view (beta)"}
           </button>
         ))}
       </div>
-    </div>
+    </Row>
   );
 }
 
 // with several Claude logins: how a non-default one is marked (a dot on the logo, its name where it fits)
-function ClaudeAccounts() {
+export function ClaudeAccountsCard() {
   const accounts = useClaudeAccounts();
   const [error, setError] = useState<string | null>(null);
   if (accounts.length < 2) return null;
@@ -167,13 +180,12 @@ function ClaudeAccounts() {
       .then(() => setError(null))
       .catch((e: Error) => setError(e.message));
   return (
-    <section className="flex flex-col gap-2 border-t border-line pt-4">
-      <h3 className="text-[14px] font-semibold">Claude accounts</h3>
-      <p className="m-0 text-[12.5px] leading-relaxed text-ink-muted">
+    <Card title="CLAUDE ACCOUNTS">
+      <p className="m-0 px-4 pb-2 pt-1 text-[12px] text-ink-muted">
         Sessions on an account other than the default get a dot on the Claude logo and the account's name.
       </p>
       {accounts.map((a) => (
-        <div key={a.dir} className="flex items-center gap-3 text-[12.5px]" title={accountHint(a)}>
+        <div key={a.dir} data-setting="accounts" className="flex items-center gap-3 px-4 py-2 text-[12.5px]" title={accountHint(a)}>
           <AgentIcon a={{ harness: "claude", icon: null }} account={a.dir} />
           {a.default
             ? <span className="w-32 text-ink-muted">Default, not marked</span>
@@ -184,11 +196,12 @@ function ClaudeAccounts() {
                 maxLength={24}
                 aria-label="Account name"
                 placeholder="Name"
-                className="w-32 rounded-md border border-line bg-transparent px-2 py-1 text-[12.5px] outline-none focus:border-copper/60"
+                className="w-32 rounded-md border border-chipline bg-transparent px-2 py-1 text-[12.5px] outline-none focus:border-copper/60"
                 onBlur={(e) => e.target.value.trim() !== a.name && void save(a, { name: e.target.value.trim() })}
                 onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
               />
             )}
+          <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink-muted">{a.email ?? a.dir}</span>
           {!a.default && (
             <span className="flex gap-1.5">
               {ACCOUNT_COLORS.map((c) => (
@@ -204,10 +217,9 @@ function ClaudeAccounts() {
               ))}
             </span>
           )}
-          <span className="min-w-0 truncate text-ink-muted">{a.email ?? a.dir}</span>
         </div>
       ))}
-      {error && <p className="m-0 text-[12px] text-blocked">{error}</p>}
-    </section>
+      {error && <p role="alert" className="m-0 px-4 py-2 text-[12px] text-blocked">{error}</p>}
+    </Card>
   );
 }
