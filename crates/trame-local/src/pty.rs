@@ -2011,7 +2011,7 @@ fn parse_claude_session(file: &Value) -> Option<AgentSession> {
 /// An agent conversation running in a Trame shell, as a handoff to the agent view needs it.
 pub(crate) struct ShellAgent {
     pub agent: &'static str,
-    pub id: String,
+    pub id: Option<String>,
     pub cwd: Option<String>,
     pub pid: u32,
     /// neither working on a turn nor waiting on the user
@@ -2027,12 +2027,13 @@ pub(crate) async fn agent_in_shell(term: &str) -> Option<ShellAgent> {
         .ok()
         .and_then(process_cwd)
         .or_else(|| get(term).map(|t| t.cwd.clone()));
+    let id = (r.agent != "agy" || crate::routes::valid_uuid(&r.session.id)).then_some(r.session.id);
     Some(ShellAgent {
         agent: r.agent,
         cwd,
         pid: r.pid,
         idle: !r.session.busy && r.session.waiting.is_none(),
-        id: r.session.id,
+        id,
     })
 }
 
@@ -2234,7 +2235,7 @@ fn agy_open_id(pid: u32) -> Option<String> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let out = std::process::Command::new("lsof")
+        let out = std::process::Command::new("/usr/sbin/lsof")
             .args(["-Fn", "-p", &pid.to_string()])
             .stderr(std::process::Stdio::null())
             .output()
@@ -2247,8 +2248,25 @@ fn agy_open_id(pid: u32) -> Option<String> {
     }
 }
 
-fn agy_live_session(dir: Option<&Path>, pid: u32, arg_id: Option<&str>) -> Option<AgentSession> {
-    let id = arg_id.map(str::to_owned).or_else(|| agy_open_id(pid))?;
+fn agy_live_session(dir: Option<&Path>, pid: u32, arg_id: Option<&str>) -> AgentSession {
+    let Some(id) = arg_id.map(str::to_owned).or_else(|| agy_open_id(pid)) else {
+        // agy opens its conversation db/lock only after the first prompt
+        return AgentSession {
+            id: format!("agy-{pid}"),
+            name: None,
+            named: false,
+            busy: false,
+            waiting: None,
+            started_at: None,
+            updated_at: None,
+            done: false,
+            follow_ups: None,
+            follow_ups_done: Vec::new(),
+            model: None,
+            account: None,
+            context: None,
+        };
+    };
     let name = dir.and_then(|d| crate::imports::agy_annotation_title(d, &id));
     let named = name.is_some();
     let tr_path = dir.map(|d| {
@@ -2278,7 +2296,7 @@ fn agy_live_session(dir: Option<&Path>, pid: u32, arg_id: Option<&str>) -> Optio
                     .flatten()
             })
     });
-    Some(AgentSession {
+    AgentSession {
         id,
         name,
         named,
@@ -2292,7 +2310,7 @@ fn agy_live_session(dir: Option<&Path>, pid: u32, arg_id: Option<&str>) -> Optio
         model,
         account: None,
         context: None,
-    })
+    }
 }
 
 /// The Claude (by `session_of`), `codex resume`, and `agy` runs under each shell; not what an agent started
@@ -2301,7 +2319,7 @@ fn running_agents(
     all: &[crate::diagnostics::Process],
     shells: &[(String, u32)],
     session_of: impl Fn(u32) -> Option<AgentSession>,
-    agy_of: impl Fn(u32, Option<&str>) -> Option<AgentSession>,
+    agy_of: impl Fn(u32, Option<&str>) -> AgentSession,
 ) -> Vec<Running> {
     let mut out: Vec<Running> = Vec::new();
     for (term, pid) in shells {
@@ -2337,11 +2355,7 @@ fn running_agents(
                     context: None,
                 })
             };
-            let agy = || {
-                is_agy_process(&p)
-                    .then(|| agy_of(p.pid, agy_arg_id(&p)))
-                    .flatten()
-            };
+            let agy = || is_agy_process(&p).then(|| agy_of(p.pid, agy_arg_id(&p)));
             let found = session_of(p.pid)
                 .map(|s| ("claude", s))
                 .or_else(|| codex().map(|s| ("codex", s)))
@@ -2423,18 +2437,18 @@ fn active_agent<'a>(
         Some(record) => (u32::try_from(record.pid).ok()?, record.program()?),
         None => (known?.pid, known?.agent),
     };
-    Some((
-        pid,
-        SavedAgent {
-            kind: kind.to_owned(),
-            session: known.map_or_else(|| term.id.clone(), |r| r.session.id.clone()),
-            name: known.and_then(|r| r.session.name.clone()),
-            named: known.is_some_and(|r| r.session.named),
-            suspended: false,
-            osc: osc.map(ResumeRecord::capture),
-        },
-        known,
-    ))
+    let saved = SavedAgent {
+        kind: kind.to_owned(),
+        session: known.map_or_else(|| term.id.clone(), |r| r.session.id.clone()),
+        name: known.and_then(|r| r.session.name.clone()),
+        named: known.is_some_and(|r| r.session.named),
+        suspended: false,
+        osc: osc.map(ResumeRecord::capture),
+    };
+    if saved.osc.is_none() && resume_command(&saved).is_none() {
+        return None;
+    }
+    Some((pid, saved, known))
 }
 
 /// What the live shells would reopen as.
@@ -3329,6 +3343,8 @@ mod tests {
             proc(52, 50, "agy", &["--hub", "--hub-port=1234"]),
             proc(60, 1, "zsh", &[]),
             proc(61, 60, "agy", &["agy"]),
+            proc(70, 1, "zsh", &[]),
+            proc(71, 70, "agy", &["agy"]),
         ];
         let agy_id = "74a67752-48a8-4e2b-a787-19ad98d013a8";
         let agy_fresh = "3420149f-3b9f-48a4-9c71-8cba238b26bc";
@@ -3338,6 +3354,7 @@ mod tests {
             ("t3".into(), 30),
             ("t4".into(), 50),
             ("t5".into(), 60),
+            ("t6".into(), 70),
         ];
         let claude = |id: &str| AgentSession {
             id: id.into(),
@@ -3363,8 +3380,9 @@ mod tests {
         let agy = |pid, arg_id: Option<&str>| {
             let id = arg_id
                 .map(str::to_owned)
-                .or_else(|| (pid == 61).then(|| agy_fresh.to_owned()))?;
-            Some(AgentSession {
+                .or_else(|| (pid == 61).then(|| agy_fresh.to_owned()))
+                .unwrap_or_else(|| format!("agy-{pid}"));
+            AgentSession {
                 id,
                 name: None,
                 named: false,
@@ -3378,7 +3396,7 @@ mod tests {
                 model: None,
                 account: None,
                 context: None,
-            })
+            }
         };
         assert_eq!(
             json!(running_agents(&all, &shells, session, agy)),
@@ -3391,8 +3409,12 @@ mod tests {
                 {"term":"t2","agent":"codex","id":"x-2","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":21000},
                 {"term":"t4","agent":"agy","id":agy_id,"name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":51000},
                 {"term":"t5","agent":"agy","id":agy_fresh,"name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":61000},
+                {"term":"t6","agent":"agy","id":"agy-71","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":71000},
             ])
         );
+        // agy_live_session still reports a fresh agy process before any conversation file exists
+        let fresh = super::agy_live_session(None, 999_999, None);
+        assert_eq!(fresh.id, "agy-999999");
         assert_eq!(
             agy_id_from_path(&format!(
                 "/u/.gemini/antigravity-cli/presence/{agy_id}.lock"

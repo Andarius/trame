@@ -211,7 +211,9 @@ pub async fn restore(native: &Native) -> usize {
         let history = history(native, provider, session).await;
         let text = |k: &str| r[k].as_str().filter(|v| valid(v)).map(str::to_owned);
         let launch = Launch {
-            mode: text("mode").filter(|m| MODES.contains(&m.as_str())),
+            mode: text("mode")
+                .filter(|m| matches!(provider, Provider::Acp(_)) || MODES.contains(&m.as_str()))
+                .or_else(|| default_mode(provider)),
             model: text("model"),
             effort: text("effort"),
             account: r["account"]
@@ -618,18 +620,20 @@ async fn start(native: &Native, body: &Value) -> Response {
         return json_response(400, json!({"error":"resume must be a session id"}));
     }
     let mode = body["mode"].as_str().map(str::to_owned);
-    // Only Claude accepts a permission mode before session setup.
-    if mode
-        .as_deref()
-        .is_some_and(|m| !MODES.contains(&m) || !provider.modes())
-    {
-        return json_response(400, json!({"error":"unknown permission mode"}));
+    if let Some(m) = mode.as_deref() {
+        let ok = match provider {
+            Provider::Acp(_) => valid(m),
+            _ => provider.modes() && MODES.contains(&m),
+        };
+        if !ok {
+            return json_response(400, json!({"error":"unknown permission mode"}));
+        }
     }
     let (model, effort) = (body["model"].as_str(), body["effort"].as_str());
     if model.into_iter().chain(effort).any(|v| !valid(v)) {
         return json_response(400, json!({"error":"unknown model or effort"}));
     }
-    if matches!(provider, Provider::Acp(_)) && (model.is_some() || effort.is_some()) {
+    if matches!(provider, Provider::Acp(_)) && effort.is_some() {
         return json_response(
             400,
             json!({"error":"select an advertised choice after session setup"}),
@@ -644,8 +648,7 @@ async fn start(native: &Native, body: &Value) -> Response {
         },
     };
     let launch = Launch {
-        // Claude starts in Auto unless asked otherwise
-        mode: mode.or_else(|| (provider == Provider::Claude).then(|| "auto".to_owned())),
+        mode: mode.or_else(|| default_mode(provider)),
         model: model.map(str::to_owned),
         effort: effort.map(str::to_owned),
         account,
@@ -1083,6 +1086,14 @@ fn alive(pid: u32) -> bool {
     i32::try_from(pid).is_ok_and(|p| unsafe { libc::kill(p, 0) } == 0)
 }
 
+fn default_mode(provider: Provider) -> Option<String> {
+    match provider {
+        Provider::Claude => Some("auto".to_owned()),
+        Provider::Acp(p) if p.name == "agy" => Some("auto".to_owned()),
+        _ => None,
+    }
+}
+
 /// `{term}`: move the idle Claude or Gemini (`agy`) conversation of a Trame shell into the agent
 /// view. The CLI exits first (Ctrl+C, as a user would), then the same conversation resumes in its folder.
 async fn from_terminal(native: &Native, body: &Value) -> Response {
@@ -1098,6 +1109,16 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
     let Some(provider) = Provider::parse(agent.agent) else {
         return json_response(409, json!({"error":"unsupported agent for handoff"}));
     };
+    let mode = body["mode"].as_str().map(str::to_owned);
+    if let Some(m) = mode.as_deref() {
+        let ok = match provider {
+            Provider::Acp(_) => valid(m),
+            _ => provider.modes() && MODES.contains(&m),
+        };
+        if !ok {
+            return json_response(400, json!({"error":"unknown permission mode"}));
+        }
+    }
     let label = provider.label();
     if !agent.idle {
         return json_response(
@@ -1126,18 +1147,24 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let started = start_run(
-        native,
-        provider,
-        cwd,
-        Some(agent.id.clone()),
-        Launch::default(),
-    )
-    .await;
+    let resume = agent
+        .id
+        .as_deref()
+        .filter(|id| provider.valid_session(id))
+        .map(str::to_owned);
+    let launch = Launch {
+        mode: mode.or_else(|| default_mode(provider)),
+        ..Launch::default()
+    };
+    let started = start_run(native, provider, cwd, resume.clone(), launch).await;
     // the CLI has left the shell: resume the conversation there rather than lose it
-    if !started.status().is_success() && provider.valid_session(&agent.id) {
-        if let Some(resume) = provider.resume_command(&agent.id) {
-            crate::pty::type_into(term, format!("{resume}\r").as_bytes());
+    if !started.status().is_success() {
+        let cmd = match resume.as_deref() {
+            Some(id) => provider.resume_command(id),
+            None => Some(agent.agent.to_owned()),
+        };
+        if let Some(cmd) = cmd {
+            crate::pty::type_into(term, format!("{cmd}\r").as_bytes());
         }
     }
     started

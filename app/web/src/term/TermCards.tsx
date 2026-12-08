@@ -287,7 +287,7 @@ export function TermCards(
                 }
                 : undefined}
               onAgentView={x.agent === "claude" || x.agent === "agy"
-                ? () => terminalToRun(x.term).then((r) => onSelectAgent(r.id), (e: Error) => setHandoffError(e.message))
+                ? () => terminalToRun(x.term, x.agent as "claude" | "agy").then((r) => onSelectAgent(r.id), (e: Error) => setHandoffError(e.message))
                 : undefined}
               onStop={() => void interruptTerminal(x.term)}
               onSuspend={() => void suspendTerminal(x.term)}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CLOSE_AUTH, CLOSE_GONE, termToken } from "../term/term-api";
+import { readStore } from "../ui/storage";
 import { enumCodec, useLocalStorage } from "../ui/ui";
 import { applyEvent, type P, type Provider, type Reply, type RunState, type RunSummary } from "./agent-run-state";
 
@@ -10,6 +11,37 @@ export type AgentDest = "terminal" | "agent";
 const DEST_CODEC = enumCodec<AgentDest>(["terminal", "agent"]);
 export const useAgentDest = (p: Provider) => useLocalStorage<AgentDest>(`trame:agentDest:${p}`, "terminal", DEST_CODEC);
 
+// Default permission mode for providers that support modes in the agent view (defaults to Auto).
+export const PROVIDER_MODES: Partial<Record<Provider, readonly { value: string; label: string }[]>> = {
+  claude: [
+    { value: "auto", label: "Auto" },
+    { value: "acceptEdits", label: "Accept edits" },
+    { value: "manual", label: "Manual" },
+    { value: "plan", label: "Plan" },
+  ],
+  agy: [
+    { value: "auto", label: "Auto" },
+    { value: "accept-edits", label: "Accept edits" },
+    { value: "default", label: "Ask" },
+    { value: "plan", label: "Plan" },
+  ],
+};
+const MODE_CODECS = Object.fromEntries(
+  Object.entries(PROVIDER_MODES).map(([p, cs]) => [p, enumCodec<string>(cs.map((c) => c.value))]),
+) as Partial<Record<Provider, ReturnType<typeof enumCodec<string>>>>;
+const MODE_KEY = (p: Provider) => `trame:agentMode:${p}`;
+export function readAgentMode(p: Provider): string | undefined {
+  const choices = PROVIDER_MODES[p];
+  if (!choices) return undefined;
+  const raw = readStore(MODE_KEY(p));
+  return raw && choices.some((c) => c.value === raw) ? raw : choices[0].value;
+}
+const STRING_CODEC = { parse: (v: string) => v, stringify: (v: string) => v };
+export function useAgentMode(p: Provider) {
+  const choices = PROVIDER_MODES[p] ?? [];
+  return useLocalStorage<string>(MODE_KEY(p), choices[0]?.value ?? "auto", MODE_CODECS[p] ?? STRING_CODEC);
+}
+
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = await termToken();
   const r = await fetch(path, { ...init, headers: { "content-type": "application/json", "x-trame-term": token } });
@@ -19,13 +51,17 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body as T;
 }
 export const listRuns = () => call<RunSummary[]>("/api/agent/runs");
-export const startRun = (body: { cwd: string; resume?: string; mode?: string; provider?: Provider; account?: string }) =>
-  call<RunSummary>("/api/agent/runs", { method: "POST", body: JSON.stringify(body) });
+export const startRun = (body: { cwd: string; resume?: string; mode?: string; provider?: Provider; account?: string }) => {
+  const mode = body.mode ?? readAgentMode(body.provider ?? "claude");
+  return call<RunSummary>("/api/agent/runs", { method: "POST", body: JSON.stringify({ ...body, ...(mode ? { mode } : {}) }) });
+};
 export const restartRun = (id: string) => call<{ ok: boolean }>(`/api/agent/runs/${id}/restart`, { method: "POST" });
-// an idle run continues in a Trame shell, and an idle shell's Claude in the agent view
+// an idle run continues in a Trame shell, and an idle shell's Claude/Gemini in the agent view
 export const runToTerminal = (id: string) => call<{ term: string }>(`/api/agent/runs/${id}/handoff`, { method: "POST" });
-export const terminalToRun = (term: string) =>
-  call<RunSummary>("/api/agent/handoff", { method: "POST", body: JSON.stringify({ term }) });
+export const terminalToRun = (term: string, provider?: Provider) => {
+  const mode = provider ? readAgentMode(provider) : undefined;
+  return call<RunSummary>("/api/agent/handoff", { method: "POST", body: JSON.stringify({ term, ...(mode ? { mode } : {}) }) });
+};
 // the run already holding a conversation, from a refused start
 export const heldBy = (e: unknown) => ((e as { body?: { run?: string } }).body?.run) ?? null;
 // how a hook posts into a run's inbox: its URL and the run's own secret

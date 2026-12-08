@@ -545,6 +545,8 @@ impl Run {
                         Some((std::mem::take(&mut inner.state.items), inner.state.dropped));
                     inner.state.dropped = 0;
                 }
+                inner.acp.desired_mode.clone_from(&launch.mode);
+                inner.acp.desired_model.clone_from(&launch.model);
                 inner.state.commands.clear();
                 inner.state.models.clear();
                 inner.state.modes.clear();

@@ -496,7 +496,7 @@ const subscribeSessions = (l: () => void) => {
 export const useTermSessions = () => useSyncExternalStore(subscribeSessions, () => sessions);
 export const useUnseenTerms = () => useSyncExternalStore(subscribeSessions, () => unseen);
 // what a session is called: its /rename name, else the agent's own
-export const sessionLabel = (s: TermSession) => s.name ?? s.agent;
+export const sessionLabel = (s: TermSession) => s.name ?? (s.agent === "agy" ? "Gemini" : s.agent);
 
 // opens the dock on the tab holding `term`, focused on it; a shell no tab holds yet (opened elsewhere) gets one
 export async function revealTerminal(term: string) {
