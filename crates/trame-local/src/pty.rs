@@ -2008,8 +2008,9 @@ fn parse_claude_session(file: &Value) -> Option<AgentSession> {
     })
 }
 
-/// The Claude conversation running in a Trame shell, as a handoff needs it.
+/// An agent conversation running in a Trame shell, as a handoff to the agent view needs it.
 pub(crate) struct ShellAgent {
+    pub agent: &'static str,
     pub id: String,
     pub cwd: Option<String>,
     pub pid: u32,
@@ -2017,13 +2018,18 @@ pub(crate) struct ShellAgent {
     pub idle: bool,
 }
 
-pub(crate) async fn claude_in_shell(term: &str) -> Option<ShellAgent> {
+pub(crate) async fn agent_in_shell(term: &str) -> Option<ShellAgent> {
     let r = running_in_shells()
         .await
         .into_iter()
-        .find(|r| r.term == term && r.agent == "claude" && !r.asleep)?;
+        .find(|r| r.term == term && matches!(r.agent, "claude" | "agy") && !r.asleep)?;
+    let cwd = i32::try_from(r.pid)
+        .ok()
+        .and_then(process_cwd)
+        .or_else(|| get(term).map(|t| t.cwd.clone()));
     Some(ShellAgent {
-        cwd: i32::try_from(r.pid).ok().and_then(process_cwd),
+        agent: r.agent,
+        cwd,
         pid: r.pid,
         idle: !r.session.busy && r.session.waiting.is_none(),
         id: r.session.id,
