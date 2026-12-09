@@ -51,6 +51,7 @@ import { PageHeaderMenu, MarkdownPanel } from "./PageHeaderMenu";
 import { usePageAutosave } from "./page-autosave";
 import { commentView, usePageComments } from "./comments-state";
 import { CommentsPanel, CommentsToolbar, OrphanComments } from "./PageComments";
+import { useWave, WavePanel, WaveToggle } from "./WavePanel";
 import { usePageSelection, usePresence } from "./page-hooks";
 
 export function Page(
@@ -107,6 +108,8 @@ export function Page(
   );
   const { pageSelected, setPageSelected, onPageKeyDown } = usePageSelection(page?.title, blocksRef);
   const focused = useFocusedBlock(blocks);
+  // a database attached to this page that is a wave opens beside it
+  const wave = useWave(pageId, page?.databases.map((d) => d.id) ?? []);
 
   const newSubpage = () =>
     createPage({ parent_id: pageId }).then((
@@ -227,6 +230,7 @@ export function Page(
   const cv = commentView(cs, blocks);
   // wide plugin blocks (code cells) want room: the whole page widens so text and they share one edge
   const wide = blocks.some((b) => blockOf(b.type)?.wide);
+  const waveFull = Boolean(wave.udb && wave.mode.open && wave.mode.full);
 
   return (
     <div
@@ -234,7 +238,7 @@ export function Page(
       onKeyDown={onPageKeyDown}
       onMouseDown={() => setPageSelected(false)}
     >
-      <div className="@container min-h-0 flex-1 overflow-y-auto">
+      <div className={`@container min-h-0 flex-1 overflow-y-auto ${waveFull ? "hidden" : ""}`}>
         <div
           className={`mx-auto flex ${wide ? "max-w-[1400px]" : "max-w-[820px]"} flex-col gap-4 px-8 py-7 ${
             pageSelected
@@ -363,6 +367,7 @@ export function Page(
                   </div>
                 );
               })()}
+              {wave.udb && <WaveToggle udb={wave.udb} mode={wave.mode} setMode={wave.setMode} />}
               <PresenceBar people={presence} />
             </div>
           </div>
@@ -618,6 +623,9 @@ export function Page(
 
         </div>
       </div>
+      {wave.udb && wave.mode.open && (
+        <WavePanel udb={wave.udb} blocks={blocks} mode={wave.mode} setMode={wave.setMode} />
+      )}
       <CommentsPanel cv={cv} meId={meId} />
     </div>
   );

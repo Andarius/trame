@@ -192,6 +192,28 @@ body {
   }
 }
 
+/* wave panel: it eases to its new width while the new layout fades in from the side */
+.wave-panel {
+  transition: width 320ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes wave-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+.wave-in {
+  animation: wave-in 300ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wave-panel {
+    transition: none;
+  }
+  .wave-in {
+    animation: none;
+  }
+}
+
 /* no terminal scrollbar: the wheel and Shift+PageUp scroll; the 14px xterm keeps for it stays a right margin */
 .xterm .xterm-scrollable-element > .scrollbar.vertical {
   display: none;
