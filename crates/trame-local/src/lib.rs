@@ -5,6 +5,7 @@
 )]
 
 pub mod agent;
+pub mod artifact_fetch;
 pub mod artifacts;
 pub mod assets;
 pub mod blocking;

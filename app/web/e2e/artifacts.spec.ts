@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 
 // saves its ticks through window.trame.storage, which the Trame window relays to the backend
 const CHECKLIST = `<!doctype html><html><head><title>c</title></head><body>
@@ -31,4 +33,31 @@ test("an artifact saves through the bridge, keeps its versions and restores one"
   expect(versions.versions[0]).toMatchObject({ version: 3, note: "Restored v1" });
 
   await request.post(`/api/artifacts/${id}/delete`);
+});
+
+test("an artifact calls a listed local API through Trame, and asks before a new host", async ({ page, request }) => {
+  const api = createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ seats: 42, path: req.url }));
+  });
+  await new Promise<void>((ready) => api.listen(0, "127.0.0.1", ready));
+  const port = (api.address() as AddressInfo).port;
+  await request.post("/api/settings", { data: { artifactHosts: ["127.0.0.1"] } });
+  const html = `<!doctype html><html><head></head><body><p id="out"></p><p id="err"></p><script>
+trame.fetch("http://127.0.0.1:${port}/seats").then((r) => r.json()).then((d) => { out.textContent = "seats " + d.seats; });
+trame.fetch("https://api.example.com/x").catch((e) => { err.textContent = e.message; });
+</script></body></html>`;
+  const { id } = (await (await request.post("/api/artifacts", { data: { title: "e2e client", html } })).json()) as { id: string };
+
+  await page.goto(`/?view=artifacts&artifact=${id}`);
+  const app = page.frameLocator("iframe[title='e2e client']");
+  await expect(app.getByText("seats 42")).toBeVisible();
+  const ask = page.getByRole("alert").filter({ hasText: "api.example.com" });
+  await ask.getByRole("button", { name: "Deny" }).click();
+  await expect(app.locator("#err")).toContainText("not an allowed host");
+  expect((await (await request.get("/api/settings")).json()).artifactHosts).toEqual(["127.0.0.1"]);
+
+  await request.post("/api/settings", { data: { artifactHosts: [] } });
+  await request.post(`/api/artifacts/${id}/delete`);
+  api.close();
 });

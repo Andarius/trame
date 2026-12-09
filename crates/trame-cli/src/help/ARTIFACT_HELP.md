@@ -26,6 +26,13 @@ does instead; it is shared by every version and syncs to the user's other machin
 
 Up to 64 KB a key and 1 MB an artifact. `tramecli artifact state` reads it back.
 
+`trame.fetch(url, {method, headers, body})` calls an HTTP API through Trame and
+resolves to a standard Response, so the API needs no CORS. The body is a string; only
+the headers the artifact sets are sent. Calls are limited to the hosts in Settings ›
+Artifacts: the user is asked once before a new host, and local addresses (localhost,
+127.0.0.1, 192.168.x.x…) work only once added there. 30 s timeout, 5 MB response.
+A plain fetch() still works for APIs that allow any origin.
+
 Prints `ok: artifact <id> v<n> — trame://artifact/<id>`; report that link (it opens
 the desktop app on the artifact). Needs the running Trame app: artifacts sync to the
 hub but are not served by it.
