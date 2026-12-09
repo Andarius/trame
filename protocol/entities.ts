@@ -9,7 +9,8 @@
 // v8: session_events.model / tokens / cost_usd / agent_name (who wrote a worklog entry, at what cost).
 // v9: sessions.done_at (when a card entered a terminal status).
 // v10: project_repos entity + sessions.repo_id (a project's repos, matched by git remote).
-export const PROTOCOL_VERSION = 10;
+// v11: artifacts, artifact_versions and artifact_state entities (HTML apps agents publish).
+export const PROTOCOL_VERSION = 11;
 
 export const ENTITIES = [
   {
@@ -190,6 +191,18 @@ export const ENTITIES = [
       "updated_at",
       "deleted",
     ],
+  },
+  {
+    name: "artifacts",
+    cols: ["id", "title", "client_id", "session_id", "created_at", "origin", "updated_at", "deleted"],
+  },
+  {
+    name: "artifact_versions",
+    cols: ["id", "artifact_id", "version", "html", "note", "created_at", "origin", "updated_at", "deleted"],
+  },
+  {
+    name: "artifact_state",
+    cols: ["id", "artifact_id", "key", "value", "origin", "updated_at", "deleted"],
   },
   {
     name: "udb_databases",

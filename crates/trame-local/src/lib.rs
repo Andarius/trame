@@ -5,6 +5,7 @@
 )]
 
 pub mod agent;
+pub mod artifacts;
 pub mod assets;
 pub mod blocking;
 pub mod claude_accounts;

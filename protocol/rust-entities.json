@@ -1,5 +1,5 @@
 {
-  "version": 10,
+  "version": 11,
   "entities": [
     {
       "name": "users",
@@ -206,6 +206,45 @@
         "client_id",
         "page_id",
         "created_at",
+        "origin",
+        "updated_at",
+        "deleted"
+      ]
+    },
+    {
+      "name": "artifacts",
+      "cols": [
+        "id",
+        "title",
+        "client_id",
+        "session_id",
+        "created_at",
+        "origin",
+        "updated_at",
+        "deleted"
+      ]
+    },
+    {
+      "name": "artifact_versions",
+      "cols": [
+        "id",
+        "artifact_id",
+        "version",
+        "html",
+        "note",
+        "created_at",
+        "origin",
+        "updated_at",
+        "deleted"
+      ]
+    },
+    {
+      "name": "artifact_state",
+      "cols": [
+        "id",
+        "artifact_id",
+        "key",
+        "value",
         "origin",
         "updated_at",
         "deleted"

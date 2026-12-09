@@ -49,6 +49,22 @@ fn report_html(body: String) -> Response {
     )
         .into_response()
 }
+// like a report, plus forms; no-cache, as a new version keeps the URL
+fn artifact_html(body: String) -> Response {
+    (
+        StatusCode::OK,
+        [
+            ("content-type", "text/html; charset=utf-8"),
+            (
+                "content-security-policy",
+                "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads",
+            ),
+            ("cache-control", "no-cache"),
+        ],
+        body,
+    )
+        .into_response()
+}
 fn text(status: u16, body: &'static str) -> Response {
     (StatusCode::from_u16(status).unwrap(), body).into_response()
 }
@@ -90,6 +106,10 @@ fn report_id(path: &str) -> Option<&str> {
     let id = path.strip_prefix("/report/")?;
     (!id.is_empty() && !id.contains('/')).then_some(id)
 }
+fn artifact_id(path: &str) -> Option<&str> {
+    path.strip_prefix("/artifact/")
+        .filter(|id| crate::routes::valid_uuid(id))
+}
 fn query_path(query: &str) -> String {
     reqwest::Url::parse(&format!("http://localhost/?{query}"))
         .ok()
@@ -104,6 +124,7 @@ pub fn owns(method: &str, path: &str) -> bool {
     (method == "POST" && path == "/api/assets")
         || asset_id(path).is_some()
         || report_id(path).is_some()
+        || (method == "GET" && artifact_id(path).is_some())
         || path == "/report-file"
 }
 
@@ -463,6 +484,25 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
                 report_html(value["html"].as_str().unwrap_or("").to_owned())
             }
             Ok(Ok(_)) => html(404, "report not found".into()),
+            _ => text(500, "Internal Server Error"),
+        };
+    }
+    if let Some(id) = artifact_id(&path) {
+        let id = id.to_owned();
+        // `?v=<n>` picks a version; the latest without it
+        let version = match sessions::query_param(&query, "v").map(|v| v.parse::<i64>()) {
+            None => None,
+            Some(Ok(n)) => Some(n),
+            Some(Err(_)) => return html(404, "artifact not found".into()),
+        };
+        let result = crate::blocking::spawn(move || -> Result<Option<String>> {
+            let mut db = connect(&state)?;
+            crate::artifacts::html(&mut db, &id, version)
+        })
+        .await;
+        return match result {
+            Ok(Ok(Some(body))) => artifact_html(body),
+            Ok(Ok(None)) => html(404, "artifact not found".into()),
             _ => text(500, "Internal Server Error"),
         };
     }

@@ -595,7 +595,7 @@ async fn hub_settings_token_is_trimmed_before_authentication() {
         post.headers.get("authorization").unwrap(),
         "Bearer test-token"
     );
-    assert_eq!(post.headers.get("x-trame-protocol").unwrap(), "10");
+    assert_eq!(post.headers.get("x-trame-protocol").unwrap(), "11");
     server.abort();
 }
 #[tokio::test]

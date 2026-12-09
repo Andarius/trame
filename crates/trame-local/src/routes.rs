@@ -29,6 +29,7 @@ pub fn owns(method: &str, path: &str) -> bool {
         || crate::udb::owns(method, path)
         || crate::sessions::owns(method, path)
         || crate::imports::owns(method, path)
+        || crate::artifacts::owns(method, path)
         || owns_comments(method, path)
     {
         return true;
@@ -167,6 +168,7 @@ fn handle_inner(
     if !db.is_hub()
         && let Some(result) = crate::imports::handle(db, method, path, query, body)
             .or_else(|| crate::repos::handle(db, method, path, query, body))
+            .or_else(|| crate::artifacts::handle(db, method, path, query, body))
     {
         return result;
     }
@@ -325,9 +327,11 @@ fn parses_json(method: &str, path: &str) -> bool {
             "api",
             "pages" | "comments" | "sessions" | "stories" | "statuses" | "tags" | "presence"
             | "fleet" | "settings" | "reports" | "shares" | "page-links" | "open-path" | "udb"
-            | "repos" | "claude-accounts",
+            | "repos" | "claude-accounts" | "artifacts",
         ] => true,
-        ["", "api", "pages" | "repos", _] | ["", "api", "pages", _, "move"] => true,
+        ["", "api", "pages" | "repos" | "artifacts", _]
+        | ["", "api", "pages", _, "move"]
+        | ["", "api", "artifacts", _, "state"] => true,
         ["", "api", "comments", "inbox"] => false,
         ["", "api", "comments", _] | ["", "api", "comments", _, "agent-status"] => true,
         [
