@@ -3,7 +3,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Mutex, OnceLock},
 };
@@ -325,9 +325,156 @@ pub fn handle(
     })
 }
 
+/// The repo holding an existing folder: a worktree's `.git` file leads to its main checkout.
+fn checkout_of(dir: &Path, home: &Path) -> Option<PathBuf> {
+    let repo = dir
+        .ancestors()
+        .take_while(|a| *a != home && a.parent().is_some())
+        .find(|a| a.join(".git").exists())?;
+    let git = repo.join(".git");
+    if git.is_dir() {
+        return Some(repo.to_path_buf());
+    }
+    let linked = std::fs::read_to_string(&git).ok()?;
+    let gitdir = repo.join(linked.strip_prefix("gitdir:")?.trim());
+    // a submodule's gitdir has no `commondir`: it is its own repo
+    let Ok(common) = std::fs::read_to_string(gitdir.join("commondir")) else {
+        return Some(repo.to_path_buf());
+    };
+    let common = gitdir.join(common.trim()).canonicalize().ok()?;
+    Some(common.parent()?.to_path_buf())
+}
+
+/// The folder a Claude scratchpad (`/tmp/claude-<uid>/-home-me-app/<session>/scratchpad/…`) was opened from.
+fn scratchpad_origin(path: &Path) -> Option<PathBuf> {
+    // Claude names the folder after the path with every other character than [A-Za-z0-9] as `-`
+    fn encode(name: &str) -> String {
+        name.chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect()
+    }
+    fn walk(dir: &Path, rest: &str, depth: usize) -> Option<PathBuf> {
+        if depth > 32 {
+            return None;
+        }
+        std::fs::read_dir(dir).ok()?.find_map(|e| {
+            let e = e.ok()?;
+            let name = encode(e.file_name().to_str()?);
+            let after = rest.strip_prefix(name.as_str())?;
+            if !e.path().is_dir() {
+                return None;
+            }
+            if after.is_empty() {
+                return Some(e.path());
+            }
+            walk(&e.path(), after.strip_prefix('-')?, depth + 1)
+        })
+    }
+    let parts: Vec<_> = path.iter().filter_map(|p| p.to_str()).collect();
+    let at = parts.iter().position(|p| *p == "scratchpad")?;
+    let encoded = parts.get(at.checked_sub(2)?)?.strip_prefix('-')?;
+    walk(Path::new("/"), encoded, 0)
+}
+
+/// The main checkout a folder belongs to, also for a deleted worktree: a sibling named `<repo>-<branch>`,
+/// one inside its repo, or one in the scratchpad of an agent started in the repo.
+pub fn main_checkout(path: &Path, home: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    if path.is_dir() {
+        return checkout_of(path, home);
+    }
+    let name = path.file_name()?.to_str()?;
+    let siblings = path.parent().and_then(|p| std::fs::read_dir(p).ok());
+    let sibling = siblings
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| {
+            name.strip_prefix(n.as_str())
+                .is_some_and(|rest| rest.starts_with('-'))
+        })
+        .filter(|n| path.with_file_name(n).join(".git").is_dir())
+        .max_by_key(String::len);
+    if let Some(sibling) = sibling {
+        return Some(path.with_file_name(sibling));
+    }
+    let existing = path.ancestors().find(|a| a.is_dir())?;
+    if let Some(repo) = checkout_of(existing, home) {
+        return Some(repo);
+    }
+    checkout_of(&scratchpad_origin(path)?, home)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_name_their_main_checkout_even_once_deleted() {
+        let root =
+            std::env::temp_dir().join(format!("trame-repos-{}", uuid::Uuid::new_v4().simple()));
+        let home = root.join("home/me");
+        let work = home.join("Work");
+        let at = |p: &str| work.join(p);
+        for repo in ["api", "api-gateway", "api-docs", "ledger"] {
+            std::fs::create_dir_all(at(repo).join(".git")).unwrap();
+        }
+        std::fs::create_dir_all(at("api/src/routes")).unwrap();
+        // repos kept inside another repo's folder
+        std::fs::create_dir_all(at("tools/.git")).unwrap();
+        std::fs::create_dir_all(at("tools/demo/billing/.git")).unwrap();
+        std::fs::create_dir_all(at("notes")).unwrap();
+        // a live sibling worktree, as `git worktree add ../api-retry` leaves it
+        let gitdir = at("api/.git/worktrees/retry");
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::write(gitdir.join("commondir"), "../..\n").unwrap();
+        std::fs::create_dir_all(at("api-retry")).unwrap();
+        std::fs::write(
+            at("api-retry/.git"),
+            format!("gitdir: {}\n", gitdir.display()),
+        )
+        .unwrap();
+        let checkout = |p: PathBuf| {
+            main_checkout(&p, &home).map(|r| r.file_name().unwrap().to_str().unwrap().to_owned())
+        };
+        let encoded: String = at("api")
+            .to_str()
+            .unwrap()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        for (path, want) in [
+            (at("api"), Some("api")),
+            (at("api/src/routes"), Some("api")),
+            (at("api-retry"), Some("api")),
+            (at("api-docs"), Some("api-docs")),
+            // deleted: inside the repo, or a sibling named after it (the longest name wins)
+            (at("api/.scratch/wt-gone"), Some("api")),
+            (at("ledger-null-params"), Some("ledger")),
+            (at("api-gateway-metrics"), Some("api-gateway")),
+            (at("tools/demo/billing-tax"), Some("billing")),
+            (at("tools/demo/gone"), Some("tools")),
+            // a deleted worktree in the scratchpad of an agent started in the repo
+            (
+                root.join(format!(
+                    "tmp/claude-1000/{encoded}/0b1c/scratchpad/wt-search"
+                )),
+                Some("api"),
+            ),
+            (at("notes"), None),
+            (at("unrelated-gone"), None),
+        ] {
+            assert_eq!(
+                checkout(path.clone()).as_deref(),
+                want,
+                "{}",
+                path.display()
+            );
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn normalize_remote_cases() {

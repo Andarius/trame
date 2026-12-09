@@ -17,7 +17,7 @@ import { FollowBar } from "./FollowBar";
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { projectFor } from "./project-for";
 import { claudeEnv, claudeFork } from "./shell-quote";
-import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
 import { keyHint } from "../app/keymap";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), or not at all
@@ -172,6 +172,7 @@ export function TermCards(
     const p = (t?.card && cardOf.get(t.card)?.client_id) || t?.project || projectFor(board, t?.cwd)?.id;
     return p && knownProjects.has(p) ? p : null;
   };
+  useRepoNames(Object.values(terms).flatMap((t) => [t.card ? cardOf.get(t.card)?.repo_path : null, t.cwd]));
   // a project's agents by repo: their card's, else the folder their shell started in; a worktree counts as its repo
   const repoOf = (x: TermSession) => {
     const t = terms[x.term];
