@@ -1,10 +1,51 @@
 import type { ITheme } from "@xterm/xterm";
 import { pressed } from "../app/keymap";
+import { type Resolved, resolvedTheme } from "../ui/theme";
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 export const FONT_STACK = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
-// Trame's own colors, used when no Ghostty config is found
+// the JetBrains terminal's 16 ANSI colors (BLOCK_TERMINAL_* of its Dark and Light schemes)
+const ANSI: Record<Resolved, ITheme> = {
+  dark: {
+    black: "#000000",
+    red: "#f27481",
+    green: "#6bcc62",
+    yellow: "#e0ce70",
+    blue: "#5594fa",
+    magenta: "#c092fa",
+    cyan: "#47ccbd",
+    white: "#ced0d6",
+    brightBlack: "#4e5157",
+    brightRed: "#ff6b7a",
+    brightGreen: "#67ff59",
+    brightYellow: "#ffec1a",
+    brightBlue: "#3399ff",
+    brightMagenta: "#d970ff",
+    brightCyan: "#40ffe9",
+    brightWhite: "#ffffff",
+  },
+  light: {
+    black: "#000000",
+    red: "#c93645",
+    green: "#357d1f",
+    yellow: "#b2a400",
+    blue: "#225cd6",
+    magenta: "#6e32e5",
+    cyan: "#007a80",
+    white: "#bec0c5",
+    brightBlack: "#6c707e",
+    brightRed: "#ff5462",
+    brightGreen: "#3dcc3d",
+    brightYellow: "#d4bb00",
+    brightBlue: "#009dff",
+    brightMagenta: "#d659ff",
+    brightCyan: "#31c4b3",
+    brightWhite: "#d2d4d9",
+  },
+};
+// Trame's own colors, used unless the Ghostty config picks some
 export const theme = (): ITheme => ({
+  ...ANSI[resolvedTheme()],
   background: css("--color-block"),
   foreground: css("--color-ink"),
   cursor: css("--color-copper"),

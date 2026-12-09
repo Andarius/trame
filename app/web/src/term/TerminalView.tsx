@@ -256,7 +256,7 @@ export function TerminalView(
       term.options.fontSize = termFontSize(baseSize);
       refit();
     });
-    // Ghostty's look when found; otherwise follow the app's light/dark switch
+    // Ghostty's colors when its config picks some; otherwise follow the app's light/dark switch
     const restyle = () => {
       const t = { ...(ghostty?.theme ?? theme()), ...scrollbar() };
       term.options.theme = t;
