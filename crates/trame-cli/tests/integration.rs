@@ -105,6 +105,12 @@ async fn fixture(
             {"id":"old00002","type":"text","text":"Old paragraph."}
         ]}),
         ("POST", "/api/pages/page1") => json!({"ok":true}),
+        ("POST", "/api/artifacts") => {
+            json!({"id":"0b5c1d2e-3f40-4a51-8b62-7c83d94ea5f6","version":1})
+        }
+        ("GET", "/api/artifacts/0b5c1d2e-3f40-4a51-8b62-7c83d94ea5f6/state") => {
+            json!({"draft:1":{"size":"M"}})
+        }
         ("POST", "/api/comments") => json!({"id":"comment-1"}),
         ("POST", p) if p.starts_with("/api/comments/") => json!({"ok":true}),
         ("POST", "/api/sessions") => {
@@ -816,9 +822,61 @@ async fn move_reparents_or_moves_to_top_after_checking_pages() {
     server.abort();
 }
 #[tokio::test]
+async fn artifacts_file_under_the_working_directory_and_need_the_app() {
+    const ID: &str = "0b5c1d2e-3f40-4a51-8b62-7c83d94ea5f6";
+    let (base, state, server) = server().await;
+    let port = base.rsplit(':').next().unwrap().parse().unwrap();
+    let scratch = Scratch::new();
+    let output = scratch
+        .command(Some(port))
+        .current_dir(&scratch.0)
+        .args(["artifact", r#"{"title":"Chart","html":"<p/>"}"#])
+        .output()
+        .await
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(&format!("ok: artifact {ID} v1 — trame://artifact/{ID}")),
+        "{stdout} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = scratch
+        .command(Some(port))
+        .args(["artifact", "state", ID, "--prefix", "draft:"])
+        .output()
+        .await
+        .unwrap();
+    let saved: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(saved, json!({"draft:1":{"size":"M"}}));
+    {
+        let state = state.lock().unwrap();
+        let create = state
+            .hits
+            .iter()
+            .find(|h| h.method == "POST" && h.path == "/api/artifacts")
+            .unwrap();
+        let cwd = std::fs::canonicalize(&scratch.0).unwrap();
+        assert_eq!(create.body["repo_path"], json!(cwd.to_string_lossy()));
+        assert!(state.hits.iter().any(|h| h.query == "prefix=draft%3A"));
+    }
+    server.abort();
+    // the hub does not serve artifacts: without the app, a configured hub is not tried
+    let output = scratch
+        .command(None)
+        .env("TRACKER_HUB_API", "http://127.0.0.1:9")
+        .env("TRACKER_HUB_API_TOKEN", "token")
+        .args(["artifact", r#"{"title":"Chart","html":"<p/>"}"#])
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("need the running Trame app"), "{error}");
+}
+#[tokio::test]
 async fn invalid_writer_input_precedes_target_resolution() {
     let scratch = Scratch::new();
-    for command in ["page", "comment"] {
+    for command in ["page", "comment", "artifact"] {
         let output = scratch
             .command(None)
             .args([command, "{bad-json"])
@@ -1717,6 +1775,9 @@ async fn mcp_initialize_lists_and_calls_real_tools() {
         "trame_html_data",
         "trame_report",
         "trame_reports",
+        "trame_artifact",
+        "trame_artifacts",
+        "trame_artifact_state",
         "trame_sync",
     ] {
         assert!(names.contains(&name), "{name}");

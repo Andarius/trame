@@ -158,6 +158,10 @@ fn create(db: &mut Db, body: &Value) -> Result<(u16, Value)> {
         if project.is_null() {
             project = row["client_id"].clone();
         }
+    } else if project.is_null()
+        && let Some(path) = text(body, "repo_path")
+    {
+        project = crate::pages::resolve_home_project(db, path)?;
     }
     if let Some(p) = project.as_str()
         && db

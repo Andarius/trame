@@ -31,6 +31,14 @@ As an agent you can:
   trame_report when you want an answer back.
 - **trame_report** — publish a self-contained HTML report to the Explore view.
 
+## Artifacts
+- **trame_artifact** — publish a self-contained interactive HTML app (a tool, a form, a
+  dashboard the user will use) to the Artifacts view; pass `artifact_id` to publish a new
+  version. Every version is kept and the user can restore any of them. It files under the
+  project owning `repo_path` (pass your working directory) or under the card `session_id`.
+  Report the `trame://artifact/<id>` link it returns.
+- **trame_artifacts** — list them. **trame_artifact_state** — read what one saved.
+
 ## Page Markdown dialect
 %%PAGE_DIALECT%%
 

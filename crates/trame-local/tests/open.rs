@@ -4,7 +4,7 @@ use serde_json::json;
 use trame_local::open;
 
 #[test]
-fn open_resolves_page_and_card_ids_and_refuses_unknown_ones() {
+fn open_resolves_page_card_and_artifact_ids_and_refuses_unknown_ones() {
     let mut t = TestDb::new();
     let page =
         t.db.query("insert into pages(title) values('plan') returning id", &[])
@@ -22,6 +22,15 @@ fn open_resolves_page_and_card_ids_and_refuses_unknown_ones() {
         .as_str()
         .unwrap()
         .to_owned();
+    let artifact =
+        t.db.query(
+            "insert into artifacts(title) values('chart') returning id",
+            &[],
+        )
+        .unwrap()[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
     let unknown = "00000000-0000-4000-8000-00000000abcd";
     for (body, status, query) in [
         (json!({"page_id":page}), 200, Some(format!("page={page}"))),
@@ -36,6 +45,17 @@ fn open_resolves_page_and_card_ids_and_refuses_unknown_ones() {
             200,
             Some(format!("view=card&card={card}")),
         ),
+        (
+            json!({"artifact_id":artifact}),
+            200,
+            Some(format!("view=artifacts&artifact={artifact}")),
+        ),
+        (
+            json!({"id":artifact}),
+            200,
+            Some(format!("view=artifacts&artifact={artifact}")),
+        ),
+        (json!({"artifact_id":page}), 404, None),
         (json!({"page_id":card}), 404, None),
         (json!({"card_id":page}), 404, None),
         (json!({"id":unknown}), 404, None),
@@ -49,7 +69,7 @@ fn open_resolves_page_and_card_ids_and_refuses_unknown_ones() {
 }
 
 #[test]
-fn scheme_links_name_a_page_or_a_card() {
+fn scheme_links_name_a_page_a_card_or_an_artifact() {
     let id = "00000000-0000-4000-8000-00000000abcd";
     let run = id.replace('-', "");
     for (url, expected) in [
@@ -61,6 +81,7 @@ fn scheme_links_name_a_page_or_a_card() {
         (format!("trame://page/{id}"), Some(("page", id))),
         (format!("trame://card/{id}/"), Some(("card", id))),
         (format!("trame://session/{id}?x=1"), Some(("card", id))),
+        (format!("trame://artifact/{id}"), Some(("artifact", id))),
         (
             "trame://board?q=tag%3Aparked".to_owned(),
             Some(("board", "tag:parked")),

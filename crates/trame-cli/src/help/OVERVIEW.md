@@ -5,6 +5,8 @@ Usage: tramecli <command> [args]
 Commands:
   track      create/update this work session's card (JSON on stdin)
   page       create/update a page, or write a session's specs (JSON on stdin)
+  artifact   publish an interactive HTML app or a new version of one (JSON on stdin);
+             `artifact list`, `artifact state <id>` read them back
   comment    add an inline agent comment to a page block (JSON on stdin)
   presence   report what the agent is doing now: working / waiting / idle
   show       read a card (fields, specs, worklog) or a page, by id or Trame URL

@@ -6,8 +6,7 @@ use anyhow::{Result, bail};
 use serde_json::json;
 use std::process::{Command, Stdio};
 
-const USAGE: &str =
-    "usage: tramecli open <page id | card id | Trame URL> | --query '<query>' | --view <name>";
+const USAGE: &str = "usage: tramecli open <page id | card id | artifact id | Trame URL> | --query '<query>' | --view <name>";
 
 /// The kind (`page`, `card`, `board`, `view`, or unknown for a bare id) and target named by the arguments.
 fn parse_args(args: &[String]) -> Option<(Option<&'static str>, String)> {
@@ -21,9 +20,12 @@ fn parse_args(args: &[String]) -> Option<(Option<&'static str>, String)> {
     }
 }
 
-/// The kind (`page`, `card`, `board`, `view`, or unknown for a bare id) and target named by an argument.
+/// The kind (`page`, `card`, `artifact`, `board`, `view`, or unknown for a bare id) and target named by an argument.
 fn parse(input: &str) -> Option<(Option<&'static str>, String)> {
     let input = input.trim();
+    if let Some(id) = artifact_param(input) {
+        return Some((Some("artifact"), id));
+    }
     if let Some((kind, target)) = trame_core::board_link::parse(input) {
         return Some((Some(kind), target));
     }
@@ -36,6 +38,7 @@ fn parse(input: &str) -> Option<(Option<&'static str>, String)> {
         let kind = match kind {
             "page" => "page",
             "card" | "session" => "card",
+            "artifact" => "artifact",
             _ => return None,
         };
         let id = id.split(['?', '#', '/']).next()?;
@@ -48,6 +51,13 @@ fn parse(input: &str) -> Option<(Option<&'static str>, String)> {
         RefKind::Session => None,
     };
     Some((kind, reference.id))
+}
+
+/// The artifact id of an app URL (`…/?view=artifacts&artifact=<id>`).
+fn artifact_param(input: &str) -> Option<String> {
+    let url = reqwest::Url::parse(input).ok()?;
+    let (_, id) = url.query_pairs().find(|(k, _)| k == "artifact")?;
+    parse_session_ref(&id).map(|r| r.id)
 }
 
 /// Whether an installed app handles `trame://` links.
@@ -102,7 +112,7 @@ pub async fn main(args: &[String]) -> Result<i32> {
                     if kind == Some("view") {
                         bail!("no saved view named {id} (save one from the Sessions board)");
                     }
-                    bail!("no page or card with id {id}");
+                    bail!("no page, card or artifact with id {id}");
                 }
                 return Err(error);
             }
@@ -145,6 +155,14 @@ mod tests {
             ),
             (format!("trame://page/{ID}"), Some((Some("page"), ID))),
             (format!("trame://card/{ID}/"), Some((Some("card"), ID))),
+            (
+                format!("trame://artifact/{ID}"),
+                Some((Some("artifact"), ID)),
+            ),
+            (
+                format!("http://127.0.0.1:8787/?view=artifacts&artifact={ID}"),
+                Some((Some("artifact"), ID)),
+            ),
             (
                 "trame://board?q=tag%3Aparked".to_owned(),
                 Some((Some("board"), "tag:parked")),
