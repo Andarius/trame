@@ -5,16 +5,17 @@ import { useBots } from "../agents/bot-api";
 import { botState } from "../agents/bot-faces";
 import { FRONTEND_PLUGINS } from "../plugins";
 import { droppedOutside, popOutAgents, useTermDock, useTermSessions } from "../term/term-api";
-import { BoardIcon, BotIcon, CalendarIcon, ChartIcon, GearIcon, LogoMark, SidebarIcon } from "../ui/icons";
+import { ArtifactIcon, BoardIcon, BotIcon, CalendarIcon, ChartIcon, GearIcon, LogoMark, SidebarIcon } from "../ui/icons";
 import { CountBadge } from "../ui/ui";
 import type { View } from "./view";
 import { WorkspaceBar } from "./WorkspaceBar";
 import { keyHint, useKeymap } from "./keymap";
 
-export const NAV: { key: "sessions" | "agents" | "terminals" | "bots" | "explore" | "insights"; glyph: ReactNode; label: string; view: View }[] = [
+export const NAV: { key: "sessions" | "agents" | "terminals" | "bots" | "artifacts" | "explore" | "insights"; glyph: ReactNode; label: string; view: View }[] = [
   { key: "sessions", glyph: <BoardIcon />, label: "Sessions", view: "board" },
   { key: "terminals", glyph: "›_", label: "Agents", view: "terminals" },
   { key: "bots", glyph: <BotIcon />, label: "Bots", view: "bots" },
+  { key: "artifacts", glyph: <ArtifactIcon />, label: "Artifacts", view: "artifacts" },
   { key: "explore", glyph: "✦", label: "Explore", view: "explore" },
   { key: "insights", glyph: <ChartIcon />, label: "Insights", view: "insights" },
 ];

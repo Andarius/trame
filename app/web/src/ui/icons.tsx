@@ -356,3 +356,10 @@ export const EmbedIcon = ({ size = 14 }: { size?: number }) => (
 export const InfoIcon = ({ size = 14 }: { size?: number }) => (
   <DockSvg size={size}><circle cx="8" cy="8" r="6" /><path d="M8 7.25v4M8 5v.25" /></DockSvg>
 );
+// an app window with a spark: the Artifacts view in the rail
+export const ArtifactIcon = ({ size = 16 }: { size?: number }) => (
+  <DockSvg size={size}><rect x="2" y="2.5" width="12" height="11" rx="2" /><path d="M2 5.5h12M8 7.5l.8 1.7 1.7.8-1.7.8L8 12.5l-.8-1.7-1.7-.8 1.7-.8z" /></DockSvg>
+);
+export const TrashIcon = ({ size = 14 }: { size?: number }) => (
+  <DockSvg size={size}><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5M7 7v3.5M9 7v3.5" /></DockSvg>
+);

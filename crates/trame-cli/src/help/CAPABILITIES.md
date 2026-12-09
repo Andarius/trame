@@ -36,6 +36,7 @@ As an agent you can:
   dashboard the user will use) to the Artifacts view; pass `artifact_id` to publish a new
   version. Every version is kept and the user can restore any of them. It files under the
   project owning `repo_path` (pass your working directory) or under the card `session_id`.
+  Inside, `window.trame.storage` (`get`, `set`, `list`, `remove`) keeps the user's input.
   Report the `trame://artifact/<id>` link it returns.
 - **trame_artifacts** — list them. **trame_artifact_state** — read what one saved.
 
