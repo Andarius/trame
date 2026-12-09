@@ -45,12 +45,12 @@ export const termToken = (fresh = false) => {
   return token;
 };
 
-// Ghostty's font and colors when it is installed (pty.rs reads its config), else null
+// Ghostty's font when it is installed, and its colors when its config sets any (pty.rs), else null
 export type TermTheme = {
   source: string;
   fontFamily: string | null;
   fontSize: number | null;
-  theme: Record<string, string>;
+  theme: Record<string, string> | null;
 };
 let theme: Promise<TermTheme | null> | null = null;
 export const termTheme = () =>
