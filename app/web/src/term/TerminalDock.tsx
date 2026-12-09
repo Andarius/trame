@@ -7,7 +7,7 @@ import { appConfirm, EntityIcon, IconButton, MenuRow, Popover, PresenceDot, useL
 import { needsYou } from "./attention";
 import { ChevronIcon, MaximizeIcon, PinIcon, PlusIcon, PopOutIcon, SidebarIcon, SplitDownIcon, SplitRightIcon, TerminalIcon } from "../ui/icons";
 import { moveIn } from "./move-in";
-import { keysOf, pressed, showCombo } from "../app/keymap";
+import { keyHint, pressed, showCombo } from "../app/keymap";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { TerminalView } from "./TerminalView";
 import {
@@ -409,7 +409,7 @@ export default function TerminalDock(
           <IconButton
             tone="close"
             className="grid h-7 w-7 place-items-center rounded-md hover:bg-hover"
-            title={`new tab: terminal or agent (${keysOf("term.newHere").map((k) => showCombo(k)).join(", ")})`}
+            title={`new tab: terminal or agent (${keyHint("term.newHere")})`}
             aria-label="New terminal or agent"
             onClick={() => void openNew()}
           >
@@ -419,10 +419,10 @@ export default function TerminalDock(
         <div className="flex-1" />
         {canSplit && (
           <>
-            <IconButton tone="close" className="grid h-7 w-7 place-items-center rounded-md hover:bg-hover" title="split right (⌘D, Ctrl+()" aria-label="Split right" onClick={() => split("row")}>
+            <IconButton tone="close" className="grid h-7 w-7 place-items-center rounded-md hover:bg-hover" title={`split right (${keyHint("term.splitRight")})`} aria-label="Split right" onClick={() => split("row")}>
               <SplitRightIcon />
             </IconButton>
-            <IconButton tone="close" className="grid h-7 w-7 place-items-center rounded-md hover:bg-hover" title="split down (⌘⇧D, Ctrl+))" aria-label="Split down" onClick={() => split("col")}>
+            <IconButton tone="close" className="grid h-7 w-7 place-items-center rounded-md hover:bg-hover" title={`split down (${keyHint("term.splitDown")})`} aria-label="Split down" onClick={() => split("col")}>
               <SplitDownIcon />
             </IconButton>
           </>
@@ -442,7 +442,7 @@ export default function TerminalDock(
           <IconButton
             tone="close"
             className="grid h-7 w-7 place-items-center rounded-md hover:bg-hover"
-            title={`${details ? "hide" : "show"} the side panel (${keysOf("app.details").map((k) => showCombo(k)).join(", ")})`}
+            title={`${details ? "hide" : "show"} the side panel (${keyHint("app.details")})`}
             aria-label={details ? "Hide the side panel" : "Show the side panel"}
             onClick={onToggleDetails}
           >
@@ -454,7 +454,7 @@ export default function TerminalDock(
         <IconButton
           tone="close"
           className="grid h-7 w-7 place-items-center rounded-md hover:bg-hover"
-          title={full ? "restore (Ctrl+Shift+`)" : "fill the view (Ctrl+Shift+`)"}
+          title={`${full ? "restore" : "fill the view"} (${showCombo("Ctrl+Shift+`")})`}
           aria-label={full ? "Restore terminal" : "Maximize terminal"}
           onClick={() => setDockMax(!full)}
         >
@@ -463,7 +463,7 @@ export default function TerminalDock(
         <IconButton
           tone="close"
           className="grid h-7 w-7 place-items-center rounded-md hover:bg-hover"
-          title={open ? "hide (Ctrl+`)" : "show (Ctrl+`)"}
+          title={`${open ? "hide" : "show"} (${keyHint("app.agents")})`}
           aria-label={open ? "Hide terminal" : "Show terminal"}
           onClick={() => setDockOpen(!open)}
         >
@@ -815,7 +815,7 @@ function PaneStrip(
       <IconButton
         tone="close"
         className={icon}
-        title={zoomed ? "restore the split (Ctrl+Shift+E)" : "maximize this pane (Ctrl+Shift+E)"}
+        title={`${zoomed ? "restore the split" : "maximize this pane"} (${keyHint("term.zoom")})`}
         aria-label={zoomed ? "Restore split" : "Maximize pane"}
         onClick={onZoom}
       >

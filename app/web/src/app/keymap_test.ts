@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { actionsFor, pressed } from "./keymap";
+import { actionsFor, pressed, showCombo } from "./keymap";
 
 const ev = (key: string, code: string, mods: { ctrl?: boolean; alt?: boolean; shift?: boolean; meta?: boolean } = {}) => ({
   key,
@@ -32,4 +32,15 @@ test("a remapped action drops its defaults, and conflicts list every action on a
   expect(pressed("app.find", ev("k", "KeyK", { ctrl: true }), o)).toBe(true);
   expect(pressed("app.find", ev("p", "KeyP", { ctrl: true }), o)).toBe(false);
   expect(actionsFor("Ctrl+Shift+W", { "app.find": ["Ctrl+Shift+W"] }).map((a) => a.id)).toEqual(["app.find", "term.close"]);
+});
+
+test.each([
+  ["Mod+]", "Ctrl+]", "⌘]"],
+  ["Mod+Shift+P", "Ctrl+Shift+P", "⌘⇧P"],
+  ["Meta+D", "Super+D", "⌘D"],
+  ["Ctrl+Alt+ArrowLeft", "Ctrl+Alt+←", "⌃⌥←"],
+  ["Mod+Enter", "Ctrl+Enter", "⌘↵"],
+])("%s reads %s, or %s on a Mac", (combo, other, mac) => {
+  expect(showCombo(combo, false)).toBe(other);
+  expect(showCombo(combo, true)).toBe(mac);
 });

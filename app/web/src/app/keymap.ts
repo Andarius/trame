@@ -106,11 +106,18 @@ export function parseCombo(s: string): string[] | null {
   return [join([...base, "Ctrl"], key), join([...base, "Meta"], key)];
 }
 
-// how a combo reads: ⌘ on a Mac, Ctrl/⌘ for Mod elsewhere
-export const showCombo = (s: string, mac = isMac()) =>
-  s.replace(/\bMod\+/g, mac ? "⌘" : "Ctrl/⌘+").replace(/\bMeta\+/g, mac ? "⌘" : "Super+")
-    .replace(/\bArrowLeft\b/, "←").replace(/\bArrowRight\b/, "→").replace(/\bArrowUp\b/, "↑").replace(/\bArrowDown\b/, "↓");
-const isMac = () => typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
+// a combo as this OS writes it: `Mod+Shift+P` is ⌘⇧P on a Mac, Ctrl+Shift+P elsewhere
+export function showCombo(s: string, mac = isMac()): string {
+  const k = s.replace(/\bArrowLeft\b/, "←").replace(/\bArrowRight\b/, "→").replace(/\bArrowUp\b/, "↑")
+    .replace(/\bArrowDown\b/, "↓");
+  return mac
+    ? k.replace(/\b(?:Mod|Meta)\+/g, "⌘").replace(/\bCtrl\+/g, "⌃").replace(/\bAlt\+/g, "⌥").replace(/\bShift\+/g, "⇧")
+      .replace(/\bEnter\b/, "↵")
+    : k.replace(/\bMod\+/g, "Ctrl+").replace(/\bMeta\+/g, "Super+");
+}
+export const isMac = () => typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
+// how a Ctrl-click (⌘-click on a Mac) reads
+export const modClick = (mac = isMac()) => (mac ? "⌘-click" : "Ctrl+click");
 
 // Store
 const KEY = "trame:keymap";
@@ -144,6 +151,8 @@ export const useKeymap = () =>
 const byId = new Map(ACTIONS.map((a) => [a.id, a]));
 export const keysOf = (id: string, o: Overrides = overrides): readonly string[] => o[id] ?? byId.get(id)?.keys ?? [];
 export const isDefault = (id: string, o: Overrides = overrides) => !(id in o);
+// an action's shortcuts as this OS writes them, for hints and tooltips
+export const keyHint = (id: string, o: Overrides = overrides) => keysOf(id, o).map((k) => showCombo(k)).join(", ");
 
 export function setKeys(id: string, keys: string[]) {
   const def = byId.get(id)?.keys ?? [];

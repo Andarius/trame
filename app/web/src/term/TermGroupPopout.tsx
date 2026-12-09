@@ -3,7 +3,7 @@ import { type BoardData, getBoard } from "../api";
 import { AgentIcon } from "../agents/agents";
 import { EntityIcon, IconButton, PresenceDot } from "../ui/ui";
 import { DockIcon, PlusIcon } from "../ui/icons";
-import { keysOf, showCombo } from "../app/keymap";
+import { keyHint } from "../app/keymap";
 import { projectFor } from "./project-for";
 import { GROUP_HEAD } from "./TermCards";
 import { POPOUT_CLOSE } from "./TermPopout";
@@ -124,7 +124,7 @@ export function TermGroupPopout({ project }: { project: string }) {
           <IconButton
             tone="close"
             className="grid h-6 w-6 place-items-center rounded-md hover:bg-hover"
-            title={`New terminal or agent (${keysOf("term.newHere").map((k) => showCombo(k)).join(", ")})`}
+            title={`New terminal or agent (${keyHint("term.newHere")})`}
             aria-label="New terminal or agent"
             onClick={() => dispatchEvent(new Event(NEW_TERMINAL))}
           >

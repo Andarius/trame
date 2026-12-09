@@ -8,6 +8,7 @@ import { FRONTEND_PLUGINS } from "../plugins";
 import type { View } from "./view";
 import { workspaceName } from "./WorkspaceBar";
 import { HOME, useWorkspaces } from "./workspaces";
+import { keyHint, showCombo } from "./keymap";
 
 export function HeaderTitle(
   { view, title, cardSession, cardCrumbs, crumbs, pages, currentPage, currentDb, starred, onToggleStar, onOpenPage, onRefresh, cards }: {
@@ -33,11 +34,11 @@ export function HeaderTitle(
   return (
     <>
     <span className="-ml-2 flex shrink-0 items-center">
-      <button type="button" className={nav} title="Back (Alt+← · Ctrl+Alt+← in a terminal)" aria-label="Back" onClick={() => history.back()}>‹</button>
-      <button type="button" className={nav} title="Forward (Alt+→ · Ctrl+Alt+→ in a terminal)" aria-label="Forward" onClick={() => history.forward()}>›</button>
+      <button type="button" className={nav} title={`Back (${showCombo("Alt+ArrowLeft")} · ${showCombo("Ctrl+Alt+ArrowLeft")} in a terminal)`} aria-label="Back" onClick={() => history.back()}>‹</button>
+      <button type="button" className={nav} title={`Forward (${showCombo("Alt+ArrowRight")} · ${showCombo("Ctrl+Alt+ArrowRight")} in a terminal)`} aria-label="Forward" onClick={() => history.forward()}>›</button>
     </span>
     {active && active.id !== HOME && (
-      <span className="flex min-w-0 max-w-[180px] shrink-0 items-center gap-1 text-[13px] text-copper" title="workspace (Ctrl+Tab: previous)">
+      <span className="flex min-w-0 max-w-[180px] shrink-0 items-center gap-1 text-[13px] text-copper" title={`workspace (${keyHint("tabs.previous")}: previous)`}>
         <span className="truncate">{workspaceName(active, cards)}</span>
         <span className="text-ink-muted/50">›</span>
       </span>

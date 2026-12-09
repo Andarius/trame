@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Session } from "../api";
 import { useAgents } from "../agents/agents";
 import { MenuRow, Popover } from "../ui/ui";
-import { keysOf, showCombo, useKeymap } from "./keymap";
+import { keyHint, modClick, useKeymap } from "./keymap";
 import { RailTip } from "./Rail";
 import { closeWorkspaces, HOME, move, rename, setWorkspaces, switchWorkspace, useWorkspaces, type Workspace } from "./workspaces";
 
@@ -52,8 +52,8 @@ export function WorkspaceBar({ cards }: { cards: readonly Session[] | undefined 
               {w.id === HOME ? <span className="text-[15px]">⌂</span> : initials(name)}
               {dot && <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full ring-2 ring-panel" style={{ background: dot }} />}
               <RailTip
-                label={w.id === HOME && ws.list.length === 1 ? "Home · Ctrl+click a card to open it in a tab" : name}
-                hint={i < 9 ? keysOf(`tabs.go${i + 1}`).map((k) => showCombo(k)).join(", ") || undefined : undefined}
+                label={w.id === HOME && ws.list.length === 1 ? `Home · ${modClick()} a card to open it in a tab` : name}
+                hint={i < 9 ? keyHint(`tabs.go${i + 1}`) || undefined : undefined}
               />
             </button>
             {menu === w.id && (

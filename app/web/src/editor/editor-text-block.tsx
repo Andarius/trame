@@ -17,6 +17,7 @@ import {
   setGraphStyle,
   setGraphWide,
 } from "../md/graph";
+import { showCombo } from "../app/keymap";
 
 // React rewrites node.defaultValue on every render of a controlled textarea, which
 // mutates its text child and resets the browser's undo grouping — Ctrl+Z then crawls
@@ -490,31 +491,31 @@ export function SelectionBar({ ctx, b, i, sel }: { ctx: TextCtx; b: TextBlock; i
       actions={[
         {
           label: "B",
-          title: "Bold (Ctrl+B)",
+          title: `Bold (${showCombo("Mod+B")})`,
           cls: "font-bold",
           onClick: () => ctx.applyInline(i, "bold"),
         },
         {
           label: "I",
-          title: "Italic (Ctrl+I)",
+          title: `Italic (${showCombo("Mod+I")})`,
           cls: "italic",
           onClick: () => ctx.applyInline(i, "italic"),
         },
         {
           label: "S",
-          title: "Strikethrough (Ctrl+Shift+S)",
+          title: `Strikethrough (${showCombo("Mod+Shift+S")})`,
           cls: "line-through",
           onClick: () => ctx.applyInline(i, "strike"),
         },
         {
           label: "</>",
-          title: "Code (Ctrl+E)",
+          title: `Code (${showCombo("Mod+E")})`,
           cls: "font-mono !text-[10.5px]",
           onClick: () => ctx.applyInline(i, "code"),
         },
         {
           label: "🔗",
-          title: "Link (Ctrl+K)",
+          title: `Link (${showCombo("Mod+K")})`,
           cls: "!text-[10.5px]",
           onClick: () => ctx.applyLink(i),
         },

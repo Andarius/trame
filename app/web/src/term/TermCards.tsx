@@ -18,6 +18,7 @@ import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { projectFor } from "./project-for";
 import { claudeEnv, claudeFork } from "./shell-quote";
 import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
+import { keyHint } from "../app/keymap";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), or not at all
 const GROUPINGS = ["tree", "paths", "project", "none"] as const;
@@ -660,7 +661,7 @@ export function TermCards(
         <button
           type="button"
           onClick={() => setNewOpen(true)}
-          title="New terminal or agent (Ctrl+T)"
+          title={`New terminal or agent (${keyHint("term.newHere")})`}
           aria-label="New terminal or agent"
           className="mr-1 flex h-5 w-5 items-center justify-center rounded text-[15px] leading-none text-ink-muted hover:bg-active-row hover:text-ink"
         >
@@ -707,7 +708,7 @@ export function TermCards(
       )}
       {agents === 0 && !popped.has(ALL_AGENTS) && (
         <p className="px-2 text-[11.5px] leading-snug text-ink-muted">
-          No agent running. Start one with + above (Ctrl+T), or resume one below.
+          No agent running. Start one with + above ({keyHint("term.newHere")}), or resume one below.
         </p>
       )}
       {pins.length > 0 && (

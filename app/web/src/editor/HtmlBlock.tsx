@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Block } from "../api";
 import { ExpandIcon, IconButton, LIVE_PILL } from "../ui/ui";
+import { showCombo } from "../app/keymap";
 
 type HtmlB = Extract<Block, { type: "html" }>;
 
@@ -282,7 +283,7 @@ export function HtmlBlock(
                 Save
               </button>
               <span className="text-[10.5px] text-ink-muted/60">
-                ⌘⏎ to save · docs can call window.trame.send(data) to hand
+                {showCombo("Mod+Enter")} to save · docs can call window.trame.send(data) to hand
                 results back
               </span>
             </div>

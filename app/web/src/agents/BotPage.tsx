@@ -45,6 +45,7 @@ import {
 } from "./bot-stats";
 import { BotSlackSetup } from "./BotSlack";
 import { BotWiring } from "./BotWiring";
+import { showCombo } from "../app/keymap";
 
 type Tab = "overview" | "wiring" | "settings";
 const TABS: { value: Tab; label: string }[] = [
@@ -749,7 +750,7 @@ function RunComposer({ bot, onRun, onCancel }: { bot: Bot; onRun: (run: string) 
       </div>
       {error && <ErrorNote>{error}</ErrorNote>}
       <div className="flex items-center gap-2">
-        <span className="text-[11px] text-ink-faint">a fresh run · ⌘/Ctrl+Enter</span>
+        <span className="text-[11px] text-ink-faint">a fresh run · {showCombo("Mod+Enter")}</span>
         <Button variant="ghost" className="ml-auto" onClick={onCancel}>Cancel</Button>
         <Button variant="primary" disabled={!task.trim() || busy} onClick={run}>Run</Button>
       </div>
