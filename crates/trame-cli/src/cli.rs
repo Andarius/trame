@@ -1,6 +1,6 @@
 use crate::{
-    agent, board, bot, claude_hook, comment, connectors, db, digest, due, help, mcp, miniapp, open,
-    page, plugin_cmd, plugins, presence, setup,
+    agent, artifact, board, bot, claude_hook, comment, connectors, db, digest, due, help, mcp,
+    miniapp, open, page, plugin_cmd, plugins, presence, setup,
     target::{self, resolve_target},
     track, watch,
 };
@@ -110,6 +110,7 @@ pub async fn run(args: &[String]) -> Result<i32> {
     let topic = match command {
         "track" => Some("TRACK_HELP"),
         "page" => Some("PAGE_HELP"),
+        "artifact" => Some("ARTIFACT_HELP"),
         "comment" => Some("COMMENT_HELP"),
         "presence" => Some("PRESENCE_HELP"),
         "show" => Some("SHOW_HELP"),
@@ -135,6 +136,7 @@ pub async fn run(args: &[String]) -> Result<i32> {
             command,
             "track"
                 | "page"
+                | "artifact"
                 | "comment"
                 | "presence"
                 | "show"
@@ -157,6 +159,7 @@ pub async fn run(args: &[String]) -> Result<i32> {
         let topic = rest.first().and_then(|name| match name.as_str() {
             "track" => Some("TRACK_HELP"),
             "page" => Some("PAGE_HELP"),
+            "artifact" => Some("ARTIFACT_HELP"),
             "comment" => Some("COMMENT_HELP"),
             "presence" => Some("PRESENCE_HELP"),
             "show" => Some("SHOW_HELP"),
@@ -211,6 +214,7 @@ pub async fn run(args: &[String]) -> Result<i32> {
             page::validate(&input)?;
             page::main(&input, &resolve_target().await?).await?;
         }
+        "artifact" => artifact::main(&rest, json_out).await?,
         "comment" => {
             let input = read_json_input(&rest).await?;
             comment::validate(&input)?;

@@ -5,6 +5,7 @@
 )]
 
 pub mod agent;
+pub mod artifact;
 pub mod banner;
 pub mod board;
 pub mod bot;

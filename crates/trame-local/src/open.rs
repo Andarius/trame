@@ -13,6 +13,7 @@ use std::{path::Path, time::Duration};
 pub fn query(kind: &str, id: &str) -> String {
     match kind {
         "page" => format!("page={id}"),
+        "artifact" => format!("view=artifacts&artifact={id}"),
         "agent" => format!("view=terminals&term=agent:{id}"),
         "board" => format!("view=board&group=none&q={}", crate::plugins::encode(id)),
         _ => format!("view=card&card={id}"),
@@ -44,7 +45,7 @@ pub fn link_query(kind: &str, target: &str, settings: &Path) -> Option<String> {
     }
 }
 
-/// The kind and target of a `trame://` link: a `page` or `card` id, a `board` query or a saved `view` name.
+/// The kind and target of a `trame://` link: a `page`, `card` or `artifact` id, a `board` query or a saved `view` name.
 pub fn scheme_target(url: &str) -> Option<(&'static str, String)> {
     if let Some(target) = trame_core::board_link::parse(url) {
         return Some(target);
@@ -61,6 +62,7 @@ pub fn scheme_target(url: &str) -> Option<(&'static str, String)> {
     match kind {
         "page" => Some(("page", id.to_owned())),
         "card" | "session" => Some(("card", id.to_owned())),
+        "artifact" => Some(("artifact", id.to_owned())),
         _ => None,
     }
 }
@@ -121,14 +123,16 @@ pub fn resolve_board(settings: &Path, body: &Value) -> Option<(u16, Value)> {
     ))
 }
 
-/// Resolves a POST /api/open body (`page_id`, `card_id`, or an untyped `id`) to the app query.
+/// Resolves a POST /api/open body (`page_id`, `card_id`, `artifact_id`, or an untyped `id`) to the app query.
 pub fn resolve(db: &mut Db, body: &Value) -> anyhow::Result<(u16, Value)> {
     let (id, kinds): (_, &[&str]) = if let Some(id) = body["page_id"].as_str() {
         (id, &["page"])
     } else if let Some(id) = body["card_id"].as_str() {
         (id, &["card"])
+    } else if let Some(id) = body["artifact_id"].as_str() {
+        (id, &["artifact"])
     } else if let Some(id) = body["id"].as_str() {
-        (id, &["page", "card"])
+        (id, &["page", "card", "artifact"])
     } else {
         return Ok((400, json!({"error":"page_id or card_id required"})));
     };
@@ -136,7 +140,11 @@ pub fn resolve(db: &mut Db, body: &Value) -> anyhow::Result<(u16, Value)> {
         return Ok((400, json!({"error":"invalid id"})));
     }
     for kind in kinds {
-        let table = if *kind == "page" { "pages" } else { "sessions" };
+        let table = match *kind {
+            "page" => "pages",
+            "artifact" => "artifacts",
+            _ => "sessions",
+        };
         let found = db.query(
             &format!("select 1 from {table} where id=$1 and not deleted"),
             &[json!(id)],
@@ -145,7 +153,10 @@ pub fn resolve(db: &mut Db, body: &Value) -> anyhow::Result<(u16, Value)> {
             return Ok((200, json!({"kind":kind,"id":id,"query":query(kind, id)})));
         }
     }
-    Ok((404, json!({"error":"no page or card with that id"})))
+    Ok((
+        404,
+        json!({"error":"no page, card or artifact with that id"}),
+    ))
 }
 
 /// POST /api/open for a view: resolves the id, then hands it to the window (`opened` is false when headless).

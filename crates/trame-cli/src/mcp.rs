@@ -190,6 +190,26 @@ fn tools() -> Vec<Tool> {
             ],
         ),
         tool("trame_reports", &[]),
+        tool(
+            "trame_artifact",
+            &[
+                ("html", "string", true),
+                ("title", "string", false),
+                ("artifact_id", "string", false),
+                ("note", "string", false),
+                ("repo_path", "string", false),
+                ("session_id", "string", false),
+            ],
+        ),
+        tool("trame_artifacts", &[]),
+        tool(
+            "trame_artifact_state",
+            &[
+                ("artifact_id", "string", true),
+                ("key", "string", false),
+                ("prefix", "string", false),
+            ],
+        ),
         tool("trame_sync", &[]),
     ]
 }
@@ -266,6 +286,9 @@ async fn page_id(args: &Value, target: &Target) -> Result<String> {
 pub async fn execute(name: &str, args: &Value) -> Result<Value> {
     if name == "trame_capabilities" {
         return Ok(json!(crate::help::topic("CAPABILITIES")));
+    }
+    if name.starts_with("trame_artifact") {
+        return artifact(name, args).await;
     }
     let target = resolve_target().await?;
     match name {
@@ -380,6 +403,26 @@ pub async fn execute(name: &str, args: &Value) -> Result<Value> {
         "trame_report" => target.post("/api/reports", args).await,
         "trame_reports" => target.get("/api/reports").await,
         "trame_sync" => target.post("/api/sync", &json!({})).await,
+        _ => bail!("unknown tool: {name}"),
+    }
+}
+async fn artifact(name: &str, args: &Value) -> Result<Value> {
+    if name == "trame_artifact" {
+        crate::artifact::validate(args)?;
+    }
+    let target = crate::artifact::target().await?;
+    match name {
+        "trame_artifact" => crate::artifact::write(args, &target).await,
+        "trame_artifacts" => target.get("/api/artifacts").await,
+        "trame_artifact_state" => {
+            crate::artifact::state(
+                &target,
+                required(args, "artifact_id")?,
+                args["key"].as_str(),
+                args["prefix"].as_str(),
+            )
+            .await
+        }
         _ => bail!("unknown tool: {name}"),
     }
 }

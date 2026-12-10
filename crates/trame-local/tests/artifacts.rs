@@ -115,6 +115,19 @@ fn versions_grow_and_restore_publishes_again() {
     }
     let (_, list) = t.request("GET", "/api/artifacts", json!(null));
     assert_eq!(list, json!([]));
+
+    // without a card, it files under the project owning repo_path, like a page
+    t.request(
+        "POST",
+        "/api/sessions",
+        json!({"title":"Repo","client_id":project,"repo_path":"/home/demo/acme"}),
+    );
+    let id = create(
+        &mut t,
+        json!({"title":"Chart","html":"<p/>","repo_path":"/home/demo/acme/web"}),
+    );
+    let (_, a) = t.request("GET", &format!("/api/artifacts/{id}"), json!(null));
+    assert_eq!(a["client_id"], project);
 }
 
 #[test]
