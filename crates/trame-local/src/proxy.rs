@@ -132,6 +132,9 @@ async fn route(state: &Proxy, req: Request<Body>) -> Response {
     if crate::pty::owns(req.uri().path()) {
         return crate::pty::serve(&native.root, req).await;
     }
+    if crate::artifact_fetch::owns(req.method().as_str(), req.uri().path()) {
+        return crate::artifact_fetch::serve(native.clone(), req).await;
+    }
     if crate::platform::owns(req.method().as_str(), req.uri().path()) {
         let response = crate::platform::serve(native.clone(), req).await;
         if response.status().is_success() {

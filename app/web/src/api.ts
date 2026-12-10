@@ -212,6 +212,7 @@ export const getPageEvents = (id: string) =>
 export type FileHit = { path: string; name: string; mtime: string };
 export type Settings = {
   embedHosts: string[]; // hostnames the embed block may frame; empty = embeds off
+  artifactHosts?: string[]; // hostnames artifacts may call through Trame (trame.fetch)
   paths: string[];
   ignore: string[];
   starred: string[];
@@ -283,6 +284,7 @@ export const getSettings = () =>
 export const patchSettings = (
   patch: {
     embedHosts?: string[];
+    artifactHosts?: string[];
     reportPaths?: string[];
     ignorePaths?: string[];
     starredPaths?: string[];

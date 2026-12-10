@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArtifactIcon, LinkIcon, MaximizeIcon, TrashIcon } from "../ui/icons";
 import { appConfirm, Button, EmptyState, IconButton, MenuRow, Popover, POPOVER_FRAME, SECTION_LABEL, timeAgo } from "../ui/ui";
 import {
+  type AllowHost,
   answer,
   type Artifact,
   artifactLink,
@@ -101,6 +102,10 @@ export function ArtifactsPane({ sel, onSelect, onFullScreen }: {
   const [picked, setPicked] = useState<number | null>(null); // an older version; null follows the latest
   const [menu, setMenu] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // hosts the artifact wants to call, waiting for Allow or Deny (first one shown)
+  const [asking, setAsking] = useState<{ host: string; done: (ok: boolean | null) => void }[]>([]);
+  const pending = useRef(asking);
+  pending.current = asking;
   const frame = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
@@ -114,20 +119,33 @@ export function ArtifactsPane({ sel, onSelect, onFullScreen }: {
     getArtifact(id).then((a) => live && setArtifact(a), () => live && (setArtifact(null), setMissing(true)));
     return () => void (live = false);
   }, [id, listed?.updated_at]);
-  // storage calls from the frame: only that frame's window is answered
+  // storage and fetch calls from the frame: only that frame's window is answered
   useEffect(() => {
     if (!id) return;
+    const allow: AllowHost = (host) =>
+      new Promise((resolve) =>
+        setAsking((q) => [...q, {
+          host,
+          done: (ok) => {
+            setAsking((rest) => rest.filter((a) => a.host !== host));
+            resolve(ok);
+          },
+        }])
+      );
     const onMessage = (e: MessageEvent) => {
       const win = frame.current?.contentWindow;
       if (!win || e.source !== win || !isAsk(e.data)) return;
       const ask = e.data;
-      answer(id, ask).then(
+      answer(id, ask, allow).then(
         (value) => win.postMessage({ trame: "reply", id: ask.id, value }, "*"),
         (err: Error) => win.postMessage({ trame: "reply", id: ask.id, error: err.message }, "*"),
       );
     };
     addEventListener("message", onMessage);
-    return () => removeEventListener("message", onMessage);
+    return () => {
+      removeEventListener("message", onMessage);
+      for (const a of pending.current) a.done(null);
+    };
   }, [id]);
   useEffect(() => {
     if (!notice) return;
@@ -231,6 +249,15 @@ export function ArtifactsPane({ sel, onSelect, onFullScreen }: {
           <TrashIcon />
         </IconButton>
       </header>
+      {asking[0] && (
+        <div role="alert" className="flex items-center gap-3 border-b border-line bg-panel px-4 py-2 text-[12.5px] text-ink-soft">
+          <span className="min-w-0 flex-1">
+            This artifact wants to call <b className="text-ink">{asking[0].host}</b> through Trame. Allow it for artifacts?
+          </span>
+          <Button size="sm" onClick={() => asking[0].done(false)}>Deny</Button>
+          <Button size="sm" variant="primary" onClick={() => asking[0].done(true)}>Allow</Button>
+        </div>
+      )}
       {shown !== null && (
         <iframe
           ref={frame}

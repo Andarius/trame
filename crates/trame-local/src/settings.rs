@@ -203,7 +203,7 @@ pub fn explore(path: &Path) -> Result<Value> {
             .collect()
     };
     Ok(
-        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"agySandboxSkipPermissions":s["agySandboxSkipPermissions"].as_bool() == Some(true),"boardViews":normalize_board_views(&s["boardViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
+        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"agySandboxSkipPermissions":s["agySandboxSkipPermissions"].as_bool() == Some(true),"boardViews":normalize_board_views(&s["boardViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>(),"artifactHosts":strings(&s["artifactHosts"])?.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
     )
 }
 
@@ -214,13 +214,15 @@ pub fn save_explore(path: &Path, patch: &Value) -> Result<()> {
                 s[key] = json!(strings(&patch[key])?);
             }
         }
-        if patch["embedHosts"].is_array() {
-            s["embedHosts"] = json!(
-                strings(&patch["embedHosts"])?
-                    .iter()
-                    .map(|h| h.to_lowercase())
-                    .collect::<Vec<_>>()
-            );
+        for key in ["embedHosts", "artifactHosts"] {
+            if patch[key].is_array() {
+                s[key] = json!(
+                    strings(&patch[key])?
+                        .iter()
+                        .map(|h| h.to_lowercase())
+                        .collect::<Vec<_>>()
+                );
+            }
         }
         if matches!(patch["htmlFilter"].as_str(), Some("smart" | "all")) {
             s["htmlFilter"] = patch["htmlFilter"].clone();
@@ -332,19 +334,22 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     #[test]
-    fn embed_hosts_are_trimmed_lowercased_and_persisted() {
+    fn embed_and_artifact_hosts_are_trimmed_lowercased_and_persisted() {
         let root = crate::scratch_root(
             &crate::workspace().join(format!(".scratch/settings-{}", uuid::Uuid::new_v4())),
         )
         .unwrap();
         let file = root.join("settings.json");
-        save_explore(&file, &json!({"embedHosts":[" Grafana.Example.com ", ""]})).unwrap();
-        assert_eq!(
-            explore(&file).unwrap()["embedHosts"],
-            json!(["grafana.example.com"])
-        );
-        save_explore(&file, &json!({"embedHosts":[]})).unwrap();
-        assert_eq!(explore(&file).unwrap()["embedHosts"], json!([]));
+        for key in ["embedHosts", "artifactHosts"] {
+            save_explore(&file, &json!({key:[" Grafana.Example.com ", ""]})).unwrap();
+            assert_eq!(
+                explore(&file).unwrap()[key],
+                json!(["grafana.example.com"]),
+                "{key}"
+            );
+            save_explore(&file, &json!({key:[]})).unwrap();
+            assert_eq!(explore(&file).unwrap()[key], json!([]), "{key}");
+        }
     }
     #[test]
     fn settings_preserve_unknown_fields_hide_secrets_and_write_private_atomic_files() {

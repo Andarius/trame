@@ -296,3 +296,145 @@ fn pulled_artifacts_serve_and_keep_their_state() {
         .unwrap();
     assert_eq!(rows, [json!({"id":state_id,"value":"\"Alex\""})]);
 }
+
+// a stand-in API on this machine: listed by address, as a local service must be
+fn target_api() -> u16 {
+    use axum::{
+        Router,
+        http::HeaderMap,
+        response::Redirect,
+        routing::{get, post},
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(async move {
+                let app = Router::new()
+                    .route(
+                        "/items",
+                        get(|| async { ([("x-demo", "1")], r#"[{"id":1}]"#) }),
+                    )
+                    .route(
+                        "/echo",
+                        post(|headers: HeaderMap, body: String| async move {
+                            format!(
+                                "{}|{body}",
+                                headers
+                                    .get("x-key")
+                                    .and_then(|v| v.to_str().ok())
+                                    .unwrap_or("")
+                            )
+                        }),
+                    )
+                    .route(
+                        "/away",
+                        get(move || async move {
+                            Redirect::temporary(&format!("http://localhost:{port}/items"))
+                        }),
+                    )
+                    .route("/big", get(|| async { "x".repeat(5 * 1024 * 1024 + 1) }));
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                axum::serve(listener, app).await.unwrap();
+            });
+    });
+    port
+}
+
+#[test]
+fn artifacts_call_allowed_hosts_through_trame() {
+    use base64::Engine;
+    let mut t = TestDb::new();
+    let api = target_api();
+    std::fs::write(
+        t.root.join("settings.json"),
+        json!({"artifactHosts":["127.0.0.1"]}).to_string(),
+    )
+    .unwrap();
+    let id = create(&mut t, json!({"title":"Client","html":"<p/>"}));
+    let own = t.base_url();
+    let call = |artifact: &str, request: Value| -> (u16, Value) {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let r = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .post(format!("{own}/api/artifacts/{artifact}/fetch"))
+                .json(&request)
+                .send()
+                .await
+                .unwrap();
+            (r.status().as_u16(), r.json().await.unwrap())
+        })
+    };
+    let body = |r: &Value| {
+        String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(r["body"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap()
+    };
+
+    let (status, r) = call(&id, json!({"url":format!("http://127.0.0.1:{api}/items")}));
+    assert_eq!(
+        (status, &r["status"], body(&r).as_str()),
+        (200, &json!(200), r#"[{"id":1}]"#)
+    );
+    assert!(
+        r["headers"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(["x-demo", "1"]))
+    );
+    // the artifact's own headers and body go through, and only those
+    let (_, r) = call(
+        &id,
+        json!({"url":format!("http://127.0.0.1:{api}/echo"),"method":"post","headers":{"x-key":"k1"},"body":"hi"}),
+    );
+    assert_eq!(body(&r), "k1|hi");
+
+    let trame_port = own.rsplit(':').next().unwrap();
+    for (request, status, error) in [
+        (
+            json!({"url":"https://api.example.com/x"}),
+            403,
+            "not an allowed host",
+        ),
+        (json!({"url":"http://10.1.2.3/"}), 403, "local address"),
+        (
+            json!({"url":format!("http://127.0.0.1:{trame_port}/api/pages")}),
+            403,
+            "Trame itself",
+        ),
+        (
+            json!({"url":format!("http://127.0.0.1:{api}/away")}),
+            502,
+            "redirect refused",
+        ),
+        (
+            json!({"url":format!("http://127.0.0.1:{api}/big")}),
+            502,
+            "over 5 MB",
+        ),
+        (
+            json!({"url":format!("http://127.0.0.1:{api}/items"),"method":"TRACE"}),
+            400,
+            "not allowed",
+        ),
+    ] {
+        let (got, r) = call(&id, request.clone());
+        assert_eq!(got, status, "{request} {r}");
+        assert!(
+            r["error"].as_str().unwrap().contains(error),
+            "{request} {r}"
+        );
+    }
+    let (status, _) = call(
+        "00000000-0000-4000-8000-000000000000",
+        json!({"url":format!("http://127.0.0.1:{api}/items")}),
+    );
+    assert_eq!(status, 404);
+}

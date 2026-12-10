@@ -25,7 +25,7 @@ import { getPreviewSize, PREVIEW_SIZES, type PreviewSize, setPreviewSize } from 
 import { applyTheme, getTheme, type Theme } from "../ui/theme";
 import { pill, seg } from "../modals/modal-ui";
 import { IconButton, SECTION_LABEL } from "../ui/ui";
-import { AgentViewIcon, EmbedIcon, FolderIcon, InfoIcon, KeyboardIcon, MoonIcon, SlidersIcon, SyncIcon, TerminalIcon } from "../ui/icons";
+import { AgentViewIcon, ArtifactIcon, EmbedIcon, FolderIcon, InfoIcon, KeyboardIcon, MoonIcon, SlidersIcon, SyncIcon, TerminalIcon } from "../ui/icons";
 import { dataUriToIcon } from "../udb/cells";
 import { DemoLauncher, useDemoAvailable } from "./Demo";
 import { PluginList, PluginPage, Toggle } from "../plugins/PluginsPage";
@@ -192,7 +192,7 @@ function PathList(
 }
 
 // Settings' pages; a plugin's own page is `plugin:<id>`, listed under Plugins
-type Page = "appearance" | "terminals" | "agents" | "keymap" | "hub" | "explore" | "embeds" | "plugins" | "about";
+type Page = "appearance" | "terminals" | "agents" | "keymap" | "hub" | "explore" | "embeds" | "artifacts" | "plugins" | "about";
 const PAGES: { id: Page; label: string; icon: ReactNode }[] = [
   { id: "appearance", label: "Appearance", icon: <MoonIcon /> },
   { id: "terminals", label: "Terminals", icon: <TerminalIcon /> },
@@ -201,6 +201,7 @@ const PAGES: { id: Page; label: string; icon: ReactNode }[] = [
   { id: "hub", label: "Sync hub", icon: <SyncIcon /> },
   { id: "explore", label: "Explore folders", icon: <FolderIcon /> },
   { id: "embeds", label: "Embeds", icon: <EmbedIcon /> },
+  { id: "artifacts", label: "Artifacts", icon: <ArtifactIcon /> },
   { id: "plugins", label: "Manage plugins", icon: <SlidersIcon /> },
   { id: "about", label: "About Trame", icon: <InfoIcon /> },
 ];
@@ -262,6 +263,7 @@ const S = {
   reports: { page: "explore", label: "Report folders", words: "explore html scan" },
   ignore: { page: "explore", label: "Ignore", words: "explore exclude skip" },
   embedHosts: { page: "embeds", label: "Allowed hosts", words: "iframe embed" },
+  artifactHosts: { page: "artifacts", label: "Allowed hosts", words: "artifact fetch http api network" },
   version: { page: "about", label: "Version", words: "update release" },
   diagnostics: { page: "about", label: "Diagnostics", help: "Memory, CPU, traffic and database figures.", words: "memory cpu" },
   demo: { page: "about", label: "Demo workspace", help: "Sample projects, pages and databases, apart from your data." },
@@ -318,6 +320,7 @@ export function SettingsNav(
       hub: data.hubSource ? "on" : "off",
       explore: data.paths.length ? String(data.paths.length) : "",
       embeds: data.embedHosts?.length ? String(data.embedHosts.length) : "",
+      artifacts: data.artifactHosts?.length ? String(data.artifactHosts.length) : "",
     }
     : {};
   const row = (id: string, text: ReactNode, icon: ReactNode, aside?: ReactNode) => (
@@ -385,7 +388,7 @@ export function SettingsNav(
           <>
             {(["appearance", "terminals", "agents", "keymap"] as const).map(page)}
             {group("SOURCES")}
-            {(["hub", "explore", "embeds"] as const).map(page)}
+            {(["hub", "explore", "embeds", "artifacts"] as const).map(page)}
             {group("PLUGINS")}
             {plugins.map((pl) =>
               row(
@@ -482,6 +485,8 @@ export function Settings(
     ? data && <ExplorePage data={data} saver={saver} />
     : section === "embeds"
     ? data && <EmbedsPage data={data} saver={saver} />
+    : section === "artifacts"
+    ? data && <ArtifactsSettingsPage data={data} saver={saver} />
     : section === "about"
     ? (
       <AboutPage
@@ -962,6 +967,40 @@ function EmbedsPage({ data, saver }: { data: SettingsData; saver: Saver }) {
             addLabel="＋ Add host"
             suggest={false}
             onCommit={(hosts) => void saver.save("embedHosts", { embedHosts: hosts.map((h) => h.toLowerCase()) })}
+          />
+        </Row>
+      </Card>
+    </SettingsPage>
+  );
+}
+
+function ArtifactsSettingsPage({ data, saver }: { data: SettingsData; saver: Saver }) {
+  return (
+    <SettingsPage
+      title="Artifacts"
+      lede={
+        <>
+          Hosts an artifact may call with <code>trame.fetch</code>. Trame makes the call, so the API needs no CORS, and it
+          carries only the headers the artifact sets. An artifact asks before calling a new host; local addresses (localhost,
+          127.0.0.1, 192.168.x.x…) are only reachable once added here.
+        </>
+      }
+    >
+      <Card>
+        <Row
+          id="artifactHosts"
+          label={S.artifactHosts.label}
+          help="A host name or address, like api.example.com or 127.0.0.1."
+          scope="machine"
+          status={saver.status("artifactHosts")}
+          wide
+        >
+          <PathList
+            saved={data.artifactHosts ?? []}
+            placeholder="api.example.com"
+            addLabel="＋ Add host"
+            suggest={false}
+            onCommit={(hosts) => void saver.save("artifactHosts", { artifactHosts: hosts.map((h) => h.toLowerCase()) })}
           />
         </Row>
       </Card>
