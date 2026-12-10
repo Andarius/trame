@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Trame link
+Comment=Opens trame:// links in Trame while it is open, else in Trame (old)
+Exec=@LAUNCHER@ --link %u
+Icon=trame
+NoDisplay=true
+Terminal=false
+MimeType=x-scheme-handler/trame;

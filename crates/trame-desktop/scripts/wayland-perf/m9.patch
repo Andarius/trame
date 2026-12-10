@@ -1,0 +1,143 @@
+diff -uNr a/scripts/compare_gpui.py b/scripts/compare_gpui.py
+--- a/scripts/compare_gpui.py
++++ b/scripts/compare_gpui.py
+@@ -133,6 +133,10 @@
+             'bundle_sha256': BUNDLE_DIGEST, 'isolation': isolation(app, env, data, binary),
+             'namespaces': namespace_attestation(app.process.pid), **timing,
+         }
++        from perf_probes import verify_gpu
++        result['renderer'] = verify_gpu(app.process.pid, 'gpui')
++        result['compositor'] = [line for line in (session.work / 'sway.log').read_text().splitlines()
++                                if any(key in line for key in ('GL renderer', 'GL vendor', 'Creating pixman', 'render node'))]
+         save(args.output, result)
+         if args.calibrate:
+             card_id = next(card['id'] for card in board['sessions'] if TARGET_TITLE in card['title'])
+@@ -184,9 +188,14 @@
+             'LANG': 'C.UTF-8', 'LC_NUMERIC': args.numeric, 'LP_NUM_THREADS': '2', 'LIBGL_ALWAYS_SOFTWARE': '1',
+             'VK_DRIVER_FILES': '/usr/share/vulkan/icd.d/lvp_icd.json', 'PULSE_SERVER': 'unix:/run/no-pulse',
+         }
++        if os.environ.get('PERF_RENDER_NODE'):
++            env.pop('LIBGL_ALWAYS_SOFTWARE')
++            env['VK_DRIVER_FILES'] = '/usr/share/vulkan/icd.d/intel_icd.json'
+         if args.numeric == 'C':
+             env['LC_ALL'] = 'C'
+-        if args.calibrate:
++        if getattr(args, 'wake', False):
++            env['WAYLAND_DEBUG'] = 'client'
++        if args.calibrate or getattr(args, 'wake', False):
+             env.update(TRAME_DESKTOP_TRACE_XTEST='1', TRAME_DESKTOP_TRACE_COMMITS='1')
+         with launched(binary, env, session.work / 'app.log') as app:
+             try:
+diff -uNr a/scripts/compare_measure.py b/scripts/compare_measure.py
+--- a/scripts/compare_measure.py
++++ b/scripts/compare_measure.py
+@@ -88,11 +88,15 @@
+
+
+ def idle(app: AppRun, seconds: float) -> dict:
++    from perf_probes import foreground, resident
++    initial = foreground(app.process.pid)
+     baseline = app_processes(app.process.pid)
+     start = time.monotonic()
+     time.sleep(seconds)
+     later = app_processes(app.process.pid)
+     elapsed = time.monotonic() - start
++    final = foreground(app.process.pid)
++    memory = resident(app.process.pid)
+     old_ticks = {(item['pid'], item['start_ticks']): item['ticks'] for item in baseline}
+     if old_ticks.keys() != {(item['pid'], item['start_ticks']) for item in later}:
+         raise RuntimeError('The application process tree changed during idle sampling')
+@@ -108,7 +112,8 @@
+         return {'rss_kib': sum(row['rss_kib'] for row in rows), 'pss_kib': sum(row['pss_kib'] for row in rows),
+                 'cpu_percent_one_core': 100 * sum(row['idle_ticks'] for row in rows) / (os.sysconf('SC_CLK_TCK') * elapsed)}
+
+-    return {'seconds': elapsed, 'including_postgres': aggregate(later),
++    return {'seconds': elapsed, 'main_thread_before': initial, 'main_thread_after': final, 'memory': memory,
++            'including_postgres': aggregate(later),
+             'excluding_postgres': aggregate([row for row in later if not row['postgres']]), 'processes': later}
+
+
+@@ -304,6 +309,8 @@
+     env.update(PATH='/usr/bin:/bin', SHELL='/bin/sh', TRAME_DEMO='1', LIBGL_ALWAYS_SOFTWARE='1', LP_NUM_THREADS='2',
+                TERM='xterm-256color',
+                PULSE_SERVER=f'unix:{private}/no-pulse', LANG='C.UTF-8', LC_NUMERIC=numeric)
++    if os.environ.get('PERF_RENDER_NODE'):
++        env.pop('LIBGL_ALWAYS_SOFTWARE')
+     if numeric == 'C':
+         env['LC_ALL'] = numeric
+     data = private / 'n'
+@@ -331,6 +338,18 @@
+
+
+ def isolation(app: AppRun, env: dict, root: Path, binary: Path) -> dict:
++    # A descendant can be temporarily non-dumpable during exec.
++    deadline = time.monotonic() + 2
++    while True:
++        try:
++            return inspect_isolation(app, env, root, binary)
++        except PermissionError:
++            if time.monotonic() >= deadline:
++                raise
++            time.sleep(.025)
++
++
++def inspect_isolation(app: AppRun, env: dict, root: Path, binary: Path) -> dict:
+     process = PROC / str(app.process.pid)
+     actual = dict(item.split('=', 1) for item in (process / 'environ').read_bytes().decode().split('\0') if '=' in item)
+     for key in ('HOME', 'XDG_RUNTIME_DIR', 'XDG_DATA_HOME', 'DBUS_SESSION_BUS_ADDRESS', 'TRAME_LOCAL_DIR',
+@@ -433,6 +452,10 @@
+                   'bytecode_sha256': binary_digest(binary.with_name('gallery.hbc')),
+                   'bundle_sha256': binary_digest(root / 'bundle.json'), 'isolation': isolation(app, env, root, binary),
+                   'namespaces': namespace_attestation(app.process.pid), **timing}
++        from perf_probes import verify_gpu
++        result['renderer'] = verify_gpu(app.process.pid, 'nitro')
++        result['compositor'] = [line for line in (session.work / 'sway.log').read_text().splitlines()
++                                if any(key in line for key in ('GL renderer', 'GL vendor', 'Creating pixman', 'render node'))]
+         save(args.output, result)
+         if args.calibrate:
+             calibrate(args.output, app, controls, api, pixels, board, Path(env['HOME']))
+diff -uNr a/scripts/compare_namespace.py b/scripts/compare_namespace.py
+--- a/scripts/compare_namespace.py
++++ b/scripts/compare_namespace.py
+@@ -52,13 +52,23 @@
+     with tempfile.TemporaryDirectory(prefix=f'{product[0]}-', dir=SCRATCH) as private:
+         short_bind = ['--bind', private, '/p'] if short_scratch else []
+         backend_mount = [] if product == 'nitro' else ['--dir', str(manifest), '--symlink', private, str(expected_scratch)]
++        overlay = Path(os.environ['PERF_HARNESS_OVERLAY'])
++        node = os.environ.get('PERF_RENDER_NODE')
++        devices = ['--dev-bind', node, node, '--setenv', 'PERF_RENDER_NODE', node] if node else []
++        extra = ['--ro-bind', str(overlay / 'scripts'), str(ROOT / 'scripts')]
++        if node:
++            extra += ['--ro-bind', os.environ['PERF_WLROOTS'], str(cache / 'wayland/lib/libwlroots-0.18.so')]
++        if candidate := os.environ.get('PERF_GPUI_BINARY'):
++            if product != 'gpui':
++                raise ValueError('A GPUI candidate requires the GPUI benchmark')
++            extra += ['--ro-bind', candidate, str((resources / PACKAGES[product][1]).resolve(strict=True))]
+         namespace = [
+             'bwrap', '--unshare-user', '--unshare-pid', '--unshare-net', '--unshare-ipc', '--unshare-uts',
+             '--die-with-parent', '--new-session', '--clearenv',
+             *system, '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--tmpfs', '/run',
+             '--ro-bind', str(git), str(git), '--ro-bind', str(cache / 'wayland'), str(cache / 'wayland'),
+             '--ro-bind', str(ROOT), str(ROOT), '--bind', str(SCRATCH), str(SCRATCH),
+-            '--ro-bind', str(resources), str(resources), *short_bind, *backend_mount, '--chdir', str(ROOT),
++            '--ro-bind', str(resources), str(resources), *short_bind, *backend_mount, *devices, *extra, '--chdir', str(ROOT),
+             '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'LANG', 'C.UTF-8',
+             '--setenv', 'TRAME_COMPARE_NAMESPACE_SCRATCH', private,
+             '--setenv', 'TRAME_COMPARE_NAMESPACE_PRODUCT', product,
+diff -uNr a/scripts/harness/session.py b/scripts/harness/session.py
+--- a/scripts/harness/session.py
++++ b/scripts/harness/session.py
+@@ -206,8 +206,11 @@
+         )
+         log = self.work / 'sway.log'
+         binaries = wayland_bin()
++        renderer = {'WLR_RENDERER': 'pixman'}
++        if node := os.environ.get('PERF_RENDER_NODE'):
++            renderer = {'WLR_RENDERER': 'gles2', 'WLR_RENDER_DRM_DEVICE': node}
+         compositor = self.spawn(
+-            [binaries / 'sway', '-c', config], log,
+-            env={'WLR_BACKENDS': 'headless', 'WLR_RENDERER': 'pixman', 'WLR_HEADLESS_OUTPUTS': '1'},
++            [binaries / 'sway', '-d', '-c', config], log,
++            env={'WLR_BACKENDS': 'headless', **renderer, 'WLR_HEADLESS_OUTPUTS': '1'},
+         )
+         runtime = Path(self.env['XDG_RUNTIME_DIR'])

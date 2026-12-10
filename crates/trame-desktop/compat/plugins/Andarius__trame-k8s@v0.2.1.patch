@@ -1,0 +1,613 @@
+diff --git a/web/Graph.tsx b/web/Graph.tsx
+index 8dee758..e6e5e48 100644
+--- a/web/Graph.tsx
++++ b/web/Graph.tsx
+@@ -1,18 +1,9 @@
+ // Force-directed drawing of a GraphData, in the manner of Trame's sessions graph.
++// GPUI host: no SVG DOM for d3-selection, d3-zoom and d3-drag, so the same simulation draws on the host's canvas
++// element with its own zoom, pan and drag (Trame's compat/plugins patch).
+ import { useEffect, useRef, useState } from "react";
+-import { drag } from "d3-drag";
+-import {
+-  forceCollide,
+-  forceLink,
+-  forceManyBody,
+-  forceSimulation,
+-  forceX,
+-  forceY,
+-  type SimulationLinkDatum,
+-  type SimulationNodeDatum,
+-} from "d3-force";
+-import { select } from "d3-selection";
+-import { zoom, zoomIdentity, zoomTransform, type ZoomTransform } from "d3-zoom";
++import * as d3 from "d3-force";
++import type { SimulationLinkDatum, SimulationNodeDatum } from "d3-force";
+ import { filterTerm, type GLink, type GNode, type GraphData, type Ref } from "./graph-model.ts";
+ 
+ type Node = GNode & SimulationNodeDatum & { side?: Side };
+@@ -41,6 +32,21 @@ const TUNE: Record<Layout, { dist: number; charge: number; push: number }> = {
+ const RING = 90;
+ const PICK_EVERY = 10; // ticks between side choices, so labels do not flutter
+ 
++// the host's native d3 ticks (Trame's src/force.rs) when it has them: Hermes runs these forces too slowly
++type LabelGeometry = { label: boolean; r: number; w: number; fs: number; h: number; half: number };
++type NativeForces = typeof d3 & {
++  forceLabelBoxes: (geometry: LabelGeometry[], push: number, pickEvery: number) => d3.Force<Node, Link>;
++  forceRingsTo: (info: [number, number][], ring: number) => d3.Force<Node, Link>;
++};
++const nativeForces = () => (globalThis as { __trameGpuiForce?: NativeForces }).__trameGpuiForce;
++
++// box()'s sizes, for the native label force
++function labelGeometry(n: Node): LabelGeometry {
++  const fs = n.label ? fontOf(n) : 0;
++  const w = n.label ? n.label.length * fs * 0.55 : 0;
++  return { label: !!n.label, r: n.r, w, fs, h: Math.max(n.r, fs * 0.6) + 2, half: Math.max(n.r, w / 2) + 2 };
++}
++
+ // the dot-plus-label box with the label on that side (the dot alone when there is no label)
+ function box(n: Node, side: Side): Box {
+   const fs = n.label ? fontOf(n) : 0;
+@@ -62,15 +68,27 @@ const overlap = (a: Box, b: Box) =>
+ // overlaps least. Not scaled by alpha, like forceCollide, so it still wins once the tethers have cooled.
+ function forceLabels(nodes: Node[], push: number) {
+   let tick = 0;
++  let x0 = new Float64Array(0), x1 = x0, y0 = x0, y1 = x0;
++  let order: number[] = [];
+   return () => {
+     if (tick++ % PICK_EVERY === 0) {
+       const current = nodes.map((n) => box(n, n.side ?? "r"));
++      // by left edge: only the boxes starting less than the widest box before a candidate can overlap it
++      const starts = current.map((_, i) => i).sort((a, b) => current[a].x0 - current[b].x0);
++      const lefts = starts.map((i) => current[i].x0);
++      const widest = current.reduce((w, b) => Math.max(w, b.x1 - b.x0), 0);
+       nodes.forEach((n, i) => {
+         if (!n.label) return;
+         const cost = (side: Side) => {
+           let sum = 0;
+           const c = box(n, side);
+-          for (let j = 0; j < nodes.length; j++) if (j !== i) sum += overlap(c, current[j]);
++          let lo = 0, hi = lefts.length;
++          while (lo < hi) {
++            const mid = (lo + hi) >> 1;
++            if (lefts[mid] < c.x0 - widest) lo = mid + 1;
++            else hi = mid;
++          }
++          for (let k = lo; k < lefts.length && lefts[k] < c.x1; k++) if (starts[k] !== i) sum += overlap(c, current[starts[k]]);
+           return sum;
+         };
+         const now = cost(n.side ?? "r");
+@@ -86,33 +104,52 @@ function forceLabels(nodes: Node[], push: number) {
+         n.side = best;
+       });
+     }
+-    const boxes = nodes.map((n) => ({ n, ...box(n, n.side ?? "r") })).sort((a, b) => a.x0 - b.x0);
+-    for (let i = 0; i < boxes.length; i++) {
+-      const a = boxes[i];
+-      for (let j = i + 1; j < boxes.length && boxes[j].x0 < a.x1; j++) {
+-        const b = boxes[j];
+-        const ox = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+-        const oy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
++    // boxes by left edge, kept sorted from the last tick (insertion sort: they barely move between ticks)
++    const n = nodes.length;
++    if (x0.length !== n) [x0, x1, y0, y1, order] = [new Float64Array(n), new Float64Array(n), new Float64Array(n), new Float64Array(n), nodes.map((_, i) => i)];
++    for (let i = 0; i < n; i++) {
++      const b = box(nodes[i], nodes[i].side ?? "r");
++      x0[i] = b.x0;
++      x1[i] = b.x1;
++      y0[i] = b.y0;
++      y1[i] = b.y1;
++    }
++    for (let k = 1; k < n; k++) {
++      const i = order[k], at = x0[i];
++      let m = k - 1;
++      while (m >= 0 && x0[order[m]] > at) {
++        order[m + 1] = order[m];
++        m--;
++      }
++      order[m + 1] = i;
++    }
++    for (let k = 0; k < n; k++) {
++      const i = order[k];
++      for (let m = k + 1; m < n && x0[order[m]] < x1[i]; m++) {
++        const j = order[m];
++        const ox = Math.min(x1[i], x1[j]) - Math.max(x0[i], x0[j]);
++        const oy = Math.min(y1[i], y1[j]) - Math.max(y0[i], y0[j]);
+         if (ox <= 0 || oy <= 0) continue;
++        const a = nodes[i], b = nodes[j];
+         if (oy <= ox) {
+-          const s = oy * 0.5 * push, sign = a.n.y! < b.n.y! ? -1 : 1;
+-          a.n.vy! += sign * s;
+-          b.n.vy! -= sign * s;
++          const s = oy * 0.5 * push, sign = a.y! < b.y! ? -1 : 1;
++          a.vy! += sign * s;
++          b.vy! -= sign * s;
+         } else {
+-          const s = ox * 0.5 * push, sign = a.n.x! < b.n.x! ? -1 : 1;
+-          a.n.vx! += sign * s;
+-          b.n.vx! -= sign * s;
++          const s = ox * 0.5 * push, sign = a.x! < b.x! ? -1 : 1;
++          a.vx! += sign * s;
++          b.vx! -= sign * s;
+         }
+       }
+     }
+   };
+ }
+ 
+-// rings around each root (a node nothing points at): its hubs at RING, their children at 2·RING, …
+-function forceRings(nodes: Node[], links: Link[], ring: number) {
++// each node's root (a node nothing points at) and its depth under it
++function roots(nodes: Node[], links: Link[]) {
+   const parent = new Map<Node, Node>();
+   for (const l of links) if (!parent.has(l.target)) parent.set(l.target, l.source);
+-  const info = nodes.map((n) => {
++  return nodes.map((n) => {
+     let root = n, depth = 0;
+     while (parent.has(root) && depth < 20) {
+       root = parent.get(root)!;
+@@ -120,6 +157,17 @@ function forceRings(nodes: Node[], links: Link[], ring: number) {
+     }
+     return { root, depth };
+   });
++}
++
++// roots() as [root index or -1, depth], for the native ring force
++function ringInfo(nodes: Node[], links: Link[]): [number, number][] {
++  const index = new Map(nodes.map((n, i) => [n, i]));
++  return roots(nodes, links).map(({ root, depth }) => [depth ? index.get(root)! : -1, depth]);
++}
++
++// rings around each root: its hubs at RING, their children at 2·RING, …
++function forceRings(nodes: Node[], links: Link[], ring: number) {
++  const info = roots(nodes, links);
+   return (alpha: number) => {
+     nodes.forEach((n, i) => {
+       const { root, depth } = info[i];
+@@ -134,6 +182,20 @@ function forceRings(nodes: Node[], links: Link[], ring: number) {
+ 
+ // positions survive polls and view switches, so a refresh doesn't reshuffle the graph
+ const placed = new Map<string, { x: number; y: number }>();
++const views = new Map<string, View>();
++
++type View = { k: number; x: number; y: number };
++type Point = [number, number];
++type Shape = { color: string; opacity?: number } & (
++  | { kind: "circle"; x: number; y: number; radius: number }
++  | { kind: "path"; points: Point[]; stroke?: number }
++  | { kind: "text"; x: number; y: number; text: string; size: number; align?: "start" | "center" | "end"; weight?: number }
++);
++type Pointer = { clientX: number; clientY: number; button?: number; currentTarget: unknown };
++const pointOf = (e: Pointer) => {
++  const box = (e.currentTarget as { getBoundingClientRect(): { left: number; top: number } }).getBoundingClientRect();
++  return { x: e.clientX - box.left, y: e.clientY - box.top };
++};
+ 
+ export default function Graph({ graph, viewKey, layout, onSelect, onFilter }: {
+   graph: GraphData;
+@@ -142,25 +204,31 @@ export default function Graph({ graph, viewKey, layout, onSelect, onFilter }: {
+   onSelect: (ref: Ref) => void;
+   onFilter: (term: string) => void;
+ }) {
+-  const svgRef = useRef<SVGSVGElement>(null);
++  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
++  const [view, setView] = useState<View>(() => views.get(viewKey) ?? { k: 1, x: 0, y: 0 });
++  const [hover, setHover] = useState<Node | null>(null);
+   const [tip, setTip] = useState<{ lines: string[]; x: number; y: number } | null>(null);
+-  const select$ = useRef(onSelect);
+-  select$.current = onSelect;
+-  const filter$ = useRef(onFilter);
+-  filter$.current = onFilter;
++  const [, setTick] = useState(0);
++  const sim = useRef<{ nodes: Node[]; links: Link[]; restart: (target: number) => void } | null>(null);
++  const press = useRef<{ x: number; y: number; node: Node | null; moved: boolean } | null>(null);
++  const clicked = useRef<Node | null>(null);
+ 
+   // rebuild only when what is drawn changes, not on every poll
+   const shape = JSON.stringify([
+     viewKey,
+     layout,
+-    graph.nodes.map((n) => [n.id, n.label, n.color, n.hollow, n.pulse, n.logo, n.tip]),
++    // not the tips: a workload's says how long ago it rolled out, which would lay the graph out again every poll
++    graph.nodes.map((n) => [n.id, n.label, n.color, n.hollow, n.pulse, n.logo]),
+     graph.links.map((l) => [l.source, l.target, l.color, l.label]),
+   ]);
++  const setViewOf = (next: View) => {
++    views.set(viewKey, next);
++    setView(next);
++  };
+ 
+   useEffect(() => {
+-    const el = svgRef.current;
+-    if (!el) return;
+-    const { width, height } = el.getBoundingClientRect();
++    if (!size) return;
++    const { width, height } = size;
+     const pos = (id: string) => placed.get(`${viewKey}|${id}`);
+     const nodes: Node[] = graph.nodes.map((n) => ({ ...n, ...pos(n.id) }));
+     const byId = new Map(nodes.map((n) => [n.id, n]));
+@@ -168,181 +236,217 @@ export default function Graph({ graph, viewKey, layout, onSelect, onFilter }: {
+       .filter((l) => byId.has(l.source) && byId.has(l.target))
+       .map((l) => ({ ...l, source: byId.get(l.source)!, target: byId.get(l.target)! }));
+     const fresh = nodes.some((n) => n.x === undefined);
+-
+-    const svg = select(el);
+-    svg.selectAll("*").remove();
+-    const defs = svg.append("defs");
+-    defs.append("clipPath").attr("id", `k8s-dot-${viewKey}`).attr("clipPathUnits", "objectBoundingBox")
+-      .append("circle").attr("cx", 0.5).attr("cy", 0.5).attr("r", 0.5);
+-    defs.append("marker").attr("id", `k8s-arrow-${viewKey}`).attr("viewBox", "0 -4 8 8").attr("refX", 8)
+-      .attr("markerWidth", 6).attr("markerHeight", 6).attr("orient", "auto")
+-      .append("path").attr("d", "M0,-4L8,0L0,4").attr("fill", LINE);
+-    const world = svg.append("g");
+-
+-    const link = world.append("g").selectAll("path").data(links.filter((l) => !l.hidden)).join("path")
+-      .attr("fill", "none")
+-      .attr("stroke", (d) => d.color ?? LINE)
+-      .attr("stroke-width", (d) => d.width ?? 0.9)
+-      .attr("stroke-dasharray", (d) => (d.dashed ? "3 2" : null))
+-      .attr("vector-effect", "non-scaling-stroke")
+-      .attr("marker-end", (d) => (d.arrow ? `url(#k8s-arrow-${viewKey})` : null));
+-    const linkLabel = world.append("g").attr("pointer-events", "none").selectAll("text")
+-      .data(links.filter((l) => l.label)).join("text")
+-      .attr("font-size", 8.5).attr("text-anchor", "middle").attr("fill", (d) => d.color ?? "var(--color-ink-muted)")
+-      .attr("paint-order", "stroke").attr("stroke", BG).attr("stroke-width", 3)
+-      .text((d) => d.label!);
+-    const pulse = world.append("g").attr("pointer-events", "none").selectAll("circle")
+-      .data(nodes.filter((n) => n.pulse)).join("circle")
+-      .attr("class", "k8s-pulse").attr("fill", "none").attr("stroke", (d) => d.color).attr("r", (d) => d.r);
+-    const node = world.append("g").selectAll<SVGCircleElement, Node>("circle").data(nodes).join("circle")
+-      .attr("r", (d) => d.r)
+-      .attr("fill", (d) => (d.hollow ? BG : d.ringColor ? d.color : d.logo ? "var(--color-canvas)" : d.color))
+-      .attr("fill-opacity", (d) => (d.ringColor && !d.hollow ? 0.18 : 1))
+-      .attr("stroke", (d) => (d.hollow || d.logo || d.ringColor ? d.ringColor ?? d.color : BG))
+-      .attr("stroke-width", (d) => (d.ringColor ? 2 : d.hollow || d.logo ? 1.6 : 1))
+-      .attr("stroke-dasharray", (d) => (d.dashed ? "2 1.5" : null))
+-      .style("cursor", (d) => (d.ref ? "pointer" : "grab"));
+-    const logo = world.append("g").attr("pointer-events", "none").selectAll("image")
+-      .data(nodes.filter((n) => n.logo)).join("image")
+-      .attr("href", (d) => d.logo!)
+-      .attr("width", (d) => d.r * 1.2).attr("height", (d) => d.r * 1.2)
+-      .attr("preserveAspectRatio", "xMidYMid meet")
+-      .attr("clip-path", `url(#k8s-dot-${viewKey})`)
+-      .on("error", function () {
+-        select(this).remove();
+-      });
+-    const glyph = world.append("g").attr("pointer-events", "none").selectAll("text")
+-      .data(nodes.filter((n) => !n.logo && (n.kind === "cluster" || n.kind === "internet"))).join("text")
+-      .attr("text-anchor", "middle").attr("dominant-baseline", "central")
+-      .attr("font-size", (d) => d.r).attr("fill", (d) => d.ringColor ?? d.color)
+-      .text((d) => (d.kind === "cluster" ? "⎈" : "◎"));
+-    const label = world.append("g").attr("pointer-events", "none").selectAll<SVGTextElement, Node>("text")
+-      .data(nodes.filter((n) => n.label)).join("text")
+-      .attr("font-size", fontOf)
+-      .attr("font-weight", (d) => (d.kind === "cluster" ? 600 : 400))
+-      .attr("fill", (d) => (d.kind === "ns" || d.kind === "app" ? d.color : d.kind === "cluster" ? "var(--color-ink)" : "var(--color-ink-soft)"))
+-      .attr("paint-order", "stroke").attr("stroke", BG).attr("stroke-width", 3)
+-      .text((d) => d.label);
+-
+-    let k = 1;
+-    const showLabels = (focus?: Set<Node>) => {
+-      label.attr("display", (d) => (d.labelAlways || k >= LABELS_AT || focus?.has(d) ? null : "none"));
+-      linkLabel.attr("display", k >= 1.1 ? null : "none");
+-    };
+-    const zoomer = zoom<SVGSVGElement, unknown>().scaleExtent([0.2, 5]).on("zoom", (e: { transform: ZoomTransform }) => {
+-      world.attr("transform", e.transform.toString());
+-      k = e.transform.k;
+-      showLabels();
+-    });
+-    svg.call(zoomer).on("dblclick.zoom", null);
+-
+     const tune = TUNE[layout];
+-    const sim = forceSimulation(nodes)
++    const fast = nativeForces();
++    const { forceSimulation, forceLink, forceManyBody, forceX, forceY, forceCollide } = fast ?? d3;
++    const simulation = forceSimulation(nodes)
+       .force("link", forceLink<Node, Link>(links).distance((d) => d.dist * tune.dist).strength((d) => d.strength ?? 0.7))
+       .force("charge", forceManyBody<Node>().strength((d) => d.charge * tune.charge))
+       .force("x", forceX<Node>((d) => d.column ?? 0).strength((d) => (d.column !== undefined ? 0.25 : 0.04)))
+       .force("y", forceY(0).strength(0.06))
+       // lane nodes stack vertically, so they need room for their label line
+       .force("collide", forceCollide<Node>((d) => (d.kind === "cluster" ? 50 : d.column !== undefined ? d.r + 8 : d.r + 3)))
+-      .force("labels", forceLabels(nodes, tune.push))
+-      .force("rings", layout === "radial" ? forceRings(nodes, links, RING) : null);
+-
+-    const edge = (d: Link) => {
+-      const s = d.source, t = d.target;
+-      if (!d.arrow) return `M${s.x},${s.y}L${t.x},${t.y}`;
+-      const dx = t.x! - s.x!, dy = t.y! - s.y!, len = Math.hypot(dx, dy) || 1;
+-      return `M${s.x},${s.y}L${t.x! - (dx / len) * (t.r + 2)},${t.y! - (dy / len) * (t.r + 2)}`;
+-    };
+-    sim.on("tick", () => {
+-      link.attr("d", edge);
+-      linkLabel.attr("x", (d) => (d.source.x! + d.target.x!) / 2).attr("y", (d) => (d.source.y! + d.target.y!) / 2 - 3);
+-      node.attr("cx", (d) => d.x!).attr("cy", (d) => d.y!);
+-      pulse.attr("cx", (d) => d.x!).attr("cy", (d) => d.y!);
+-      logo.attr("x", (d) => d.x! - d.r * 0.6).attr("y", (d) => d.y! - d.r * 0.6);
+-      glyph.attr("x", (d) => d.x!).attr("y", (d) => d.y! + 0.5);
+-      label
+-        .attr("x", (d) => (d.side === "l" ? d.x! - d.r - 4 : d.side === "t" || d.side === "b" ? d.x! : d.x! + d.r + 4))
+-        .attr("y", (d) => (d.side === "t" ? d.y! - d.r - 4 : d.side === "b" ? d.y! + d.r + 4 + fontOf(d) * 0.8 : d.y! + 3.5))
+-        .attr("text-anchor", (d) => (d.side === "l" ? "end" : d.side === "t" || d.side === "b" ? "middle" : "start"));
++      .force("labels", fast ? fast.forceLabelBoxes(nodes.map(labelGeometry), tune.push, PICK_EVERY) : forceLabels(nodes, tune.push))
++      .force("rings", layout === "radial" ? (fast ? fast.forceRingsTo(ringInfo(nodes, links), RING) : forceRings(nodes, links, RING)) : null);
++    simulation.on("tick", () => {
+       for (const n of nodes) placed.set(`${viewKey}|${n.id}`, { x: n.x!, y: n.y! });
++      setTick((t) => t + 1);
+     });
+-
++    const ready = () => {
++      sim.current = { nodes, links, restart: (target) => void simulation.alphaTarget(target).restart() };
++      setTick((t) => t + 1);
++    };
++    let slice: ReturnType<typeof setTimeout> | undefined;
+     if (fresh) {
+-      // settle off-screen, then frame everything once
+-      sim.stop();
+-      for (let i = 0; i < 300; i++) sim.tick();
+-      sim.alpha(0.05).restart();
+-      const xs = nodes.map((n) => n.x!), ys = nodes.map((n) => n.y!);
+-      const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+-      const s = Math.min(1.6, 0.9 * Math.min(width / (x1 - x0 + 160 || 1), height / (y1 - y0 + 60 || 1)));
+-      svg.call(zoomer.transform, zoomIdentity.translate(width / 2, height / 2).scale(s).translate(-(x0 + x1) / 2, -(y0 + y1) / 2));
++      // settle off-screen, then frame everything once; in slices, as Hermes runs d3 several times slower
++      // than a browser's JIT and the whole app would wait (native ticks go 10 to a call)
++      simulation.stop();
++      sim.current = null;
++      setTick((t) => t + 1);
++      let done = 0;
++      const settle = () => {
++        const until = Date.now() + 40;
++        while (done < 300 && Date.now() < until) {
++          const batch = fast ? Math.min(10, 300 - done) : 1;
++          simulation.tick(batch);
++          done += batch;
++        }
++        if (done < 300) {
++          slice = setTimeout(settle, 0);
++          return;
++        }
++        simulation.alpha(0.05).restart();
++        const xs = nodes.map((n) => n.x!), ys = nodes.map((n) => n.y!);
++        const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
++        const k = Math.min(1.6, 0.9 * Math.min(width / (x1 - x0 + 160 || 1), height / (y1 - y0 + 60 || 1)));
++        setViewOf({ k, x: width / 2 - k * (x0 + x1) / 2, y: height / 2 - k * (y0 + y1) / 2 });
++        ready();
++      };
++      settle();
+     } else {
+-      sim.alpha(0.15);
+-      svg.call(zoomer.transform, zoomTransform(el).k === 1 ? zoomIdentity.translate(width / 2, height / 2) : zoomTransform(el));
++      simulation.alpha(0.15);
++      if (!views.has(viewKey)) setViewOf({ k: 1, x: width / 2, y: height / 2 });
++      ready();
+     }
+-
+-    node.call(
+-      drag<SVGCircleElement, Node>()
+-        .on("start", (e, d) => {
+-          if (!e.active) sim.alphaTarget(0.2).restart();
+-          d.fx = d.x;
+-          d.fy = d.y;
+-        })
+-        .on("drag", (e, d) => {
+-          d.fx = e.x;
+-          d.fy = e.y;
+-        })
+-        .on("end", (e, d) => {
+-          if (!e.active) sim.alphaTarget(0);
+-          d.fx = null;
+-          d.fy = null;
+-        }),
+-    );
+-
+-    const near = new Map(nodes.map((n) => [n, new Set([n])]));
+-    for (const l of links) {
+-      if (l.hidden) continue;
+-      near.get(l.source)!.add(l.target);
+-      near.get(l.target)!.add(l.source);
+-    }
+-    node
+-      .on("mouseenter", (e: MouseEvent, d) => {
+-        const focus = near.get(d)!;
+-        node.attr("opacity", (n) => (focus.has(n) ? 1 : 0.25));
+-        logo.attr("opacity", (n) => (focus.has(n) ? 1 : 0.25));
+-        link.attr("opacity", (l) => (l.source === d || l.target === d ? 1 : 0.12));
+-        showLabels(focus);
+-        const box = el.getBoundingClientRect();
+-        setTip({ lines: d.tip, x: e.clientX - box.left, y: e.clientY - box.top });
+-      })
+-      .on("mouseleave", () => {
+-        node.attr("opacity", 1);
+-        logo.attr("opacity", 1);
+-        link.attr("opacity", 1);
+-        showLabels();
+-        setTip(null);
+-      })
+-      .on("click", (e: MouseEvent, d) => {
+-        e.stopPropagation();
+-        if (d.ref) select$.current(d.ref);
+-      })
+-      .on("dblclick", (e: MouseEvent, d) => {
+-        e.stopPropagation();
+-        const term = filterTerm(d);
+-        if (term) filter$.current(term);
+-      });
+-    showLabels();
+     return () => {
+-      sim.stop();
++      clearTimeout(slice);
++      simulation.stop();
+     };
+     // `shape` stands for graph + viewKey
+     // oxlint-disable-next-line react-hooks/exhaustive-deps
+-  }, [shape]);
++  }, [shape, size !== null]);
++
++  const nodes = sim.current?.nodes ?? [];
++  const links = sim.current?.links ?? [];
++  const { k } = view;
++  const screen = (x: number, y: number): Point => [x * k + view.x, y * k + view.y];
++  const hit = (p: { x: number; y: number }) => {
++    let best: Node | null = null;
++    let distance = Infinity;
++    for (const n of nodes) {
++      const [x, y] = screen(n.x ?? 0, n.y ?? 0);
++      const d = Math.hypot(p.x - x, p.y - y);
++      if (d <= Math.max(n.r * k, 6) + 2 && d < distance) [best, distance] = [n, d];
++    }
++    return best;
++  };
++  const focus = hover ? new Set<Node>([hover]) : null;
++  if (hover) for (const l of links) {
++    if (l.hidden) continue;
++    if (l.source === hover) focus!.add(l.target);
++    if (l.target === hover) focus!.add(l.source);
++  }
++
++  const shapes: Shape[] = [];
++  for (const l of links) {
++    if (l.hidden || l.source.x === undefined || l.target.x === undefined) continue;
++    const color = l.color ?? LINE;
++    const opacity = hover ? (l.source === hover || l.target === hover ? 1 : 0.12) : 1;
++    const a = screen(l.source.x, l.source.y!);
++    let b = screen(l.target.x, l.target.y!);
++    const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
++    const [ux, uy] = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
++    if (l.arrow) b = [b[0] - ux * (l.target.r + 2) * k, b[1] - uy * (l.target.r + 2) * k];
++    shapes.push({ kind: "path", points: [a, b], stroke: l.width ?? 0.9, color, opacity });
++    if (l.arrow) {
++      const [px, py] = [-uy * 3, ux * 3];
++      shapes.push({ kind: "path", points: [[b[0] - ux * 6 + px, b[1] - uy * 6 + py], b, [b[0] - ux * 6 - px, b[1] - uy * 6 - py]], stroke: 1.2, color, opacity });
++    }
++    if (l.label && k >= 1.1) {
++      const [mx, my] = screen((l.source.x + l.target.x) / 2, (l.source.y! + l.target.y!) / 2);
++      shapes.push({ kind: "text", x: mx, y: my - 3 * k - 8.5 * k, text: l.label, size: 8.5 * k, align: "center", color: l.color ?? "var(--color-ink-muted)", opacity });
++    }
++  }
++  const logos: { id: string; src: string; x: number; y: number; size: number; opacity: number }[] = [];
++  for (const n of nodes) {
++    if (n.x === undefined) continue;
++    const [x, y] = screen(n.x, n.y!);
++    const r = n.r * k;
++    const opacity = focus && !focus.has(n) ? 0.25 : 1;
++    const ring = n.hollow || n.logo || n.ringColor;
++    const stroke = ring ? n.ringColor ?? n.color : BG;
++    const width = (n.ringColor ? 2 : n.hollow || n.logo ? 1.6 : 1) * k;
++    if (n.pulse) shapes.push({ kind: "circle", x, y, radius: r + 4 * k, color: n.color, opacity: opacity * 0.25 });
++    shapes.push({ kind: "circle", x, y, radius: r + width / 2, color: stroke, opacity });
++    const inner = Math.max(0, r - width / 2);
++    if (n.ringColor && !n.hollow) {
++      shapes.push({ kind: "circle", x, y, radius: inner, color: BG, opacity });
++      shapes.push({ kind: "circle", x, y, radius: inner, color: n.color, opacity: opacity * 0.18 });
++    } else {
++      shapes.push({ kind: "circle", x, y, radius: inner, color: n.hollow ? BG : n.logo ? "var(--color-canvas)" : n.color, opacity });
++    }
++    if (n.logo) logos.push({ id: n.id, src: n.logo, x: x - r * 0.6, y: y - r * 0.6, size: r * 1.2, opacity });
++    else if (n.kind === "cluster" || n.kind === "internet") {
++      shapes.push({ kind: "text", x, y: y - r * 0.62, text: n.kind === "cluster" ? "⎈" : "◎", size: r, align: "center", color: n.ringColor ?? n.color, opacity });
++    }
++  }
++  for (const n of nodes) {
++    if (n.x === undefined || !n.label || !(n.labelAlways || k >= LABELS_AT || focus?.has(n))) continue;
++    const size = fontOf(n) * k;
++    const [x, y] = screen(n.x, n.y!);
++    const r = n.r * k;
++    const side = n.side ?? "r";
++    const color = n.kind === "ns" || n.kind === "app" ? n.color : n.kind === "cluster" ? "var(--color-ink)" : "var(--color-ink-soft)";
++    const opacity = focus && !focus.has(n) ? 0.25 : 1;
++    const at = side === "l" ? { x: x - r - 4 * k, y: y - size * 0.6, align: "end" as const }
++      : side === "t" ? { x, y: y - r - 4 * k - size * 1.1, align: "center" as const }
++      : side === "b" ? { x, y: y + r + 4 * k - size * 0.2, align: "center" as const }
++      : { x: x + r + 4 * k, y: y - size * 0.6, align: "start" as const };
++    shapes.push({ kind: "text", ...at, text: n.label, size, color, opacity, weight: n.kind === "cluster" ? 600 : 400 });
++  }
++
++  const zoomAt = (factor: number, p: { x: number; y: number }) => {
++    const next = Math.max(0.2, Math.min(5, k * factor));
++    const ratio = next / k;
++    setViewOf({ k: next, x: p.x - (p.x - view.x) * ratio, y: p.y - (p.y - view.y) * ratio });
++  };
+ 
+   return (
+     <div className="relative h-full min-h-0 w-full">
+-      <style>{"@keyframes k8s-pulse{0%{stroke-opacity:.9;stroke-width:1.5}100%{stroke-opacity:0;stroke-width:9}}.k8s-pulse{animation:k8s-pulse 1.6s ease-out infinite}"}</style>
+-      <svg ref={svgRef} className="block h-full w-full cursor-grab active:cursor-grabbing" />
++      <canvas
++        className="absolute inset-0 size-full select-none"
++        draw={shapes}
++        onLayout={({ width, height }: { width: number; height: number }) => width > 0 && height > 0 && setSize({ width, height })}
++        onWheel={(e: Pointer & { deltaY: number }) => zoomAt(Math.exp(-e.deltaY * 0.002), pointOf(e))}
++        onMouseDown={(e: Pointer) => {
++          if (e.button) return;
++          const p = pointOf(e);
++          const node = hit(p);
++          press.current = { ...p, node, moved: false };
++          if (node) {
++            node.fx = node.x;
++            node.fy = node.y;
++            sim.current?.restart(0.2);
++          }
++        }}
++        onMouseMove={(e: Pointer) => {
++          const p = pointOf(e);
++          const down = press.current;
++          if (down && e.button === 0) {
++            if (!down.moved && Math.hypot(p.x - down.x, p.y - down.y) < 3) return;
++            down.moved = true;
++            setTip(null);
++            if (down.node) {
++              down.node.fx = (p.x - view.x) / k;
++              down.node.fy = (p.y - view.y) / k;
++            } else {
++              setViewOf({ k, x: view.x + p.x - down.x, y: view.y + p.y - down.y });
++              press.current = { ...down, x: p.x, y: p.y };
++            }
++            return;
++          }
++          const node = hit(p);
++          setHover(node);
++          setTip(node ? { lines: graph.nodes.find((g) => g.id === node.id)?.tip ?? node.tip, x: p.x, y: p.y } : null);
++        }}
++        onMouseUp={() => {
++          const node = press.current?.node;
++          if (node) {
++            node.fx = null;
++            node.fy = null;
++            sim.current?.restart(0);
++          }
++        }}
++        onMouseLeave={() => {
++          setHover(null);
++          setTip(null);
++          press.current = null;
++        }}
++        onClick={() => {
++          const down = press.current;
++          press.current = null;
++          clicked.current = down?.node ?? null;
++          if (down && !down.moved && down.node?.ref) onSelect(down.node.ref);
++        }}
++        onDoubleClick={() => {
++          const term = clicked.current && filterTerm(clicked.current);
++          if (term) onFilter(term);
++        }}
++      />
++      {logos.map((l) => (
++        <img key={l.id} src={l.src} alt="" className="pointer-events-none absolute rounded-full"
++          style={{ left: l.x, top: l.y, width: l.size, height: l.size, opacity: l.opacity }} />
++      ))}
+       {tip && (
+         <div
+           className="pointer-events-none absolute z-10 max-w-[280px] rounded-lg border border-overlay-border bg-panel-modal px-2.5 py-1.5 text-[11.5px]"
+@@ -355,6 +459,11 @@ export default function Graph({ graph, viewKey, layout, onSelect, onFilter }: {
+       {!graph.nodes.length && (
+         <div className="absolute inset-0 grid place-items-center text-[12px] text-ink-muted">Nothing to draw for this filter.</div>
+       )}
++      {!!graph.nodes.length && !sim.current && (
++        <div id="k8s-graph-settling" className="absolute inset-0 grid place-items-center text-[12px] text-ink-muted">
++          Laying out {graph.nodes.length} nodes…
++        </div>
++      )}
+     </div>
+   );
+ }

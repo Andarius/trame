@@ -270,10 +270,11 @@ hub/deploy.sh              deploy the hub over ssh (~/Apps/trame) — `just db-d
 hub/gen-certs.sh           private CA + server certs, runs on the hub (called by deploy)
 hub/fetch-ca.sh            fetch the hub's ca.crt so this laptop trusts the API's TLS — `just hub-ca`
 hub/pg_hba.conf            Postgres auth rules: local + docker network only, anything else rejected
-crates/trame-desktop/       Tauri 2 shell, splash/readiness, window state, native packaging
+crates/trame-desktop-old/   Tauri 2 shell, splash/readiness, window state, native packaging
 crates/trame-local/         axum API, supervised PostgreSQL, sync, plugins, files and migration
 crates/trame-core/          shared markdown/merge/todo logic, also compiled to Wasm
 crates/trame-cli/           native tramecli writers, setup, watcher and MCP stdio server
+crates/trame-desktop/       Trame's desktop app on GPUI + Hermes, Linux only; releases ship the Tauri shell — `just desktop-check`
 app/web/                   existing React app (Vite)
 scripts/rust-db-migrate.ts  legacy PGlite export helper (dev/CI only; no longer bundled in packages)
 bin/quickstart.sh          curl-able laptop setup: clone + packaged app + agent integrations

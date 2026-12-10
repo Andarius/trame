@@ -1,0 +1,759 @@
+// Copyright (c) 2026 Julien Brayere
+// SPDX-License-Identifier: MIT
+
+// Adapted from Trame app/web/src/term/term-api.ts (licenses/trame-MIT.txt).
+
+// Embedded terminals: the backend owns the shells (crates/trame-local/src/pty.rs); this module
+// holds the per-launch token in memory and the dock's tab list.
+import { useEffect, useSyncExternalStore } from "react";
+import type { Provider } from "../agents/agent-run-state";
+import { activateWindow, useView } from "../reconciler";
+import { readStore, writeStore } from "./preferences";
+import { keptOnClose, nextUnseen, type TermSession } from "./attention";
+import { activate, addTerms, type DropSide, group, groupOf, groups, insertAt, isGroup, leaves, type PaneNode, prune, type SplitDir, splitAt } from "./pane-tree";
+export { type DropSide, groups, isGroup, leaves, type PaneGroup, type PaneNode, type SplitDir } from "./pane-tree";
+
+export type { TermSession };
+
+// `card`: the card the shell was opened for (Open in agent, the Terminals view), else null
+// `project`: the project a shell without a card was opened for
+export type TermInfo = {
+  id: string;
+  title: string;
+  cwd: string;
+  card: string | null;
+  project?: string | null;
+  exited: boolean;
+};
+export type TermOpts = {
+  cwd?: string | null;
+  command?: string;
+  title?: string;
+  card?: string | null;
+  project?: string | null;
+};
+export const TOKEN_HEADER = "x-trame-term";
+// close codes from pty.rs
+export const CLOSE_AUTH = 4401;
+export const CLOSE_GONE = 4404;
+export const CLOSE_SUPERSEDED = 4000;
+export const CLOSE_STOPPING = 4503; // Trame quit: the shell ended with it, its pane stays
+
+let token: Promise<string> | null = null;
+// fetched once per page and kept out of storage; `fresh` refetches after the backend restarted
+export const termToken = (fresh = false) => {
+  if (fresh || !token) {
+    token = fetch("/api/term/token", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`term token: ${r.status}`))))
+      .then((d: { token: string }) => d.token);
+    token.catch(() => (token = null));
+  }
+  return token;
+};
+
+// Ghostty's font and colors when it is installed (pty.rs reads its config), else null
+export type TermTheme = {
+  source: string;
+  fontFamily: string | null;
+  fontSize: number | null;
+  theme: Record<string, string>;
+};
+let theme: Promise<TermTheme | null> | null = null;
+export const termTheme = () =>
+  (theme ??= call("/api/term/theme").then((t) => (t as TermTheme | null), () => null));
+
+// agent CLIs installed for the user (pty.rs asks their login shell), for the + menu
+// `agentProvider`: the agent-view provider it runs as; `agentOnly`: offered only there
+// `account`: Claude on this config dir (null: the default one), listed when there are several accounts
+export type TermAgent = { command: string; label: string; agentProvider?: Provider | null; agentOnly?: boolean; account?: string | null };
+let agents: Promise<TermAgent[]> | null = null;
+export const termAgents = () =>
+  (agents ??= call("/api/term/agents").then((a) => a as TermAgent[], () => {
+    agents = null; // retry next time the menu opens
+    return [];
+  }));
+
+const call = async (path: string, init: RequestInit = {}) => {
+  const r = await fetch(path, {
+    ...init,
+    headers: { ...init.headers, [TOKEN_HEADER]: await termToken(), "content-type": "application/json" },
+  });
+  if (!r.ok) {
+    const info = (await r.json().catch(() => ({}))) as Record<string, string>;
+    throw new TermError(info, info.error ?? `terminal: ${r.status}`);
+  }
+  return r.status === 204 ? null : r.json();
+};
+
+// a refused request with the backend's details, e.g. `code: "missing_cwd"`
+export class TermError extends Error {
+  constructor(readonly info: Record<string, string>, message: string) {
+    super(message);
+  }
+}
+
+// the folders among `paths` that are git worktrees, and those that no longer exist
+export const termWorktrees = (paths: string[]) =>
+  (call("/api/term/worktrees", { method: "POST", body: JSON.stringify({ paths }) }) as Promise<{ worktrees: string[]; missing?: string[] }>)
+    .then(
+      (r) => ({ worktrees: new Set(r.worktrees), missing: new Set(r.missing ?? []) }),
+      () => ({ worktrees: new Set<string>(), missing: new Set<string>() }),
+    );
+
+// any folder to open a shell in, from the native folder dialog opened at `start`
+export const pickTermFolder = (start?: string | null) =>
+  call("/api/term/pick", { method: "POST", body: JSON.stringify({ start }) }) as Promise<
+    string | { cancelled: true } | { error: string }
+  >;
+
+export const MAX_PANES = 6;
+// a dock tab: a split tree of panes; `focus` gets the keyboard and is always its pane's active shell
+// `win`: the window of its own whose dock holds it (TermGroupPopout), else the main window's
+// `from`: a shell in a window of its own (TermPopout) goes back beside `near` in tab `tab`
+export type TermTab = { id: string; root: PaneNode; focus: string; win?: string; from?: { tab: string; near: string | null } };
+// what is being dragged onto the panes: a whole tab, one shell (from a tab or the sidebar), or a card from the
+// Terminals column (its tab when it has one, else a new shell in its folder)
+export type TermDrag =
+  | { kind: "tab" | "term"; id: string }
+  | { kind: "card"; id: string; tab: string | null; cwd: string | null };
+// `max`: the dock fills the main area instead of sitting under the current view
+// `wins`: windows of their own (TermGroupPopout), in the order they opened, with the tab each shows
+type DockState = {
+  terms: Record<string, TermInfo>;
+  tabs: TermTab[];
+  active: string | null;
+  open: boolean;
+  max: boolean;
+  drag: TermDrag | null;
+  wins: Record<string, string | null>;
+};
+let state: DockState = { terms: {}, tabs: [], active: null, open: false, max: false, drag: null, wins: {} };
+const listeners = new Set<() => void>();
+// each window saves its own layout, never over the dock's
+const layoutKey = (win?: string) => (win ? `trame:termLayout:${win}` : "trame:termLayout");
+const set = (next: Partial<DockState>) => {
+  if (next.tabs) next = { ...next, tabs: next.tabs.map((t) => ({ ...t, root: activate(t.root, t.focus) })) };
+  state = { ...state, ...next };
+  if (next.tabs) {
+    for (const win of [undefined, ...Object.keys(state.wins).filter((w) => w.startsWith(GROUP_POPOUT))]) {
+      writeStore(layoutKey(win), JSON.stringify(state.tabs.filter((t) => t.win === win).map((t) => t.root)));
+    }
+  }
+  listeners.forEach((l) => l());
+};
+const subscribe = (l: () => void) => {
+  listeners.add(l);
+  return () => listeners.delete(l);
+};
+// a window's dock: its tabs and active tab; `out`: the shells another window holds, by its group (project or "all")
+export type DockView = Omit<DockState, "wins"> & { wins: string[]; out: Record<string, { group?: string }> };
+let views = new Map<string | null, DockView>();
+let viewed: DockState | null = null;
+function dockView(win: string | null): DockView {
+  if (viewed !== state) {
+    viewed = state;
+    views = new Map();
+  }
+  let view = views.get(win);
+  if (!view) {
+    const out: Record<string, { group?: string }> = {};
+    for (const t of state.tabs) {
+      if (!t.win || t.win === win) continue;
+      const group = t.win.startsWith(GROUP_POPOUT) ? t.win.slice(GROUP_POPOUT.length) : undefined;
+      for (const id of leaves(t.root)) out[id] = { group };
+    }
+    const { wins, ...rest } = state;
+    view = { ...rest, tabs: state.tabs.filter((t) => (t.win ?? null) === win), active: activeIn(win ?? undefined), wins: Object.keys(wins), out };
+    views.set(win, view);
+  }
+  return view;
+}
+// the dock of the window this renders in
+export const useTermDock = () => {
+  const win = useView();
+  return useSyncExternalStore(subscribe, () => dockView(win));
+};
+// the active tab of a window's dock (undefined: the main one), and the state that sets it
+const activeIn = (win?: string) => (win ? state.wins[win] ?? null : state.active);
+const withActive = (win: string | undefined, id: string | null): Partial<DockState> =>
+  win ? { wins: { ...state.wins, [win]: id } } : { active: id };
+const winOf = (tabId: string) => state.tabs.find((t) => t.id === tabId)?.win;
+
+// the cards a tab works for (a merged tab can hold several); empty for plain shells
+export const tabCards = (t: TermTab, terms: Record<string, TermInfo>) => [
+  ...new Set(leaves(t.root).map((id) => terms[id]?.card).filter((c): c is string => !!c)),
+];
+// cards with a shell still running, for the board's live-shell marker
+export const liveCards = (terms: Record<string, TermInfo>) =>
+  new Set(Object.values(terms).filter((t) => t.card && !t.exited).map((t) => t.card!));
+let lastTab = 0;
+const tab = (root: PaneNode, focus?: string, win?: string): TermTab => ({
+  id: `tab:${++lastTab}`,
+  root,
+  focus: focus ?? leaves(root).at(-1)!,
+  ...(win ? { win } : {}),
+});
+const activeTab = (win?: string) => state.tabs.find((t) => t.id === activeIn(win));
+// a new tab in a window's dock, shown there (`open`: the main dock opens)
+const addTab = (t: TermTab): Partial<DockState> => ({ tabs: [...state.tabs, t], ...withActive(t.win, t.id), open: !t.win || state.open });
+
+// re-adopt the shells that outlived a page reload, in the splits they were in
+export async function restoreTerminals() {
+  let list: TermInfo[];
+  try {
+    list = (await call("/api/term")) as TermInfo[];
+  } catch {
+    return; // not served here (link view, old backend)
+  }
+  // shells that exited while no window watched close now, as they would have live
+  for (const t of list.filter((t) => t.exited)) void kill(t.id);
+  list = list.filter((t) => !t.exited);
+  if (!list.length) return;
+  const terms = Object.fromEntries(list.map((t) => [t.id, t]));
+  const away = parked().filter((id) => terms[id]);
+  setParked(away);
+  const tabs = savedTabs(list.filter((t) => !state.terms[t.id] && !away.includes(t.id)).map((t) => t.id));
+  set({ terms: { ...terms, ...state.terms }, tabs: [...state.tabs, ...tabs], active: state.active ?? tabs[0]?.id ?? null });
+}
+
+// shells whose tab was closed while an agent ran in them: alive without a tab, until revealed again
+const PARKED_KEY = "trame:termParked";
+function parked(): string[] {
+  try {
+    const ids: unknown = JSON.parse(readStore(PARKED_KEY) ?? "[]");
+    return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+const setParked = (ids: string[]) => writeStore(PARKED_KEY, JSON.stringify(ids));
+const unpark = (id: string) => parked().includes(id) && setParked(parked().filter((x) => x !== id));
+
+// `ids` laid out as the window's saved layout left them, a tab each for the others
+function savedTabs(ids: string[], win?: string) {
+  let saved: PaneNode[] = [];
+  try {
+    saved = JSON.parse(readStore(layoutKey(win)) ?? "[]");
+  } catch { /* corrupt layout: one tab per shell */ }
+  const placed = new Set<string>();
+  const tabs: TermTab[] = [];
+  for (const root of Array.isArray(saved) ? saved : []) {
+    const kept = prune(root, (id) => ids.includes(id) && !placed.has(id) && !!placed.add(id));
+    if (kept) tabs.push(tab(kept, undefined, win));
+  }
+  for (const id of ids) if (!placed.has(id)) tabs.push(tab(group([id]), undefined, win));
+  return tabs;
+}
+
+// the shells a window's saved layout holds
+export function savedShells(win: string) {
+  try {
+    const saved: unknown = JSON.parse(readStore(layoutKey(win)) ?? "[]");
+    return Array.isArray(saved) ? saved.flatMap((root: PaneNode) => leaves(root)) : [];
+  } catch {
+    return [];
+  }
+}
+
+const create = async (opts: TermOpts) => {
+  const info = (await call("/api/term", { method: "POST", body: JSON.stringify(opts) })) as TermInfo;
+  state = { ...state, terms: { ...state.terms, [info.id]: info } };
+  return info;
+};
+
+// no cwd starts in the home directory; `command` runs first, then the shell stays;
+// `into` adds it as a tab of the pane holding that shell, when that pane is still there, else a tab in `win`'s dock
+export async function openTerminal(opts: TermOpts, into?: { tab: string; term: string } | null, win?: string | null) {
+  const info = await create(opts);
+  const dst = into && state.tabs.find((t) => t.id === into.tab && leaves(t.root).includes(into.term));
+  if (dst) {
+    const next = { ...dst, root: addTerms(dst.root, into!.term, [info.id]), focus: info.id };
+    set({ tabs: state.tabs.map((t) => (t === dst ? next : t)), ...withActive(dst.win, dst.id), open: true });
+    return info;
+  }
+  set(addTab(tab(group([info.id]), undefined, win ?? undefined)));
+  return info;
+}
+
+// a Claude session running in a terminal outside Trame: stopped there, resumed in a new tab here;
+// refused with `code: "busy"` mid-turn unless `force`
+export async function moveIntoTrame(opts: { session: string; card: string | null; title: string; force?: boolean }) {
+  const info = (await call("/api/term/move-in", { method: "POST", body: JSON.stringify(opts) })) as TermInfo;
+  state = { ...state, terms: { ...state.terms, [info.id]: info } };
+  set(addTab(tab(group([info.id]))));
+  return info;
+}
+
+// a new shell beside the `at` shell of a tab, or in a tab of its own without one (or when that tab is full)
+export async function openTerminalAt(opts: TermOpts, at?: { tab: string; term: string; side: DropSide }, win?: string | null) {
+  const fits = (t?: TermTab) => !!t && leaves(t.root).includes(at!.term) && groups(t.root).length < MAX_PANES;
+  if (!at || !fits(state.tabs.find((t) => t.id === at.tab))) return openTerminal(opts, null, win);
+  const home = winOf(at.tab);
+  const info = await create(opts);
+  const dst = state.tabs.find((t) => t.id === at.tab);
+  if (!fits(dst)) {
+    set(addTab(tab(group([info.id]), undefined, home)));
+    return info;
+  }
+  const next = { ...dst!, root: insertAt(dst!.root, at.term, at.side, group([info.id])), focus: info.id };
+  set({ tabs: state.tabs.map((t) => (t.id === dst!.id ? next : t)), ...withActive(dst!.win, dst!.id), open: true });
+  return info;
+}
+
+// a new shell next to the focused one, in the same folder
+// the folder a shell is in now (it may have cd'd since it started), else the one it started in
+// every live shell, for a window without the dock's state (TermGroupPopout)
+export const listTerms = () => call("/api/term") as Promise<TermInfo[]>;
+
+// the repo each folder belongs to, as the backend resolved it (worktrees, even deleted, name their main checkout)
+const repoNames = new Map<string, string | null>();
+const repoSubs = new Set<() => void>();
+let repoVersion = 0;
+let asking = new Set<string>();
+const trimmed = (path: string) => path.replace(/\/+$/, "");
+
+function resolveRepos(paths: string[]) {
+  const fresh = paths.map(trimmed).filter((p) => p.startsWith("/") && !repoNames.has(p) && !asking.has(p));
+  if (!fresh.length) return;
+  const batch = new Set(fresh);
+  asking = new Set([...asking, ...batch]);
+  call("/api/term/repos", { method: "POST", body: JSON.stringify({ paths: [...batch] }) })
+    .then((r) => (r as { repos: Record<string, string> }).repos)
+    .catch(() => ({} as Record<string, string>))
+    .then((repos) => {
+      for (const p of batch) repoNames.set(p, repos[p] ?? null);
+      asking = new Set([...asking].filter((p) => !batch.has(p)));
+      repoVersion++;
+      for (const f of repoSubs) f();
+    });
+}
+
+// resolves these folders' repos once, re-rendering when they arrive
+export function useRepoNames(paths: (string | null | undefined)[]) {
+  const known = paths.filter((p): p is string => !!p);
+  const key = [...new Set(known)].sort().join("\n");
+  useEffect(() => resolveRepos(key ? key.split("\n") : []), [key]);
+  return useSyncExternalStore((f) => {
+    repoSubs.add(f);
+    return () => repoSubs.delete(f);
+  }, () => repoVersion);
+}
+
+// a repo's name from a path inside it; a worktree counts as its repo
+export const repoName = (path: string | null) => {
+  if (!path) return null;
+  const resolved = repoNames.get(trimmed(path));
+  if (resolved) return resolved;
+  const root = trimmed(path).replace(/\/(\.scratch|\.worktrees|\.claude\/worktrees)\/[^/]+$/, "");
+  return root.split("/").pop() || null;
+};
+
+export type TermNow = { cwd: string | null; process: string | null };
+// the folder a shell is in now and what runs in its foreground (the shell itself when idle)
+export const termNow = async (id: string) =>
+  (await call(`/api/term/${id}/now`).catch(() => null)) as TermNow | null;
+export const liveCwd = async (id: string) => (await termNow(id))?.cwd ?? state.terms[id]?.cwd ?? null;
+
+// a new shell beside the focused pane of `win`'s dock, in the folder that pane's shell is in now
+export async function splitTerminal(dir: SplitDir, win?: string | null) {
+  const current = activeTab(win ?? undefined);
+  if (!current) return openTerminal({ cwd: null }, null, win);
+  if (groups(current.root).length >= MAX_PANES) return;
+  const lead = state.terms[current.focus];
+  const info = await create({ cwd: await liveCwd(current.focus), card: lead?.card ?? null, project: lead?.project ?? null });
+  // re-read after the awaits: the tab may have changed, filled up or closed meanwhile
+  const now = state.tabs.find((t) => t.id === current.id);
+  const at = now && leaves(now.root).includes(current.focus) ? current.focus : now?.focus;
+  if (!now || !at || groups(now.root).length >= MAX_PANES) {
+    set(addTab(tab(group([info.id]), undefined, current.win)));
+    return;
+  }
+  const next = { ...now, root: splitAt(now.root, at, dir, info.id), focus: info.id };
+  set({ tabs: state.tabs.map((t) => (t.id === now.id ? next : t)), open: true });
+}
+
+const kill = (id: string) => call(`/api/term/${id}`, { method: "DELETE" }).catch(() => {});
+
+// the tabs without `id`: its tab goes when its last pane does
+const unplace = (id: string): Partial<DockState> => {
+  const from = state.tabs.find((t) => leaves(t.root).includes(id));
+  const win = from?.win;
+  const i = state.tabs.filter((t) => t.win === win).indexOf(from!);
+  const tabs: TermTab[] = [];
+  for (const t of state.tabs) {
+    const order = leaves(t.root);
+    if (!order.includes(id)) {
+      tabs.push(t);
+      continue;
+    }
+    const root = prune(t.root, (term) => term !== id);
+    if (!root) continue;
+    const rest = leaves(root);
+    const near = rest[Math.min(order.indexOf(id), rest.length - 1)];
+    tabs.push({ ...t, root, focus: t.focus === id ? near : t.focus });
+  }
+  const mine = tabs.filter((t) => t.win === win);
+  const gone = !mine.some((t) => t.id === activeIn(win));
+  const active = gone ? (mine[Math.min(i, mine.length - 1)]?.id ?? null) : activeIn(win);
+  const docked = tabs.some((t) => !t.win);
+  // a shell's own window closes with its shell
+  if (win?.startsWith(TERM_POPOUT) && !mine.length) {
+    const { [win]: _, ...wins } = state.wins;
+    return { tabs, wins, open: state.open && docked, max: state.max && docked };
+  }
+  return { tabs, ...withActive(win, active), open: state.open && docked, max: state.max && docked };
+};
+
+// ends one shell
+export async function closeTerminal(id: string) {
+  const { [id]: _, ...terms } = state.terms;
+  set({ ...unplace(id), terms });
+  unpark(id);
+  await kill(id);
+}
+
+// closes shells from their tab or pane: one an agent runs in stays alive (the sidebar lists it), the others end
+export async function dismissTerminals(ids: string[]) {
+  const live = await (call("/api/term/sessions") as Promise<TermSession[]>).catch(() => sessions);
+  const kept = keptOnClose(ids, live);
+  for (const id of ids) {
+    if (!kept.has(id)) await closeTerminal(id);
+    else if (state.tabs.some((t) => leaves(t.root).includes(id))) {
+      setParked([...parked().filter((x) => x !== id), id]);
+      set(unplace(id));
+    }
+  }
+}
+
+// a background session `/fork` started, by the session it was forked from
+export type Fork = {
+  job: string; // what `claude attach` takes
+  id: string;
+  parent: string;
+  name: string | null;
+  intent: string | null;
+  state: string | null; // blocked (waits on you), done, stopped, …
+  cwd: string | null;
+  updated_at: string | null;
+  account: string | null; // the config dir `claude attach` needs, when not the default account
+};
+export const termForks = () => call("/api/term/forks") as Promise<Fork[]>;
+// an `/advices` run: other LLMs asked for a second opinion by agent session `session`
+export type Advice = {
+  run: string;
+  session: string;
+  question: string; // without the standard no-tools preamble
+  advisors: Advisor[];
+  done: boolean;
+  dir: string;
+  asked_at: number | null;
+  context_bytes: number | null;
+  prompt_bytes: number | null;
+};
+export type Advisor = {
+  name: string;
+  status: string; // running, ok, failed, pending
+  model: string | null;
+  effort: string | null;
+  seconds: number | null;
+  exit_code: number | null;
+};
+export const termAdvices = () => call("/api/term/advices") as Promise<Advice[]>;
+// a subagent a Claude session spawned, running or finished in the last minutes
+export type Subagent = {
+  session: string;
+  id: string;
+  kind: string | null;
+  description: string | null;
+  model: string | null;
+  done: boolean;
+  started_at: number | null;
+  updated_at: number | null;
+};
+export const termSubagents = (sessions: string[]) =>
+  call(`/api/term/subagents?sessions=${encodeURIComponent(sessions.join(","))}`) as Promise<Subagent[]>;
+// what a subagent was asked and has done so far, for its hover card
+export type SubagentDetail = {
+  prompt: string | null;
+  model: string | null; // as asked, e.g. sonnet
+  resolved: string | null; // as run, e.g. claude-sonnet-5-5
+  effort: string | null;
+  background: boolean;
+  depth: number | null;
+  tools: [string, number][]; // calls by tool, most first
+  now: string | null; // the call it waits on, while it runs
+  context: number | null; // tokens in its latest request
+  output: number; // tokens it wrote
+};
+export const termSubagent = (session: string, id: string) =>
+  call(`/api/term/subagents/${encodeURIComponent(session)}/${encodeURIComponent(id)}`) as Promise<SubagentDetail>;
+
+// stop an agent's current turn, as Esc in its shell would
+// the Terminals footer: plan windows from settings' usageCommand, this host, the other hosts syncing with it
+export type UsageBar = {
+  usage: { tool: string; name: string | null; used: number; resets_at: number | null }[];
+  host: string;
+  hosts: string[];
+};
+export const termUsage = () => call("/api/term/usage") as Promise<UsageBar>;
+
+export const interruptTerminal = (id: string) => call(`/api/term/${id}/interrupt`, { method: "POST" });
+// stop an idle agent to free its memory; the tab sleeps and resume reopens the same conversation
+export const suspendTerminal = (id: string) => call(`/api/term/${id}/suspend`, { method: "POST" });
+export const resumeTerminal = (id: string) => call(`/api/term/${id}/resume`, { method: "POST" });
+
+export async function closeTab(tabId: string) {
+  const t = state.tabs.find((x) => x.id === tabId);
+  if (t) await dismissTerminals(leaves(t.root));
+}
+
+export const selectTab = (id: string) => set({ ...withActive(winOf(id), id), open: !winOf(id) || state.open });
+
+// `{transcript id: term id}` for the Claude/Codex sessions running in a live shell
+export const runningAgents = () => call("/api/term/running") as Promise<Record<string, string>>;
+
+const SESSIONS_POLL_MS = 3000;
+let sessions: TermSession[] = [];
+// shells whose agent finished while you looked elsewhere
+let unseen: ReadonlySet<string> = new Set();
+const sessionListeners = new Set<() => void>();
+let sessionTimer: ReturnType<typeof setTimeout> | undefined;
+let sessionPolling = false;
+const pollSessions = () => {
+  if (sessionPolling) return;
+  sessionPolling = true;
+  void (call("/api/term/sessions") as Promise<TermSession[]>).then((next) => {
+    if (JSON.stringify(next) === JSON.stringify(sessions)) return;
+    unseen = nextUnseen(sessions, next, unseen);
+    sessions = next;
+    sessionListeners.forEach((l) => l());
+  }, () => {}).finally(() => {
+    sessionPolling = false;
+    if (sessionListeners.size) sessionTimer = setTimeout(pollSessions, SESSIONS_POLL_MS);
+  });
+};
+// the shell is in front of you: it no longer needs you for having finished
+export const seeTerm = (term: string) => {
+  if (!unseen.has(term)) return;
+  unseen = new Set([...unseen].filter((t) => t !== term));
+  sessionListeners.forEach((l) => l());
+};
+// polled while something shows them
+const subscribeSessions = (l: () => void) => {
+  sessionListeners.add(l);
+  if (sessionListeners.size === 1) {
+    pollSessions();
+  }
+  return () => {
+    sessionListeners.delete(l);
+    if (sessionListeners.size === 0) clearTimeout(sessionTimer);
+  };
+};
+const inactiveSubscription = () => () => {};
+export const useTermSessions = (enabled = true) =>
+  useSyncExternalStore(enabled ? subscribeSessions : inactiveSubscription, () => sessions);
+export const useUnseenTerms = (enabled = true) =>
+  useSyncExternalStore(enabled ? subscribeSessions : inactiveSubscription, () => unseen);
+// what a session is called: its /rename name, else the agent's own
+export const sessionLabel = (s: TermSession) => s.name ?? s.agent;
+
+// opens the dock on the tab holding `term`, focused on it, and raises the window of its own holding it;
+// a shell no tab holds yet (opened elsewhere) gets one in `win`'s dock
+export async function revealTerminal(term: string, win?: string | null) {
+  const t = state.tabs.find((x) => leaves(x.root).includes(term));
+  if (t) {
+    set({ tabs: state.tabs.map((x) => (x === t ? { ...x, focus: term } : x)), ...withActive(t.win, t.id), open: !t.win || state.open });
+    if (t.win && t.win !== win) activateWindow(t.win);
+    return true;
+  }
+  const info = (await listTerms()).find((x) => x.id === term && !x.exited);
+  if (state.tabs.some((t) => leaves(t.root).includes(term))) return revealTerminal(term, win);
+  if (!info) return false;
+  unpark(term);
+  state = { ...state, terms: { ...state.terms, [term]: info } };
+  set(addTab(tab(group([term]), undefined, win ?? undefined)));
+  return true;
+}
+// a whole tab dropped onto a shell of another tab: its splits join that layout (Konsole-style)
+export function mergeTab(source: string, target: string, at: string, side: DropSide) {
+  const src = state.tabs.find((t) => t.id === source);
+  const dst = state.tabs.find((t) => t.id === target);
+  if (!src || !dst || src === dst || !leaves(dst.root).includes(at)) return false;
+  if (groups(src.root).length + groups(dst.root).length > MAX_PANES) return false;
+  const merged = { ...dst, root: insertAt(dst.root, at, side, src.root), focus: src.focus };
+  set({ tabs: state.tabs.filter((t) => t.id !== source).map((t) => (t.id === target ? merged : t)), ...withActive(dst.win, target) });
+  return true;
+}
+
+// one shell dropped beside another: it leaves its own tab (which closes when emptied)
+export function moveTerm(term: string, target: string, at: string, side: DropSide) {
+  const src = state.tabs.find((t) => leaves(t.root).includes(term));
+  const dst = state.tabs.find((t) => t.id === target);
+  if (!src || !dst || term === at || !leaves(dst.root).includes(at)) return false;
+  if (src !== dst && leaves(src.root).length === 1) return mergeTab(src.id, target, at, side);
+  const rest = prune(src.root, (id) => id !== term)!;
+  if (groups(src === dst ? rest : dst.root).length >= MAX_PANES) return false;
+  const tabs = state.tabs.map((t) => {
+    const root = t === src ? rest : t.root;
+    if (t === dst) return { ...t, root: insertAt(root, at, side, group([term])), focus: term };
+    return t === src ? { ...t, root, focus: t.focus === term ? leaves(root)[0] : t.focus } : t;
+  });
+  set({ tabs, ...withActive(dst.win, target) });
+  return true;
+}
+
+// a split's divider moved: `path` walks from the tab's root ("a"/"b" per level)
+export function resizeSplit(tabId: string, path: string, ratio: number) {
+  const walk = (n: PaneNode, rest: string): PaneNode => {
+    if (isGroup(n)) return n;
+    if (!rest) return { ...n, ratio };
+    return rest[0] === "a" ? { ...n, a: walk(n.a, rest.slice(1)) } : { ...n, b: walk(n.b, rest.slice(1)) };
+  };
+  set({ tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, root: walk(t.root, path) } : t)) });
+}
+
+// shells dropped onto the middle of a pane: they leave their tabs (closing emptied ones) and join it as tabs
+export function joinPane(terms: string[], target: string, at: string) {
+  const dst = state.tabs.find((t) => t.id === target);
+  const into = dst && groupOf(dst.root, at);
+  const moving = into ? terms.filter((t) => !into.terms.includes(t)) : [];
+  if (!moving.length) return false;
+  const tabs: TermTab[] = [];
+  for (const t of state.tabs) {
+    let root = prune(t.root, (id) => !moving.includes(id));
+    if (!root) continue;
+    if (t.id === target) root = addTerms(root, at, moving);
+    const focus = t.id === target ? moving.at(-1)! : leaves(root).includes(t.focus) ? t.focus : leaves(root)[0];
+    tabs.push({ ...t, root, focus });
+  }
+  set({ tabs, ...withActive(dst!.win, target) });
+  return true;
+}
+
+export const setTermDrag = (drag: TermDrag | null) => set({ drag });
+
+export function focusPane(tabId: string, pane: string) {
+  const tab = state.tabs.find((t) => t.id === tabId);
+  if (!tab || !leaves(tab.root).includes(pane) || (activeIn(tab.win) === tabId && tab.focus === pane)) return;
+  set({ ...withActive(tab.win, tabId), tabs: state.tabs.map((t) => (t === tab ? { ...t, focus: pane } : t)) });
+}
+export function setTermTitle(id: string, title: string) {
+  const term = state.terms[id];
+  if (!term || !title || term.title === title) return;
+  set({ terms: { ...state.terms, [id]: { ...term, title } } });
+}
+export const setDockOpen = (open: boolean) => set({ open });
+export const setDockMax = (max: boolean) => set({ max, open: true });
+
+// links a running shell to a card (null unlinks): the card then lists and shows it
+export async function linkTermCard(id: string, card: string | null) {
+  const info = (await call(`/api/term/${id}`, { method: "PATCH", body: JSON.stringify({ card }) })) as TermInfo;
+  const current = state.terms[id];
+  if (current) set({ terms: { ...state.terms, [id]: { ...current, card: info.card } } });
+}
+
+// Windows of their own: a project's agents (`g-<project>`), or every agent (`g-all`), in a second window with a dock
+// of its own (tabs, splits). Their shells leave the main dock; closing the window brings them back.
+export const GROUP_POPOUT = "g-";
+// a project id is a uuid, never "all"
+export const ALL_AGENTS = "all";
+// asks this window's dock for its New terminal dialog (the agents' own window's +)
+export const NEW_TERMINAL = "trame:term-new";
+
+// a window's dock takes in `list`, but the shells another window holds: in the layout it saved, later ones in tabs
+export function adoptTerminals(win: string, list: TermInfo[]) {
+  const elsewhere = new Set(state.tabs.filter((t) => t.win).flatMap((t) => leaves(t.root)));
+  const fresh = list.filter((t) => !t.exited && !elsewhere.has(t.id));
+  if (!fresh.length || !(win in state.wins)) return;
+  state = { ...state, terms: { ...state.terms, ...Object.fromEntries(fresh.filter((t) => !state.terms[t.id]).map((t) => [t.id, t])) } };
+  for (const t of fresh) if (state.tabs.some((x) => leaves(x.root).includes(t.id))) set(unplace(t.id));
+  const ids = fresh.map((t) => t.id);
+  const own = state.tabs.some((t) => t.win === win) ? ids.map((id) => tab(group([id]), undefined, win)) : savedTabs(ids, win);
+  set({ tabs: [...state.tabs, ...own], ...withActive(win, activeIn(win) ?? own[0]?.id ?? null) });
+}
+
+// a project's agents (`ids`) move to a window of their own, opened or raised
+export function popOutGroup(project: string, ids: string[]) {
+  const win = `${GROUP_POPOUT}${project}`;
+  if (!(win in state.wins)) set({ wins: { ...state.wins, [win]: null } });
+  // in id order, as the window's own adoption takes them
+  adoptTerminals(win, [...ids].sort().map((id) => state.terms[id]).filter(Boolean));
+  activateWindow(win);
+}
+export const showGroupPopout = (project: string) => activateWindow(`${GROUP_POPOUT}${project}`);
+// every agent in one window, but those another window holds
+export const popOutAgents = () => popOutGroup(ALL_AGENTS, sessions.map((x) => x.term));
+
+// a window closed: its shells come back to the dock together, in one tab (one shell, beside where it was)
+export function closeWindow(win: string) {
+  if (win.startsWith(TERM_POPOUT)) return popIn(win);
+  const ids = state.tabs.filter((t) => t.win === win).flatMap((t) => leaves(t.root)).filter((id) => state.terms[id]);
+  const { [win]: _, ...wins } = state.wins;
+  const tabs = state.tabs.filter((t) => t.win !== win);
+  if (!ids.length) return set({ tabs, wins });
+  const own = tab(group(ids));
+  set({ wins, tabs: [...tabs, own], active: own.id, open: true });
+}
+
+// One shell in a window of its own (`t-<id>`, TermPopout): it leaves its tab; closing the window brings it back.
+export const TERM_POPOUT = "t-";
+export function popOut(id: string) {
+  const t = state.tabs.find((x) => leaves(x.root).includes(id));
+  if (!t || t.win?.startsWith(TERM_POPOUT)) return;
+  const near = groupOf(t.root, id)!.terms.find((x) => x !== id) ?? leaves(t.root).find((x) => x !== id) ?? null;
+  const win = `${TERM_POPOUT}${id}`;
+  set(unplace(id));
+  const own = { ...tab(group([id]), id, win), from: { tab: t.id, near } };
+  set({ tabs: [...state.tabs, own], wins: { ...state.wins, [win]: own.id } });
+  activateWindow(win);
+}
+
+// back from its window: into the pane it left when that is still there, else a tab of its own
+function popIn(win: string) {
+  const held = state.tabs.find((t) => t.win === win);
+  const { [win]: _, ...wins } = state.wins;
+  const tabs = state.tabs.filter((t) => t.win !== win);
+  const id = held?.focus;
+  if (!held || !id || !state.terms[id]) return set({ tabs, wins });
+  const from = held.from;
+  const dst = from && tabs.find((t) => t.id === from.tab && from.near && leaves(t.root).includes(from.near));
+  if (dst) {
+    const next = { ...dst, root: addTerms(dst.root, from!.near!, [id]), focus: id };
+    return set({ wins, tabs: tabs.map((t) => (t === dst ? next : t)), ...withActive(dst.win, dst.id), open: !dst.win || state.open });
+  }
+  const own = tab(group([id]));
+  set({ wins, tabs: [...tabs, own], active: own.id, open: true });
+}
+
+// Ctrl+Shift+P in a shell: the shell keeps its keys, so the dock asks the app for its terminals palette
+const findListeners = new Set<() => void>();
+export const findTerminal = () => findListeners.forEach((listen) => listen());
+export function onFindTerminal(listen: () => void) {
+  findListeners.add(listen);
+  return () => void findListeners.delete(listen);
+}
+
+// an image a shell printed the path of, as a data: URL for its hover preview
+export async function termImage(path: string) {
+  const r = await fetch(`/api/term/file?path=${encodeURIComponent(path)}`, { headers: { [TOKEN_HEADER]: await termToken() } });
+  if (!r.ok) {
+    const info = (await r.json().catch(() => ({}))) as Record<string, string>;
+    throw new TermError(info, info.error ?? `image: ${r.status}`);
+  }
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x2000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x2000));
+  return `data:${r.headers.get("content-type") ?? "image/png"};base64,${btoa(binary)}`;
+}
+
+// a drag no drop target took, released outside the window (the host's drag end says both)
+export function droppedOutside(e: object) {
+  const end = e as { relatedTargetId?: number | null; outside?: boolean };
+  return end.relatedTargetId == null && !!end.outside;
+}
+
+// pick a local folder for a card path that doesn't exist here; remembered by the backend
+export const pickFolder = (from: string) =>
+  call("/api/term/folders", { method: "POST", body: JSON.stringify({ from }) }) as Promise<
+    { from: string; to: string } | { cancelled: true } | { error: string }
+  >;

@@ -25,7 +25,7 @@ app/web/playwright-report/
 .env
 .scratch/
 /target/
-/crates/trame-desktop/gen/
+/crates/trame-desktop-old/gen/
 hub/certs/
 hub/ca/
 
@@ -51,3 +51,8 @@ docs-site/.astro/
 # out-of-tree plugins composed into this checkout (scripts/gen-plugins.ts)
 /plugins.local.json
 /crates/trame-local/tests/plugin_*.rs
+
+# trame-desktop: Hermes, private cargo home and compose stages (see crates/trame-desktop/ARCHITECTURE.md)
+/.build/
+*.hbc
+.worker/

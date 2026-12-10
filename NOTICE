@@ -21,3 +21,9 @@ usr/share/doc, and the source of the listed versions is available from the
 Ubuntu archive. For three years after each release, the complete corresponding
 source of any such library is also provided on request through an issue at
 https://github.com/Andarius/trame/issues.
+
+Trame
+
+crates/trame-desktop is licensed under Apache-2.0. It adapts gpuix and vendors patched
+GPUI, blade-graphics and taffy releases under crates/trame-desktop/compat; their
+copyright notices and licenses are listed in crates/trame-desktop/NOTICE.

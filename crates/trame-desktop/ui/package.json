@@ -1,0 +1,24 @@
+{
+  "name": "trame-desktop-ui",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "d3-force": "3.0.1",
+    "lucide-react": "0.468.0",
+    "react": "19.2.0",
+    "react-reconciler": "0.33.0"
+  },
+  "devDependencies": {
+    "@excalidraw/excalidraw": "0.18.1",
+    "@types/d3-force": "3.0.10",
+    "@types/react": "19.2.2",
+    "@types/react-reconciler": "0.33.1",
+    "esbuild": "0.28.1",
+    "mermaid": "11.17.2",
+    "react-dom": "19.2.0",
+    "typescript": "5.9.3"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}

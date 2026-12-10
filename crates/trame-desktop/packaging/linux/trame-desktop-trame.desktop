@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Trame
+Comment=Local-first session tracker for coding work (quit Trame (old) first)
+Exec=@LAUNCHER@
+Icon=trame-desktop
+StartupWMClass=trame-desktop
+Terminal=false
+Categories=Development;

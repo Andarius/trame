@@ -106,7 +106,7 @@ if [[ "$platform" == Darwin/arm64 ]]; then
     cargo build -p trame-cli -p trame-sandbox-relay --release --locked
     cp target/release/tramecli "$package/tramecli-$triple"
     cp target/release/trame-sandbox-relay "$package/trame-sandbox-relay-$triple"
-    cd crates/trame-desktop
+    cd crates/trame-desktop-old
     # CI=true skips the Finder AppleScript window styling, which fails without a GUI session (ssh)
     CI=true npx --yes @tauri-apps/cli@2.12.2 build --ci --bundles dmg
     cd ../..
@@ -159,7 +159,7 @@ if [[ "$mode" == prepare ]]; then
     exit 0
 fi
 
-cd crates/trame-desktop
+cd crates/trame-desktop-old
 if [[ -n "${TRAME_BUNDLE_ONLY:-}" ]]; then
     # reuse the binary of a previous build: `tauri build` would relink it after its bundle-type patch
     (cd ../.. && gen_licenses)

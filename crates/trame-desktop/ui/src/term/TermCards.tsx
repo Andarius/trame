@@ -1,0 +1,1296 @@
+// Copyright (c) 2026 Julien Brayere
+// SPDX-License-Identifier: MIT
+
+// Adapted from Trame app/web/src/term/TermCards.tsx (licenses/trame-MIT.txt).
+
+import { useEffect, useRef, useState } from "react";
+import type { BoardData, ClaudeSession } from "../api";
+import type { HostRef } from "../reconciler";
+import { useRefreshAt } from "../app/clock";
+import { RecentList } from "../agents/RecentList";
+import { AgentRuns } from "../agents/AgentRuns";
+import { terminalToRun } from "../agents/agent-run";
+import { AccountDot } from "../agents/claude-accounts";
+import { type AgentPresence, type Live } from "../agents/presence";
+import { GroupMenu } from "./GroupMenu";
+import { Elapsed } from "../app/WorkingNow";
+import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
+import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, StopIcon } from "../ui/icons";
+import { fmtMem } from "../ui/ui";
+import Icon from "../components/lucide";
+import { AgentIcon, appConfirm, EntityIcon, MenuRow, Popover, PresenceDot, SECTION_LABEL } from "./controls";
+import { BOOL_CODEC, enumCodec, SET_CODEC, useLocalStorage } from "./preferences";
+import { AdviceCard, ChildCard, ForkCard, SubagentCard, useChildHover, WorkerCard } from "./ChildCard";
+import { LinkCardDialog } from "./LinkCardDialog";
+import { NewTerminalDialog } from "./NewTerminalDialog";
+import { runsBySession, usePolledRuns } from "./children";
+import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
+import { FollowBar } from "./FollowBar";
+import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
+import { projectFor } from "./project-for";
+import { claudeEnv, claudeFork } from "./shell-quote";
+import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, setTermDrag, showGroupPopout, type Fork, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
+
+// by project with a folder per repo, by project and repo, by project (the repo on each agent's line), or not at all
+const GROUPINGS = ["tree", "paths", "project", "none"] as const;
+type Grouping = typeof GROUPINGS[number];
+const GROUPING_LABEL: Record<Grouping, string> = {
+  tree: "Project › repo",
+  paths: "Project / repo",
+  project: "Project",
+  none: "No grouping",
+};
+const SPACINGS = ["comfortable", "compact"] as const;
+type Spacing = typeof SPACINGS[number];
+const SPACING_LABEL: Record<Spacing, string> = { comfortable: "Comfortable", compact: "Compact" };
+// plain shells (no agent in them): a folded section at the bottom, or not listed at all
+const SHELLS = ["show", "hide"] as const;
+type Shells = typeof SHELLS[number];
+const SHELLS_LABEL: Record<Shells, string> = { show: "Folded section", hide: "Hidden" };
+// working agents' rows: a tinted background, or none
+const TINTS = ["live", "copper", "off"] as const;
+type Tint = typeof TINTS[number];
+const TINT_LABEL: Record<Tint, string> = { live: "Green", copper: "Copper", off: "Off" };
+const TINT_BG: Record<Tint, string> = { live: "rounded-md bg-live/[0.10]", copper: "rounded-md bg-copper/[0.12]", off: "" };
+
+const SAMPLE = [
+  { name: "invoice-export", project: "Acme", repo: "api", what: "sonnet · working", working: true },
+  { name: "landing-copy", project: "Acme", repo: "web", what: "idle", working: false },
+  { name: "cluster-upgrade", project: "Atlas", repo: "infra", what: "opus · working", working: true },
+];
+
+// The Terminals view's sidebar column: the agents running in Trame's shells (and outside it, from their card's
+// presence), grouped by project or not at all.
+export function TermCards(
+  {
+    board,
+    presence,
+    selected,
+    selectedProject,
+    all,
+    selectedTerm,
+    recent,
+    history,
+    onSelectAll,
+    onSelectTerm,
+    onSelect,
+    onSelectProject,
+    onSelectRecent,
+    onSelectHistory,
+    agentRun,
+    onSelectAgent,
+  }: {
+    board: BoardData | null;
+    presence: AgentPresence;
+    selected: string | null;
+    selectedProject: string | null; // its project shells are shown (selected is then null)
+    all: boolean; // every shell is shown (selected and selectedProject are then null)
+    selectedTerm: string | null; // the shell of an agent session (the others are then null)
+    onSelectAll: () => void;
+    onSelectTerm: (term: string, name: string) => void; // Ctrl/⌘ held: opens it as a side tab
+    onSelect: (card: string | null) => void;
+    onSelectProject: (project: string) => void;
+    recent: string | null; // the past session shown
+    history: boolean; // All sessions is shown
+    onSelectRecent: (s: ClaudeSession) => void;
+    onSelectHistory: () => void;
+    agentRun: string | null; // the agent-view run shown
+    onSelectAgent: (run: string) => void;
+  },
+) {
+  const { terms: dockTerms, tabs, out } = useTermDock();
+  // projects whose agents are in a window of their own (TermGroupPopout)
+  const popped = new Set(Object.values(out).flatMap((o) => (o.group ? [o.group] : [])));
+  const [grouping, setGrouping] = useLocalStorage<Grouping>("trame:termGrouping", "tree", enumCodec(GROUPINGS));
+  const [spacing, setSpacing] = useLocalStorage<Spacing>("trame:termSpacing", "comfortable", enumCodec(SPACINGS));
+  const [tint, setTint] = useLocalStorage<Tint>("trame:termRunningTint", "live", enumCodec(TINTS));
+  const [shells, setShells] = useLocalStorage<Shells>("trame:termShells", "show", enumCodec(SHELLS));
+  const [shellsOpen, setShellsOpen] = useLocalStorage("trame:termShellsOpen", false, BOOL_CODEC);
+  const gap = spacing === "compact" ? "gap-0" : "gap-1";
+  const byProject = grouping !== "none";
+  // group headers folded (keyed by grouping:key)
+  const [folded, setFolded] = useLocalStorage("trame:termFolded", new Set<string>(), SET_CODEC);
+  const flip = (set: Set<string>, save: (v: Set<string>) => void, k: string) => {
+    const next = new Set(set);
+    if (!next.delete(k)) next.add(k);
+    save(next);
+  };
+  // agents kept at the top of the list, by session id
+  const [pinned, setPinned] = useLocalStorage("trame:termPinned", new Set<string>(), SET_CODEC);
+  const started = useFollowStarted();
+  const [menuFor, setMenuFor] = useState<string | null>(null); // the project right-clicked for a new terminal
+  const [newOpen, setNewOpen] = useState(false);
+  const [linkFor, setLinkFor] = useState<string | null>(null); // the shell to link to a card
+  const [menu, setMenu] = useState<string | null>(null); // the agent row right-clicked
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | undefined>(); // where it was right-clicked
+  const leftOverButton = useRef<HostRef>(null);
+  const { live } = presence;
+  const agentOf = new Map<string, Live>(live.map((l) => [l.a.session_id, l]));
+  const cardOf = new Map(board?.sessions.map((s) => [s.id, s]));
+  const knownProjects = new Set(board?.projects.map((p) => p.id));
+  const termSessions = useTermSessions();
+  // a shell opened before its agent's card existed: linked through the agent's session id
+  const byAgent = new Map([
+    ...(board?.sessions.flatMap((s): [string, string][] => (s.claude_id ? [[s.claude_id, s.id]] : [])) ?? []),
+    ...live.flatMap((l): [string, string][] => (l.a.agent_id ? [[l.a.agent_id, l.a.session_id]] : [])),
+  ]);
+  const terms = { ...dockTerms };
+  for (const x of termSessions) {
+    const t = terms[x.term], c = byAgent.get(x.id);
+    if (t && !t.card && c) terms[x.term] = { ...t, card: c };
+  }
+  // a child row's hover card (subagent, /advices run, worker, fork), by row key; the rows fill it as they render
+  const nav = useRef<HostRef>(null);
+  const hover = useChildHover();
+  const cards = new Map<string, () => React.ReactNode>();
+  const fleet = usePolledItems(termFleet, FLEET_POLL_MS);
+  // each agent's /fork jobs, /advices runs and subagents (polled with the Runs tool window)
+  const runs = runsBySession(usePolledRuns(termSessions.filter((x) => x.agent === "claude").map((x) => x.id)), termSessions);
+  // the hooks report model, step and question per card: an agent gets its shell's card's
+  const liveOf = (x: TermSession) => {
+    const c = terms[x.term]?.card;
+    return c ? agentOf.get(c) : undefined;
+  };
+  const isWaiting = (x: TermSession) => !!x.waiting || liveOf(x)?.state === "waiting";
+  // each follow-up an agent was started on, by its shell: that agent's state is the item's progress
+  const followUps = (x: TermSession) => followUpsOf(x, started, terms, termSessions, isWaiting);
+  // agents in their project's own window are listed there, not here
+  const inWindow = (x: TermSession) => !!out[x.term]?.group;
+  // agents waiting on you stay in their project, first in it, and are counted in the header
+  const asking = termSessions.filter((x) => !inWindow(x) && isWaiting(x));
+  // idle agents whose follow-ups have waited over a day: last in their section, the AGENTS header's menu suspends them
+  const left = (x: TermSession) =>
+    !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && isLeftOver(x, openCount(followUps(x)));
+  const running = termSessions.filter((x) => !inWindow(x))
+    .sort((a, b) => Number(isWaiting(b)) - Number(isWaiting(a)) || Number(left(a)) - Number(left(b)) || seen(b) - seen(a));
+  const pins = running.filter((x) => pinned.has(x.id));
+  // idle past the cut-off: folded into one row at the bottom of their section, opened per section until a reload
+  const [foldOlder] = useFoldOlder();
+  const [olderOpen, setOlderOpen] = useState(new Set<string>());
+  const older = (x: TermSession) =>
+    !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && seen(x) > 0 && Date.now() - seen(x) > foldAfterMs(foldOlder);
+  const leftOver = running.filter((x) => !pinned.has(x.id) && left(x));
+  // the next time an agent with follow-ups turns left over
+  const now = Date.now();
+  useRefreshAt(Math.min(
+    ...running.filter((x) => seen(x) > 0 && openCount(followUps(x)) > 0).map((x) => seen(x) + LEFT_OVER_MS + 1)
+      .filter((at) => at > now),
+  ));
+  // as the dock: the card's project, else the shell's own, else its folder's
+  const projectOf = (x: TermSession) => {
+    const t = terms[x.term];
+    const p = (t?.card && cardOf.get(t.card)?.client_id) || t?.project || projectFor(board, t?.cwd)?.id;
+    return p && knownProjects.has(p) ? p : null;
+  };
+  useRepoNames(Object.values(terms).flatMap((t) => [t.card ? cardOf.get(t.card)?.repo_path : null, t.cwd]));
+  // a project's agents by repo: their card's, else the folder their shell started in; a worktree counts as its repo
+  const repoOf = (x: TermSession) => {
+    const t = terms[x.term];
+    return repoName((t?.card && cardOf.get(t.card)?.repo_path) || t?.cwd || null);
+  };
+  // one section per project, or per project and repo with "Project / repo"
+  type Group = { key: string; project: string | null; repo: string | null; xs: TermSession[] };
+  const groups = new Map<string, Group>();
+  for (const x of running) {
+    if (pinned.has(x.id)) continue;
+    const project = byProject ? projectOf(x) : null;
+    const repo = grouping === "paths" ? repoOf(x) : null;
+    const key = byProject ? `${project ?? ""}/${repo ?? ""}` : "all";
+    const g = groups.get(key) ?? { key, project, repo, xs: [] };
+    g.xs.push(x);
+    groups.set(key, g);
+  }
+  // a project whose agents are in their own window keeps its header, pointing there
+  if (byProject && grouping !== "paths") {
+    for (const project of popped) {
+      const key = `${project}/`;
+      if (!groups.has(key) && knownProjects.has(project)) groups.set(key, { key, project, repo: null, xs: [] });
+    }
+  }
+  const windowed = (project: string) => termSessions.filter((x) => inWindow(x) && out[x.term]?.group === project).length;
+  const last = (a: string | null, b: string | null, cmp: (a: string, b: string) => number) =>
+    a === b ? 0 : a === null ? 1 : b === null ? -1 : cmp(a, b);
+  const sections = [...groups.values()].sort((a, b) =>
+    last(a.project, b.project, (x, y) => projectName(board, x).localeCompare(projectName(board, y))) ||
+    last(a.repo, b.repo, (x, y) => x.localeCompare(y))
+  );
+  const byRepo = (xs: TermSession[]) => {
+    const m = new Map<string | null, TermSession[]>();
+    for (const x of xs) m.set(repoOf(x), [...(m.get(repoOf(x)) ?? []), x]);
+    return [...m].sort(([a], [b]) => last(a, b, (x, y) => x.localeCompare(y)));
+  };
+  const label = (project: string | null) => (project ? projectName(board, project).toUpperCase() : "NO PROJECT");
+  // agents running in a terminal outside Trame: a card's presence with no shell here, waiting ones first
+  const shelled = new Set(Object.values(terms).map((t) => t.card));
+  const outside = live.filter((l) => cardOf.has(l.a.session_id) && !shelled.has(l.a.session_id)).sort((a, b) =>
+    Number(b.state === "waiting") - Number(a.state === "waiting")
+  );
+  const selectedCard = selected ? cardOf.get(selected) : undefined;
+  const everyShell = Object.values(terms);
+  // shells with no agent in them, running ones first
+  const agentTerms = new Set(termSessions.map((x) => x.term));
+  const plain = everyShell.filter((t) => !agentTerms.has(t.id)).sort((a, b) => Number(a.exited) - Number(b.exited));
+
+  const closeShell = async (term: string) => {
+    if (!(await appConfirm("Close this shell? The agent running in it stops.", "Close"))) return;
+    await closeTerminal(term);
+  };
+  const closeShells = async (xs: TermSession[]) => {
+    const msg = `Close these ${xs.length} shells? Their agents stop; Claude conversations stay in Recent, to resume.`;
+    if (!(await appConfirm(msg, "Close all"))) return;
+    await Promise.all(xs.map((x) => closeTerminal(x.term)));
+  };
+  const row = (key: string, active: boolean, onClick: () => void, children: React.ReactNode) => (
+    <button
+      key={key}
+      id={key.startsWith("out:") ? `agent-card-${key.slice(4)}` : key.startsWith("term:") ? `term-agent-${key.split(":")[1]}` : undefined}
+      type="button"
+      onClick={onClick}
+      className={`flex w-full flex-col rounded-md px-2 ${spacing === "compact" ? "py-1" : "py-2"} text-left text-[12.5px] ${
+        active ? "bg-active-row font-medium text-ink" : "text-ink-muted hover:text-ink-soft"
+      }`}
+    >
+      {children}
+    </button>
+  );
+  const dot = (waiting: boolean, working: boolean, done: boolean, open = 0) =>
+    done
+      ? <span className="w-[7px] shrink-0 text-center text-[10px] leading-none text-live" title="done: no follow-ups">✓</span>
+      : !waiting && !working && open
+      ? <span className="h-[7px] w-[7px] shrink-0 rounded-full border-[1.5px] border-copper" title={`Turn finished · ${open} follow-up${open > 1 ? "s" : ""} waiting for your go`} />
+      : <PresenceDot size="md" state={waiting ? "waiting" : working ? "working" : "off"} className="shrink-0" />;
+  // one agent running in a Trame shell
+  const agentRow = (x: TermSession, flat = false) => {
+    const key = `term:${x.term}:${x.id}`;
+    const l = liveOf(x);
+    const fu = followUps(x);
+    const waiting = isWaiting(x);
+    const working = !waiting && (l?.state === "working" || x.busy);
+    return (
+      <div
+        key={key}
+        draggable
+        dragPreview={sessionLabel(x)}
+        onDragStart={() => setTermDrag({ kind: "term", id: x.term })}
+        onDragEnd={() => setTermDrag(null)}
+        className={`group/row relative ${waiting ? "rounded-md bg-wait/[0.14]" : working ? TINT_BG[tint] : ""}`}
+        title="right-click: pin, fork, stop, link to a card, close"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenuAt({ x: e.clientX, y: e.clientY });
+          setMenu(key);
+        }}
+      >
+        {menu === key && (
+          <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
+            <AgentMenu
+              x={x}
+              state={waiting ? "waiting" : working ? "working" : x.asleep ? (x.suspended ? "suspended" : "asleep") : "idle"}
+              since={seen(x) > 0 ? age(seen(x)) : null}
+              pinned={pinned.has(x.id)}
+              done={() => setMenu(null)}
+              onPin={() => flip(pinned, setPinned, x.id)}
+              onLink={() => setLinkFor(x.term)}
+              onFork={x.agent === "claude"
+                ? () => {
+                  const t = terms[x.term];
+                  void launch({
+                    cwd: t?.cwd,
+                    card: t?.card ?? null,
+                    project: t?.project ?? null,
+                    title: `${sessionLabel(x)} (fork)`,
+                    command: claudeFork(x.id, x.account),
+                  });
+                }
+                : undefined}
+              onAgentView={x.agent === "claude"
+                ? () => terminalToRun(x.term).then((r) => onSelectAgent(r.id), (e: Error) => setLaunchError(e.message))
+                : undefined}
+              onStop={() => void interruptTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
+              onSuspend={() => void suspendTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
+              onResume={() => void resumeTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
+              onClose={() => void closeShell(x.term)}
+            />
+          </Popover>
+        )}
+        {row(key, selectedTerm === x.term, () => {
+          onSelectTerm(x.term, sessionLabel(x));
+          void revealTerminal(x.term).catch((e: Error) => setLaunchError(e.message));
+        }, (
+          <>
+            <span className="flex w-full flex-row items-center gap-2" title={`${x.agent} · ${x.id}`}>
+              {dot(waiting, working, !waiting && !working && x.done, openCount(fu))}
+              <span className="min-w-0 flex-1 truncate">{sessionLabel(x)}</span>
+              {/* room for the pin button */}
+              <span className="w-4 shrink-0" />
+            </span>
+            <AgentLine l={l} x={x} fu={fu} repo={flat || grouping === "project" || grouping === "none" ? repoOf(x) : null} />
+          </>
+        ))}
+        {(runs.get(x.id)?.forks ?? []).map((f) => forkRow(f, x))}
+        {(x.workers ?? []).map((w) => workerRow(w, x))}
+        {(runs.get(x.id)?.subs ?? []).map((a) => subRow(a, x))}
+        {(runs.get(x.id)?.advices ?? []).map((a) => adviceRow(a, x))}
+        <button
+          type="button"
+          onClick={() => flip(pinned, setPinned, x.id)}
+          title={pinned.has(x.id) ? "unpin" : "pin to the top"}
+          aria-label={pinned.has(x.id) ? `Unpin ${sessionLabel(x)}` : `Pin ${sessionLabel(x)}`}
+          aria-pressed={pinned.has(x.id)}
+          className={`absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded hover:bg-active-row ${
+            pinned.has(x.id) ? "text-copper" : "text-ink-faint opacity-0 hover:text-ink focus-visible:opacity-100 group-hover/row:opacity-100"
+          }`}
+        >
+          <PinIcon size={12} />
+        </button>
+      </div>
+    );
+  };
+  // a child row's hover target, measured so the card can sit beside it
+  const childRow = hover.row;
+  // a `/fork` of `x` running in the background: a click attaches to it in a new shell, or shows the one attached
+  const forkRow = (f: Fork, x: TermSession) => {
+    const t = terms[x.term];
+    const label = f.intent || f.name || f.job;
+    const state = f.state === "blocked" ? "waiting" : f.state ?? "running";
+    const key = `fork:${f.job}`;
+    cards.set(key, () => <ForkCard f={f} parent={sessionLabel(x)} label={label} state={<ForkState state={state} />} pinned={hover.pinned} />);
+    return (
+      <button
+        key={key}
+        type="button"
+        {...childRow(key)}
+        onClick={async () => {
+          // select the shell, so the dock shows it; a second click goes back to the same one
+          const open = attached.get(f.job);
+          if (open && terms[open] && !terms[open].exited) {
+            onSelectTerm(open, label);
+            return void revealTerminal(open);
+          }
+          const info = await launch({
+            cwd: f.cwd ?? t?.cwd,
+            card: t?.card ?? null,
+            project: t?.project ?? null,
+            title: label,
+            command: `${claudeEnv(f.account)}claude attach ${f.job}`,
+          });
+          if (info) attached.set(f.job, info.id);
+        }}
+        className="ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
+      >
+        <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
+        <ForkState state={state} />
+        <AccountDot dir={f.account}><AgentIcon a={{ harness: x.agent, icon: null }} /></AccountDot>
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+        <span className="shrink-0 text-[10.5px] text-ink-faint">fork</span>
+        <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">{f.updated_at && <TermAge since={Date.parse(f.updated_at)} />}</span>
+      </button>
+    );
+  };
+  // a headless agent `x` started (`codex exec` from a script): the folder it works in, its model; it runs until it exits
+  const workerRow = (w: NonNullable<TermSession["workers"]>[number], x: TermSession) => {
+    const key = `worker:${w.pid}`;
+    cards.set(key, () => <WorkerCard w={w} parent={sessionLabel(x)} state={<ForkState state="running" />} pinned={hover.pinned} />);
+    return (
+      <div
+        key={key}
+        tabIndex={0}
+        {...childRow(key)}
+        className="ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
+      >
+        <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
+        <ForkState state="running" />
+        <AgentIcon a={{ harness: w.agent, icon: null }} />
+        <span className="min-w-0 flex-1 truncate">{w.cwd?.split("/").filter(Boolean).pop() ?? w.agent}</span>
+        {w.model && <span className="shrink-0 text-[10.5px] text-ink-faint">{w.model.replace(/^gpt-[\d.]+-/, "")}</span>}
+        <span className="shrink-0 text-[10.5px] text-ink-faint">worker</span>
+      </div>
+    );
+  };
+  // a subagent of `x`: what it was asked, its type and model on hover; how long it has run, or since it finished
+  const subRow = (a: Subagent, x: TermSession) => {
+    const key = `sub:${a.id}`;
+    const since = a.done ? a.updated_at : a.started_at;
+    cards.set(key, () => <SubagentCard a={a} parent={sessionLabel(x)} state={<ForkState state={a.done ? "done" : "running"} />} pinned={hover.pinned} />);
+    return (
+      <div
+        key={key}
+        tabIndex={0}
+        {...childRow(key)}
+        className="ml-[19px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
+      >
+        <ForkState state={a.done ? "done" : "running"} />
+        <AccountDot dir={x.account}><AgentIcon a={{ harness: x.agent, icon: null }} /></AccountDot>
+        <span className="min-w-0 flex-1 truncate">{a.description ?? a.kind ?? "subagent"}</span>
+        {a.model && <span className="shrink-0 font-mono text-[10px] text-ink-faint/70">{a.model}</span>}
+        <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">{since && <TermAge since={since} />}</span>
+      </div>
+    );
+  };
+  // an `/advices` run `x` asked: a click shows the answers (or follows the advisors while they run) in a new shell
+  const adviceRow = (a: Advice, x: TermSession) => {
+    const t = terms[x.term];
+    const failed = a.advisors.filter((v) => v.status === "failed").map((v) => v.name);
+    const key = `adv:${a.run}`;
+    const state = a.done ? (failed.length ? "failed" : "done") : "running";
+    cards.set(key, () => (
+      <AdviceCard a={a} parent={sessionLabel(x)} state={<ForkState state={state} />} pinned={hover.pinned} harness={(n) => ADVISOR_HARNESS[n] ?? n} />
+    ));
+    return (
+      <button
+        key={key}
+        type="button"
+        {...childRow(key)}
+        onClick={() =>
+          void launch({
+            cwd: a.dir,
+            card: t?.card ?? null,
+            project: t?.project ?? null,
+            title: `advices: ${a.question.split("\n")[0].slice(0, 80)}`,
+            command: a.done ? "less answers/*.md" : "tail -f raw/*.log",
+          })}
+        className="ml-[19px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
+      >
+        <ForkState state={state} />
+        <span className="flex shrink-0 flex-row items-center -space-x-[3px]">
+          {a.advisors.map((v) => (
+            <span key={v.name} className={`flex ${v.status === "failed" ? "opacity-35 grayscale" : ""}`}>
+              <AgentIcon a={{ harness: ADVISOR_HARNESS[v.name] ?? v.name, icon: null }} />
+            </span>
+          ))}
+        </span>
+        <span className="min-w-0 flex-1 truncate">{a.question}</span>
+        <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">{a.asked_at && <TermAge since={a.asked_at} />}</span>
+      </button>
+    );
+  };
+  // an agent running in a terminal outside Trame, known from its card's presence
+  const outsideRow = (l: Live) => {
+    const waiting = l.state === "waiting";
+    const card = cardOf.get(l.a.session_id);
+    const tab = tabs.find((t) => leaves(t.root).some((id) => terms[id]?.card === l.a.session_id));
+    return (
+      <div draggable dragPreview={card?.title} onDragStart={() => setTermDrag({
+        kind: "card", id: l.a.session_id, tab: tab?.id ?? null, cwd: card?.repo_path ?? null,
+      })} onDragEnd={() => setTermDrag(null)} key={`out:${l.a.session_id}`} className={waiting ? "rounded-md bg-wait/[0.14]" : "opacity-60 hover:opacity-100"}>
+        {row(`out:${l.a.session_id}`, selected === l.a.session_id, () => onSelect(l.a.session_id), (
+          <>
+            <span className="flex w-full flex-row items-center gap-2">
+              {dot(waiting, l.state === "working", false)}
+              <span className="min-w-0 flex-1 truncate">{l.a.name ?? cardOf.get(l.a.session_id)?.title}</span>
+              <span className="ml-auto shrink-0 text-ink-faint" title="it runs in a terminal outside Trame">↗</span>
+            </span>
+            <AgentLine l={l} />
+          </>
+        ))}
+      </div>
+    );
+  };
+  // an agent running in Trame on another device: its state, and its card when this board has it
+  const remoteProject = (a: RemoteAgent) => (a.card && cardOf.get(a.card)?.client_id) || a.project || null;
+  const remoteRow = (device: string, a: RemoteAgent) => {
+    const waiting = !!a.waiting;
+    const card = a.card && cardOf.has(a.card) ? a.card : null;
+    return (
+      <div key={`remote:${device}:${a.id}`} className={waiting ? "rounded-md bg-wait/[0.14]" : ""}>
+        {row(`remote:${device}:${a.id}`, !!card && selected === card, () => card && onSelect(card), (
+          <>
+            <span className="flex w-full flex-row items-center gap-2">
+              {dot(waiting, !waiting && !!a.busy, !waiting && !a.busy && !!a.done)}
+              <span className="min-w-0 flex-1 truncate">{a.name ?? (card && cardOf.get(card)?.title) ?? a.title}</span>
+            </span>
+            <span className={`truncate pl-[15px] text-[11px] ${waiting ? "text-wait" : "text-ink-faint"}`} title={a.waiting}>
+              {waiting ? a.waiting : a.asleep ? "not resumed" : a.busy ? "working" : "idle"}
+            </span>
+          </>
+        ))}
+      </div>
+    );
+  };
+  // a shell with no agent in it: its title, and the folder it started in
+  const shellRow = (t: (typeof plain)[number]) => (
+    <div
+      key={`shell:${t.id}`}
+      id={`term-sidebar-${t.id}`}
+      draggable
+      dragPreview={t.title}
+      onDragStart={() => setTermDrag({ kind: "term", id: t.id })}
+      onDragEnd={() => setTermDrag(null)}
+      className={t.exited ? "opacity-50 hover:opacity-100" : ""}
+      title="right-click: link to a card, close"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setMenuAt({ x: e.clientX, y: e.clientY });
+        setMenu(`shell:${t.id}`);
+      }}
+    >
+      {menu === `shell:${t.id}` && (
+        <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-44">
+          <MenuRow
+            id="term-link-card"
+            onClick={() => {
+              setLinkFor(t.id);
+              setMenu(null);
+            }}
+          >
+            Link to card…
+          </MenuRow>
+          <MenuRow
+            className="hover:text-blocked"
+            onClick={() => {
+              setMenu(null);
+              void closeTerminal(t.id);
+            }}
+          >
+            Close shell
+          </MenuRow>
+        </Popover>
+      )}
+      {row(`shell:${t.id}`, selectedTerm === t.id, () => {
+        onSelectTerm(t.id, t.title);
+        void revealTerminal(t.id).catch((e: Error) => setLaunchError(e.message));
+      }, (
+        <span className="flex w-full flex-row items-center gap-2" title={t.cwd}>
+          <span className="w-[7px] shrink-0 text-center font-mono text-[10px] leading-none text-ink-faint">$</span>
+          <span className="min-w-0 flex-1 truncate">{t.title}</span>
+          <span className="shrink-0 truncate text-[11px] text-ink-faint">{t.exited ? "exited" : repoName(t.cwd) === t.title ? "" : repoName(t.cwd)}</span>
+        </span>
+      ))}
+    </div>
+  );
+  const gkey = (key: string | null) => `${grouping}:${key ?? ""}`;
+  const agents = termSessions.length + outside.length;
+  // the sliders menu's picture of the list: the first agents (else a sample) as `g` and `space` lay them out
+  const preview = (g: Grouping, more: Record<string, string>) => {
+    const real = running.slice(0, 3).map((x) => {
+      const working = liveOf(x)?.state === "working" || x.busy;
+      return {
+        name: sessionLabel(x),
+        project: projectOf(x) ? projectName(board, projectOf(x)!) : "No project",
+        repo: repoOf(x) ?? "",
+        what: [shortModel(liveOf(x)?.a.model ?? x.model), working ? "working" : x.done ? "done" : "idle"].filter(Boolean).join(" · "),
+        working,
+      };
+    });
+    const xs = real.length ? real : SAMPLE;
+    const roomy = more.spacing !== "compact";
+    const item = (x: typeof xs[number], repoOnLine: boolean) => (
+      <div key={x.name} className={`flex flex-col ${roomy ? "py-1" : "py-px"} ${x.working ? `px-1 ${TINT_BG[(more.tint as Tint) ?? "live"]}` : ""}`}>
+        <span className="flex flex-row items-center gap-1.5 truncate text-[11.5px] text-ink-soft">
+          <span className={`h-[5px] w-[5px] shrink-0 rounded-full ${x.working ? "bg-live" : "bg-ink-faint"}`} />
+          {x.name}
+        </span>
+        <span className="truncate pl-[11px] text-[10px] text-ink-faint">{repoOnLine && x.repo ? `${x.repo} · ${x.what}` : x.what}</span>
+      </div>
+    );
+    const head = (t: string, sub?: string) => (
+      <div className={`flex flex-row truncate pt-1 text-[9.5px] tracking-[0.08em] text-ink-faint ${roomy ? "pb-0.5" : ""}`}>
+        {t.toUpperCase()}
+        {sub && <span className="tracking-normal text-ink-muted">{` / ${sub}`}</span>}
+      </div>
+    );
+    const shellsHead = more.shells === "show" && (
+      <div className="mt-1.5 flex flex-row items-center gap-1 border-t border-line pt-1.5 text-[9.5px] tracking-[0.08em] text-ink-faint">
+        SHELLS · {plain.length || 2} <span className="ml-auto">▸</span>
+      </div>
+    );
+    if (g === "none") return <div className="flex flex-col">{xs.map((x) => item(x, true))}{shellsHead}</div>;
+    const by = new Map<string, typeof xs>();
+    for (const x of xs) {
+      const k = g === "paths" ? `${x.project}\u0000${x.repo}` : x.project;
+      by.set(k, [...(by.get(k) ?? []), x]);
+    }
+    return (
+      <div className="flex flex-col">
+        {[...by.values()].map((ys) => (
+          <div key={`${ys[0].project}/${g === "paths" ? ys[0].repo : ""}`} className="flex flex-col">
+            {head(ys[0].project, g === "paths" ? ys[0].repo : undefined)}
+            {g === "tree"
+              ? [...new Set(ys.map((y) => y.repo))].map((r) => (
+                <div key={r} className="flex flex-col">
+                  <div className="flex flex-row items-center gap-1 pt-0.5 text-[10.5px] text-ink-faint"><FolderIcon size={10} />{r}</div>
+                  <div className="ml-[5px] flex flex-col border-l border-line pl-1.5">{ys.filter((y) => y.repo === r).map((y) => item(y, false))}</div>
+                </div>
+              ))
+              : ys.map((y) => item(y, g === "project"))}
+          </div>
+        ))}
+        {shellsHead}
+      </div>
+    );
+  };
+  const [launchError, setLaunchError] = useState("");
+  const launch = async (opts: Parameters<typeof openTerminal>[0]) => {
+    setLaunchError("");
+    try {
+      const info = await openTerminal(opts);
+      onSelectTerm(info.id, info.title);
+      return info;
+    } catch (error) {
+      setLaunchError(error instanceof Error ? error.message : String(error));
+      return null;
+    }
+  };
+  const leftOverAt = () => {
+    const r = leftOverButton.current?.getBoundingClientRect();
+    return r ? { x: r.left, y: r.top + r.height + 4 } : { x: 0, y: 0 };
+  };
+
+  // "6 older · 2d–6d": the agents of a section idle past the cut-off, opened in place; Close all frees their shells
+  const olderRow = (key: string, xs: TermSession[]) => {
+    const open = olderOpen.has(key);
+    const [newest, oldest] = [age(Math.max(...xs.map(seen))), age(Math.min(...xs.map(seen)))];
+    const idle = `idle for over ${FOLD_OLDER[foldOlder].toLowerCase()}`;
+    return (
+      <div className="group/older flex flex-row items-center gap-1 pl-2 pr-1">
+        <button
+          id={`term-older:${key}`}
+          type="button"
+          aria-expanded={open}
+          title={open ? `fold the agents ${idle}` : `show the agents ${idle}`}
+          onClick={() => flip(olderOpen, setOlderOpen, key)}
+          className="group/fold flex min-w-0 flex-1 flex-row items-center gap-1.5 py-0.5 text-left text-[11.5px] text-ink-faint hover:text-ink-soft"
+        >
+          <span className="truncate">
+            {xs.length} older · {newest === oldest ? newest : `${newest}–${oldest}`}
+          </span>
+          <FoldMark folded={!open} />
+        </button>
+        <button
+          type="button"
+          onClick={() => void closeShells(xs)}
+          title="close these shells: their agents stop, Claude conversations stay in Recent"
+          className="shrink-0 rounded px-1 text-[11px] text-ink-faint opacity-0 hover:bg-active-row hover:text-ink focus-visible:opacity-100 group-hover/older:opacity-100"
+        >
+          Close all
+        </button>
+      </div>
+    );
+  };
+
+  return (
+    <div ref={nav} aria-label="Running agents" className="flex flex-col gap-3">
+      <div className="-mb-1 flex flex-row items-center px-2">
+        <button
+          type="button"
+          onClick={onSelectAll}
+          disabled={everyShell.length === 0}
+          title="show every shell"
+          className={`flex min-w-0 flex-1 flex-row items-center gap-1 overflow-hidden whitespace-nowrap text-left ${SECTION_LABEL} ${all ? "text-ink" : "hover:text-ink-soft"}`}
+        >
+          AGENTS
+          {agents > 0 && <span>· {agents}</span>}
+          {asking.length > 0 && (
+            // the dot, not "needs you", so the header fits the 240px sidebar beside the left-over count
+            <span className="flex flex-row items-center gap-1 tracking-normal text-wait" title={`${asking.length} need${asking.length === 1 ? "s" : ""} you`}>
+              · <PresenceDot state="waiting" size="md" />
+              {asking.length}
+            </span>
+          )}
+        </button>
+        {leftOver.length > 0 && (
+          <span ref={leftOverButton} id="agents-left-over" className="relative">
+            <LeftOverButton n={leftOver.length} onClick={() => setMenu(menu === "leftover" ? null : "leftover")} />
+            {menu === "leftover" && (
+              <Popover point={leftOverAt()} onClose={() => setMenu(null)} className="w-60 p-1">
+                <LeftOverMenu
+                  xs={leftOver}
+                  done={() => setMenu(null)}
+                  onSuspend={(ts) => void Promise.all(ts.map(suspendTerminal)).catch((e: Error) => setLaunchError(e.message))}
+                  onResume={(ts) => void Promise.all(ts.map(resumeTerminal)).catch((e: Error) => setLaunchError(e.message))}
+                />
+              </Popover>
+            )}
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={() => setNewOpen(true)}
+          title="New terminal or agent (Ctrl+T)"
+          aria-label="New terminal or agent"
+          id="agents-new-terminal"
+          className="mr-1 flex h-5 w-5 items-center justify-center rounded text-[15px] leading-none text-ink-muted hover:bg-active-row hover:text-ink"
+        >
+          +
+        </button>
+        <GroupMenu
+          id="agents-grouping"
+          value={grouping}
+          options={GROUPING_LABEL}
+          onChange={setGrouping}
+          more={[{
+            key: "spacing",
+            label: "ROW SPACING",
+            value: spacing,
+            options: SPACING_LABEL,
+            onChange: (v) => setSpacing(v as Spacing),
+          }, {
+            key: "tint",
+            label: "RUNNING AGENTS",
+            value: tint,
+            options: TINT_LABEL,
+            onChange: (v) => setTint(v as Tint),
+          }, {
+            key: "shells",
+            label: "PLAIN SHELLS",
+            value: shells,
+            options: SHELLS_LABEL,
+            onChange: (v) => setShells(v as Shells),
+          }]}
+          preview={preview}
+        />
+        {newOpen && (
+          <NewTerminalDialog
+            board={board}
+            here={selectedCard ? { cwd: selectedCard.repo_path ?? null, card: selectedCard.id } : null}
+            project={selectedProject ?? undefined}
+            onClose={() => setNewOpen(false)}
+            onOpened={(card, project) => (card ? onSelect(card) : project ? onSelectProject(project) : onSelect(null))}
+            onAgent={onSelectAgent}
+          />
+        )}
+      </div>
+      {launchError && (
+        <button type="button" className="px-2 text-left text-[11.5px] text-blocked" onClick={() => setLaunchError("")}>
+          {launchError} ✕
+        </button>
+      )}
+      {popped.has(ALL_AGENTS) && (
+        <PoppedLink n={windowed(ALL_AGENTS)} onShow={() => showGroupPopout(ALL_AGENTS)} title="show the window holding the agents" />
+      )}
+      {agents === 0 && !popped.has(ALL_AGENTS) && (
+        <span className="px-2 text-[11.5px] leading-snug text-ink-muted">
+          No agent running. Start one with + above (Ctrl+T), or resume one below.
+        </span>
+      )}
+      {pins.length > 0 && (
+        <div className={`flex flex-col ${gap}`} aria-label="Pinned">
+          <div className={`flex flex-row items-center gap-1.5 px-2 pb-1 ${SECTION_LABEL}`}>
+            <PinIcon size={12} />
+            PINNED
+            <span className="ml-auto pr-1 tracking-normal tabular-nums text-ink-faint">{pins.length}</span>
+          </div>
+          {pins.map((x) => agentRow(x, true))}
+        </div>
+      )}
+      {sections.map(({ key, project, repo, xs }) => (
+        <div key={key} className={`flex flex-col ${gap}`}>
+          {grouping !== "none" && (
+            <div className={`group/head relative mb-0.5 ${GROUP_HEAD}`}>
+              <button
+                type="button"
+                className="group/fold flex min-w-0 flex-1 flex-row items-center gap-1.5 text-left hover:text-ink-soft"
+                aria-expanded={!folded.has(gkey(key))}
+                title={folded.has(gkey(key)) ? "show this group" : "fold this group"}
+                onClick={() => flip(folded, setFolded, gkey(key))}
+              >
+                {project && <EntityIcon icon={board?.projects.find((p) => p.id === project)?.icon} size={14} />}
+                <span className="truncate">
+                  {label(project)}
+                  {repo && <span className="normal-case tracking-normal text-ink-soft">{` / ${repo}`}</span>}
+                </span>
+                <FoldMark folded={folded.has(gkey(key))} />
+                {xs.some(isWaiting) && (
+                  <span className="ml-auto tracking-normal tabular-nums text-wait" title="agents waiting on you">
+                    {xs.filter(isWaiting).length} waiting
+                  </span>
+                )}
+                <span className={`${xs.some(isWaiting) ? "" : "ml-auto "}pr-1 tracking-normal tabular-nums text-ink-faint`}>
+                  {xs.length + (project ? windowed(project) : 0)}
+                </span>
+              </button>
+              {project && !popped.has(project) && grouping !== "paths" && (
+                <button
+                  type="button"
+                  id={`term-popout-${project}`}
+                  onClick={() => popOutGroup(project, termSessions.filter((x) => projectOf(x) === project).map((x) => x.term))}
+                  title="move this project's agents to a window of their own"
+                  aria-label={`Open ${label(project)} in its own window`}
+                  className="-my-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-muted opacity-0 hover:bg-active-row hover:text-ink focus-visible:opacity-100 group-hover/head:opacity-100"
+                >
+                  <PopOutIcon size={12} />
+                </button>
+              )}
+              {project && (
+                <button
+                  type="button"
+                  onClick={() => setMenuFor(key)}
+                  title="new terminal or agent in this project"
+                  aria-label={`New terminal in ${label(project)}`}
+                  className={`-my-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-muted hover:bg-active-row hover:text-ink ${
+                    menuFor === key ? "" : "opacity-0 focus-visible:opacity-100 group-hover/head:opacity-100"
+                  }`}
+                >
+                  <PlusIcon size={12} />
+                </button>
+              )}
+              {project && menuFor === key && (
+                <NewTerminalDialog
+                  board={board}
+                  project={project}
+                  onClose={() => setMenuFor(null)}
+                  onOpened={(card, project) => (card ? onSelect(card) : project ? onSelectProject(project) : onSelect(null))}
+                  onAgent={onSelectAgent}
+                />
+              )}
+            </div>
+          )}
+          {project && popped.has(project) && (
+            <PoppedLink n={windowed(project)} onShow={() => showGroupPopout(project)} title="show the window holding this project's agents" />
+          )}
+          {!folded.has(gkey(key)) && !(project && popped.has(project)) && (grouping === "tree"
+            ? byRepo(xs.filter((x) => !older(x))).map(([r, rs]) =>
+              r === null ? rs.map((x) => agentRow(x)) : (
+                <div key={r} className={`flex flex-col ${gap}`}>
+                  <div className="flex flex-row items-center gap-1.5 px-2 pt-0.5 text-[11.5px] text-ink-faint" title={`agents in ${r}`}>
+                    <FolderIcon size={12} />
+                    <span className="min-w-0 flex-1 truncate">{r}</span>
+                  </div>
+                  <div className={`ml-[13px] flex flex-col ${gap} border-l border-line pl-1`}>{rs.map((x) => agentRow(x))}</div>
+                </div>
+              )
+            )
+            : xs.filter((x) => !older(x)).map((x) => agentRow(x)))}
+          {/* the older ones in one list, newest first, each with its repo */}
+          {!folded.has(gkey(key)) && !(project && popped.has(project)) && xs.some(older) && (
+            <>
+              {olderRow(key, xs.filter(older))}
+              {olderOpen.has(key) &&
+                xs.filter(older).sort((a, b) => seen(b) - seen(a)).map((x) => agentRow(x, grouping !== "paths"))}
+            </>
+          )}
+        </div>
+      ))}
+      {outside.length > 0 && (
+        <div className={`flex flex-col ${gap}`}>
+          <div className="mx-2 mb-1 border-t border-dashed border-line" />
+          <button
+            type="button"
+            className={`group/fold flex flex-row items-center gap-1.5 px-2 pb-1 text-left ${SECTION_LABEL} hover:text-ink-soft`}
+            aria-expanded={!folded.has("outside")}
+            title={folded.has("outside") ? "show the agents running outside Trame" : "fold the agents running in a terminal outside Trame"}
+            onClick={() => flip(folded, setFolded, "outside")}
+          >
+            OUTSIDE TRAME
+            <FoldMark folded={folded.has("outside")} />
+            <span className="ml-auto tracking-normal tabular-nums">{outside.length}</span>
+          </button>
+          {!folded.has("outside") && outside.map(outsideRow)}
+        </div>
+      )}
+      {fleet.filter((d) => d.agents.length > 0).map((d) => {
+        const by = new Map<string | null, RemoteAgent[]>();
+        for (const a of [...d.agents].sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting))) {
+          by.set(remoteProject(a), [...(by.get(remoteProject(a)) ?? []), a]);
+        }
+        // folded per device, remembered; the waiting count stays in the header
+        const fold = `device:${d.device}`;
+        const waiting = d.agents.filter((a) => a.waiting).length;
+        return (
+          <div key={`device:${d.device}`} className={`flex flex-col ${gap}`} aria-label={`Agents on ${d.label}`}>
+            <div className="mx-2 mb-1 border-t border-dashed border-line" />
+            <button
+              type="button"
+              className={`group/fold flex flex-row items-center gap-1.5 px-2 pb-1 text-left ${SECTION_LABEL} hover:text-ink-soft`}
+              aria-expanded={!folded.has(fold)}
+              title={folded.has(fold)
+                ? `show the agents on ${d.label}`
+                : `fold the agents running in Trame on another device (${d.kind ?? "desktop"})`}
+              onClick={() => flip(folded, setFolded, fold)}
+            >
+              <DeviceIcon kind={d.kind} />
+              <span className="min-w-0 truncate">ON {d.label.toUpperCase()}</span>
+              <FoldMark folded={folded.has(fold)} />
+              {waiting > 0 && (
+                <span className="ml-auto shrink-0 whitespace-nowrap tracking-normal tabular-nums text-wait" title="agents waiting on you">
+                  {waiting} waiting
+                </span>
+              )}
+              <span className={`${waiting > 0 ? "" : "ml-auto "}shrink-0 tracking-normal tabular-nums`}>{d.agents.length}</span>
+            </button>
+            {!folded.has(fold) && [...by].map(([project, as]) => (
+              <div key={project ?? ""} className={`flex flex-col ${gap}`}>
+                <div className="px-2 text-[10.5px] text-ink-faint">{project ? projectName(board, project) : "No project"}</div>
+                {as.map((a) => remoteRow(d.device, a))}
+              </div>
+            ))}
+          </div>
+        );
+      })}
+      {shells === "show" && plain.length > 0 && (
+        <div className={`flex flex-col ${gap}`}>
+          <button
+            type="button"
+            className={`group/fold flex flex-row items-center gap-1.5 px-2 pb-1 text-left ${SECTION_LABEL} hover:text-ink-soft`}
+            id="term-shells-toggle" aria-expanded={shellsOpen}
+            title={shellsOpen ? "fold the shells" : "show the shells with no agent in them"}
+            onClick={() => setShellsOpen(!shellsOpen)}
+          >
+            SHELLS
+            <FoldMark folded={!shellsOpen} />
+            <span className="ml-auto pr-1 tracking-normal tabular-nums text-ink-faint">{plain.length}</span>
+          </button>
+          {shellsOpen && plain.map(shellRow)}
+        </div>
+      )}
+      <AgentRuns selected={agentRun} onSelect={onSelectAgent} />
+      <RecentList board={board} selected={recent} history={history} onSelect={onSelectRecent} onHistory={onSelectHistory} />
+      {linkFor && (
+        <LinkCardDialog
+          board={board}
+          term={linkFor}
+          card={terms[linkFor]?.card ?? null}
+          onClose={() => setLinkFor(null)}
+          onLinked={(c) => c && onSelect(c)}
+        />
+      )}
+      {hover.shown && hover.anchor && cards.has(hover.shown) && (
+        <ChildCard anchor={hover.anchor} side={nav} pinned={hover.pinned} onEnter={hover.card.onMouseEnter} onLeave={hover.card.onMouseLeave} onClose={hover.close}>
+          {cards.get(hover.shown)!()}
+        </ChildCard>
+      )}
+    </div>
+  );
+}
+
+const FLEET_POLL_MS = 5_000;
+type RemoteAgent = {
+  id: string;
+  agent?: string;
+  name?: string;
+  title?: string;
+  waiting?: string;
+  card?: string;
+  project?: string;
+  busy?: boolean;
+  done?: boolean;
+  asleep?: boolean;
+};
+type Device = { device: string; label: string; kind?: "laptop" | "desktop" | "server"; at: number; agents: RemoteAgent[] };
+let fleetUnavailable = false;
+async function termFleet(): Promise<Device[] | null> {
+  if (fleetUnavailable) return null;
+  const response = await fetch("/api/fleet");
+  if (response.status === 404) {
+    // The pinned backend predates the fleet route.
+    fleetUnavailable = true;
+    return null;
+  }
+  if (!response.ok) throw new Error(`fleet: ${response.status}`);
+  const devices: unknown = await response.json();
+  return Array.isArray(devices) ? devices : [];
+}
+
+function usePolledItems<T>(load: () => Promise<T[] | null>, interval: number, enabled = true) {
+  const [items, setItems] = useState<T[]>([]);
+  useEffect(() => {
+    if (!enabled) {
+      setItems((previous) => previous.length ? [] : previous);
+      return;
+    }
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const next = await load();
+        if (next === null) return;
+        if (active) {
+          const key = JSON.stringify(next);
+          setItems((previous) => JSON.stringify(previous) === key ? previous : next);
+        }
+      } catch { /* Keep the previous list until the next poll. */ }
+      if (active) timer = setTimeout(poll, interval);
+    };
+    void poll();
+    return () => { active = false; clearTimeout(timer); };
+  }, [load, interval, enabled]);
+  return items;
+}
+
+// the shell each fork was attached in from here, by job
+const attached = new Map<string, string>();
+// /advices advisor names → the CLI that runs them (collect.py: glm via pi, neon and gemini via agy)
+export const ADVISOR_HARNESS: Record<string, string> = {
+  fable: "claude",
+  "vibe-large": "vibe",
+  gemini: "agy",
+  neon: "agy",
+  glm: "pi",
+  "glm-flash": "pi",
+};
+
+type Node = [string, Record<string, string | number>];
+// the 12px state marks, drawn on the 24px icon grid
+const STATE_MARK: Record<string, { tone: string; nodes: Node[]; label: string }> = {
+  done: { tone: "text-live", label: "done", nodes: [["circle", { cx: 12, cy: 12, r: 10 }], ["path", { d: "M7.6 12.2l3 3 5.8-6" }]] },
+  failed: { tone: "text-blocked", label: "an advisor failed", nodes: [["circle", { cx: 12, cy: 12, r: 10 }], ["path", { d: "M8.6 8.6l6.8 6.8M15.4 8.6l-6.8 6.8" }]] },
+  idle: {
+    tone: "text-ink-soft",
+    label: "started, idle",
+    nodes: [["circle", { cx: 12, cy: 12, r: 10 }], ["path", { d: "M12 2a10 10 0 0 1 0 20z", fill: "currentColor", stroke: "none" }]],
+  },
+  waiting: {
+    tone: "text-wait",
+    label: "waiting",
+    nodes: [
+      ["circle", { cx: 12, cy: 12, r: 10 }],
+      ["path", { d: "M9.2 9.4a2.8 2.8 0 1 1 3.8 2.6c-.8.4-1 .8-1 1.6" }],
+      ["circle", { cx: 12, cy: 17.2, r: 0.8, fill: "currentColor", stroke: "none" }],
+    ],
+  },
+};
+const SPINNER: Node[] = [["path", { d: "M12 2a10 10 0 1 1-10 10" }]];
+
+// a fork's or advice run's state: a spinner while it runs, a check once done, a cross if it failed, a question mark when it waits on you
+export function ForkState({ state }: { state: string }) {
+  const mark = STATE_MARK[state];
+  return (
+    <Icon
+      iconNode={mark?.nodes ?? SPINNER}
+      size={12}
+      strokeWidth={mark ? 2.6 : 3}
+      aria-label={mark?.label ?? state}
+      className={`h-3 w-3 shrink-0 ${mark?.tone ?? "animate-spin text-wait"}`}
+    />
+  );
+}
+
+export type MenuState = "idle" | "working" | "waiting" | "suspended" | "asleep";
+const STATE_LABEL: Record<MenuState, string> = { idle: "Idle", working: "Working", waiting: "Needs you", suspended: "Suspended", asleep: "Not resumed" };
+const STATE_DOT: Record<MenuState, string> = { idle: "bg-ink-faint", working: "bg-live", waiting: "bg-wait", suspended: "border border-dashed border-ink-faint", asleep: "border border-dashed border-ink-faint" };
+
+// an agent row's right-click menu: its state and memory, then workspace, conversation and process actions
+export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onAgentView, onStop, onSuspend, onResume, onClose, keys }: {
+  x: Pick<TermSession, "rss">;
+  state: MenuState;
+  since: string | null;
+  pinned: boolean;
+  done: () => void;
+  onPin: () => void;
+  onLink: () => void;
+  onFork?: () => void;
+  onAgentView?: () => void;
+  onStop: () => void;
+  onSuspend: () => void;
+  onResume: () => void;
+  onClose: () => void;
+  keys?: boolean;
+}) {
+  const asleep = state === "suspended" || state === "asleep";
+  const items: ActionItem[] = [
+    { id: "pin", label: pinned ? "Unpin" : "Pin to top", icon: <PinIcon />, combo: { key: "p", label: "P" }, run: onPin, group: 0 },
+    { id: "link", label: "Link to card…", icon: <LinkIcon />, combo: { key: "l", label: "L" }, run: onLink, group: 0 },
+    ...(onFork
+      ? [{ id: "fork", label: "Fork", icon: <ForkIcon />, combo: { key: "f", shift: true, label: "⇧F" }, run: onFork, group: 1, title: "a new agent in a new shell that starts from this conversation" }]
+      : []),
+    ...(onAgentView && !asleep
+      ? [{
+        id: "agentview",
+        label: "Open in agent view",
+        icon: <AgentViewIcon />,
+        combo: { key: "m", label: "M" },
+        run: state === "idle" ? onAgentView : undefined,
+        pill: state === "working" ? { text: "Working", tone: "live" as const } : state === "waiting" ? { text: "Needs you", tone: "wait" as const } : undefined,
+        group: 1,
+        title: state === "idle"
+          ? "the agent exits in this shell and the same conversation continues in Trame's agent view"
+          : "let it finish first",
+      }]
+      : []),
+    ...(state === "working"
+      ? [{ id: "stop", label: "Stop turn", icon: <StopIcon />, combo: { key: ".", mod: true, label: `${MOD}.` }, run: onStop, tone: "stop" as const, group: 2, title: "stop its current turn, as Esc would; the shell stays" }]
+      : []),
+    asleep
+      ? { id: "resume", label: "Resume", icon: <PlayIcon />, combo: { key: "enter", label: "↵" }, run: onResume, tone: "resume", group: 2, title: "start the agent again on this conversation" }
+      : {
+        id: "suspend",
+        label: "Suspend",
+        icon: <MoonIcon />,
+        combo: { key: "s", label: "S" },
+        run: state === "idle" ? onSuspend : undefined,
+        pill: state === "working" ? { text: "Working", tone: "live" } : state === "waiting" ? { text: "Needs you", tone: "wait" } : undefined,
+        saves: state === "idle" && x.rss ? `−${fmtMem(x.rss)}` : undefined,
+        group: 2,
+        title: state === "working"
+          ? "finish or stop the turn first"
+          : state === "waiting"
+          ? "answer it first"
+          : "stop the agent to free its memory; opening the tab or typing in it resumes the same conversation",
+      },
+    { id: "close", label: "Close shell", icon: <CloseIcon />, combo: { key: "w", mod: true, label: `${MOD}W` }, run: onClose, tone: "danger", group: 2 },
+  ];
+  return (
+    <ActionMenu
+      keys={keys}
+      done={done}
+      items={items}
+      head={{
+        dot: STATE_DOT[state],
+        label: `${STATE_LABEL[state]}${since ? ` · ${since}` : ""}`,
+        meta: asleep ? "0 MB RAM" : x.rss ? `${fmtMem(x.rss)} RAM` : undefined,
+        metaGood: asleep,
+        metaTitle: "resident memory of the agent and the processes it started",
+      }}
+    />
+  );
+}
+
+// the AGENTS header's count of left-over agents, opening their menu
+export function LeftOverButton({ n, onClick }: { n: number; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      title={`${n} left over: idle agents whose follow-ups have waited over a day; suspend or resume them`}
+      aria-label={`${n} left over`}
+      className={`flex flex-row items-center gap-1 whitespace-nowrap rounded px-1 ${SECTION_LABEL} tracking-normal hover:bg-hover hover:text-ink-soft`}
+      onClick={onClick}
+    >
+      <MoonIcon size={11} />
+      {String(n)}
+    </button>
+  );
+}
+
+// a project group's header, in the sidebar and in the agents' own window
+export const GROUP_HEAD = `flex flex-row items-center gap-1.5 rounded-md bg-well px-2 py-1 ${SECTION_LABEL}`;
+
+// in place of agents moved to a window of their own: how many, and a click to show that window
+export function PoppedLink({ n, onShow, title }: { n: number; onShow: () => void; title: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onShow}
+      title={title}
+      className="mx-2 flex flex-row items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
+    >
+      <PopOutIcon size={12} />
+      {n} in their own window · show
+    </button>
+  );
+}
+
+// the AGENTS header's left-over menu: their memory, then suspend the idle ones or resume the suspended ones
+export function LeftOverMenu({ xs, done, onSuspend, onResume, keys }: {
+  xs: Pick<TermSession, "asleep" | "rss" | "term">[];
+  done: () => void;
+  onSuspend: (terms: string[]) => void;
+  onResume: (terms: string[]) => void;
+  keys?: boolean;
+}) {
+  const awake = xs.filter((x) => !x.asleep);
+  const asleep = xs.filter((x) => x.asleep);
+  const rss = awake.reduce((sum, x) => sum + (x.rss ?? 0), 0);
+  return (
+    <ActionMenu
+      keys={keys}
+      done={done}
+      head={{ label: `Left over · ${awake.length} idle`, meta: fmtMem(rss) }}
+      items={[
+        {
+          id: "suspend",
+          label: "Suspend all idle",
+          icon: <MoonIcon />,
+          run: awake.length ? () => onSuspend(awake.map((x) => x.term)) : undefined,
+          saves: rss > 0 ? `−${fmtMem(rss)}` : undefined,
+          group: 0,
+          title: "stop every idle left-over agent to free its memory; each resumes when its tab is opened",
+        },
+        {
+          id: "resume",
+          label: `Resume suspended${asleep.length ? ` (${asleep.length})` : ""}`,
+          icon: <PlayIcon />,
+          run: asleep.length ? () => onResume(asleep.map((x) => x.term)) : undefined,
+          group: 0,
+          title: "start every suspended left-over agent again",
+        },
+      ]}
+    />
+  );
+}
+
+const asleepTitle = (x: TermSession) =>
+  x.suspended ? "suspended to free memory: opening its tab or typing in it resumes it" : "restored at launch: opening its tab resumes it";
+const asleepLabel = (x: TermSession) =>
+  x.suspended
+    ? <span className="flex flex-row items-center gap-1" title={asleepTitle(x)}><MoonIcon size={10} />suspended</span>
+    : <span title={asleepTitle(x)}>not resumed</span>;
+const projectName = (board: BoardData | null, id: string) => board?.projects.find((p) => p.id === id)?.name ?? "";
+const seen = (x: TermSession) => x.updated_at ?? x.started_at ?? 0;
+const LEFT_OVER_MS = 24 * 3600_000;
+// open follow-ups, untouched for over a day
+const isLeftOver = (x: TermSession, open: number) => open > 0 && seen(x) > 0 && Date.now() - seen(x) > LEFT_OVER_MS;
+
+// a section header's fold arrow: ▸ while folded, ▾ on hover while open
+const FoldMark = ({ folded }: { folded: boolean }) => (
+  <span aria-hidden="true" className={`text-[10px] leading-none ${folded ? "" : "opacity-0 group-hover/fold:opacity-100"}`}>
+    {folded ? "▸" : "▾"}
+  </span>
+);
+
+// under an agent's name: its model and state, how long, then what it does (or asks) on a second line;
+// `l` is its card's presence from the hooks, `x` what Trame reads from the process itself
+function AgentLine({ l, x, fu = [], repo }: { l?: Live; x?: TermSession; fu?: FollowUp[]; repo?: string | null }) {
+  if (!l && !x) return null;
+  const waiting = l?.state === "waiting" || !!x?.waiting;
+  const working = !waiting && (l?.state === "working" || !!x?.busy);
+  const done = !waiting && !working && !!x?.done;
+  const detail = waiting ? l?.a.question ?? x?.waiting ?? "waiting for input" : working ? l?.a.step : undefined;
+  const model = shortModel(l?.a.model ?? x?.model);
+  return (
+    <span className="flex w-full flex-col pl-[15px] pt-0.5 text-[11px]">
+      <span className="flex w-full flex-row items-center gap-1.5 text-ink-faint">
+        <AccountDot dir={x?.account}><AgentIcon a={l?.a ?? { harness: x!.agent, icon: null }} /></AccountDot>
+        <span className="flex min-w-0 flex-1 flex-row items-center overflow-hidden whitespace-nowrap" title={l?.a.model ?? undefined}>
+          {repo && `${repo} · `}
+          {model && `${model} · `}
+          {waiting
+            ? <span className="text-wait">needs you</span>
+            : x?.asleep && !fu.length
+            ? asleepLabel(x)
+            : working
+            ? "working"
+            : done
+            ? "done"
+            : x && fu.length
+            ? (
+              <span
+                title={fu.map((f) => `${f.state === "done" ? "✓" : f.state === "todo" ? "☐" : "…"} ${f.item}`).join("\n")}
+                className={`flex flex-row items-center gap-1.5 ${
+                  isLeftOver(x, openCount(fu)) ? "rounded-full border border-wait/45 px-1.5 text-wait" : openCount(fu) ? "text-copper" : "text-ink-soft"
+                }`}
+              >
+                {x.asleep && <span title={asleepTitle(x)}><MoonIcon size={10} /></span>}
+                {openCount(fu) ? `${openCount(fu)} left` : "all done"}
+                {fu.some((f) => f.state !== "todo") && <FollowBar fu={fu} />}
+              </span>
+            )
+            : "idle"}
+        </span>
+        <span className="shrink-0 font-mono text-[10px] tabular-nums">
+          {l ? <Elapsed since={l.a.since} state={l.state} /> : x && seen(x) > 0 && <TermAge since={seen(x)} />}
+        </span>
+      </span>
+      {detail && (
+        <span className={`truncate pl-5 ${waiting ? "text-ink-soft" : "text-ink-faint"}`} title={detail}>
+          {detail}
+        </span>
+      )}
+    </span>
+  );
+}
+
+export const shortModel = (m?: string | null) => (m ? m.match(/opus|sonnet|haiku|fable/i)?.[0].toLowerCase() ?? m.replace(/^claude-/, "") : null);
+
+// how long ago, coarse: 4m, 2h, 3d
+const age = (since: number) => {
+  const m = Math.max(1, Math.round((Date.now() - since) / 60_000));
+  return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
+};
+
+// `age`, kept current while shown
+function TermAge({ since }: { since: number }) {
+  const minutes = Math.max(1, Math.round((Date.now() - since) / 60_000));
+  const bucket = minutes < 60 ? 1 : minutes < 1440 ? 60 : 1440;
+  useRefreshAt(since + ((Math.floor(minutes / bucket) + 1) * bucket - 0.5) * 60_000);
+  return age(since);
+}

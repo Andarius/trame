@@ -1,0 +1,166 @@
+diff --git a/compat/gpui/src/platform/blade.rs b/compat/gpui/src/platform/blade.rs
+--- a/compat/gpui/src/platform/blade.rs
++++ b/compat/gpui/src/platform/blade.rs
+@@ -9,3 +9,37 @@
+ pub(crate) use blade_atlas::*;
+ pub(crate) use blade_context::*;
+ pub(crate) use blade_renderer::*;
++
++use blade_graphics as gpu;
++use std::hash::{DefaultHasher, Hash, Hasher};
++
++fn profiled_texture_create(
++    gpu: &gpu::Context,
++    kind: &str,
++    desc: gpu::TextureDesc<'_>,
++) -> gpu::Texture {
++    let size = desc.size;
++    let format = desc.format;
++    let samples = desc.sample_count;
++    let texture = gpu.create_texture(desc);
++    eprintln!(
++        "wayland_memory gpu op=create id={:016x} kind={kind} width={} height={} samples={samples} format={format:?} bytes_per_texel={}",
++        texture_profile_id(gpu, texture),
++        size.width,
++        size.height,
++        format.block_info().size,
++    );
++    texture
++}
++
++fn profiled_texture_destroy(gpu: &gpu::Context, texture: gpu::Texture) {
++    let id = texture_profile_id(gpu, texture);
++    gpu.destroy_texture(texture);
++    eprintln!("wayland_memory gpu op=destroy id={id:016x}");
++}
++
++fn texture_profile_id(gpu: &gpu::Context, texture: gpu::Texture) -> u64 {
++    let mut hasher = DefaultHasher::new();
++    (gpu as *const _, texture).hash(&mut hasher);
++    hasher.finish()
++}
+diff --git a/compat/gpui/src/platform/blade/blade_atlas.rs b/compat/gpui/src/platform/blade/blade_atlas.rs
+--- a/compat/gpui/src/platform/blade/blade_atlas.rs
++++ b/compat/gpui/src/platform/blade/blade_atlas.rs
+@@ -1,3 +1,4 @@
++use super::{profiled_texture_create, profiled_texture_destroy};
+ use crate::{
+     AtlasKey, AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, DevicePixels, PlatformAtlas,
+     Point, Size, platform::AtlasTextureList,
+@@ -168,7 +169,11 @@
+             }
+         }
+
+-        let raw = self.gpu.create_texture(gpu::TextureDesc {
++        let page_kind = match kind {
++            AtlasTextureKind::Monochrome => "atlas_monochrome",
++            AtlasTextureKind::Polychrome => "atlas_polychrome",
++        };
++        let raw = profiled_texture_create(&self.gpu, page_kind, gpu::TextureDesc {
+             name: "atlas",
+             format,
+             size: gpu::Extent {
+@@ -333,7 +338,7 @@
+     }
+
+     fn destroy(&mut self, gpu: &gpu::Context) {
+-        gpu.destroy_texture(self.raw);
++        profiled_texture_destroy(gpu, self.raw);
+         gpu.destroy_texture_view(self.raw_view);
+     }
+
+diff --git a/compat/gpui/src/platform/blade/blade_renderer.rs b/compat/gpui/src/platform/blade/blade_renderer.rs
+--- a/compat/gpui/src/platform/blade/blade_renderer.rs
++++ b/compat/gpui/src/platform/blade/blade_renderer.rs
+@@ -8,6 +8,7 @@
+     Background, Bounds, DevicePixels, GpuSpecs, MonochromeSprite, Path, Point, PolychromeSprite,
+     PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size, Underline,
+ };
++use super::{profiled_texture_create, profiled_texture_destroy};
+ use blade_graphics as gpu;
+ use blade_util::{BufferBelt, BufferBeltDescriptor};
+ use bytemuck::{Pod, Zeroable};
+@@ -482,11 +483,11 @@
+             self.surface_config.size = gpu_size;
+             self.gpu
+                 .reconfigure_surface(&mut self.surface, self.surface_config);
+-            self.gpu.destroy_texture(self.path_intermediate_texture);
++            profiled_texture_destroy(&self.gpu, self.path_intermediate_texture);
+             self.gpu
+                 .destroy_texture_view(self.path_intermediate_texture_view);
+             if let Some(msaa_texture) = self.path_intermediate_msaa_texture {
+-                self.gpu.destroy_texture(msaa_texture);
++                profiled_texture_destroy(&self.gpu, msaa_texture);
+             }
+             if let Some(msaa_view) = self.path_intermediate_msaa_texture_view {
+                 self.gpu.destroy_texture_view(msaa_view);
+@@ -632,11 +633,11 @@
+         self.gpu.destroy_command_encoder(&mut self.command_encoder);
+         self.pipelines.destroy(&self.gpu);
+         self.gpu.destroy_surface(&mut self.surface);
+-        self.gpu.destroy_texture(self.path_intermediate_texture);
++        profiled_texture_destroy(&self.gpu, self.path_intermediate_texture);
+         self.gpu
+             .destroy_texture_view(self.path_intermediate_texture_view);
+         if let Some(msaa_texture) = self.path_intermediate_msaa_texture {
+-            self.gpu.destroy_texture(msaa_texture);
++            profiled_texture_destroy(&self.gpu, msaa_texture);
+         }
+         if let Some(msaa_view) = self.path_intermediate_msaa_texture_view {
+             self.gpu.destroy_texture_view(msaa_view);
+@@ -927,7 +928,7 @@
+     width: u32,
+     height: u32,
+ ) -> (gpu::Texture, gpu::TextureView) {
+-    let texture = gpu.create_texture(gpu::TextureDesc {
++    let texture = profiled_texture_create(gpu, "path_intermediate", gpu::TextureDesc {
+         name: "path intermediate",
+         format,
+         size: gpu::Extent {
+@@ -964,7 +965,7 @@
+     if sample_count <= 1 {
+         return None;
+     }
+-    let texture_msaa = gpu.create_texture(gpu::TextureDesc {
++    let texture_msaa = profiled_texture_create(gpu, "path_msaa", gpu::TextureDesc {
+         name: "path intermediate msaa",
+         format,
+         size: gpu::Extent {
+diff --git a/native/bridge.cpp b/native/bridge.cpp
+--- a/native/bridge.cpp
++++ b/native/bridge.cpp
+@@ -1,6 +1,8 @@
+ #include <hermes/hermes.h>
++#include <jsi/instrumentation.h>
+ #include <jsi/jsi.h>
+ #include <chrono>
++#include <cinttypes>
+ #include <cmath>
+ #include <cstdio>
+ #include <memory>
+@@ -90,5 +92,25 @@
+     *delay_ms = global.getPropertyAsFunction(rt, "hostNextDelay").call(rt).asNumber();
+     if (!std::isfinite(*delay_ms) || *delay_ms > 2147483647)
+       throw std::runtime_error("Invalid timer delay");
++    if (*delay_ms > 100.0) {
++      using namespace std::chrono;
++      static thread_local auto next_heap_sample = steady_clock::time_point{};
++      const auto now = steady_clock::now();
++      if (now >= next_heap_sample) {
++        next_heap_sample = now + seconds(2);
++        const auto info = rt.instrumentation().getHeapInfo(false);
++        std::fprintf(stderr,
++            "wayland_memory hermes vm=%p mono_ms=%lld delay_ms=%.2f"
++            " allocated_bytes=%" PRId64 " heap_size=%" PRId64
++            " virtual_bytes=%" PRId64 " external_bytes=%" PRId64
++            " total_allocated_bytes=%" PRId64 " collections=%" PRId64 "\n",
++            static_cast<void *>(vm),
++            static_cast<long long>(duration_cast<milliseconds>(now.time_since_epoch()).count()),
++            *delay_ms,
++            info.at("hermes_allocatedBytes"), info.at("hermes_heapSize"),
++            info.at("hermes_va"), info.at("hermes_externalBytes"),
++            info.at("hermes_totalAllocatedBytes"), info.at("hermes_numCollections"));
++      }
++    }
+   });
+ }

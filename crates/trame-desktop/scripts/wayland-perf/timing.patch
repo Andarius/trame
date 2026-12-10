@@ -1,0 +1,66 @@
+--- a/scripts/compare_gpui.py
++++ b/scripts/compare_gpui.py
+@@ -116,9 +116,11 @@
+ def benchmark(args: argparse.Namespace, session: Session, app: AppRun, data: Path, binary: Path, env: dict[str, str]) -> None:
+     started_us = int(app.wait_for(r'^EXEC_US (\d+)$')[1])
+     window = wait_for(app, 'private GPUI window', lambda: next(iter(session.windows()), None))
++    window_ms = (time.monotonic_ns() // 1000 - started_us) / 1000
+     with session.controls(window) as controls:
+         bounds = controls.bounds()
+-        if (bounds.width, bounds.height) != CLIENT_SIZE:
++        resized = (bounds.width, bounds.height) != CLIENT_SIZE
++        if resized:
+             controls.resize(*CLIENT_SIZE)
+             time.sleep(0.3)
+             bounds = controls.bounds()
+@@ -129,6 +131,7 @@
+                                                     args.output)
+         result = {
+             'product': 'gpui', 'backend': args.backend, 'locale': args.numeric, 'port_file': owner,
++            'window_observed_ms': window_ms, 'harness_resized': resized,
+             'board_sessions': len(board['sessions']), 'bounds': asdict(bounds), 'binary_sha256': binary_digest(binary),
+             'bundle_sha256': BUNDLE_DIGEST, 'isolation': isolation(app, env, data, binary),
+             'namespaces': namespace_attestation(app.process.pid), **timing,
+@@ -191,6 +194,12 @@
+         if os.environ.get('PERF_RENDER_NODE'):
+             env.pop('LIBGL_ALWAYS_SOFTWARE')
+             env['VK_DRIVER_FILES'] = '/usr/share/vulkan/icd.d/intel_icd.json'
++        probe = Path(__file__).parent / 'wsi-probe'
++        env['LD_LIBRARY_PATH'] = str(probe) + os.pathsep + env.get('LD_LIBRARY_PATH', '/usr/lib')
++        if (probe.parent / 'trace-startup').is_file():
++            env.update(WAYLAND_DEBUG='client', PERF_WSI_STARTUP_TRACE='1', TRAME_DESKTOP_TRACE_COMMITS='1')
++        if getattr(args, 'fault', False):
++            env['PERF_WSI_FAULT_TRIGGER'] = str(private / 'arm-wsi-fault')
+         if args.numeric == 'C':
+             env['LC_ALL'] = 'C'
+         if getattr(args, 'wake', False):
+@@ -200,6 +209,10 @@
+         with launched(binary, env, session.work / 'app.log') as app:
+             try:
+                 benchmark(args, session, app, data, binary, env)
++                from perf_probes import presentation
++                result = json.loads((args.output / 'metrics.json').read_text())
++                result.update(presentation(app.log))
++                save(args.output, result)
+             except BaseException:
+                 shutil.copyfile(app.log, args.output / 'failed-app.log')
+                 raise
+--- a/scripts/compare_measure.py
++++ b/scripts/compare_measure.py
+@@ -237,6 +237,7 @@
+     board = wait_for(app, 'seven-card seeded board API', lambda: seeded(api))
+     if len(board['sessions']) != 7:
+         raise RuntimeError(f"Expected seven demo cards, got {len(board['sessions'])}")
++    seeded_ms = (time.monotonic_ns() // 1000 - started_us) / 1000
+     timing = {}
+     if calibration and roi:
+         with Image.open(calibration.parent / 'card-title.png') as image:
+@@ -262,7 +263,7 @@
+         screenshot = output / 'board.png'
+         frame.save(screenshot, optimize=True)
+         timing = {'startup_method': STARTUP_METHOD,
+-                  'first_populated_board_ms': elapsed,
++                  'first_populated_board_ms': elapsed, 'seeded_api_observed_ms': seeded_ms,
+                   'board_sha256': binary_digest(screenshot),
+                   'pixel_capture': 'XGetImage' if pixels.x11 else 'Wayland wlr-screencopy'}
+     return owner, api, board, timing

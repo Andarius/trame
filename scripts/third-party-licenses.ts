@@ -5,7 +5,7 @@ import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
 const ROOT = new URL("..", import.meta.url).pathname;
-const SHIPPED = ["trame-desktop", "trame-cli"];
+const SHIPPED = ["trame-desktop-old", "trame-cli"];
 const LICENCE_FILE = /^(licen[cs]e|copying|notice)/i;
 const SEP = "=".repeat(80);
 

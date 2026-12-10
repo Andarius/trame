@@ -1,0 +1,194 @@
+// Copyright (c) 2026 Julien Brayere
+// SPDX-License-Identifier: MIT
+
+// Adapted from Trame app/web/src/agents/bot-api.ts (licenses/trame-MIT.txt).
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { resizeImage } from "../reconciler/services";
+import { appConfirm } from "../term/controls";
+import { termToken } from "../term/term-api";
+import type { RunSummary } from "./agent-run-state";
+
+// A bot: a named agent setup that Slack, a hook or the app starts fresh runs from.
+export type Bot = {
+  id: string;
+  name: string;
+  provider: Agent;
+  cwd: string | null; // null: its runs use `workspace`
+  workspace: string; // the folder Trame keeps for it
+  mode: string | null;
+  model: string | null;
+  effort: string | null;
+  slack: boolean;
+  sandbox: boolean; // its runs start sandboxed, or not at all
+  sandboxProblem: string | null; // why this machine could not start it sandboxed now, on or off
+  live: number; // its runs still running (idle or not), against its cap
+  working: number; // of those, the ones mid-turn
+  waiting: number; // of those, the ones asking a person something
+  lastRunAt?: string | null; // when its latest run started; only the list carries it
+  role: string | null;
+  face: Face | null; // a style letter and a variant; null: f1
+  hue: number; // the backend derives one from the name when unset
+  hasImage: boolean;
+  slackApp: BotSlackApp | null; // its own Slack app, when it has one
+};
+// f: flat face on a tile, s: sprite, c: chip, b: blot
+export type Face = `${"f" | "s" | "c" | "b"}${1 | 2 | 3 | 4}`;
+export type BotInput =
+  & Partial<Pick<Bot, "name" | "provider" | "cwd" | "mode" | "model" | "effort" | "slack" | "sandbox" | "face">>
+  & { role?: string; hue?: number | null };
+export type BotHook = { url: string; token: string; header: string };
+
+async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = await termToken();
+  const r = await fetch(path, { ...init, headers: { "content-type": "application/json", "x-trame-term": token } });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((body as { error?: string }).error ?? `bots: ${r.status}`);
+  return body as T;
+}
+
+export const listBots = () => call<Bot[]>("/api/agent/bots");
+export const createBot = (b: BotInput) => call<Bot>("/api/agent/bots", { method: "POST", body: JSON.stringify(b) });
+export const updateBot = (id: string, b: BotInput) =>
+  call<Bot>(`/api/agent/bots/${id}`, { method: "PATCH", body: JSON.stringify(b) });
+export const deleteBot = (id: string) => call<{ ok: boolean }>(`/api/agent/bots/${id}`, { method: "DELETE" });
+export const botHook = (id: string) => call<BotHook>(`/api/agent/bots/${id}/hook`);
+export const rotateBotHook = (id: string) => call<BotHook>(`/api/agent/bots/${id}/hook`, { method: "POST" });
+export const runBot = (id: string, text: string, options: StartOptions = {}) =>
+  call<RunSummary>(`/api/agent/bots/${id}/runs`, { method: "POST", body: JSON.stringify({ text, ...options }) });
+
+export type {
+  Agent,
+  BotActivity,
+  BotRun,
+  BotSlack,
+  BotSlackApp,
+  BotStats,
+  Daily,
+  Outcome,
+  RunSource,
+  SharedSlack,
+  Sources,
+  StartOptions,
+} from "./bot-types.ts";
+import type { Agent, BotActivity, BotRun, BotSlack, BotSlackApp, BotStats, SharedSlack, StartOptions } from "./bot-types.ts";
+
+export const botRuns = (id: string, limit = 50) => call<BotRun[]>(`/api/agent/bots/${id}/runs?limit=${limit}`);
+export const botStats = (id: string, days = 30) => call<BotStats>(`/api/agent/bots/${id}/stats?days=${days}`);
+export const botsActivity = (days = 28) => call<BotActivity[]>(`/api/agent/bots/activity?days=${days}`);
+export const botSlack = (id: string) => call<BotSlack>(`/api/agent/bots/${id}/slack`);
+export const connectBotSlack = (id: string, b: { appToken: string; botToken: string; allowed: string[]; anyone: boolean }) =>
+  call<BotSlack>(`/api/agent/bots/${id}/slack`, { method: "PUT", body: JSON.stringify(b) });
+export const updateBotSlack = (id: string, b: { allowed?: string[]; anyone?: boolean }) =>
+  call<BotSlack>(`/api/agent/bots/${id}/slack`, { method: "PATCH", body: JSON.stringify(b) });
+export const refreshBotSlack = (id: string) =>
+  call<BotSlack>(`/api/agent/bots/${id}/slack`, { method: "PATCH", body: JSON.stringify({ refresh: true }) });
+export const disconnectBotSlack = (id: string) => call<{ ok: boolean }>(`/api/agent/bots/${id}/slack`, { method: "DELETE" });
+export const sharedSlack = () => call<SharedSlack>("/api/agent/slack");
+export const BOT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+export const BOT_IMAGE_MAX = 256 * 1024;
+// No canvas here: the host downscales and re-encodes, as the web does with one.
+export async function fitBotImage(file: Blob): Promise<Blob> {
+  if (file.size <= BOT_IMAGE_MAX) return file;
+  for (const maxSide of [512, 256]) {
+    // the host writes WebP losslessly, so photos usually fall back to JPEG
+    for (const type of ["image/webp", "image/jpeg"]) {
+      const blob = await resizeImage(file, { maxSide, type, quality: 0.9 });
+      if (blob.type === type && blob.size <= BOT_IMAGE_MAX) return blob;
+    }
+  }
+  throw new Error("The image could not be shrunk under 256 KiB.");
+}
+export async function putBotImage(id: string, file: Blob) {
+  const r = await fetch(`/api/agent/bots/${id}/image`, {
+    method: "PUT",
+    body: file,
+    headers: { "content-type": file.type, "x-trame-term": await termToken() },
+  });
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    throw new Error((body as { error?: string }).error ?? `image: ${r.status}`);
+  }
+}
+export const deleteBotImage = (id: string) => call<{ ok: boolean }>(`/api/agent/bots/${id}/image`, { method: "DELETE" });
+// <img> can't send the header; `v` busts the cache after a change
+export const botImageUrl = (id: string, token: string, v = 0) =>
+  new URL(`/api/agent/bots/${id}/image?token=${encodeURIComponent(token)}&v=${v}`, globalThis.__trameBaseURL).href;
+
+// Polls `load` every `ms` while mounted; a new `key` restarts it.
+export function usePoll<T>(load: () => Promise<T>, ms: number, key: string) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const latest = useRef(load);
+  latest.current = load;
+  useEffect(() => {
+    let alive = true;
+    const run = () =>
+      latest.current().then((d) => alive && (setData(d), setError(null)), (e: Error) => alive && setError(e.message));
+    void run();
+    const timer = setInterval(run, ms);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [key, ms, tick]);
+  return { data, error, reload: () => setTick((t) => t + 1) };
+}
+
+// what a cron, CI job or script runs to start the bot
+export const hookCommand = (h: BotHook) =>
+  `curl -X POST ${h.url} -H '${h.header}: ${h.token}' -H 'content-type: application/json' -d '{"text":"…","from":"my-hook"}'`;
+
+// The bot list, one copy for every view: polled every 5 s while anything shows it.
+let shared: Bot[] | null = null;
+const listeners = new Set<() => void>();
+let timer: ReturnType<typeof setInterval> | null = null;
+const fetchBots = () =>
+  listBots().then((b) => {
+    shared = b;
+    for (const l of listeners) l();
+  }, () => {});
+// refetch now, after a change, so the rail, the column and the page agree at once
+export const reloadBots = () => void fetchBots();
+function subscribe(l: () => void) {
+  listeners.add(l);
+  if (!timer) {
+    void fetchBots();
+    timer = setInterval(() => void fetchBots(), 5000);
+  }
+  return () => {
+    listeners.delete(l);
+    if (!listeners.size && timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+}
+const off = () => () => {};
+
+// The bots, refreshed while something shows them; `reload` after a change.
+export function useBots(enabled = true) {
+  const bots = useSyncExternalStore(enabled ? subscribe : off, () => (enabled ? shared : null));
+  return { bots: bots ?? [], loaded: bots !== null, reload: reloadBots };
+}
+
+// a name is how Slack addresses the bot: `name: task`
+export const BOT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+export const botName = (folder: string) =>
+  (folder.split("/").filter(Boolean).pop() ?? "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+/, "").slice(0, 32);
+
+// Slack on/off and the hook command, shared by the bot page's Started by and Wiring
+export function useTriggerActions(bot: Bot, reload: () => void) {
+  const [hook, setHook] = useState<BotHook | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const failed = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
+  const toggleSlack = (on: boolean) => updateBot(bot.id, { slack: on }).then(reload, failed);
+  const copy = async (fresh: boolean) => {
+    if (fresh && !await appConfirm("Make a new secret? The current hook command stops working.", "New secret")) return;
+    (fresh ? rotateBotHook(bot.id) : botHook(bot.id))
+      .then((h) => (setHook(h), navigator.clipboard.writeText(hookCommand(h))))
+      .then(() => (setError(null), setNotice(fresh ? "New secret made; its command is copied." : "Hook command copied.")), failed);
+  };
+  return { hook, notice, error, copy, toggleSlack };
+}

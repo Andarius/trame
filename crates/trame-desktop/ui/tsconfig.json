@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "jsxImportSource": "@trame/host",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@trame/host/jsx-runtime": ["./src/reconciler/jsx-runtime.ts"],
+      "react-dom": ["./src/reconciler/portal.ts"]
+    }
+  },
+  "include": ["src"]
+}

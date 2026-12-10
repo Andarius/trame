@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Trame
+Comment=Local-first session tracker for coding work
+Exec=trame-desktop %u
+Icon=trame-desktop
+StartupWMClass=trame-desktop
+Terminal=false
+Categories=Development;
+MimeType=x-scheme-handler/trame-desktop;
