@@ -1,15 +1,16 @@
 ---
-title: "v0.39.0 — Artifacts, Gemini through Antigravity, and your terminal's colors"
+title: "v0.39.0 — Artifacts, Wave, and Gemini through Antigravity"
 sidebar:
   label: "v0.39.0"
 ---
 
-Agents publish artifacts, HTML apps that keep every version and save their own state; Gemini runs through Antigravity (`agy`); and the shell takes its colors from your terminal.
+Agents publish artifacts, HTML apps that keep every version and save their own state; a page's database can pilot a multi-PR initiative as a wave; Gemini runs through Antigravity (`agy`); and the shell takes its colors from your terminal.
 
 ## Features
 
 - **Artifacts.** An agent publishes a self-contained HTML app with the `trame_artifact` MCP tool or `tramecli artifact`, and each publish adds a version. The Artifacts rail item lists them; the viewer has a version picker, Restore this version, and copies `trame://artifact/<id>` links (#582, #586, #587).
 - **Artifact storage and HTTP.** An artifact saves its state with `window.trame.storage`, shared by all its versions, and calls HTTP APIs with `trame.fetch` through Trame, to the hosts in Settings › Artifacts › Allowed hosts. A new public host shows Allow / Deny first (#587, #588).
+- **Wave.** A database on a page becomes a wave when it has a `Stage` select and a `Depends on` relation to itself. The page's Wave toggle opens a side panel that reads it live: merged count, the next action, the critical path, the stages and the dependency graph, in a narrow, wide or full-screen layout (#589).
 - **Gemini through Antigravity.** `agy`, labeled Gemini, replaces the deprecated `gemini` CLI: its sessions show in Agents › Recent and All sessions, a running one reports its state and model, and a saved shell reopens with `agy --resume` (#579).
 - **Gemini in Agent View.** An idle or fresh Gemini terminal opens in Agent View like a Claude one. Settings › Agents › Default permission mode sets each agent's starting mode, and an opt-in setting runs Gemini sandboxed with permissions skipped (#584, #585).
 - **Shell colors.** The shell uses the JetBrains terminal's 16 ANSI colors, in a dark and a light set that follow the app's theme. Ghostty's colors apply when its config sets some; otherwise, on Linux, the colors of Konsole's default profile apply (#571, #597).
