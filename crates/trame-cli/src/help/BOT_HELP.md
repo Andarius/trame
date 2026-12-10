@@ -1,7 +1,7 @@
 tramecli bot — the bots of the running Trame app
 
   tramecli bot list [--json]            the bots: id, name, agent, whether Slack is connected
-  tramecli bot slack <bot> [--team <T…>] [--allow <U…,U…> | --anyone]
+  tramecli bot slack <bot> [--team <T…> | --app <A…>] [--allow <U…,U…> | --anyone]
                                       give the bot its own Slack app, from the terminal
 
 `slack` walks the whole setup:
@@ -21,3 +21,7 @@ Tokens are read with the terminal's echo off and never printed. Slack creates
 app-level tokens only from its own page, so step 2 stays manual. `--allow`
 lists the Slack member IDs who may ask the bot; `--anyone` lets anyone in the
 workspace ask. Running it again reuses the app it created.
+
+`--app` connects an app that already exists, such as one created on the bot's
+page or kept from a bot that was deleted, and skips step 1. Its App ID is under
+Basic Information → App Credentials, and in the app's URL.
