@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # DESCRIPTION: Install a plugin build of trame-desktop as "Trame", an app on Trame's own data
-#   (~/.local/lib/trame-desktop-trame, launcher ~/.local/bin/trame-desktop-trame, app-menu entry), and the
-#   trame:// handler that opens links in it while it is open, else in Trame (old), the Tauri app, which
-#   it renames so. Also installs the installed Trame's web build, so its http://127.0.0.1:<port> links
-#   open in a browser.
+#   (~/.local/lib/trame-desktop-trame, launcher ~/.local/bin/trame-desktop-trame, app-menu entry), the
+#   trame:// handler, and the build's web app, so its http://127.0.0.1:<port> links open in a browser.
+#   A Tauri AppImage still installed gets its menu entry renamed "Trame (old)".
 # USAGE: [TRAME_WEB_DIST=DIR] crates/trame-desktop/scripts/install-trame-data.sh BINARY
-#   TRAME_WEB_DIST defaults to the local plugin build's ~/.cache/trame/build/app/web/dist.
-#   BINARY must come from compose-plugins.sh --backend <the installed Trame's tag>: a newer backend can migrate the
-#   data past what Trame opens. TRAME_DESKTOP_ANY_BACKEND=1 skips that check.
+#   BINARY and BINARY.web come from compose-plugins.sh --backend <release tag> --out BINARY; TRAME_WEB_DIST
+#   overrides the web app. Only release backends open Trame's data, since a development one can carry
+#   schema changes no release has; TRAME_DESKTOP_ANY_BACKEND=1 skips that check.
 # EXAMPLES: TRAME_UPDATE_REPO=none crates/trame-desktop/scripts/compose-plugins.sh ~/.local/share/trame/plugins.json --backend v0.39.0 --out .scratch/bins/trame
 #           crates/trame-desktop/scripts/install-trame-data.sh .scratch/bins/trame
 set -euo pipefail
@@ -28,9 +27,9 @@ pg="$PWD/.scratch/package/pg"
 share=${XDG_DATA_HOME:-$HOME/.local/share}
 lib=$HOME/.local/lib/trame-desktop-trame
 launcher=$HOME/.local/bin/trame-desktop-trame
-web=${TRAME_WEB_DIST:-$HOME/.cache/trame/build/app/web/dist}
+web=${TRAME_WEB_DIST:-$binary.web}
 if [[ ! -f $web/index.html ]]; then
-  echo "No web build in $web: run tramecli plugins build, or set TRAME_WEB_DIST" >&2
+  echo "No web build in $web: compose with --out, which writes it, or set TRAME_WEB_DIST" >&2
   exit 1
 fi
 
@@ -55,7 +54,7 @@ install -Dm644 packaging/linux/trame-desktop.png "$share/icons/hicolor/512x512/a
 mkdir -p "$share/applications"
 sed "s#@LAUNCHER@#$launcher#" packaging/linux/trame-desktop-trame.desktop > "$share/applications/trame-desktop-trame.desktop"
 sed "s#@LAUNCHER@#$launcher#" packaging/linux/trame-desktop-link.desktop > "$share/applications/trame-desktop-link.desktop"
-# the Tauri app stays as the fallback, named apart (it rewrites the entry only once it goes stale)
+# while the Tauri app stays installed, its entry is named apart (it rewrites it only once it goes stale)
 if [[ -f $share/applications/trame.desktop ]]; then
   sed -i 's/^Name=Trame$/Name=Trame (old)/' "$share/applications/trame.desktop"
 fi

@@ -41,12 +41,15 @@ The built-in `notebook` uses the notebook backend's Jupyter proxy. It starts or 
 
 ## Composing the live app's plugins
 
-`scripts/compose-plugins.sh` builds a release binary with the native plugins of a `plugins.json`, the live app's format, composed into its backend and their frontend compiled in. Pass the live build's lock to reproduce its plugin tags and commits.
+`scripts/compose-plugins.sh` builds a release binary with the native plugins of a `plugins.json`, the live app's format, composed into its backend and their frontend compiled in. Each plugin is taken at the tag `plugins.json` pins, else at its latest release; `--lock` pins the tags and commits a previous build recorded instead.
 
 ```sh
-scripts/compose-plugins.sh ~/.local/share/trame/plugins.json \
-  --lock ~/.cache/trame/build/.scratch/plugins/lock.json --backend v0.39.0 --reference --out .scratch/bins/trame-desktop-plugins
+TRAME_UPDATE_REPO=none scripts/compose-plugins.sh ~/.local/share/trame/plugins.json \
+  --backend v0.39.0 --out .scratch/bins/trame-desktop-plugins
+scripts/install-trame-data.sh .scratch/bins/trame-desktop-plugins
 ```
+
+`--out` writes the binary, its backend (`.backend`) and the web app with the same plugins (`.web`); `install-trame-data.sh` installs the three as the "Trame" app on Trame's own data.
 
 The script stages this checkout, or with `--backend REF` Trame at that ref with this checkout's `crates/trame-desktop` laid over it. It clones each plugin at its tag and checks the locked commit, runs `gen-plugins.ts` and builds `vite.plugins.config.ts`. It then builds `trame-desktop` in the staged workspace with the bundle in `TRAME_DESKTOP_PLUGINS_BUNDLE`. The stage, `.build/compose-plugins` in the main checkout by default, persists: an isolated run's `.scratch` root lives there, and the next build is incremental. `--reference` also builds the web app with the same plugins, before any GPUI patch.
 

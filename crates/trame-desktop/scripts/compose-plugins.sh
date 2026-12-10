@@ -6,9 +6,10 @@
 #   --backend     take the backend and web app from this Trame ref (the installed release's tag), GPUI from this checkout;
 #                 default: all of this checkout.
 #   --stage       the persistent build directory; the binary's isolation root lives there (default MAIN/.build/compose-plugins).
-#   --out         also copy the binary there (it is built at STAGE/target/release/trame-desktop) and its backend to OUT.backend.
+#   --out         also copy the binary there (it is built at STAGE/target/release/trame-desktop), its backend to OUT.backend
+#                 and the web app with the same plugins to OUT.web (what install-trame-data.sh installs).
 #   --reference   also build the web app with the same plugins (STAGE/trame/app/web/dist), for side-by-side captures.
-# EXAMPLES: crates/trame-desktop/scripts/compose-plugins.sh ~/.local/share/trame/plugins.json --lock ~/.cache/trame/build/.scratch/plugins/lock.json --backend v0.39.0 --out .scratch/bins/trame-desktop
+# EXAMPLES: crates/trame-desktop/scripts/compose-plugins.sh ~/.local/share/trame/plugins.json --backend v0.39.0 --out .scratch/bins/trame-desktop
 set -euo pipefail
 
 project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -105,8 +106,8 @@ jq -n '{plugins: $ARGS.positional}' --args "${paths[@]}" > "$stage/trame/plugins
 (cd "$stage/trame" && GIT_CEILING_DIRECTORIES="$stage" bun scripts/gen-plugins.ts)
 web="$stage/trame/app/web"
 npm ci --prefix "$web" --no-audit --no-fund --loglevel=error
-# the reference is the web app as the live build makes it: before the GPUI patches
-if $reference; then
+# the web app as the live build makes it, before the GPUI patches: the reference, and OUT.web
+if $reference || [[ -n $out ]]; then
   (cd "$web" && node node_modules/vite/bin/vite.js build --logLevel warn)
 fi
 # Frontend code that needs a browser DOM gets a GPUI patch per plugin release (compat/plugins/OWNER__REPO@TAG.patch).
@@ -142,6 +143,10 @@ if [[ -n $out ]]; then
   cp -f "$binary" "$out.tmp"
   mv -f "$out.tmp" "$out"
   echo "$backend_desc" > "$out.backend"
+  rm -rf "$out.web.tmp"
+  cp -a "$web/dist" "$out.web.tmp"
+  rm -rf "$out.web"
+  mv "$out.web.tmp" "$out.web"
   binary=$out
 fi
 echo "Binary: $binary"

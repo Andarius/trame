@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Trame link
-Comment=Opens trame:// links in Trame while it is open, else in Trame (old)
+Comment=Opens trame:// links in Trame
 Exec=@LAUNCHER@ --link %u
 Icon=trame
 NoDisplay=true
