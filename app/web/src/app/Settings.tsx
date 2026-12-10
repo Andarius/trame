@@ -228,8 +228,8 @@ const S = {
   avatar: { page: "appearance", label: "Avatar", help: "Shown next to your comments.", words: "picture image photo" },
   termLimit: {
     page: "terminals",
-    label: "Open shells at most",
-    help: "One more is refused; each keeps up to 1 MB of scrollback. 8–256.",
+    label: "Awake shells at most",
+    help: "Suspended tabs don't count. One more awake shell is refused; each keeps up to 1 MB of scrollback. 8–256.",
     words: "terminal limit maximum",
   },
   preview: { page: "terminals", label: "Image preview", help: "Hover an image path in a shell; click for full size." },

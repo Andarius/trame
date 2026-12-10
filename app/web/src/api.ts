@@ -224,7 +224,7 @@ export type Settings = {
   authorName: string;
   authorAvatar: string;
   agentPresence: AgentPresenceSettings;
-  terminalLimit: number; // the most shells open at once; the server clamps it to 8–256
+  terminalLimit: number; // the most awake shells at once (suspended tabs don't count); the server clamps it to 8–256
   agySandboxSkipPermissions?: boolean;
   boardViews: import("./sessions/views").BoardView[]; // saved session queries, this machine only
 };

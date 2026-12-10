@@ -67,7 +67,7 @@ export function TerminalCards({ data, saver, local, onSection }: { data: Config 
   return (
     <>
       <Card title="SHELLS">
-        <Row id="termLimit" label="Open shells at most" help="One more is refused; each keeps up to 1 MB of scrollback. 8–256." scope="machine" status={saver.status("termLimit")}>
+        <Row id="termLimit" label="Awake shells at most" help="Suspended tabs don't count. One more awake shell is refused; each keeps up to 1 MB of scrollback. 8–256." scope="machine" status={saver.status("termLimit")}>
           {limit !== null && (
             <Stepper id="settings-terminal-limit" value={limit} min={TERM_LIMIT.min} max={TERM_LIMIT.max} label="open shells at most"
               onCommit={(n) => { setLimit(n); void saver.save("termLimit", { terminalLimit: n }); }} />
