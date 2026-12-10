@@ -8,8 +8,7 @@ use serde_json::{Value, json};
 
 use crate::target::{RequestFailure, Target, local_target};
 
-const USAGE: &str =
-    "usage: tramecli bot list | slack <bot> [--team <T…>] [--allow <U…,U…> | --anyone]";
+const USAGE: &str = "usage: tramecli bot list | slack <bot> [--team <T…> | --app <A…>] [--allow <U…,U…> | --anyone]";
 const CONFIG_PAGE: &str = "https://api.slack.com/apps";
 /// connecting checks both tokens with Slack
 const SLOW: Duration = Duration::from_secs(30);
@@ -90,6 +89,8 @@ fn reason(e: &anyhow::Error) -> String {
 #[derive(Default, Debug, PartialEq)]
 struct Flags {
     team: Option<String>,
+    /// an app made outside this command, connected instead of creating one
+    app: Option<String>,
     allowed: Vec<String>,
     anyone: bool,
 }
@@ -101,6 +102,12 @@ impl Flags {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--team" => flags.team = args.next().cloned(),
+                "--app" => {
+                    let Some(id) = args.next().filter(|id| is_app_id(id)) else {
+                        bail!(USAGE)
+                    };
+                    flags.app = Some(id.clone());
+                }
                 "--allow" => {
                     let Some(list) = args.next() else {
                         bail!(USAGE)
@@ -110,6 +117,9 @@ impl Flags {
                 "--anyone" => flags.anyone = true,
                 _ => bail!(USAGE),
             }
+        }
+        if flags.team.is_some() && flags.app.is_some() {
+            bail!("--team picks where a new app is made; --app connects one that exists");
         }
         Ok(flags)
     }
@@ -181,8 +191,60 @@ async fn slack(app: &App, name: &str, flags: &Flags) -> Result<i32> {
         );
         return Ok(0);
     }
+    let made = match &flags.app {
+        Some(existing) => {
+            eprintln!("1. Connect {name} to the Slack app {existing}");
+            app_pages(existing)
+        }
+        None => create_app(app, &base, name, flags.team.as_deref()).await?,
+    };
+
+    eprintln!("2. In Basic Information, generate an App-Level Token");
+    visit(
+        made["tokensUrl"].as_str().unwrap_or_default(),
+        "under App-Level Tokens, Generate Token and Scopes with connections:write, then copy it",
+    );
+    let app_token = ask("  App-level token (xapp-…, hidden): ", true)?;
+
+    eprintln!("3. Install to Workspace, copy the Bot User OAuth Token");
+    visit(
+        made["installUrl"].as_str().unwrap_or_default(),
+        "Install to Workspace, Allow, then copy the Bot User OAuth Token",
+    );
+    let bot_token = ask("  Bot token (xoxb-…, hidden): ", true)?;
+
+    let (mut allowed, mut anyone) = (flags.allowed.clone(), flags.anyone);
+    if allowed.is_empty() && !anyone {
+        eprintln!("4. Choose who may ask");
+        let answer = ask(
+            "  Slack member IDs (Profile → ⋯ → Copy member ID), or `anyone`: ",
+            false,
+        )?;
+        anyone = answer.eq_ignore_ascii_case("anyone");
+        if !anyone {
+            allowed = members(&answer).collect();
+        }
+    }
+
+    let connect = json!({
+        "appToken": app_token, "botToken": bot_token, "allowed": allowed, "anyone": anyone,
+    });
+    let connected = app
+        .call(Method::PUT, &base, Some(&connect))
+        .await
+        .map_err(|e| anyhow::anyhow!(reason(&e)))?;
+    eprintln!(
+        "@{} is in {}: invite it to a channel and mention it",
+        connected["botName"].as_str().unwrap_or(name),
+        connected["teamName"].as_str().unwrap_or_default()
+    );
+    Ok(0)
+}
+
+/// Create the bot's Slack app, or reuse the one Trame made for it before.
+async fn create_app(app: &App, base: &str, name: &str, team: Option<&str>) -> Result<Value> {
     eprintln!("1. Create the {name} app in Slack");
-    let create = json!({"team": flags.team});
+    let create = json!({"team": team});
     let made = match app
         .call(Method::POST, &format!("{base}/app"), Some(&create))
         .await
@@ -227,47 +289,24 @@ async fn slack(app: &App, name: &str, flags: &Flags) -> Result<i32> {
     eprintln!(
         "  optional: Download icon on {name}'s page, then upload it in Basic Information → Display Information"
     );
+    Ok(made)
+}
 
-    eprintln!("2. In Basic Information, generate an App-Level Token");
-    visit(
-        made["tokensUrl"].as_str().unwrap_or_default(),
-        "under App-Level Tokens, Generate Token and Scopes with connections:write, then copy it",
-    );
-    let app_token = ask("  App-level token (xapp-…, hidden): ", true)?;
+/// The token and install pages of an app made outside this command.
+fn app_pages(id: &str) -> Value {
+    json!({
+        "tokensUrl": format!("{CONFIG_PAGE}/{id}/general"),
+        "installUrl": format!("{CONFIG_PAGE}/{id}/oauth"),
+    })
+}
 
-    eprintln!("3. Install to Workspace, copy the Bot User OAuth Token");
-    visit(
-        made["installUrl"].as_str().unwrap_or_default(),
-        "Install to Workspace, Allow, then copy the Bot User OAuth Token",
-    );
-    let bot_token = ask("  Bot token (xoxb-…, hidden): ", true)?;
-
-    let (mut allowed, mut anyone) = (flags.allowed.clone(), flags.anyone);
-    if allowed.is_empty() && !anyone {
-        eprintln!("4. Choose who may ask");
-        let answer = ask(
-            "  Slack member IDs (Profile → ⋯ → Copy member ID), or `anyone`: ",
-            false,
-        )?;
-        anyone = answer.eq_ignore_ascii_case("anyone");
-        if !anyone {
-            allowed = members(&answer).collect();
-        }
-    }
-
-    let connect = json!({
-        "appToken": app_token, "botToken": bot_token, "allowed": allowed, "anyone": anyone,
-    });
-    let connected = app
-        .call(Method::PUT, &base, Some(&connect))
-        .await
-        .map_err(|e| anyhow::anyhow!(reason(&e)))?;
-    eprintln!(
-        "@{} is in {}: invite it to a channel and mention it",
-        connected["botName"].as_str().unwrap_or(name),
-        connected["teamName"].as_str().unwrap_or_default()
-    );
-    Ok(0)
+/// A Slack app ID, such as `A0123ABCD`: safe to put in a URL.
+fn is_app_id(id: &str) -> bool {
+    id.len() > 1
+        && id.starts_with('A')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -287,7 +326,7 @@ mod tests {
                 Some(Flags {
                     team: Some("T1".into()),
                     allowed: vec!["U1".into(), "U2".into(), "U3".into()],
-                    anyone: false,
+                    ..Flags::default()
                 }),
             ),
             (
@@ -297,6 +336,18 @@ mod tests {
                     ..Flags::default()
                 }),
             ),
+            (
+                "--app A0123ABCD --anyone",
+                Some(Flags {
+                    app: Some("A0123ABCD".into()),
+                    anyone: true,
+                    ..Flags::default()
+                }),
+            ),
+            ("--app", None),
+            ("--app a0123abcd", None),
+            ("--app A0123/../x", None),
+            ("--team T1 --app A0123ABCD", None),
             ("--allow", None),
             ("--nope", None),
         ];
