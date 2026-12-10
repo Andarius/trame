@@ -743,7 +743,6 @@ export function TermCards(
           <NewTerminalDialog
             board={board}
             here={selectedCard ? { cwd: selectedCard.repo_path ?? null, card: selectedCard.id } : null}
-            project={selectedProject ?? undefined}
             onClose={() => setNewOpen(false)}
             onOpened={(card, project) => (card ? onSelect(card) : project ? onSelectProject(project) : onSelect(null))}
             onAgent={onSelectAgent}

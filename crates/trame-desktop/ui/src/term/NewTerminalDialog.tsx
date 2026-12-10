@@ -43,7 +43,7 @@ const SHELL = "shell";
 const STRING_CODEC = { parse: (r: string) => r, stringify: (v: string) => v };
 
 // New terminal: what to run (a shell or an agent), for which project, then where (here, the project's folders,
-// any folder). Run and project start on the last picks; `project` (or here's) overrides the project.
+// any folder). Run and project start on the last picks; `project` (a project group's +) overrides the project.
 // `onOpened` gets the new shell's card and project.
 export function NewTerminalDialog(
   { board, here, project: presetProject, folder: presetFolder, agent: preset, into = null, onClose, onOpened, onAgent }: {
@@ -66,9 +66,9 @@ export function NewTerminalDialog(
     : here?.project ?? null;
   const [lastProject, setLastProject] = useLocalStorage<string>("trame:termProject", "", STRING_CODEC);
   const known = (id: string | null | undefined) => (id && board?.projects.some((p) => p.id === id) ? id : null);
-  const [project, setProject] = useState<string | null>(
-    known(presetProject) ?? known(hereProject) ?? known(lastProject),
-  );
+  // undefined until a chip is clicked: the default resolves again once the board has loaded
+  const [picked, setProject] = useState<string | null | undefined>(undefined);
+  const project = picked !== undefined ? picked : known(presetProject) ?? known(lastProject) ?? known(hereProject);
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -112,12 +112,18 @@ export function NewTerminalDialog(
   const provider = chosen?.agentProvider !== undefined ? chosen.agentProvider : isProvider(source) ? source : null;
   const [dest] = useAgentDest(provider ?? "claude");
   const viaAgent = !!onAgent && !!provider && (dest === "agent" || !!chosen?.agentOnly);
+  // the next dialog starts on these picks; the folder is remembered for `owner`, the project it opened for
+  const remember = (command: string, cwd: string | null, owner = project) => {
+    setLast(command);
+    setLastProject(project ?? "");
+    if (cwd) setLastFolders({ ...lastFolders, [owner ?? ""]: cwd });
+  };
   // the agent view runs the agent itself in that folder, fresh or resuming `resume`
   const openAgent = async (cwd: string, resume?: string) => {
     if (!chosen || !provider || !onAgent) return;
     try {
       const r = await startRun({ cwd, resume, provider, account: chosen.account ?? undefined });
-      setLast(chosen.command);
+      remember(chosen.command, resume ? null : cwd);
       onAgent(r.id);
       onClose();
     } catch (e) {
@@ -139,9 +145,7 @@ export function NewTerminalDialog(
     }
     try {
       await openTerminal(chosen ? { ...owner, command: chosen.command, title: chosenTitle ?? chosen.label } : owner, into, view);
-      setLast(chosen ? chosen.command : SHELL);
-      setLastProject(forProject ?? "");
-      if (cwd) setLastFolders({ ...lastFolders, [forProject ?? ""]: cwd });
+      remember(chosen ? chosen.command : SHELL, cwd, forProject);
       onOpened(card, owner.project);
       onClose();
     } catch (e) {
@@ -183,7 +187,7 @@ export function NewTerminalDialog(
     if (viaAgent && x.repoPath) return openAgent(x.repoPath, x.claudeId);
     try {
       await openTerminal({ cwd: x.repoPath, card, project: card ? null : project, command: agentCmd(x), title: `${chosenTitle} · ${x.title}` }, into, view);
-      setLast(chosen!.command);
+      remember(chosen!.command, null);
       onOpened(card, card ? null : project);
       onClose();
     } catch (e) {
@@ -258,6 +262,8 @@ export function NewTerminalDialog(
     <Modal label="New terminal" width={480} onClose={() => { if (!opening && !picking) onClose(); }}>
       <div className="flex flex-col gap-4 p-1">
         <span className="text-[15px] font-semibold">New terminal</span>
+        {/* on top: below the folder and resume lists it falls out of view */}
+        {error && <span className="text-[11.5px] text-blocked">{error}</span>}
         <div className="flex flex-col gap-1.5">
           <div className={SECTION_LABEL}>RUN</div>
           <div className="flex flex-row flex-wrap gap-1.5">
@@ -344,7 +350,6 @@ export function NewTerminalDialog(
             </div>
           </div>
         )}
-        {error && <span className="text-[11.5px] text-blocked">{error}</span>}
       </div>
     </Modal>
   );
