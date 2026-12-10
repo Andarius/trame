@@ -35,6 +35,7 @@ import { RecentSession } from "../agents/RecentSession";
 import { AgentView } from "../agents/AgentView";
 import { BotsColumn } from "../agents/Bots";
 import { BotsPane, useRunBot } from "../agents/BotsView";
+import { ArtifactsColumn, ArtifactsPane } from "../artifacts/Artifacts";
 import { cachedScan } from "../agents/scan";
 import { Board } from "../sessions/Board";
 import { Drawer, TOPBAR_SLOT } from "../sessions/Drawer";
@@ -164,6 +165,8 @@ export function App() {
   const [recentPick, setRecentPick] = useState<ClaudeSession | null>(null); // the past session clicked in Recent
   // the Bots view's selection: null for All bots, "new", "run:<id>", else a bot id
   const [botSel, setBotSel] = useState<string | null>(params.get("bot"));
+  // the Artifacts view's artifact; null shows the newest
+  const [artifactSel, setArtifactSel] = useState<string | null>(params.get("artifact"));
   // bots lived in the Agents view ("bots", "bot:<id>"); their old links land in the Bots view
   useEffect(() => {
     if (view !== "terminals" || !(termSel === "bots" || termSel?.startsWith("bot:"))) return;
@@ -393,11 +396,23 @@ export function App() {
   // drawer only rewrite the current one
   const locKey = (
     v: View,
-    ids: { page?: string | null; db?: string | null; client?: string | null; plugin?: string | null; card?: string | null; term?: string | null; bot?: string | null },
+    ids: {
+      page?: string | null;
+      db?: string | null;
+      client?: string | null;
+      plugin?: string | null;
+      card?: string | null;
+      term?: string | null;
+      bot?: string | null;
+      artifact?: string | null;
+    },
   ) =>
     [v, v === "page" ? ids.page : "", v === "database" ? ids.db : "", v === "client" ? ids.client : "",
-      v === "plugin" ? ids.plugin : "", v === "card" ? ids.card : "", v === "terminals" ? ids.term : "", v === "bots" ? ids.bot : ""].join("|");
-  const lastLoc = useRef(locKey(view, { page: pageId, db: dbId, client: clientId, plugin: pluginId, card: cardId, term: termSel, bot: botSel }));
+      v === "plugin" ? ids.plugin : "", v === "card" ? ids.card : "", v === "terminals" ? ids.term : "", v === "bots" ? ids.bot : "",
+      v === "artifacts" ? ids.artifact : ""].join("|");
+  const lastLoc = useRef(
+    locKey(view, { page: pageId, db: dbId, client: clientId, plugin: pluginId, card: cardId, term: termSel, bot: botSel, artifact: artifactSel }),
+  );
   // the last place outside the Agents view, where Ctrl+` returns
   const away = useRef<string | null>(null);
   // mirror the navigational state into the URL so a refresh/reload restores it
@@ -416,6 +431,7 @@ export function App() {
     put("card", view === "card" ? cardId : null);
     put("term", view === "terminals" ? termSel : null);
     put("bot", view === "bots" ? botSel : null);
+    put("artifact", view === "artifacts" ? artifactSel : null);
     put("section", view === "settings" && settingsPage !== DEFAULT_SETTINGS_PAGE ? settingsPage : null);
     put("session", openId);
     put("full", openId ? (drawerFull ? "1" : "0") : null);
@@ -425,13 +441,22 @@ export function App() {
     put("q", sessionQuery.trim() || null);
     put("zen", zen ? "1" : null);
     if (view !== "terminals") away.current = u.search;
-    const k = locKey(view, { page: pageId, db: dbId, client: clientId, plugin: pluginId, card: cardId, term: termSel, bot: botSel });
+    const k = locKey(view, {
+      page: pageId,
+      db: dbId,
+      client: clientId,
+      plugin: pluginId,
+      card: cardId,
+      term: termSel,
+      bot: botSel,
+      artifact: artifactSel,
+    });
     if (k !== lastLoc.current) {
       lastLoc.current = k;
       history.pushState(null, "", u);
     } else history.replaceState(null, "", u);
     setWorkspaces((s) => save(s, u.search)); // the active workspace keeps where it is
-  }, [view, pageId, dbId, clientId, pluginId, cardId, termSel, botSel, settingsPage, openId, drawerFull, group, sessionQuery, zen]);
+  }, [view, pageId, dbId, clientId, pluginId, cardId, termSel, botSel, artifactSel, settingsPage, openId, drawerFull, group, sessionQuery, zen]);
   // Browser Back from the full-screen ticket returns to the view behind it (the
   // board for a direct link) instead of leaving the app: the underlying view is
   // written as its own history entry beneath the ticket, and popstate closes it.
@@ -452,6 +477,7 @@ export function App() {
       card: q.get("card"),
       term: q.get("term"),
       bot: q.get("bot"),
+      artifact: q.get("artifact"),
     });
     setView(v);
     if (v === "page") setPageId(q.get("page"));
@@ -461,6 +487,7 @@ export function App() {
     if (v === "card") setCardId(q.get("card"));
     if (v === "terminals") setTermSel(q.get("term"));
     if (v === "bots") setBotSel(q.get("bot"));
+    if (v === "artifacts") setArtifactSel(q.get("artifact"));
     if (v === "settings") setSettingsPage(settingsSection(q.get("section")));
     setOpenId(q.get("session"));
     setDrawerFull(false);
@@ -527,6 +554,8 @@ export function App() {
       ? "Diagnostics"
       : view === "bots"
       ? "Bots"
+      : view === "artifacts"
+      ? "Artifacts"
       : null;
     document.title = t ? `${t} — Trame` : "Trame";
   }, [view, pageId, dbId, clientId, pluginId, cardId, openId, drawerFull, board, pages, udbs, plugins]);
@@ -911,6 +940,8 @@ export function App() {
           )
           : view === "bots"
           ? <BotsColumn selected={botRunId ? botOfRun : botSel} onSelect={setBotSel} />
+          : view === "artifacts"
+          ? <ArtifactsColumn selected={artifactSel} onSelect={setArtifactSel} />
           : view === "explore" || view === "agents" || (view === "plugin" && pluginColumn)
           ? <div ref={setColumnSlot} className="contents" />
           : view === "settings"
@@ -935,7 +966,7 @@ export function App() {
             <ExpandIcon open />
           </button>
         )}
-        {!zen && !terminals && view !== "bots" && (
+        {!zen && !terminals && view !== "bots" && view !== "artifacts" && (
         <header className="flex flex-col gap-2 border-b border-line px-6 py-3">
           <div className="flex items-center gap-3">
             <HeaderTitle
@@ -1174,6 +1205,8 @@ export function App() {
               }}
             />
           )
+          : view === "artifacts"
+          ? <ArtifactsPane sel={artifactSel} onSelect={setArtifactSel} onFullScreen={() => setZen(true)} />
           : view === "insights"
           ? <Insights board={board} onOpenSession={(id) => openSession(id)} />
           : view === "timeline"

@@ -90,7 +90,12 @@ fn versions_grow_and_restore_publishes_again() {
     // served on an opaque origin: the latest by default, any version with ?v=
     for (query, want) in [("", "<p>one</p>"), ("?v=2", "<p>two</p>")] {
         let (status, csp, body) = serve(&t, &format!("/artifact/{id}{query}"));
-        assert_eq!((status, body.as_str()), (200, want), "{query}");
+        assert_eq!(status, 200, "{query}");
+        assert!(
+            body.starts_with("<script>") && body.contains("window.trame="),
+            "{query}"
+        );
+        assert!(body.ends_with(want), "{query}");
         assert!(csp.starts_with("sandbox allow-scripts"), "{csp}");
         assert!(!csp.contains("allow-same-origin"), "{csp}");
     }
@@ -267,7 +272,11 @@ fn pulled_artifacts_serve_and_keep_their_state() {
         &mut Vec::new(),
     )
     .unwrap();
-    assert_eq!(serve(&t, &format!("/artifact/{id}")).2, "<p>hi</p>");
+    assert!(
+        serve(&t, &format!("/artifact/{id}"))
+            .2
+            .ends_with("<p>hi</p>")
+    );
     assert_eq!(
         t.request("GET", &format!("/api/artifacts/{id}/state"), json!(null))
             .1,

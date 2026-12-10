@@ -64,6 +64,30 @@ pub fn html(db: &mut Db, id: &str, version: Option<i64>) -> Result<Option<String
         .and_then(|r| r["html"].as_str().map(str::to_owned)))
 }
 
+// `window.trame.storage`: the frame asks the Trame window hosting it, which checks the sender and answers
+const BRIDGE: &str = r#"<script>(function(){var n=0,w={};function ask(op,a){return new Promise(function(ok,no){if(parent===window)return no(new Error("trame.storage works inside Trame"));var id=++n;w[id]=[ok,no];parent.postMessage({trame:"ask",id:id,op:op,args:a},"*")})}addEventListener("message",function(e){var d=e.data;if(e.source!==parent||!d||d.trame!=="reply"||!w[d.id])return;var p=w[d.id];delete w[d.id];d.error?p[1](new Error(d.error)):p[0](d.value)});window.trame={storage:{get:function(k){return ask("get",{key:k})},set:function(k,v){return ask("set",{key:k,value:v===undefined?null:v})},remove:function(k){return ask("set",{key:k,value:null})},list:function(p){return ask("list",{prefix:p||""})}}}})()</script>"#;
+
+/// The HTML with the `window.trame` bridge as its first script: inside `<head>`, else after the doctype.
+pub fn with_bridge(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let head = lower.match_indices("<head").find_map(|(i, _)| {
+        let rest = &lower[i + 5..];
+        rest.starts_with(|c: char| c == '>' || c.is_ascii_whitespace())
+            .then(|| rest.find('>').map(|j| i + 5 + j + 1))
+            .flatten()
+    });
+    // a script before the doctype would put the page in quirks mode
+    let doctype = || {
+        let start = lower.len() - lower.trim_start().len();
+        lower[start..]
+            .starts_with("<!doctype")
+            .then(|| lower[start..].find('>').map(|j| start + j + 1))
+            .flatten()
+    };
+    let at = head.or_else(doctype).unwrap_or(0);
+    format!("{}{BRIDGE}{}", &html[..at], &html[at..])
+}
+
 fn error(status: u16, message: &str) -> (u16, Value) {
     (status, json!({"error": message}))
 }
@@ -335,6 +359,23 @@ mod tests {
             ("GET", "/api/artifactsx".into(), false),
         ] {
             assert_eq!(owns(method, &path), want, "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn the_bridge_goes_in_the_head_and_never_before_the_doctype() {
+        for (html, before) in [
+            (
+                "<!DOCTYPE html><html><head><title>x</title></head>",
+                "<!DOCTYPE html><html><head>",
+            ),
+            ("<html><HEAD lang=en><body>", "<html><HEAD lang=en>"),
+            ("  <!doctype html><header>hi</header>", "  <!doctype html>"),
+            ("<p>bare</p>", ""),
+        ] {
+            let out = with_bridge(html);
+            assert_eq!(out.find(BRIDGE), Some(before.len()), "{html}");
+            assert_eq!(out.replacen(BRIDGE, "", 1), html);
         }
     }
 }

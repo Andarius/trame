@@ -5,6 +5,7 @@ export type View =
   | "agents"
   | "terminals"
   | "bots"
+  | "artifacts"
   | "explore"
   | "insights"
   | "timeline"

@@ -501,7 +501,7 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
         })
         .await;
         return match result {
-            Ok(Ok(Some(body))) => artifact_html(body),
+            Ok(Ok(Some(body))) => artifact_html(crate::artifacts::with_bridge(&body)),
             Ok(Ok(None)) => html(404, "artifact not found".into()),
             _ => text(500, "Internal Server Error"),
         };
