@@ -22,7 +22,7 @@ if [[ -L $backing ]]; then
 fi
 if [[ ! -e $scratch && ! -L $scratch ]]; then
   mkdir -p -m 700 "$backing"
-  ln -sT "$backing" "$scratch" || [[ $(realpath "$scratch") == "$(realpath "$backing")" ]]
+  ln -sn "$backing" "$scratch" || [[ $(realpath "$scratch") == "$(realpath "$backing")" ]]
 fi
 if [[ -L $scratch && $(realpath "$scratch") != "$(realpath "$backing")" ]]; then
   echo "Unexpected backend .scratch symlink: $scratch" >&2
@@ -36,7 +36,8 @@ else
   worktree=$(git rev-parse --show-toplevel | sha256sum | cut -c1-8)
   TRAME_LOCAL_DIR=${TRAME_LOCAL_DIR:-"$scratch/gpui-$worktree"}
 fi
-root=$(realpath -m "$TRAME_LOCAL_DIR/demo")
+# Python resolves missing paths on BSD too, like GNU realpath -m.
+root=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$TRAME_LOCAL_DIR/demo")
 if [[ $root != "$(realpath "$scratch")/"* ]]; then
   echo "Refusing TRAME_LOCAL_DIR outside $scratch" >&2
   exit 1

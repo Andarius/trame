@@ -126,9 +126,16 @@ fn main() {
             build.join(dir).join(format!("lib{name}.a")).display()
         );
     }
-    for name in [
-        "stdc++", "icui18n", "icuuc", "icudata", "dl", "pthread", "m",
-    ] {
-        println!("cargo:rustc-link-lib={name}");
+    // Apple builds Hermes on libc++ and CoreFoundation's Unicode instead of ICU.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-lib=c++");
+        println!("cargo:rustc-link-lib=framework=CoreFoundation");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+    } else {
+        for name in [
+            "stdc++", "icui18n", "icuuc", "icudata", "dl", "pthread", "m",
+        ] {
+            println!("cargo:rustc-link-lib={name}");
+        }
     }
 }
