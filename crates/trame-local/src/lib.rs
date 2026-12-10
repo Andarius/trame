@@ -26,6 +26,7 @@ mod managed_relay;
 pub mod notify;
 pub mod open;
 pub mod pages;
+pub mod perf;
 pub mod pg;
 pub mod platform;
 pub mod plugin_updates;

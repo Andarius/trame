@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type DiagProcess, type Diagnostics as Snapshot, getDiagnostics } from "../api";
 import { SECTION_LABEL, timeAgo } from "../ui/ui";
+import { perfEnabled, startPerfRecorder, stopPerfRecorder } from "../perf/recorder";
 
 const PERIOD_MS = 2000;
 const HISTORY = 90; // 3 minutes of samples
@@ -143,6 +144,7 @@ export function Diagnostics() {
   const [rates, setRates] = useState<Map<number, number>>(new Map());
   const [paused, setPaused] = useState(false);
   const [domNodes, setDomNodes] = useState(0);
+  const [recording, setRecording] = useState(perfEnabled);
 
   useEffect(() => {
     let live = true;
@@ -296,6 +298,18 @@ export function Diagnostics() {
           <Card title="This window">
             <Row label="DOM nodes" value={formatCount(domNodes)} />
             <Row label="Samples kept" value={`${history.length} / ${HISTORY}`} />
+            <label className="flex items-baseline justify-between gap-4 text-[12.5px]" title="Times each navigation and keystroke into <data dir>/perf/*.jsonl">
+              <span className="text-ink-muted">Record performance timings</span>
+              <input
+                type="checkbox"
+                checked={recording}
+                onChange={(e) => {
+                  if (e.target.checked) startPerfRecorder();
+                  else stopPerfRecorder();
+                  setRecording(e.target.checked);
+                }}
+              />
+            </label>
           </Card>
           <Card title="System">
             <Row label="Memory used" value={memUsed != null ? `${formatBytes(memUsed)} / ${formatBytes(sys.memTotal)}` : formatBytes(sys.memTotal)} />
