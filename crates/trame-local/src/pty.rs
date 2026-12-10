@@ -3039,7 +3039,7 @@ const ANSI: [&str; 16] = [
     "brightWhite",
 ];
 
-/// Ghostty's effective font and colors, so the panel looks like the user's terminal.
+/// Ghostty's font, and its colors when its config picks some, so the panel looks like the user's terminal.
 fn ghostty_theme() -> Option<Value> {
     let app = "/Applications/Ghostty.app/Contents/MacOS/ghostty";
     let bin = if Path::new(app).exists() {
@@ -3047,14 +3047,36 @@ fn ghostty_theme() -> Option<Value> {
     } else {
         "ghostty"
     };
-    let out = std::process::Command::new(bin)
-        .args(["+show-config", "--changes-only=false"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    parse_ghostty(&String::from_utf8_lossy(&out.stdout))
+    let show = |args: &[&str]| {
+        let out = std::process::Command::new(bin)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let mut look = parse_ghostty(&show(&["+show-config", "--changes-only=false"])?)?;
+    // Ghostty's default colors are not the user's pick: the panel keeps Trame's own
+    if !show(&["+show-config"]).is_some_and(|changed| sets_colors(&changed)) {
+        look["theme"] = Value::Null;
+    }
+    Some(look)
+}
+
+/// Whether a Ghostty config (changed keys only) picks any color.
+fn sets_colors(config: &str) -> bool {
+    config
+        .lines()
+        .filter_map(|line| line.split_once(" = "))
+        .any(|(key, value)| {
+            !value.trim().is_empty()
+                && matches!(
+                    key.trim(),
+                    "theme" | "background" | "foreground" | "palette"
+                )
+        })
 }
 
 /// `#rrggbb` from Ghostty's `#rrggbb` or bare `rrggbb`; named colors are skipped.
@@ -3119,8 +3141,8 @@ mod tests {
         AgentSession, Outside, Saved, SavedAgent, advice_runs, agy_id_from_path, card_id,
         claude_session, codex_options, find_outside, follow_ups, last_context, last_model,
         parse_claude_session, parse_ghostty, preview_image, process_cwd, process_name, reopen_plan,
-        reply_follow_ups, reply_text, repo_root, resolve_cwd, running_agents, strip_preamble,
-        subagent_detail, usage_rows,
+        reply_follow_ups, reply_text, repo_root, resolve_cwd, running_agents, sets_colors,
+        strip_preamble, subagent_detail, usage_rows,
     };
     use crate::diagnostics::Process;
     use serde_json::{Value, json};
@@ -3800,6 +3822,18 @@ mod tests {
                 expected,
                 "{config}"
             );
+        }
+    }
+
+    #[test]
+    fn ghostty_colors_count_only_when_the_config_sets_them() {
+        for (config, expected) in [
+            ("command = /bin/zsh\nwindow-decoration = client\n", false),
+            ("theme = \nfont-size = 14\n", false),
+            ("font-size = 14\ntheme = catppuccin-mocha\n", true),
+            ("palette = 2=#6bcc62\n", true),
+        ] {
+            assert_eq!(sets_colors(config), expected, "{config}");
         }
     }
 
