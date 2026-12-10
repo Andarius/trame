@@ -74,21 +74,26 @@ fi
 echo "backend: $backend_desc"
 
 # Clone each plugin at its locked tag (or the spec's own tag) and check the commit it resolved to.
-mapfile -t specs < <(jq -r '.plugins[]' "$spec_file")
+mapfile -t specs < <(node -e 'for (const p of JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).plugins) console.log(p)' "$spec_file")
 paths=()
 for spec in "${specs[@]}"; do
   repo_name=${spec%@*}
   ref=$([[ $spec == *@* ]] && echo "${spec#*@}" || true)
   commit=
+  [[ $repo_name =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "Only owner/repo specs are supported: $spec" >&2; exit 1; }
   if [[ -n $lock_in ]]; then
-    locked=$(jq -r --arg repo "$repo_name" '.plugins[] | select(.repo == $repo) | "\(.tag) \(.commit)"' "$lock_in")
+    locked=$(node -e 'const [lock, repo] = process.argv.slice(1);
+      const p = JSON.parse(require("fs").readFileSync(lock, "utf8")).plugins.find((p) => p.repo === repo);
+      if (p) console.log(`${p.tag} ${p.commit}`)' "$lock_in" "$repo_name")
     [[ -n $locked ]] || { echo "$repo_name is not in $lock_in" >&2; exit 1; }
     read -r ref commit <<<"$locked"
   fi
   if [[ -z $ref ]]; then
-    ref=$(gh release view -R "$repo_name" --json tagName -q .tagName)
+    # the latest release is the highest vX.Y.Z tag; git needs no GitHub login for a public repo
+    tags=$(git ls-remote --tags --refs "https://github.com/$repo_name.git" 'v*')
+    ref=$(sed -n 's#.*refs/tags/##p' <<<"$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+    [[ -n $ref ]] || { echo "$repo_name has no release tag" >&2; exit 1; }
   fi
-  [[ $repo_name =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "Only owner/repo specs are supported: $spec" >&2; exit 1; }
   dir="$stage/plugins/${repo_name//\//__}"
   git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$ref" "https://github.com/$repo_name.git" "$dir"
   head=$(git -C "$dir" rev-parse HEAD)
@@ -100,10 +105,12 @@ for spec in "${specs[@]}"; do
   echo "$repo_name@$ref $head"
   paths+=("$dir")
 done
-jq -n '{plugins: $ARGS.positional}' --args "${paths[@]}" > "$stage/trame/plugins.local.json"
+node -e 'console.log(JSON.stringify({ plugins: process.argv.slice(1) }, null, 2))' "${paths[@]}" > "$stage/trame/plugins.local.json"
 
-# gen-plugins must not reach this repository's git index.
-(cd "$stage/trame" && GIT_CEILING_DIRECTORIES="$stage" bun scripts/gen-plugins.ts)
+# gen-plugins must not reach this repository's git index; releases before Node support need Bun.
+runtime=node
+if grep -q 'Bun\.' "$stage/trame/scripts/gen-plugins.ts"; then runtime=bun; fi
+(cd "$stage/trame" && GIT_CEILING_DIRECTORIES="$stage" "$runtime" scripts/gen-plugins.ts)
 web="$stage/trame/app/web"
 npm ci --prefix "$web" --no-audit --no-fund --loglevel=error
 # the web app as the live build makes it, before the GPUI patches: the reference, and OUT.web

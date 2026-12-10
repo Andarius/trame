@@ -6,6 +6,7 @@
 // core/mark-roles.ts).
 // Writes the registries the app imports statically (no runtime loading).
 // Without the file the registries are written empty, which is what the committed copies hold.
+import { spawnSync } from "node:child_process";
 import { lstat, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { satisfies, trameRange } from "./compose-plugins.ts";
@@ -139,6 +140,9 @@ for (const d of dirs) {
 
 // the committed copies stay empty: keep a composed checkout's copies out of commits
 const flag = dirs.length ? "--skip-worktree" : "--no-skip-worktree";
-Bun.spawnSync(["git", "update-index", flag, ...Object.values(OUT).map((p) => relative(ROOT, p))], { cwd: ROOT });
+spawnSync("git", ["update-index", flag, ...Object.values(OUT).map((p) => relative(ROOT, p))], {
+  cwd: ROOT,
+  stdio: ["ignore", "pipe", "inherit"],
+});
 
 console.log(`gen-plugins: ${dirs.length ? dirs.join(", ") : "no local plugins"}`);

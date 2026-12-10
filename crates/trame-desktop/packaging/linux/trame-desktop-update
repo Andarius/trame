@@ -12,7 +12,7 @@ fail() {
   exit 1
 }
 
-# a desktop launch may lack the login shell's PATH (rustup, bun, nvm)
+# a desktop launch may lack the login shell's PATH (rustup, nvm)
 with_login_path() {
   local mark=@@trame-path@@ out
   out=$(timeout -k 2 8 "${SHELL:-/bin/bash}" -l -i -c "printf '$mark%s$mark' \"\$PATH\"" </dev/null 2>/dev/null) || true
@@ -20,7 +20,7 @@ with_login_path() {
     out=${out#*"$mark"}
     PATH=$PATH:${out%%"$mark"*}
   fi
-  export PATH=$PATH:$HOME/.cargo/bin:$HOME/.bun/bin
+  export PATH=$PATH:$HOME/.cargo/bin
 }
 
 latest() {
@@ -35,10 +35,12 @@ main() {
   local plugins=${TRAME_PLUGINS_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/trame/plugins.json}
   local tag tool missing=()
   with_login_path
-  for tool in git cargo bun npm node jq gh python3 dpkg-deb curl; do
+  # cmake, ninja and python3 build Hermes; curl and dpkg-deb fetch PostgreSQL
+  for tool in git cargo node npm cmake ninja python3 curl dpkg-deb; do
     command -v "$tool" >/dev/null || missing+=("$tool")
   done
   ((${#missing[@]} == 0)) || fail "updating needs ${missing[*]} on PATH"
+  node -e 'process.exit(process.features.typescript ? 0 : 1)' || fail "updating needs Node 22.18 or later"
   tag=${1:-$(latest "$source")}
   echo "Fetching Trame $tag"
   if [[ ! -d $dir/.git ]]; then
