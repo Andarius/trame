@@ -71,6 +71,34 @@ The harness writes `.scratch/shots/m9-{deb,appimage,page,term-font}.png` and
 `.scratch/compare/gpui.json`. The deb run calibrates input locations, then repeats with
 three fresh workspaces and renderer tracing disabled. Input latency ends when pixels change.
 
+## macOS arm64 development build — verified, 2026-12-10
+
+Tested on macOS 27.2 with Xcode 26.6, Homebrew `cmake` and `ninja`, Node 22 and Rust 1.100.0.
+Rich previews are not ported yet, so the build disables the `webview` feature. Run from
+`crates/trame-desktop`:
+
+```bash
+scripts/build-hermes.sh
+npm ci --prefix ui
+cargo build -p trame-desktop --locked --no-default-features
+scripts/dev-data.sh ../../target/debug/trame-desktop
+```
+
+`build.rs` links Hermes against libc++ and CoreFoundation on macOS instead of libstdc++ and
+ICU. `scripts/dev-data.sh` runs the pinned arm64 PostgreSQL that
+`scripts/rust-package.sh prepare` stages, with a separate data directory under
+`.build/pg-scratch`. Debug builds always run trame-local in isolated mode, so they never open
+`~/.local/share/trame`. A second launch on the same workspace stops at the workspace lock;
+`scripts/dev-data.sh --ephemeral` gives a throwaway one. Verified so far: `--self-test`
+passes, the demo workspace seeds, the window opens, and SIGTERM
+stops the app and its PostgreSQL cleanly.
+
+Still Linux-only:
+
+- Rich previews: the `webview` feature only builds the WebKitGTK helper.
+- `scripts/package.sh` (deb, AppImage) and the `scripts/headless.sh` capture harness.
+- Release builds with Hermes bytecode have not been tried on macOS yet.
+
 ## macOS arm64 distribution plan — unverified, 2026-11-27
 
 Every step below is proposed and untested for Trame. The target is a drag-to-install DMG
