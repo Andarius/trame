@@ -114,3 +114,16 @@ Example — total cost per status, as bars:
 A chart view is read-only and live: filters narrow what it draws, numbers wear
 their column's format, and a config it cannot read degrades to a plain table
 rather than failing.
+
+Waves — a database shown on a spec page (`page_id`) becomes that page's Wave panel
+(counter, next action, critical path, dependency graph) when it has a `Stage`
+select and a `Depends on` relation to itself (`target_db` = its own id; the
+reverse column is created for you, name it with `reverse_name: "Unblocks"`).
+Optional columns, found by name: `Key` (text, the short handle: #212, D1), `State`
+(select or text: "merged"/"done", "PR open"/"review", anything else is to do) and
+`PR` (url). Stage options are numbered in order ("1 · Catalog", "2 · Cart"); the
+page section headed with the same name is that stage's prose, and a pill on that
+heading ({{yellow:API OK · labels not yet}}) is its status. Link a row to what it
+waits for:
+
+  POST /api/udb/links  {"prop_id":"<Depends on id>","from_row":"<row>","to_row":"<dependency row>"}

@@ -204,7 +204,7 @@ export function parseGraph(src: string): Graph | null {
 // Longest-path layering: a node sits one column right of its furthest source.
 // ponytail: passes capped at the node count so a cycle still terminates (it just
 // unrolls into columns); swap in a proper SCC condensation if cycles matter.
-function columnsOf(nodes: Map<string, GNode>, edges: GEdge[]): GNode[][] {
+export function columnsOf(nodes: Map<string, GNode>, edges: GEdge[]): GNode[][] {
   const rank = new Map([...nodes.keys()].map((id) => [id, 0]));
   for (let pass = 0; pass < nodes.size; pass++) {
     let moved = false;
