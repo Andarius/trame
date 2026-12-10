@@ -236,8 +236,34 @@ export function TermCards(
     await closeTerminal(term);
   };
   const STAY = "Claude conversations stay in Recent, to resume.";
+  const sessionOf = new Map(termSessions.map((x) => [x.term, x]));
+  // a shell's state in a close confirmation: the ones that need you or work come first
+  const shellState = (id: string): [number, string, string] => {
+    const x = sessionOf.get(id);
+    if (x?.waiting) return [0, "needs you", "text-wait"];
+    if (x?.busy) return [1, "working", "text-live"];
+    if (x?.asleep) return [3, x.suspended ? "suspended" : "not resumed", "text-ink-faint"];
+    return [2, x ? "idle" : terms[id]?.exited ? "exited" : "shell", "text-ink-muted"];
+  };
+  const shellList = (ids: string[]) => (
+    <div className="flex max-h-[240px] flex-col overflow-y-auto rounded-md border border-line py-1">
+      {[...ids].sort((a, b) => shellState(a)[0] - shellState(b)[0]).map((id) => {
+        const x = sessionOf.get(id);
+        const [, state, tone] = shellState(id);
+        const cwd = terms[id]?.cwd ?? "";
+        return (
+          <div key={id} className="flex flex-row items-center gap-2 px-2.5 py-1 text-[12px]" title={cwd}>
+            <span className="min-w-0 flex-1 truncate text-ink-soft">{x ? sessionLabel(x) : terms[id]?.title ?? "shell"}</span>
+            <span className="max-w-[40%] shrink-0 truncate text-[11px] text-ink-faint">{cwd.split("/").slice(-2).join("/")}</span>
+            <span className={`w-[72px] shrink-0 text-right text-[11px] ${tone}`}>{state}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+  // asks first, listing the shells it will close
   const closeShells = async (ids: string[], msg = `Close these ${ids.length} shells? Their agents stop; ${STAY}`) => {
-    if (!(await appConfirm(msg, "Close all"))) return;
+    if (!(await appConfirm(msg, "Close all", null, shellList(ids)))) return;
     await Promise.all(ids.map((id) => closeTerminal(id)));
   };
   // the AGENTS header's right-click menu: close the sleeping shells, or every shell

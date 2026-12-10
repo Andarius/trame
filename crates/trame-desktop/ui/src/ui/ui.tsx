@@ -120,8 +120,14 @@ export function CountBadge({ n, tone = "bg-chipline text-ink-soft", size = "md" 
   );
 }
 
-// the app's confirm dialog: top-anchored over a dimmed app, Enter confirms, Escape or a click outside cancels
-export function ConfirmDialog({ message, action, onDone }: { message: string; action: string; onDone: (ok: boolean) => void }) {
+// the app's confirm dialog: top-anchored over a dimmed app, Enter confirms, Escape or a click outside cancels;
+// `details` shows under the message, e.g. what the action takes
+export function ConfirmDialog({ message, action, details, onDone }: {
+  message: string;
+  action: string;
+  details?: ReactNode;
+  onDone: (ok: boolean) => void;
+}) {
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.key !== "Escape" && event.key !== "Enter") return;
@@ -136,6 +142,7 @@ export function ConfirmDialog({ message, action, onDone }: { message: string; ac
       <div className="absolute inset-0 bg-black/45" onMouseDown={() => onDone(false)} />
       <div role="dialog" className="relative flex w-[420px] max-w-[95%] flex-col gap-4 rounded-xl border border-overlay-border bg-panel-modal p-5 shadow-2xl shadow-black/50">
         <span className="whitespace-pre-wrap text-[13px] leading-relaxed text-ink">{message}</span>
+        {details}
         <div className="flex flex-row items-center justify-end gap-2">
           <button type="button" id="confirm-cancel" className="rounded-md px-2.5 py-1.5 text-xs text-ink-muted hover:bg-hover hover:text-ink-soft" onClick={() => onDone(false)}>Cancel</button>
           <button type="button" id="confirm-accept" className="rounded-md bg-blocked px-3 py-1.5 text-[12.5px] font-medium text-[#1a0d0e] hover:brightness-110" onClick={() => onDone(true)}>{action}</button>
