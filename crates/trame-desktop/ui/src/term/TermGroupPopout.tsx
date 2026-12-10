@@ -17,7 +17,7 @@ import { GROUP_HEAD } from "./TermCards";
 import TerminalDock from "./TerminalDock";
 import { TermPopout } from "./TermPopout";
 import {
-  adoptTerminals, ALL_AGENTS, closeWindow, GROUP_POPOUT, TERM_POPOUT, listTerms, NEW_TERMINAL, repoName, revealTerminal, savedShells, sessionLabel,
+  adoptTerminals, ALL_AGENTS, closeWindow, GROUP_POPOUT, TERM_POPOUT, listTerms, NEW_TERMINAL, repoName, revealTerminal, useRepoNames, savedShells, sessionLabel,
   type TermInfo, type TermSession, useTermDock, useTermSessions,
 } from "./term-api";
 
@@ -79,6 +79,7 @@ export function TermGroupPopout({ project, board, presence, onLink }: { project:
   }, [memberKey, self, terms]);
   const current = dock.tabs.find((t) => t.id === dock.active)?.focus ?? null;
 
+  useRepoNames(Object.values(terms).map((t) => t.cwd));
   const p = board?.projects.find((x) => x.id === project);
   const title = all ? "Agents" : p?.name ?? "Project";
 
