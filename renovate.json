@@ -8,6 +8,11 @@
       "description": "pglite 0.6 writes PostgreSQL 19 data dirs; the native app ships PostgreSQL 18 (see #491)",
       "matchPackageNames": ["@electric-sql/pglite"],
       "allowedVersions": "<0.6"
+    },
+    {
+      "description": "vendored GPUI forks are updated by hand (crates/trame-gpui/NOTICE)",
+      "matchFileNames": ["crates/trame-gpui/compat/**"],
+      "enabled": false
     }
   ]
 }

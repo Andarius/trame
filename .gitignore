@@ -51,3 +51,8 @@ docs-site/.astro/
 # out-of-tree plugins composed into this checkout (scripts/gen-plugins.ts)
 /plugins.local.json
 /crates/trame-local/tests/plugin_*.rs
+
+# trame-gpui: Hermes, private cargo home and compose stages (see crates/trame-gpui/ARCHITECTURE.md)
+/.build/
+*.hbc
+.worker/

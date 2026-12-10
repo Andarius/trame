@@ -11,7 +11,7 @@ staged_rust=$(git diff --cached --name-only --diff-filter=ACM | grep -E '(^Cargo
 fail=0
 if [ -n "$staged_rust" ]; then
   cargo fmt --all --check || fail=1
-  cargo check --workspace --locked || fail=1
+  cargo check --workspace --exclude trame-gpui --locked || fail=1  # trame-gpui needs Hermes: `just gpui-check`
 fi
 gate() {                       # $1 label, $2 tool output
   local label="$1" out="$2"

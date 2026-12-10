@@ -274,6 +274,7 @@ crates/trame-desktop/       Tauri 2 shell, splash/readiness, window state, nativ
 crates/trame-local/         axum API, supervised PostgreSQL, sync, plugins, files and migration
 crates/trame-core/          shared markdown/merge/todo logic, also compiled to Wasm
 crates/trame-cli/           native tramecli writers, setup, watcher and MCP stdio server
+crates/trame-gpui/          experimental native front end: the React UI on GPUI + Hermes (Linux) — `just gpui-check`
 app/web/                   existing React app (Vite)
 scripts/rust-db-migrate.ts  legacy PGlite export helper (dev/CI only; no longer bundled in packages)
 bin/quickstart.sh          curl-able laptop setup: clone + packaged app + agent integrations

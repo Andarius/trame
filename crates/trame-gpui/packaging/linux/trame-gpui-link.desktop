@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Trame link
+Comment=Opens trame:// links in Trame (GPUI) while it is open, else in Trame
+Exec=@LAUNCHER@ --link %u
+Icon=trame
+NoDisplay=true
+Terminal=false
+MimeType=x-scheme-handler/trame;

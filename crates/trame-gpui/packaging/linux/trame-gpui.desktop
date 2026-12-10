@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Trame GPUI
+Comment=Local-first session tracker for coding work
+Exec=trame-gpui %u
+Icon=trame-gpui
+StartupWMClass=trame-gpui
+Terminal=false
+Categories=Development;
+MimeType=x-scheme-handler/trame-gpui;

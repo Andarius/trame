@@ -1,0 +1,12 @@
+import { appConfirm } from "./controls";
+import { moveIntoTrame, TermError } from "./term-api";
+
+export async function moveIn(opts: { session: string; card: string | null; title: string }) {
+  try {
+    return await moveIntoTrame(opts);
+  } catch (error) {
+    if (!(error instanceof TermError && error.info.code === "busy")) throw error;
+    const confirmed = await appConfirm("It is in the middle of a turn. Stop it in the other terminal and resume it here?", "Move");
+    return confirmed ? await moveIntoTrame({ ...opts, force: true }) : null;
+  }
+}

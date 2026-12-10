@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Trame (GPUI)
+Comment=Trame's own data in the GPUI build (quit Trame first)
+Exec=@LAUNCHER@
+Icon=trame-gpui
+StartupWMClass=trame-gpui
+Terminal=false
+Categories=Development;

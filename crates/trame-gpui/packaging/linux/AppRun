@@ -1,0 +1,7 @@
+#!/bin/sh
+# DESCRIPTION: Start Trame GPUI from the mounted or extracted AppDir.
+# USAGE: AppRun [trame-gpui arguments]
+set -eu
+
+appdir=${APPDIR:-$(dirname "$(readlink -f "$0")")}
+exec "$appdir/usr/bin/trame-gpui" "$@"
