@@ -4,7 +4,7 @@
 // Adapted from Trame app/web/src/agents/Bots.tsx at v0.38.0 (licenses/trame-MIT.txt).
 import { NewChip } from "../app/Sidebar";
 import { PresenceDot } from "../term/controls";
-import { ChartIcon } from "../ui/icons";
+import { BotIcon, ChartIcon } from "../ui/icons";
 import { daysSince, shortAge } from "../sessions/board-model";
 import { type Bot, useBots } from "./bot-api.ts";
 import { BotAvatar, type BotState, botState, Glyph } from "./bot-faces.tsx";
@@ -41,6 +41,7 @@ export function BotsColumn({ selected, onSelect }: { selected: string | null; on
       <div className="flex flex-col gap-0.5">
         <div className="flex flex-row items-center px-2 pb-1">
           <span className={`flex min-w-0 flex-1 flex-row items-center gap-1 whitespace-nowrap ${SECTION_LABEL}`}>
+            <BotIcon size={12} />
             BOTS
             {bots.length > 0 && <span>· {bots.length}</span>}
             {asking > 0 && (

@@ -15,7 +15,7 @@ import { type AgentPresence, type Live } from "../agents/presence";
 import { GroupMenu } from "./GroupMenu";
 import { Elapsed } from "../app/WorkingNow";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
-import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, StopIcon } from "../ui/icons";
+import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, StopIcon, TerminalIcon } from "../ui/icons";
 import { fmtMem } from "../ui/ui";
 import Icon from "../components/lucide";
 import { AgentIcon, appConfirm, EntityIcon, MenuRow, Popover, PresenceDot, SECTION_LABEL } from "./controls";
@@ -735,6 +735,7 @@ export function TermCards(
           title="show every shell · right-click: close shells"
           className={`flex min-w-0 flex-1 flex-row items-center gap-1 overflow-hidden whitespace-nowrap text-left ${SECTION_LABEL} ${all ? "text-ink" : "hover:text-ink-soft"}`}
         >
+          <TerminalIcon size={12} />
           AGENTS
           {agents > 0 && <span>· {agents}</span>}
           {asking.length > 0 && (
