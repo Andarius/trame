@@ -4,6 +4,7 @@
 // Adapted from Trame app/web/src/agents/RecentList.tsx (licenses/trame-MIT.txt).
 
 import { useState } from "react";
+import { History } from "lucide-react";
 import type { BoardData, ClaudeSession, Session } from "../api";
 import { useTermSessions } from "../term/term-api";
 import { GroupMenu } from "../term/GroupMenu";
@@ -128,6 +129,7 @@ export function RecentList(
           title={folded ? "show past sessions" : "fold past sessions"}
           onClick={() => setFolded(!folded)}
         >
+          <History size={12} />
           RECENT
           <span aria-hidden="true" className={`text-[10px] leading-none ${folded ? "" : "opacity-0 group-hover/fold:opacity-100"}`}>
             {folded ? "▸" : "▾"}
