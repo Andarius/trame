@@ -14,6 +14,7 @@ Agents publish artifacts, HTML apps that keep every version and save their own s
 - **Gemini through Antigravity.** `agy`, labeled Gemini, replaces the deprecated `gemini` CLI: its sessions show in Agents › Recent and All sessions, a running one reports its state and model, and a saved shell reopens with `agy --resume` (#579).
 - **Gemini in Agent View.** An idle or fresh Gemini terminal opens in Agent View like a Claude one. Settings › Agents › Default permission mode sets each agent's starting mode, and an opt-in setting runs Gemini sandboxed with permissions skipped (#584, #585).
 - **Shell colors.** The shell uses the JetBrains terminal's 16 ANSI colors, in a dark and a light set that follow the app's theme. Ghostty's colors apply when its config sets some; otherwise, on Linux, the colors of Konsole's default profile apply (#571, #597).
+- **Performance recording.** Settings › Diagnostics › Record performance timings (or `?perf=1`) writes navigation and input timings to `<data dir>/perf/*.jsonl`, and every API response carries `Server-Timing` (#550).
 - **Bot picture at creation.** The New bot form's Look menu has Upload picture… (#581).
 - **Ctrl+` goes back.** From the Agents view, Ctrl+` returns to where you were in one step (#580).
 
@@ -25,6 +26,7 @@ Agents publish artifacts, HTML apps that keep every version and save their own s
 ## Other
 
 - The GPUI desktop app moves into the repository as `crates/trame-desktop`; it is not shipped yet. The Tauri app, which releases ship, becomes `crates/trame-desktop-old` (#595, #596).
+- A perf suite (`just e2e-perf`, CI job `e2e-perf`) replays real navigation on a large seeded workspace in Chromium and WebKit, against budgets (#550).
 - Dependency updates (#554, #590, #592, #593, #594).
 
 ## Upgrading
