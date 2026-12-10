@@ -2752,7 +2752,7 @@ fn preview_image(
     )
 }
 
-/// The most shells open at once, from Settings.
+/// The most awake shells at once, from Settings; suspended and not-yet-resumed tabs don't count.
 fn terminal_limit(root: &Path) -> usize {
     crate::settings::terminal_limit(
         &crate::settings::read(&crate::settings_file(root))["terminalLimit"],
@@ -2779,10 +2779,16 @@ async fn create(root: &Path, body: &Value) -> Response {
         );
     };
     let limit = terminal_limit(root);
-    if registry().terms.lock().unwrap().len() >= limit {
+    let terms: Vec<_> = registry().terms.lock().unwrap().values().cloned().collect();
+    if terms
+        .iter()
+        .filter(|t| t.resume.lock().unwrap().asleep.is_none())
+        .count()
+        >= limit
+    {
         return json_response(
             409,
-            json!({"error":format!("{limit} terminals open, the most allowed: close one, or raise the limit in Settings › Terminals"),
+            json!({"error":format!("{limit} terminals awake, the most allowed: close or suspend one, or raise the limit in Settings › Terminals"),
                    "code":"terminal_limit","limit":limit}),
         );
     }
