@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# DESCRIPTION: Rebuild Trame at its latest release (or TAG) with the plugins of plugins.json and install it in place
+#   of this build, with that release's compose-plugins.sh and install-trame-data.sh. "Update now" runs it; the
+#   next start runs the new build. The checkout and its build caches stay in ~/.cache/trame/desktop.
+# USAGE: ~/.local/lib/trame-desktop-trame/update [TAG]
+#   TRAME_DESKTOP_SOURCE overrides the Trame repository, TRAME_PLUGINS_FILE the plugin list.
+# EXAMPLES: ~/.local/lib/trame-desktop-trame/update v0.40.0
+set -euo pipefail
+
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+# a desktop launch may lack the login shell's PATH (rustup, nvm)
+with_login_path() {
+  local mark=@@trame-path@@ out
+  out=$(timeout -k 2 8 "${SHELL:-/bin/bash}" -l -i -c "printf '$mark%s$mark' \"\$PATH\"" </dev/null 2>/dev/null) || true
+  if [[ $out == *"$mark"*"$mark"* ]]; then
+    out=${out#*"$mark"}
+    PATH=$PATH:${out%%"$mark"*}
+  fi
+  export PATH=$PATH:$HOME/.cargo/bin
+}
+
+latest() {
+  git ls-remote --tags --refs "$1" 'v*' | sed -n 's#.*refs/tags/##p' |
+    grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 | grep . || fail "$1 has no release tag"
+}
+
+# parsed whole before it runs: the install replaces this file
+main() {
+  local source=${TRAME_DESKTOP_SOURCE:-https://github.com/Andarius/trame.git}
+  local dir=${XDG_CACHE_HOME:-$HOME/.cache}/trame/desktop
+  local plugins=${TRAME_PLUGINS_FILE:-${XDG_DATA_HOME:-$HOME/.local/share}/trame/plugins.json}
+  local tag tool missing=()
+  with_login_path
+  # cmake, ninja and python3 build Hermes; curl and dpkg-deb fetch PostgreSQL
+  for tool in git cargo node npm cmake ninja python3 curl dpkg-deb; do
+    command -v "$tool" >/dev/null || missing+=("$tool")
+  done
+  ((${#missing[@]} == 0)) || fail "updating needs ${missing[*]} on PATH"
+  node -e 'process.exit(process.features.typescript ? 0 : 1)' || fail "updating needs Node 22.18 or later"
+  tag=${1:-$(latest "$source")}
+  echo "Fetching Trame $tag"
+  if [[ ! -d $dir/.git ]]; then
+    mkdir -p "$(dirname "$dir")"
+    git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$tag" "$source" "$dir"
+  elif [[ $(git -C "$dir" describe --tags --exact-match 2>/dev/null) != "$tag" ]]; then
+    git -C "$dir" fetch --quiet --depth 1 origin tag "$tag"
+    git -C "$dir" -c advice.detachedHead=false checkout --quiet --force "$tag"
+  fi
+  [[ -f $dir/crates/trame-desktop/packaging/linux/trame-desktop-update ]] ||
+    fail "Trame $tag predates the desktop app's updater: install a later release"
+  if [[ ! -f $plugins ]]; then
+    plugins=$dir/.scratch/no-plugins.json
+    mkdir -p "$dir/.scratch"
+    echo '{"plugins":[]}' > "$plugins"
+  fi
+  cd "$dir"
+  crates/trame-desktop/scripts/compose-plugins.sh "$plugins" --backend "$tag" --out .scratch/bins/trame
+  crates/trame-desktop/scripts/install-trame-data.sh .scratch/bins/trame
+}
+main "$@"
+exit

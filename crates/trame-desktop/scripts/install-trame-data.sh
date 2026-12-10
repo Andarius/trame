@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # DESCRIPTION: Install a plugin build of trame-desktop as "Trame", an app on Trame's own data
 #   (~/.local/lib/trame-desktop-trame, launcher ~/.local/bin/trame-desktop-trame, app-menu entry), the
-#   trame:// handler, and the build's web app, so its http://127.0.0.1:<port> links open in a browser.
+#   trame:// handler, the build's web app, so its http://127.0.0.1:<port> links open in a browser, and the
+#   update script its "Update now" runs (packaging/linux/trame-desktop-update).
 #   A Tauri AppImage still installed gets its menu entry renamed "Trame (old)".
 # USAGE: [TRAME_WEB_DIST=DIR] crates/trame-desktop/scripts/install-trame-data.sh BINARY
 #   BINARY and BINARY.web come from compose-plugins.sh --backend <release tag> --out BINARY; TRAME_WEB_DIST
 #   overrides the web app. Only release backends open Trame's data, since a development one can carry
 #   schema changes no release has; TRAME_DESKTOP_ANY_BACKEND=1 skips that check.
-# EXAMPLES: TRAME_UPDATE_REPO=none crates/trame-desktop/scripts/compose-plugins.sh ~/.local/share/trame/plugins.json --backend v0.39.0 --out .scratch/bins/trame
+# EXAMPLES: crates/trame-desktop/scripts/compose-plugins.sh ~/.local/share/trame/plugins.json --backend v0.39.0 --out .scratch/bins/trame
 #           crates/trame-desktop/scripts/install-trame-data.sh .scratch/bins/trame
 set -euo pipefail
 
@@ -41,6 +42,7 @@ mkdir -p "$staged/postgres/lib/postgresql" "$staged/postgres/share/postgresql"
 cp -a "$pg/usr/lib/postgresql/18" "$staged/postgres/lib/postgresql/"
 cp -a "$pg/usr/share/postgresql/18" "$staged/postgres/share/postgresql/"
 install -m755 "$binary" "$staged/trame-desktop"
+install -m755 packaging/linux/trame-desktop-update "$staged/update"
 # served at / by the embedded backend (config.web_dir = <exe dir>/web)
 cp -a "$web" "$staged/web"
 chmod 755 "$staged"

@@ -374,6 +374,9 @@ pub fn spawn(
             None => cmd.env_remove(key),
         }
     }
+    // the desktop launcher's: a Trame build started from this shell is not the installed app
+    cmd.env_remove("TRAME_DESKTOP_TRAME_DATA");
+    cmd.env_remove("TRAME_DESKTOP_LAUNCHER");
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "trame");
