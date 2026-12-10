@@ -67,7 +67,7 @@ that needs more (subprocesses, WebSockets, a long-lived connection) stays native
 Its `plugin.js` is not sandboxed: it runs in the app page with the app's privileges, like a native
 plugin's frontend, so install only packages you trust. `crates/trame-local/tests/fixtures/wasm-hello`
 is a minimal one to copy. Builds without the default `wasm-plugins` feature
-(`--no-default-features` on `trame-local` or `trame-desktop`) leave the runtime out.
+(`--no-default-features` on `trame-local` or `trame-desktop-old`) leave the runtime out.
 
 ## Isolated development
 

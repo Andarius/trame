@@ -8651,19 +8651,6 @@ dependencies = [
 
 [[package]]
 name = "trame-desktop"
-version = "0.38.0"
-dependencies = [
- "anyhow",
- "libc",
- "serde_json",
- "tauri",
- "tauri-build",
- "tokio",
- "trame-local",
-]
-
-[[package]]
-name = "trame-gpui"
 version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
@@ -8687,6 +8674,19 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "zed-reqwest",
+]
+
+[[package]]
+name = "trame-desktop-old"
+version = "0.38.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tokio",
+ "trame-local",
 ]
 
 [[package]]

@@ -10,8 +10,8 @@
       "allowedVersions": "<0.6"
     },
     {
-      "description": "vendored GPUI forks are updated by hand (crates/trame-gpui/NOTICE)",
-      "matchFileNames": ["crates/trame-gpui/compat/**"],
+      "description": "vendored GPUI forks are updated by hand (crates/trame-desktop/NOTICE)",
+      "matchFileNames": ["crates/trame-desktop/compat/**"],
       "enabled": false
     }
   ]

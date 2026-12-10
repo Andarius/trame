@@ -25,7 +25,7 @@ app/web/playwright-report/
 .env
 .scratch/
 /target/
-/crates/trame-desktop/gen/
+/crates/trame-desktop-old/gen/
 hub/certs/
 hub/ca/
 
@@ -52,7 +52,7 @@ docs-site/.astro/
 /plugins.local.json
 /crates/trame-local/tests/plugin_*.rs
 
-# trame-gpui: Hermes, private cargo home and compose stages (see crates/trame-gpui/ARCHITECTURE.md)
+# trame-desktop: Hermes, private cargo home and compose stages (see crates/trame-desktop/ARCHITECTURE.md)
 /.build/
 *.hbc
 .worker/

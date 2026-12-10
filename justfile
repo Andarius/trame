@@ -89,7 +89,7 @@ wasm-fixture:
 [group('dev')]
 dev: web-build
     bash scripts/rust-package.sh prepare
-    AGENT_RELAY_HOME="${AGENT_RELAY_HOME:-$PWD/.scratch/dev/relay}" TRAME_ISOLATED=1 TRAME_OFFLINE=1 TRAME_LOCAL_DIR="$PWD/.scratch/dev" TRACKER_PORT=0 TRAME_PG_BIN="$PWD/.scratch/package/pg/usr/lib/postgresql/18/bin" TRAME_WEB_DIR="$PWD/app/web/dist" cargo run -p trame-desktop --locked
+    AGENT_RELAY_HOME="${AGENT_RELAY_HOME:-$PWD/.scratch/dev/relay}" TRAME_ISOLATED=1 TRAME_OFFLINE=1 TRAME_LOCAL_DIR="$PWD/.scratch/dev" TRACKER_PORT=0 TRAME_PG_BIN="$PWD/.scratch/package/pg/usr/lib/postgresql/18/bin" TRAME_WEB_DIR="$PWD/app/web/dist" cargo run -p trame-desktop-old --locked
 
 # Run the desktop app like `dev`, with its bots answering their own Slack apps
 [group('dev')]
@@ -153,7 +153,7 @@ web-live:
 [group('dev')]
 test *args:
     bash scripts/rust-package.sh prepare
-    TRAME_ISOLATED=1 TRAME_OFFLINE=1 TRAME_LOCAL_DIR="$PWD/.scratch/test" TRAME_PG_BIN="$PWD/.scratch/package/pg/usr/lib/postgresql/18/bin" cargo test --workspace --exclude trame-gpui --locked {{ args }}
+    TRAME_ISOLATED=1 TRAME_OFFLINE=1 TRAME_LOCAL_DIR="$PWD/.scratch/test" TRAME_PG_BIN="$PWD/.scratch/package/pg/usr/lib/postgresql/18/bin" cargo test --workspace --exclude trame-desktop --locked {{ args }}
     bun install --frozen-lockfile --silent
     bun scripts/rust-protocol.ts --check
     bun test ./app/web/src ./scripts
@@ -190,21 +190,21 @@ e2e *args: web-build
     cargo build -p trame-local --locked
     TRAME_PG_BIN="$PWD/.scratch/package/pg/usr/lib/postgresql/18/bin" TRAME_WEB_DIR="$PWD/app/web/dist" bash scripts/rust-e2e.sh {{ args }}
 
-# trame-gpui (Linux): Hermes, UI typecheck and tests, clippy and Rust tests, as CI's gpui job
+# trame-desktop (Linux): Hermes, UI typecheck and tests, clippy and Rust tests, as CI's desktop job
 [group('dev')]
-gpui-check:
-    bash crates/trame-gpui/scripts/build-hermes.sh
-    npm ci --prefix crates/trame-gpui/ui --no-audit --no-fund
-    npm run typecheck --prefix crates/trame-gpui/ui
-    cd crates/trame-gpui && node --test 'native/*.test.mjs' 'ui/src/**/*.test.mjs'
-    cargo clippy -p trame-gpui --all-targets --locked -- -D warnings
-    cargo test -p trame-gpui --locked
+desktop-check:
+    bash crates/trame-desktop/scripts/build-hermes.sh
+    npm ci --prefix crates/trame-desktop/ui --no-audit --no-fund
+    npm run typecheck --prefix crates/trame-desktop/ui
+    cd crates/trame-desktop && node --test 'native/*.test.mjs' 'ui/src/**/*.test.mjs'
+    cargo clippy -p trame-desktop --all-targets --locked -- -D warnings
+    cargo test -p trame-desktop --locked
 
 # Check Rust formatting, clippy and SQL schema
 [group('dev')]
 lint: lint-sql
     cargo fmt --all -- --check
-    cargo clippy --workspace --exclude trame-gpui --all-targets --locked -- -D warnings
+    cargo clippy --workspace --exclude trame-desktop --all-targets --locked -- -D warnings
 
 # Lint the SQL schema: sqlfluff, plus squawk for changes that break older replicas (no install needed)
 [group('dev')]
@@ -231,7 +231,7 @@ fmt-check-sql:
 [group('dev')]
 check:
     bash scripts/rust-package.sh prepare
-    cargo check --workspace --exclude trame-gpui --locked
+    cargo check --workspace --exclude trame-desktop --locked
     npm run typecheck --prefix app/web
 
 # The hub API is its own Bun project (own deps) — check and test it too (matches CI; `just ts-check` lints it)

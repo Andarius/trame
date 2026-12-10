@@ -1,7 +1,7 @@
 [workspace]
-members = ["crates/trame-core", "crates/trame-protocol", "crates/trame-local", "crates/trame-desktop", "crates/trame-cli", "crates/trame-hub", "crates/trame-sandbox-relay", "crates/trame-gpui"]
-# vendored GPUI patches, built only as trame-gpui dependencies
-exclude = ["crates/trame-gpui/compat"]
+members = ["crates/trame-core", "crates/trame-protocol", "crates/trame-local", "crates/trame-desktop-old", "crates/trame-cli", "crates/trame-hub", "crates/trame-sandbox-relay", "crates/trame-desktop"]
+# vendored GPUI patches, built only as trame-desktop dependencies
+exclude = ["crates/trame-desktop/compat"]
 resolver = "2"
 
 [workspace.package]
@@ -55,11 +55,11 @@ strip = true
 lto = "thin"
 codegen-units = 1
 
-# GPUI's vendored fixes (see crates/trame-gpui/NOTICE)
+# GPUI's vendored fixes (see crates/trame-desktop/NOTICE)
 [patch.crates-io]
-blade-graphics = { path = "crates/trame-gpui/compat/blade-graphics" }
-gpui = { path = "crates/trame-gpui/compat/gpui" }
+blade-graphics = { path = "crates/trame-desktop/compat/blade-graphics" }
+gpui = { path = "crates/trame-desktop/compat/gpui" }
 # Flex gaps next to an auto margin, backported from taffy main.
-taffy = { path = "crates/trame-gpui/compat/taffy" }
+taffy = { path = "crates/trame-desktop/compat/taffy" }
 # zed-async-tar requests xattr 0.2, which uses libc's removed Linux ENOATTR.
-xattr = { path = "crates/trame-gpui/compat/xattr" }
+xattr = { path = "crates/trame-desktop/compat/xattr" }

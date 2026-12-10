@@ -53,7 +53,7 @@ jobs:
           git checkout --detach "${{ steps.tag.outputs.commit }}"
           version="$(sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' package.json | head -n1)"
           test "${RELEASE_TAG}" = "v${version}"
-          test "${version}" = "$(sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' crates/trame-desktop/tauri.conf.json | head -n1)"
+          test "${version}" = "$(sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' crates/trame-desktop-old/tauri.conf.json | head -n1)"
           gh release view "${RELEASE_TAG}" --repo "${GH_REPO}" >/dev/null 2>&1 || gh release create "${RELEASE_TAG}" --repo "${GH_REPO}" --draft --generate-notes --title "${RELEASE_TAG}"
 
   verify:

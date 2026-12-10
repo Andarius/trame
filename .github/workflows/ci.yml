@@ -38,7 +38,7 @@ jobs:
           TRAME_OFFLINE: "1"
           TRAME_LOCAL_DIR: ${{ github.workspace }}/.scratch/test
           TRAME_PG_BIN: ${{ github.workspace }}/.scratch/package/pg/usr/lib/postgresql/18/bin
-        run: cargo fmt --all -- --check && cargo clippy --workspace --exclude trame-gpui --all-targets --locked -- -D warnings && cargo test --workspace --exclude trame-gpui --locked
+        run: cargo fmt --all -- --check && cargo clippy --workspace --exclude trame-desktop --all-targets --locked -- -D warnings && cargo test --workspace --exclude trame-desktop --locked
 
       - name: Dependency licenses are on the allow list
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
@@ -46,7 +46,7 @@ jobs:
           command: check licenses
 
       - name: Builds without the WebAssembly plugin runtime
-        run: cargo clippy -p trame-local -p trame-desktop --no-default-features --all-targets --locked -- -D warnings
+        run: cargo clippy -p trame-local -p trame-desktop-old --no-default-features --all-targets --locked -- -D warnings
 
       - name: WebAssembly fixture matches its source
         run: bash scripts/wasm-fixture.sh --check
@@ -56,8 +56,8 @@ jobs:
           bun scripts/rust-protocol.ts --check
           bun test ./app/web/src
 
-  # trame-gpui: GPUI + Hermes, Linux only
-  gpui:
+  # trame-desktop: GPUI + Hermes, Linux only
+  desktop:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,20 +76,20 @@ jobs:
           path: |
             .build/hermes
             .build/hermes-src
-          key: hermes-${{ runner.os }}-${{ hashFiles('crates/trame-gpui/scripts/build-hermes.sh') }}
+          key: hermes-${{ runner.os }}-${{ hashFiles('crates/trame-desktop/scripts/build-hermes.sh') }}
 
       - name: Hermes static libraries
-        run: JOBS=4 bash crates/trame-gpui/scripts/build-hermes.sh
+        run: JOBS=4 bash crates/trame-desktop/scripts/build-hermes.sh
 
       - name: UI typecheck and tests
         run: |
-          cd crates/trame-gpui
+          cd crates/trame-desktop
           npm ci --prefix ui --no-audit --no-fund
           npm run typecheck --prefix ui
           node --test 'native/*.test.mjs' 'ui/src/**/*.test.mjs'
 
       - name: Rust clippy and tests
-        run: cargo clippy -p trame-gpui --all-targets --locked -- -D warnings && cargo test -p trame-gpui --locked
+        run: cargo clippy -p trame-desktop --all-targets --locked -- -D warnings && cargo test -p trame-desktop --locked
 
   e2e:
     runs-on: ubuntu-24.04
@@ -193,7 +193,7 @@ jobs:
   # the one required status check: green only when every job above passed or was skipped
   check:
     if: always()
-    needs: [rust, gpui, e2e, ts, package, macos]
+    needs: [rust, desktop, e2e, ts, package, macos]
     runs-on: ubuntu-24.04
     steps:
       - name: All jobs passed
@@ -239,5 +239,5 @@ jobs:
           TRAME_OFFLINE: "1"
           TRAME_LOCAL_DIR: ${{ github.workspace }}/.scratch/test
           TRAME_PG_BIN: ${{ github.workspace }}/.scratch/package/pg/usr/lib/postgresql/18/bin
-        # trame-gpui is Linux-only (the gpui job)
-        run: cargo clippy --workspace --exclude trame-gpui --all-targets --locked -- -D warnings && cargo test --workspace --exclude trame-gpui --locked --no-fail-fast
+        # trame-desktop is Linux-only (the desktop job)
+        run: cargo clippy --workspace --exclude trame-desktop --all-targets --locked -- -D warnings && cargo test --workspace --exclude trame-desktop --locked --no-fail-fast
