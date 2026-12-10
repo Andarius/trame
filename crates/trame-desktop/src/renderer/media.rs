@@ -8,6 +8,7 @@ use std::{
     collections::BTreeMap,
     fmt::Write as _,
     fs::File,
+    hash::{Hash, Hasher},
     io::{Cursor, Read},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::PathBuf,
@@ -24,7 +25,10 @@ use gpui::{
     prelude::*,
     px,
 };
-use image::{Frame, ImageReader, RgbaImage};
+use image::{
+    Frame, ImageReader, RgbaImage,
+    imageops::{self, FilterType},
+};
 use resvg::{tiny_skia, usvg};
 use serde::Deserialize;
 use serde_json::Value;
@@ -193,6 +197,79 @@ fn decode(bytes: &[u8]) -> Result<Arc<RenderImage>> {
     Ok(Arc::new(RenderImage::new([Frame::new(rgba)])))
 }
 
+/// `original` halved `level` times, for painting it much smaller than its pixels.
+#[derive(Clone)]
+struct Mip {
+    original: Arc<RenderImage>,
+    level: u32,
+}
+
+impl PartialEq for Mip {
+    fn eq(&self, other: &Self) -> bool {
+        self.original.id == other.original.id && self.level == other.level
+    }
+}
+
+impl Eq for Mip {}
+
+impl Hash for Mip {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.original.id.hash(state);
+        self.level.hash(state);
+    }
+}
+
+struct MipAsset;
+
+impl Asset for MipAsset {
+    type Source = Mip;
+    type Output = Option<Arc<RenderImage>>;
+
+    fn load(mip: Mip, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        // resized when the background executor polls it
+        futures_util::future::lazy(move |_| {
+            let image = halve(&mip.original, mip.level)?;
+            Some(Arc::new(RenderImage::new([Frame::new(image)])))
+        })
+    }
+}
+
+/// How many times to halve `source` pixels painted on `target` device pixels: none under 4×, as GPU sampling reads that cleanly, else until under 2×.
+fn mip_level(source: (u32, u32), target: (f32, f32)) -> u32 {
+    if !(target.0 >= 1.0 && target.1 >= 1.0) {
+        return 0;
+    }
+    let ratio = (source.0 as f32 / target.0).min(source.1 as f32 / target.1);
+    if ratio >= 4.0 { ratio.log2() as u32 } else { 0 }
+}
+
+/// `image` with its sides halved `level` times, filtered with premultiplied alpha so clear pixels do not darken edges.
+fn halve(image: &RenderImage, level: u32) -> Option<RgbaImage> {
+    let size = image.size(0);
+    let (width, height) = (u32::from(size.width), u32::from(size.height));
+    let mut pixels = RgbaImage::from_raw(width, height, image.as_bytes(0)?.to_vec())?;
+    for pixel in pixels.pixels_mut() {
+        let alpha = u16::from(pixel.0[3]);
+        for channel in &mut pixel.0[..3] {
+            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+        }
+    }
+    let mut output = imageops::resize(
+        &pixels,
+        (width >> level).max(1),
+        (height >> level).max(1),
+        FilterType::Triangle,
+    );
+    for pixel in output.pixels_mut() {
+        let alpha = u16::from(pixel.0[3]);
+        for channel in &mut pixel.0[..3] {
+            let straight = (u16::from(*channel) * 255 + alpha / 2).checked_div(alpha);
+            *channel = straight.unwrap_or(0).min(255) as u8;
+        }
+    }
+    Some(output)
+}
+
 pub(super) fn decode_svg(bytes: &[u8]) -> Result<RgbaImage> {
     let options = usvg::Options {
         image_href_resolver: usvg::ImageHrefResolver {
@@ -311,7 +388,7 @@ impl Element for Media {
     type PrepaintState = Option<Arc<RenderImage>>;
 
     fn id(&self) -> Option<ElementId> {
-        matches!(self.fit, ObjectFit::Cover).then(|| "cover-image".into())
+        Some("image".into())
     }
 
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
@@ -376,12 +453,47 @@ impl Element for Media {
             return None;
         };
         let size = original.size(0);
-        let stride = u32::from(size.width);
-        let requested = Crop::cover(stride, u32::from(size.height), bounds.size);
-        window.with_element_state(id, |cached: Option<CachedCrop>, window| {
+        let cover = matches!(self.fit, ObjectFit::Cover);
+        let painted = if cover {
+            bounds.size
+        } else {
+            self.fit.get_bounds(bounds, size).size
+        };
+        let scale = window.scale_factor();
+        // icons are rasterized for their size: a mip only softens their strokes
+        let level = if matches!(self.source, Some(Source::Icon(_))) {
+            0
+        } else {
+            mip_level(
+                (u32::from(size.width), u32::from(size.height)),
+                (
+                    painted.width / px(1.0) * scale,
+                    painted.height / px(1.0) * scale,
+                ),
+            )
+        };
+        // until the mip is ready, the original
+        let base = (level > 0)
+            .then(|| {
+                let mip = Mip {
+                    original: original.clone(),
+                    level,
+                };
+                window.use_asset::<MipAsset>(&mip, cx).flatten()
+            })
+            .flatten()
+            .unwrap_or_else(|| original.clone());
+        let base_size = base.size(0);
+        let stride = u32::from(base_size.width);
+        let requested = if cover {
+            Crop::cover(stride, u32::from(base_size.height), bounds.size)
+        } else {
+            None
+        };
+        let cropped = window.with_element_state(id, |cached: Option<CachedCrop>, window| {
             let cached = cached.flatten();
             if let (Some((old_id, old_crop, image)), Some(next)) = (&cached, requested)
-                && *old_id == original.id
+                && *old_id == base.id
                 && *old_crop == next
             {
                 return (Some(image.clone()), cached);
@@ -389,9 +501,10 @@ impl Element for Media {
             if let Some((_, _, image)) = cached {
                 let _ = window.drop_image(image);
             }
-            let next = requested.map(|crop| (original.id, crop, crop.image(original, stride)));
+            let next = requested.map(|crop| (base.id, crop, crop.image(&base, stride)));
             (next.as_ref().map(|(_, _, image)| image.clone()), next)
-        })
+        });
+        cropped.or_else(|| (base.id != original.id).then_some(base))
     }
 
     fn paint(
@@ -417,7 +530,8 @@ impl Element for Media {
                 let image_bounds = if matches!(self.fit, ObjectFit::Cover) {
                     bounds
                 } else {
-                    self.fit.get_bounds(bounds, image.size(0))
+                    // a mip is smaller than the image it stands for
+                    self.fit.get_bounds(bounds, original.size(0))
                 };
                 let radii = Style::default()
                     .refined(self.style.clone())
@@ -677,6 +791,26 @@ mod tests {
                 .to_svg(rgb(0x0011_aaff).into(), false, 0.0)
                 .contains("stroke=\"#f43f5e\"")
         );
+    }
+
+    #[test]
+    fn mips_halve_images_painted_under_a_quarter_size() {
+        for (source, target, level) in [
+            ((512, 512), (26.0, 26.0), 4),
+            ((512, 512), (100.0, 100.0), 2),
+            ((512, 512), (130.0, 130.0), 0),
+            ((1000, 100), (100.0, 100.0), 0),
+            ((512, 512), (0.0, 26.0), 0),
+        ] {
+            assert_eq!(mip_level(source, target), level, "{source:?} on {target:?}");
+        }
+        // an opaque red pixel beside a clear one stays red, half covered
+        let image = RgbaImage::from_raw(2, 1, vec![0, 0, 255, 255, 0, 0, 0, 0]).unwrap();
+        let halved = halve(&RenderImage::new([Frame::new(image)]), 1).unwrap();
+        assert_eq!(halved.dimensions(), (1, 1));
+        let [blue, green, red, alpha] = halved.get_pixel(0, 0).0;
+        assert_eq!((blue, green, red), (0, 0, 255));
+        assert!((120..=135).contains(&alpha), "{alpha}");
     }
 
     #[test]
