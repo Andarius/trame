@@ -13,9 +13,10 @@ fn repo() -> Option<&'static str> {
         Some(repo) => Some(repo),
     }
 }
-// a local plugin build (`tramecli plugins build`) updates by rebuilding itself, plugins included
-fn rebuilds() -> bool {
+// a local plugin build (`tramecli plugins build`) and the desktop app update by rebuilding themselves, plugins included
+fn rebuilds(target: Option<&Target>) -> bool {
     option_env!("TRAME_UPDATE_VIA") == Some("rebuild")
+        || matches!(target, Some(Target::Launcher(_)))
 }
 fn endpoint(repo: &str) -> String {
     format!("https://api.github.com/repos/{repo}/releases/latest")
@@ -28,11 +29,13 @@ fn installed() -> &'static str {
 }
 const AUTO_EVERY: Duration = Duration::from_hours(6);
 
-/// What a self-update replaces: the running `AppImage` file or the macOS `.app` bundle.
+/// What a self-update replaces: the running `AppImage` file, the macOS `.app` bundle, or the desktop app its launcher starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     AppImage(PathBuf),
     App(PathBuf),
+    /// The desktop app's launcher (`TRAME_DESKTOP_LAUNCHER`): the `update` script next to the binary rebuilds it.
+    Launcher(PathBuf),
 }
 
 #[derive(Default)]
@@ -70,7 +73,12 @@ pub fn asset_pattern(os: &str, arch: &str) -> Option<&'static str> {
 
 fn target() -> Option<Target> {
     if cfg!(target_os = "linux") {
-        return std::env::var_os("APPIMAGE").map(|p| Target::AppImage(p.into()));
+        if let Some(image) = std::env::var_os("APPIMAGE") {
+            return Some(Target::AppImage(image.into()));
+        }
+        return std::env::var_os("TRAME_DESKTOP_LAUNCHER")
+            .filter(|launcher| !launcher.is_empty())
+            .map(|launcher| Target::Launcher(launcher.into()));
     }
     if cfg!(target_os = "macos") {
         return std::env::current_exe()
@@ -199,6 +207,7 @@ impl Updater {
         let result = match target {
             Target::AppImage(path) => replace_appimage(&asset, path).await,
             Target::App(bundle) => replace_app(&asset, bundle).await,
+            Target::Launcher(_) => Err("the desktop app updates by rebuilding".to_owned()),
         };
         match result {
             Ok(()) => {
@@ -365,7 +374,7 @@ pub async fn background() {
         return;
     };
     // a rebuild takes minutes of CPU: only on request
-    if rebuilds() {
+    if rebuilds(Some(&target)) {
         return;
     }
     let endpoint = endpoint(repo);
@@ -400,10 +409,11 @@ fn shell_quote(path: &Path) -> String {
 pub fn restart(desktop: bool) -> Value {
     use std::os::unix::process::CommandExt;
     let Some(target) = target().filter(|_| desktop) else {
-        return json!({"ok":false,"error":"restart only works for the AppImage or the macOS app"});
+        return json!({"ok":false,"error":"restart only works for the AppImage, the macOS app or the desktop app"});
     };
     let launch = match &target {
         Target::App(bundle) => format!("open -n {}", shell_quote(bundle)),
+        Target::Launcher(launcher) => shell_quote(launcher),
         // drop the old mount's env so the new image sets its own
         Target::AppImage(path) => format!(
             "env -u APPIMAGE -u APPDIR -u ARGV0 -u OWD {}",
@@ -506,6 +516,10 @@ const PHASES: &[(&str, &str)] = &[
     ("Compiling ", "Compiling"),
     ("Built application", "Packaging the AppImage"),
     ("installed ", "Installing"),
+    // the desktop app's update script and the scripts it runs
+    ("Fetching Trame ", "Fetching Trame"),
+    ("backend: ", "Composing plugins"),
+    ("Binary: ", "Installing"),
 ];
 
 /// The phase a rebuild log has reached and its last line, without ANSI codes or overwritten progress.
@@ -542,14 +556,32 @@ fn build_progress(log: &Path, since: Instant) -> Value {
     json!({"phase": phase, "line": line, "elapsedSecs": since.elapsed().as_secs(), "lastSecs": last})
 }
 
-/// Rebuilds this `AppImage` with its plugins at Trame's latest release and swaps it in place.
-async fn rebuild(image: &Path, root: &Path, latest: Option<String>) -> Value {
-    let Some(cli) = std::env::current_exe()
-        .ok()
-        .map(|exe| exe.with_file_name("tramecli"))
-        .filter(|cli| cli.is_file())
-    else {
-        return json!({"ok":false,"error":"no tramecli next to this build"});
+/// The command that rebuilds `target` with its plugins at Trame's latest release and installs it in place.
+fn rebuild_command(target: &Target) -> Result<tokio::process::Command, String> {
+    let next_to_exe = |name: &str| {
+        std::env::current_exe()
+            .ok()
+            .map(|exe| exe.with_file_name(name))
+            .filter(|path| path.is_file())
+            .ok_or_else(|| format!("no {name} next to this build"))
+    };
+    match target {
+        Target::AppImage(image) => {
+            let mut cmd = tokio::process::Command::new(next_to_exe("tramecli")?);
+            cmd.args(["plugins", "build", "--latest"])
+                .arg(format!("--install={}", image.display()));
+            Ok(cmd)
+        }
+        Target::Launcher(_) => Ok(tokio::process::Command::new(next_to_exe("update")?)),
+        Target::App(_) => Err("rebuilding only replaces an AppImage or the desktop app".to_owned()),
+    }
+}
+
+/// Rebuilds `target` with its plugins at Trame's latest release and swaps it in place.
+async fn rebuild(target: &Target, root: &Path, latest: Option<String>) -> Value {
+    let cmd = match rebuild_command(target) {
+        Ok(cmd) => cmd,
+        Err(error) => return json!({"ok":false,"error":error}),
     };
     {
         let mut since = building_since();
@@ -559,10 +591,9 @@ async fn rebuild(image: &Path, root: &Path, latest: Option<String>) -> Value {
         *since = Some(Instant::now());
     }
     let log = root.join("plugins-build.log");
-    let image = image.to_owned();
     // its own task: a dropped request (a page reload) must not skip the bookkeeping below
     let task = tokio::spawn(async move {
-        let result = run_build(&cli, &image, &log).await;
+        let result = run_build(cmd, &log).await;
         let took = building_since().take().map(|t| t.elapsed().as_secs());
         if let (Ok(()), Some(secs)) = (&result, took) {
             let _ = std::fs::write(last_secs_file(&log), secs.to_string());
@@ -581,12 +612,9 @@ async fn rebuild(image: &Path, root: &Path, latest: Option<String>) -> Value {
         .unwrap_or_else(|e| json!({"ok":false,"error":format!("rebuild task: {e}")}))
 }
 
-async fn run_build(cli: &Path, image: &Path, log: &Path) -> Result<(), String> {
+async fn run_build(mut cmd: tokio::process::Command, log: &Path) -> Result<(), String> {
     let out = std::fs::File::create(log).map_err(|e| e.to_string())?;
-    let mut cmd = tokio::process::Command::new(cli);
-    cmd.args(["plugins", "build", "--latest"])
-        .arg(format!("--install={}", image.display()))
-        .stdin(std::process::Stdio::null())
+    cmd.stdin(std::process::Stdio::null())
         .stdout(out.try_clone().map_err(|e| e.to_string())?)
         .stderr(out);
     for (key, value) in crate::host_env::host_env() {
@@ -595,7 +623,7 @@ async fn run_build(cli: &Path, image: &Path, log: &Path) -> Result<(), String> {
             None => cmd.env_remove(key),
         };
     }
-    let status = cmd.status().await.map_err(|e| format!("tramecli: {e}"))?;
+    let status = cmd.status().await.map_err(|e| e.to_string())?;
     if status.success() {
         Ok(())
     } else {
@@ -638,8 +666,9 @@ pub async fn serve(
     }
     let target = target();
     let endpoint = endpoint(repo);
+    let rebuilding = rebuilds(target.as_ref());
     // a stock AppImage over a plugin build: offer the rebuild that brings the plugins back
-    let missing = if rebuilds() || !matches!(target, Some(Target::AppImage(_))) {
+    let missing = if rebuilding || !matches!(target, Some(Target::AppImage(_))) {
         Vec::new()
     } else {
         missing_plugins(
@@ -647,15 +676,14 @@ pub async fn serve(
             &crate::plugins::manifest_list(settings),
         )
     };
-    if rebuilds() || !missing.is_empty() {
-        let image = match &target {
-            Some(Target::AppImage(path)) => Some(path.clone()),
-            _ => None,
-        };
+    if rebuilding || !missing.is_empty() {
+        let rebuilt = target
+            .clone()
+            .filter(|t| matches!(t, Target::AppImage(_) | Target::Launcher(_)));
         let mut info = UPDATER
             .lock()
             .await
-            .check(force, repo, &endpoint, image.as_ref().and(target.as_ref()))
+            .check(force, repo, &endpoint, rebuilt.as_ref())
             .await;
         let plugins = pending_plugins(root, settings).await;
         let trame_newer = info["available"] == true;
@@ -673,10 +701,10 @@ pub async fn serve(
         if !post {
             return (200, info);
         }
-        let Some(image) = image else {
+        let Some(rebuilt) = rebuilt else {
             return (
                 200,
-                json!({"ok":false,"error":"rebuilding only replaces an AppImage"}),
+                json!({"ok":false,"error":"rebuilding only replaces an AppImage or the desktop app"}),
             );
         };
         if info["available"] != true {
@@ -685,7 +713,7 @@ pub async fn serve(
         let latest = trame_newer
             .then(|| info["latest"].as_str().map(str::to_owned))
             .flatten();
-        return (200, rebuild(&image, root, latest).await);
+        return (200, rebuild(&rebuilt, root, latest).await);
     }
     let mut updater = UPDATER.lock().await;
     (
@@ -747,6 +775,16 @@ mod tests {
                 "installed /x/Trame.AppImage; restart\n",
                 "Installing",
                 "installed /x/Trame.AppImage; restart",
+            ),
+            (
+                "Fetching Trame v0.40.0\nbackend: v0.40.0 7bdd33e\n   Compiling gpui v0.2.2\n",
+                "Compiling",
+                "Compiling gpui v0.2.2",
+            ),
+            (
+                "Binary: /c/.scratch/bins/trame\nInstalled Trame: /h/.local/bin/trame-desktop-trame\n",
+                "Installing",
+                "Installed Trame: /h/.local/bin/trame-desktop-trame",
             ),
         ] {
             assert_eq!(progress(log), (phase, line.to_owned()), "{log:?}");

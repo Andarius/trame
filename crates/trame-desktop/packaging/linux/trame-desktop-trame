@@ -4,10 +4,12 @@
 #   ~/.local/share/trame-backups first (the newest two are kept; restore: quit Trame, then copy one back
 #   over ~/.local/share/trame).
 #   With --link it is the trame:// handler: the open window shows the link, else Trame starts on it.
+#   Trame finds this launcher in TRAME_DESKTOP_LAUNCHER, to restart through it after "Update now".
 # USAGE: trame-desktop-trame [--link trame://URL]
 set -euo pipefail
 
 lib=$HOME/.local/lib/trame-desktop-trame
+self=$(realpath "${BASH_SOURCE[0]}")
 data=${XDG_DATA_HOME:-$HOME/.local/share}/trame
 log=${XDG_STATE_HOME:-$HOME/.local/state}/trame-desktop-trame.log
 backups=${XDG_DATA_HOME:-$HOME/.local/share}/trame-backups
@@ -35,7 +37,7 @@ fi
 [[ $owner != other ]] || refuse 'Another app is open on this data: quit it first.'
 
 run() {
-  env -u APPIMAGE -u APPDIR -u ARGV0 -u OWD TRAME_DESKTOP_TRAME_DATA=1 "$lib/trame-desktop" "$@"
+  env -u APPIMAGE -u APPDIR -u ARGV0 -u OWD TRAME_DESKTOP_TRAME_DATA=1 TRAME_DESKTOP_LAUNCHER="$self" "$lib/trame-desktop" "$@"
 }
 if [[ $owner == trame ]]; then
   [[ ${#args[@]} -gt 0 ]] || refuse 'Trame is already open.'
