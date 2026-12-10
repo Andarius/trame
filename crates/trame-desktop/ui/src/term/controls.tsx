@@ -93,7 +93,7 @@ export function Popover({ point, onClose, className, children }: {
 export { IconButton, MenuRow };
 
 // `view`: the window that asked (null: the main one)
-type Confirm = { message: string; label: string; view: string | null; respond: (confirmed: boolean) => void };
+type Confirm = { message: string; label: string; view: string | null; details?: ReactNode; respond: (confirmed: boolean) => void };
 const queue: Confirm[] = [];
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((listen) => listen());
@@ -101,9 +101,9 @@ const subscribe = (listen: () => void) => {
   listeners.add(listen);
   return () => { listeners.delete(listen); };
 };
-export function appConfirm(message: string, label: string, view: string | null = null) {
+export function appConfirm(message: string, label: string, view: string | null = null, details?: ReactNode) {
   return new Promise<boolean>((resolve) => {
-    queue.push({ message, label, view, respond: resolve });
+    queue.push({ message, label, view, details, respond: resolve });
     notify();
   });
 }
@@ -119,5 +119,5 @@ export function TerminalConfirmation() {
     request.respond(confirmed);
     notify();
   };
-  return <ConfirmDialog message={request.message} action={request.label} onDone={respond} />;
+  return <ConfirmDialog message={request.message} action={request.label} details={request.details} onDone={respond} />;
 }

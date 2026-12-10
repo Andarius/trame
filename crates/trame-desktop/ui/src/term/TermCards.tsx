@@ -235,11 +235,63 @@ export function TermCards(
     if (!(await appConfirm("Close this shell? The agent running in it stops.", "Close"))) return;
     await closeTerminal(term);
   };
-  const closeShells = async (xs: TermSession[]) => {
-    const msg = `Close these ${xs.length} shells? Their agents stop; Claude conversations stay in Recent, to resume.`;
-    if (!(await appConfirm(msg, "Close all"))) return;
-    await Promise.all(xs.map((x) => closeTerminal(x.term)));
+  const STAY = "Claude conversations stay in Recent, to resume.";
+  const sessionOf = new Map(termSessions.map((x) => [x.term, x]));
+  // a shell's state in a close confirmation: the ones that need you or work come first
+  const shellState = (id: string): [number, string, string] => {
+    const x = sessionOf.get(id);
+    if (x?.waiting) return [0, "needs you", "text-wait"];
+    if (x?.busy) return [1, "working", "text-live"];
+    if (x?.asleep) return [3, x.suspended ? "suspended" : "not resumed", "text-ink-faint"];
+    return [2, x ? "idle" : terms[id]?.exited ? "exited" : "shell", "text-ink-muted"];
   };
+  const shellList = (ids: string[]) => (
+    <div className="flex max-h-[240px] flex-col overflow-y-auto rounded-md border border-line py-1">
+      {[...ids].sort((a, b) => shellState(a)[0] - shellState(b)[0]).map((id) => {
+        const x = sessionOf.get(id);
+        const [, state, tone] = shellState(id);
+        const cwd = terms[id]?.cwd ?? "";
+        return (
+          <div key={id} className="flex flex-row items-center gap-2 px-2.5 py-1 text-[12px]" title={cwd}>
+            <span className="min-w-0 flex-1 truncate text-ink-soft">{x ? sessionLabel(x) : terms[id]?.title ?? "shell"}</span>
+            <span className="max-w-[40%] shrink-0 truncate text-[11px] text-ink-faint">{cwd.split("/").slice(-2).join("/")}</span>
+            <span className={`w-[72px] shrink-0 text-right text-[11px] ${tone}`}>{state}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+  // asks first, listing the shells it will close
+  const closeShells = async (ids: string[], msg = `Close these ${ids.length} shells? Their agents stop; ${STAY}`) => {
+    if (!(await appConfirm(msg, "Close all", null, shellList(ids)))) return;
+    await Promise.all(ids.map((id) => closeTerminal(id)));
+  };
+  // the AGENTS header's right-click menu: close the sleeping shells, or every shell
+  const sleeping = termSessions.filter((x) => x.asleep).map((x) => x.term);
+  const engaged = termSessions.filter((x) => x.busy || x.waiting).length;
+  const shellsMenu: ActionItem[] = [
+    {
+      id: "close-sleeping",
+      label: `Close sleeping shells${sleeping.length ? ` (${sleeping.length})` : ""}`,
+      icon: <MoonIcon />,
+      run: sleeping.length ? () => void closeShells(sleeping, `Close the ${sleeping.length} sleeping shells? ${STAY}`) : undefined,
+      group: 0,
+      title: "close the shells of suspended agents and of those not resumed since launch",
+    },
+    {
+      id: "close-all",
+      label: `Close all shells${everyShell.length ? ` (${everyShell.length})` : ""}`,
+      icon: <CloseIcon />,
+      run: everyShell.length
+        ? () => void closeShells(everyShell.map((t) => t.id), `Close all ${everyShell.length} shells?${
+          engaged ? ` ${engaged} agent${engaged === 1 ? " is" : "s are"} working or waiting on you.` : ""
+        } Their agents stop; ${STAY}`)
+        : undefined,
+      tone: "danger",
+      group: 1,
+      title: "close every shell; running agents stop",
+    },
+  ];
   const row = (key: string, active: boolean, onClick: () => void, children: React.ReactNode) => (
     <button
       key={key}
@@ -658,7 +710,7 @@ export function TermCards(
         </button>
         <button
           type="button"
-          onClick={() => void closeShells(xs)}
+          onClick={() => void closeShells(xs.map((x) => x.term))}
           title="close these shells: their agents stop, Claude conversations stay in Recent"
           className="shrink-0 rounded px-1 text-[11px] text-ink-faint opacity-0 hover:bg-active-row hover:text-ink focus-visible:opacity-100 group-hover/older:opacity-100"
         >
@@ -674,8 +726,13 @@ export function TermCards(
         <button
           type="button"
           onClick={onSelectAll}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setMenuAt({ x: e.clientX, y: e.clientY });
+            setMenu("agents-header");
+          }}
           disabled={everyShell.length === 0}
-          title="show every shell"
+          title="show every shell · right-click: close shells"
           className={`flex min-w-0 flex-1 flex-row items-center gap-1 overflow-hidden whitespace-nowrap text-left ${SECTION_LABEL} ${all ? "text-ink" : "hover:text-ink-soft"}`}
         >
           AGENTS
@@ -688,6 +745,15 @@ export function TermCards(
             </span>
           )}
         </button>
+        {menu === "agents-header" && (
+          <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
+            <ActionMenu
+              head={{ label: `${everyShell.length} shells · ${everyShell.length - sleeping.length} awake` }}
+              items={shellsMenu}
+              done={() => setMenu(null)}
+            />
+          </Popover>
+        )}
         {leftOver.length > 0 && (
           <span ref={leftOverButton} id="agents-left-over" className="relative">
             <LeftOverButton n={leftOver.length} onClick={() => setMenu(menu === "leftover" ? null : "leftover")} />
