@@ -51,7 +51,7 @@ export const termToken = (fresh = false) => {
   return token;
 };
 
-// Ghostty's font and colors when it is installed (pty.rs reads its config), else null
+// Ghostty's font and colors when it is installed, else Konsole's colors (pty.rs reads their configs); null without either
 export type TermTheme = {
   source: string;
   fontFamily: string | null;

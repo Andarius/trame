@@ -83,7 +83,7 @@ function ImagePreview({ p, onClose }: { p: Preview; onClose: () => void }) {
   );
 }
 
-// a shell's font, colours and glyph settings, and Ctrl/⌘ + = - 0 to size its font (`enabled`: read Ghostty's theme)
+// a shell's font, colours and glyph settings, and Ctrl/⌘ + = - 0 to size its font (`enabled`: read Ghostty's or Konsole's theme)
 export function useTermLook(enabled = true) {
   const [theme, setTheme] = useState<TermTheme | null>(null);
   useEffect(() => { if (enabled) void termTheme().then(setTheme); }, [enabled]);

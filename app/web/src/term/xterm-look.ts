@@ -43,7 +43,7 @@ const ANSI: Record<Resolved, ITheme> = {
     brightWhite: "#d2d4d9",
   },
 };
-// Trame's own colors, used unless the Ghostty config picks some
+// Trame's own colors, used unless Ghostty or Konsole provides some
 export const theme = (): ITheme => ({
   ...ANSI[resolvedTheme()],
   background: css("--color-block"),
