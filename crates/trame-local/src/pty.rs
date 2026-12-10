@@ -718,7 +718,7 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             }
         }
         (Method::GET, ["", "api", "term", "theme"]) => {
-            let theme = crate::blocking::spawn(ghostty_theme).await.ok().flatten();
+            let theme = crate::blocking::spawn(terminal_look).await.ok().flatten();
             json_response(200, theme.unwrap_or(Value::Null))
         }
         (Method::GET, ["", "api", "term"]) => {
@@ -3092,6 +3092,115 @@ fn ghostty_theme() -> Option<Value> {
     Some(look)
 }
 
+/// Ghostty's font and colors, with Konsole's colors (Linux) when Ghostty picks none.
+fn terminal_look() -> Option<Value> {
+    let look = ghostty_theme();
+    if !cfg!(target_os = "linux") || look.as_ref().is_some_and(|l| !l["theme"].is_null()) {
+        return look;
+    }
+    let Some(colors) = konsole_colors() else {
+        return look;
+    };
+    let mut look = look.unwrap_or_else(|| json!({"fontFamily": null, "fontSize": null}));
+    look["source"] = json!("konsole");
+    look["theme"] = colors;
+    Some(look)
+}
+
+/// Konsole's colors from the XDG config and data folders, when Konsole is set up.
+fn konsole_colors() -> Option<Value> {
+    let env = |key| std::env::var_os(key).filter(|v| !v.is_empty());
+    let home = env("HOME").map(PathBuf::from);
+    let config = env("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(home.as_ref()?.join(".config")))?;
+    let mut data: Vec<_> = env("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(home.as_ref()?.join(".local/share")))
+        .into_iter()
+        .collect();
+    let shared = env("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    data.extend(std::env::split_paths(&shared));
+    konsole_colors_in(&config, &data)
+}
+
+/// The default profile's color scheme (Breeze when it names none), or None without a `konsolerc`.
+fn konsole_colors_in(config: &Path, data: &[PathBuf]) -> Option<Value> {
+    let rc = std::fs::read_to_string(config.join("konsolerc")).ok()?;
+    let read = |name: &str| {
+        data.iter()
+            .find_map(|dir| std::fs::read_to_string(dir.join("konsole").join(name)).ok())
+    };
+    let scheme = ini_value(&rc, "Desktop Entry", "DefaultProfile")
+        .and_then(read)
+        .and_then(|profile| ini_value(&profile, "Appearance", "ColorScheme").map(str::to_owned))
+        .unwrap_or_else(|| "Breeze".to_owned());
+    match read(&format!("{scheme}.colorscheme")) {
+        Some(text) => parse_konsole_scheme(&text),
+        None => (scheme == "Breeze").then(konsole_breeze),
+    }
+}
+
+/// Konsole's default scheme, which Konsole builds in rather than installs (its 26.08 Breeze.colorscheme).
+fn konsole_breeze() -> Value {
+    json!({
+        "background": "#232627", "foreground": "#fcfcfc",
+        "black": "#232627", "red": "#ed1515", "green": "#11d116", "yellow": "#f67400",
+        "blue": "#1d99f3", "magenta": "#9b59b6", "cyan": "#1abc9c", "white": "#fcfcfc",
+        "brightBlack": "#7f8c8d", "brightRed": "#c0392b", "brightGreen": "#1cdc9a", "brightYellow": "#fdbc4b",
+        "brightBlue": "#3daee9", "brightMagenta": "#8e44ad", "brightCyan": "#16a085", "brightWhite": "#ffffff",
+    })
+}
+
+/// A key's value in one section of an INI file (Konsole's config and profiles).
+fn ini_value<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
+    let mut current = "";
+    text.lines().map(str::trim).find_map(|line| {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            current = name;
+            return None;
+        }
+        let (k, v) = line.split_once('=')?;
+        (current == section && k.trim() == key).then(|| v.trim())
+    })
+}
+
+/// Map a Konsole `.colorscheme` (`Color=r,g,b` per section) to an xterm.js theme.
+fn parse_konsole_scheme(text: &str) -> Option<Value> {
+    let mut theme = serde_json::Map::new();
+    let mut section = "";
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name;
+            continue;
+        }
+        let Some(value) = line.strip_prefix("Color=") else {
+            continue;
+        };
+        let name = match section {
+            "Background" => "background",
+            "Foreground" => "foreground",
+            // Color0..7 and their Intense (bright) variants; Faint ones have no xterm slot
+            other => {
+                let Some(rest) = other.strip_prefix("Color") else {
+                    continue;
+                };
+                let (index, bright) = rest.strip_suffix("Intense").map_or((rest, 0), |i| (i, 8));
+                match index.parse::<usize>() {
+                    Ok(i) if i < 8 => ANSI[i + bright],
+                    _ => continue,
+                }
+            }
+        };
+        let rgb: Option<Vec<u8>> = value.split(',').map(|c| c.trim().parse().ok()).collect();
+        if let Some([r, g, b]) = rgb.as_deref() {
+            theme.insert(name.to_owned(), json!(format!("#{r:02x}{g:02x}{b:02x}")));
+        }
+    }
+    (theme.contains_key("background") && theme.contains_key("foreground"))
+        .then_some(Value::Object(theme))
+}
+
 /// Whether a Ghostty config (changed keys only) picks any color.
 fn sets_colors(config: &str) -> bool {
     config
@@ -3166,10 +3275,10 @@ fn parse_ghostty(config: &str) -> Option<Value> {
 mod tests {
     use super::{
         AgentSession, Outside, Saved, SavedAgent, advice_runs, agy_id_from_path, card_id,
-        claude_session, codex_options, find_outside, follow_ups, last_context, last_model,
-        parse_claude_session, parse_ghostty, preview_image, process_cwd, process_name, reopen_plan,
-        reply_follow_ups, reply_text, repo_root, resolve_cwd, running_agents, sets_colors,
-        strip_preamble, subagent_detail, usage_rows,
+        claude_session, codex_options, find_outside, follow_ups, konsole_colors_in, last_context,
+        last_model, parse_claude_session, parse_ghostty, preview_image, process_cwd, process_name,
+        reopen_plan, reply_follow_ups, reply_text, repo_root, resolve_cwd, running_agents,
+        sets_colors, strip_preamble, subagent_detail, usage_rows,
     };
     use crate::diagnostics::Process;
     use serde_json::{Value, json};
@@ -3850,6 +3959,66 @@ mod tests {
                 "{config}"
             );
         }
+    }
+
+    #[test]
+    fn konsole_colors_follow_the_default_profile() {
+        let root =
+            std::env::temp_dir().join(format!("trame-konsole-{}", uuid::Uuid::new_v4().simple()));
+        let (config, data) = (root.join("config"), root.join("data"));
+        fs::create_dir_all(data.join("konsole")).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            data.join("konsole/Mine.profile"),
+            "[Appearance]\nColorScheme=Mine\nFont=Hack,13\n",
+        )
+        .unwrap();
+        fs::write(
+            data.join("konsole/Gone.profile"),
+            "[Appearance]\nColorScheme=Gone\n",
+        )
+        .unwrap();
+        fs::write(
+            data.join("konsole/Mine.colorscheme"),
+            "[Background]\nColor=0,43,54\n[Color1]\nColor=220,50,47\n[Color1Faint]\nColor=1,1,1\n\
+             [Color1Intense]\nColor=203,75,22\n[Foreground]\nColor=131,148,150\n[General]\nDescription=Mine\n",
+        )
+        .unwrap();
+        let rc = config.join("konsolerc");
+        for (konsolerc, expected) in [
+            (None, Value::Null),
+            (
+                Some("[General]\nShowMenuBarByDefault=false\n"),
+                json!("#232627"),
+            ),
+            (
+                Some("[Desktop Entry]\nDefaultProfile=Missing.profile\n"),
+                json!("#232627"),
+            ),
+            (
+                Some("[Desktop Entry]\nDefaultProfile=Gone.profile\n"),
+                Value::Null,
+            ),
+            (
+                Some("[Desktop Entry]\nDefaultProfile=Mine.profile\n"),
+                json!({"background":"#002b36","foreground":"#839496","red":"#dc322f","brightRed":"#cb4b16"}),
+            ),
+        ] {
+            match konsolerc {
+                Some(text) => fs::write(&rc, text).unwrap(),
+                None => drop(fs::remove_file(&rc)),
+            }
+            let colors =
+                konsole_colors_in(&config, std::slice::from_ref(&data)).unwrap_or(Value::Null);
+            // the built-in Breeze is checked by its background only
+            let got = if expected.is_string() {
+                colors["background"].clone()
+            } else {
+                colors
+            };
+            assert_eq!(got, expected, "{konsolerc:?}");
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
