@@ -6,8 +6,9 @@
 #   --backend     take the backend and web app from this Trame ref (the installed release's tag), GPUI from this checkout;
 #                 default: all of this checkout.
 #   --stage       the persistent build directory; the binary's isolation root lives there (default MAIN/.build/compose-plugins).
-#   --out         also copy the binary there (it is built at STAGE/target/release/trame-desktop), its backend to OUT.backend
-#                 and the web app with the same plugins to OUT.web (what install-trame-data.sh installs).
+#   --out         also copy the binary there (it is built at STAGE/target/release/trame-desktop), its backend to OUT.backend,
+#                 the web app with the same plugins to OUT.web and the helpers the backend runs (tramecli, agent-relay,
+#                 trame-sandbox-relay) to OUT.helpers: what install-trame-data.sh installs.
 #   --reference   also build the web app with the same plugins (STAGE/trame/app/web/dist), for side-by-side captures.
 # EXAMPLES: crates/trame-desktop/scripts/compose-plugins.sh ~/.local/share/trame/plugins.json --backend v0.39.0 --out .scratch/bins/trame-desktop
 set -euo pipefail
@@ -146,14 +147,23 @@ fi
   cargo build --release -p trame-desktop --target-dir "$stage/target")
 binary="$stage/target/release/trame-desktop"
 if [[ -n $out ]]; then
+  # the helpers the backend runs from next to its binary, from its own source
+  triple=$(rustc -vV | sed -n 's/^host: //p')
+  (cd "$stage/trame" && cargo build --release -p trame-cli -p trame-sandbox-relay --target-dir "$stage/target" &&
+    bash scripts/fetch-agent-relay.sh "$stage/package" "$triple")
   mkdir -p "$(dirname "$out")"
   cp -f "$binary" "$out.tmp"
   mv -f "$out.tmp" "$out"
   echo "$backend_desc" > "$out.backend"
-  rm -rf "$out.web.tmp"
+  rm -rf "$out.web.tmp" "$out.helpers.tmp"
   cp -a "$web/dist" "$out.web.tmp"
   rm -rf "$out.web"
   mv "$out.web.tmp" "$out.web"
+  mkdir "$out.helpers.tmp"
+  cp "$stage/target/release/tramecli" "$stage/target/release/trame-sandbox-relay" "$out.helpers.tmp/"
+  cp "$stage/package/agent-relay-$triple" "$out.helpers.tmp/agent-relay"
+  rm -rf "$out.helpers"
+  mv "$out.helpers.tmp" "$out.helpers"
   binary=$out
 fi
 echo "Binary: $binary"

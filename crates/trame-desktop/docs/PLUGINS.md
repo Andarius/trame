@@ -49,7 +49,7 @@ scripts/compose-plugins.sh ~/.local/share/trame/plugins.json \
 scripts/install-trame-data.sh .scratch/bins/trame-desktop-plugins
 ```
 
-`--out` writes the binary, its backend (`.backend`) and the web app with the same plugins (`.web`); `install-trame-data.sh` installs the three as the "Trame" app on Trame's own data.
+`--out` writes the binary, its backend (`.backend`), the web app with the same plugins (`.web`) and the helpers the backend runs from next to its binary (`.helpers`: `tramecli`, `agent-relay`, `trame-sandbox-relay`); `install-trame-data.sh` installs them as the "Trame" app on Trame's own data.
 
 ### Updating the installed app
 
