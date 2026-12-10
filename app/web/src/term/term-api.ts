@@ -1,6 +1,6 @@
 // Embedded terminals: the backend owns the shells (crates/trame-local/src/pty.rs); this module
 // holds the per-launch token in memory and the dock's tab list.
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import type { Provider } from "../agents/agent-run-state";
 import { readStore, writeStore } from "../ui/storage";
 import { keptOnClose, nextUnseen, type TermSession } from "./attention";
@@ -296,10 +296,46 @@ export async function openTerminalAt(opts: TermOpts, at?: { tab: string; term: s
 // every live shell, for a window without the dock's state (TermGroupPopout)
 export const listTerms = () => call("/api/term") as Promise<TermInfo[]>;
 
+// the repo each folder belongs to, as the backend resolved it (worktrees, even deleted, name their main checkout)
+const repoNames = new Map<string, string | null>();
+const repoSubs = new Set<() => void>();
+let repoVersion = 0;
+let asking = new Set<string>();
+const trimmed = (path: string) => path.replace(/\/+$/, "");
+
+function resolveRepos(paths: string[]) {
+  const fresh = paths.map(trimmed).filter((p) => p.startsWith("/") && !repoNames.has(p) && !asking.has(p));
+  if (!fresh.length) return;
+  const batch = new Set(fresh);
+  asking = new Set([...asking, ...batch]);
+  call("/api/term/repos", { method: "POST", body: JSON.stringify({ paths: [...batch] }) })
+    .then((r) => (r as { repos: Record<string, string> }).repos)
+    .catch(() => ({} as Record<string, string>))
+    .then((repos) => {
+      for (const p of batch) repoNames.set(p, repos[p] ?? null);
+      asking = new Set([...asking].filter((p) => !batch.has(p)));
+      repoVersion++;
+      for (const f of repoSubs) f();
+    });
+}
+
+// resolves these folders' repos once, re-rendering when they arrive
+export function useRepoNames(paths: (string | null | undefined)[]) {
+  const known = paths.filter((p): p is string => !!p);
+  const key = [...new Set(known)].sort().join("\n");
+  useEffect(() => resolveRepos(key ? key.split("\n") : []), [key]);
+  return useSyncExternalStore((f) => {
+    repoSubs.add(f);
+    return () => repoSubs.delete(f);
+  }, () => repoVersion);
+}
+
 // a repo's name from a path inside it; a worktree counts as its repo
 export const repoName = (path: string | null) => {
   if (!path) return null;
-  const root = path.replace(/\/+$/, "").replace(/\/(\.scratch|\.worktrees|\.claude\/worktrees)\/[^/]+$/, "");
+  const resolved = repoNames.get(trimmed(path));
+  if (resolved) return resolved;
+  const root = trimmed(path).replace(/\/(\.scratch|\.worktrees|\.claude\/worktrees)\/[^/]+$/, "");
   return root.split("/").pop() || null;
 };
 

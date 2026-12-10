@@ -7,7 +7,7 @@ import { keyHint } from "../app/keymap";
 import { projectFor } from "./project-for";
 import { GROUP_HEAD } from "./TermCards";
 import { POPOUT_CLOSE } from "./TermPopout";
-import { adoptTerminals, ALL_AGENTS, GROUP_POPOUT, listTerms, NEW_TERMINAL, POPOUT_CHANNEL, type PopoutMsg, repoName, revealTerminal, savedShells, sessionLabel, type TermInfo, type TermSession, useTermDock, useTermSessions } from "./term-api";
+import { adoptTerminals, ALL_AGENTS, GROUP_POPOUT, listTerms, NEW_TERMINAL, POPOUT_CHANNEL, type PopoutMsg, repoName, revealTerminal, savedShells, sessionLabel, type TermInfo, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
 
 const TerminalDock = lazy(() => import("./TerminalDock"));
 const POLL_MS = 3000;
@@ -103,6 +103,7 @@ export function TermGroupPopout({ project }: { project: string }) {
     return () => removeEventListener("pagehide", bye);
   }, [self]);
 
+  useRepoNames(Object.values(terms).map((t) => t.cwd));
   const p = board?.projects.find((x) => x.id === project);
   const title = all ? "Agents" : p?.name ?? "Project";
   useEffect(() => void (document.title = all ? "Agents" : `${title} · agents`), [all, title]);

@@ -793,6 +793,33 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             .unwrap_or_default();
             json_response(200, json!({"worktrees":found,"missing":missing}))
         }
+        // the name of the repo each folder belongs to; a worktree, even deleted, names its main checkout
+        (Method::POST, ["", "api", "term", "repos"]) => {
+            let Ok(bytes) = axum::body::to_bytes(req.into_body(), 256 * 1024).await else {
+                return json_response(400, json!({"error":"body unavailable"}));
+            };
+            let body = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+            let paths: Vec<String> = body["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.as_str().filter(|p| p.starts_with('/')).map(str::to_owned))
+                .take(500)
+                .collect();
+            let home = std::env::var("HOME").unwrap_or_default();
+            let repos = crate::blocking::spawn(move || {
+                paths
+                    .into_iter()
+                    .filter_map(|p| {
+                        let repo = crate::repos::main_checkout(Path::new(&p), Path::new(&home))?;
+                        Some((p, json!(repo.file_name()?.to_str()?)))
+                    })
+                    .collect::<serde_json::Map<_, _>>()
+            })
+            .await
+            .unwrap_or_default();
+            json_response(200, json!({ "repos": repos }))
+        }
         // a Claude session running in a terminal outside Trame: stop it there, resume it in a Trame shell
         (Method::POST, ["", "api", "term", "move-in"]) => {
             let Ok(bytes) = axum::body::to_bytes(req.into_body(), 64 * 1024).await else {
