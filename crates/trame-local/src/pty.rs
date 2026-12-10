@@ -793,6 +793,33 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             .unwrap_or_default();
             json_response(200, json!({"worktrees":found,"missing":missing}))
         }
+        // the name of the repo each folder belongs to; a worktree, even deleted, names its main checkout
+        (Method::POST, ["", "api", "term", "repos"]) => {
+            let Ok(bytes) = axum::body::to_bytes(req.into_body(), 256 * 1024).await else {
+                return json_response(400, json!({"error":"body unavailable"}));
+            };
+            let body = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+            let paths: Vec<String> = body["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.as_str().filter(|p| p.starts_with('/')).map(str::to_owned))
+                .take(500)
+                .collect();
+            let home = std::env::var("HOME").unwrap_or_default();
+            let repos = crate::blocking::spawn(move || {
+                paths
+                    .into_iter()
+                    .filter_map(|p| {
+                        let repo = crate::repos::main_checkout(Path::new(&p), Path::new(&home))?;
+                        Some((p, json!(repo.file_name()?.to_str()?)))
+                    })
+                    .collect::<serde_json::Map<_, _>>()
+            })
+            .await
+            .unwrap_or_default();
+            json_response(200, json!({ "repos": repos }))
+        }
         // a Claude session running in a terminal outside Trame: stop it there, resume it in a Trame shell
         (Method::POST, ["", "api", "term", "move-in"]) => {
             let Ok(bytes) = axum::body::to_bytes(req.into_body(), 64 * 1024).await else {
@@ -3039,7 +3066,7 @@ const ANSI: [&str; 16] = [
     "brightWhite",
 ];
 
-/// Ghostty's effective font and colors, so the panel looks like the user's terminal.
+/// Ghostty's font, and its colors when its config picks some, so the panel looks like the user's terminal.
 fn ghostty_theme() -> Option<Value> {
     let app = "/Applications/Ghostty.app/Contents/MacOS/ghostty";
     let bin = if Path::new(app).exists() {
@@ -3047,14 +3074,36 @@ fn ghostty_theme() -> Option<Value> {
     } else {
         "ghostty"
     };
-    let out = std::process::Command::new(bin)
-        .args(["+show-config", "--changes-only=false"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    parse_ghostty(&String::from_utf8_lossy(&out.stdout))
+    let show = |args: &[&str]| {
+        let out = std::process::Command::new(bin)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let mut look = parse_ghostty(&show(&["+show-config", "--changes-only=false"])?)?;
+    // Ghostty's default colors are not the user's pick: the panel keeps Trame's own
+    if !show(&["+show-config"]).is_some_and(|changed| sets_colors(&changed)) {
+        look["theme"] = Value::Null;
+    }
+    Some(look)
+}
+
+/// Whether a Ghostty config (changed keys only) picks any color.
+fn sets_colors(config: &str) -> bool {
+    config
+        .lines()
+        .filter_map(|line| line.split_once(" = "))
+        .any(|(key, value)| {
+            !value.trim().is_empty()
+                && matches!(
+                    key.trim(),
+                    "theme" | "background" | "foreground" | "palette"
+                )
+        })
 }
 
 /// `#rrggbb` from Ghostty's `#rrggbb` or bare `rrggbb`; named colors are skipped.
@@ -3119,8 +3168,8 @@ mod tests {
         AgentSession, Outside, Saved, SavedAgent, advice_runs, agy_id_from_path, card_id,
         claude_session, codex_options, find_outside, follow_ups, last_context, last_model,
         parse_claude_session, parse_ghostty, preview_image, process_cwd, process_name, reopen_plan,
-        reply_follow_ups, reply_text, repo_root, resolve_cwd, running_agents, strip_preamble,
-        subagent_detail, usage_rows,
+        reply_follow_ups, reply_text, repo_root, resolve_cwd, running_agents, sets_colors,
+        strip_preamble, subagent_detail, usage_rows,
     };
     use crate::diagnostics::Process;
     use serde_json::{Value, json};
@@ -3800,6 +3849,18 @@ mod tests {
                 expected,
                 "{config}"
             );
+        }
+    }
+
+    #[test]
+    fn ghostty_colors_count_only_when_the_config_sets_them() {
+        for (config, expected) in [
+            ("command = /bin/zsh\nwindow-decoration = client\n", false),
+            ("theme = \nfont-size = 14\n", false),
+            ("font-size = 14\ntheme = catppuccin-mocha\n", true),
+            ("palette = 2=#6bcc62\n", true),
+        ] {
+            assert_eq!(sets_colors(config), expected, "{config}");
         }
     }
 
