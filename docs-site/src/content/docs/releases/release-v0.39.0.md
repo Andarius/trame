@@ -16,6 +16,7 @@ Agents publish artifacts, HTML apps that keep every version and save their own s
 - **Shell colors.** The shell uses the JetBrains terminal's 16 ANSI colors, in a dark and a light set that follow the app's theme. Ghostty's colors apply when its config sets some; otherwise, on Linux, the colors of Konsole's default profile apply (#571, #597).
 - **Performance recording.** Settings › Diagnostics › Record performance timings (or `?perf=1`) writes navigation and input timings to `<data dir>/perf/*.jsonl`, and every API response carries `Server-Timing` (#550).
 - **Bot picture at creation.** The New bot form's Look menu has Upload picture… (#581).
+- **Connect an existing Slack app.** `tramecli bot slack <bot> --app <A…>` connects an app that already exists, such as one kept from a deleted bot, instead of creating one (#599).
 - **Ctrl+` goes back.** From the Agents view, Ctrl+` returns to where you were in one step (#580).
 
 ## Fixes
