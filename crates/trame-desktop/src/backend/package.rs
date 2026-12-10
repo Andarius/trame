@@ -34,18 +34,8 @@ pub(super) fn clean_environment() -> Result<()> {
     Ok(())
 }
 
-/// Set by the `trame-desktop-trame` launcher to the installed Trame's version: open Trame's own data.
+/// Set by the `trame-desktop-trame` launcher: open Trame's own data instead of this build's.
 const TRAME_DATA: &str = "TRAME_DESKTOP_TRAME_DATA";
-
-/// Trame's data is shared only with the Trame version this build embeds (its schema and backend).
-fn shared_with(installed: &str) -> Result<()> {
-    let embedded = trame_local::runtime::version();
-    ensure!(
-        installed == embedded,
-        "Trame {installed} is installed, but this build embeds Trame {embedded}: rebuild it first"
-    );
-    Ok(())
-}
 
 fn data_root(home: &Path, data: &Path, shared: bool) -> Result<PathBuf> {
     ensure!(
@@ -110,14 +100,7 @@ pub(super) fn configure(config: &mut trame_local::Config) -> Result<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".local/share"));
-    let shared = match env::var(TRAME_DATA) {
-        Ok(installed) => {
-            shared_with(&installed)?;
-            true
-        }
-        Err(env::VarError::NotPresent) => false,
-        Err(error) => return Err(error.into()),
-    };
+    let shared = env::var_os(TRAME_DATA).is_some_and(|v| !v.is_empty());
     let main = data_root(&home, &data, shared)?;
     config.root = if config.demo {
         trame_local::demo::root(&main)
@@ -151,7 +134,7 @@ mod tests {
     }
 
     #[test]
-    fn shares_only_existing_trame_data_of_the_embedded_version() {
+    fn shares_only_existing_trame_data() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         let share = home.join(".local/share");
@@ -161,7 +144,5 @@ mod tests {
         fs::create_dir_all(live.join("postgres")).unwrap();
         fs::write(live.join("postgres/PG_VERSION"), "18\n").unwrap();
         assert_eq!(data_root(home, &share, true).unwrap(), live);
-        assert!(shared_with(trame_local::runtime::version()).is_ok());
-        assert!(shared_with("0.0.1").is_err());
     }
 }

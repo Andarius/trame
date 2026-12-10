@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# DESCRIPTION: Open Trame's own data in Trame. Refused while Trame (old), the Tauri app, runs on it, or when
-#   the installed Trame (old) is another version than the one this build embeds (its binary checks that).
-#   The first start of a newly installed build copies the data to ~/.local/share/trame-backups first
-#   (the newest two are kept; restore: quit Trame, then copy one back over ~/.local/share/trame).
-#   With --link it is the trame:// handler: Trame opens the link while it holds the data, else Trame (old) does.
+# DESCRIPTION: Open Trame's own data (~/.local/share/trame) in Trame. Refused while another app, such as the
+#   Tauri AppImage, runs on it. The first start of a newly installed build copies the data to
+#   ~/.local/share/trame-backups first (the newest two are kept; restore: quit Trame, then copy one back
+#   over ~/.local/share/trame).
+#   With --link it is the trame:// handler: the open window shows the link, else Trame starts on it.
 # USAGE: trame-desktop-trame [--link trame://URL]
 set -euo pipefail
 
 lib=$HOME/.local/lib/trame-desktop-trame
 data=${XDG_DATA_HOME:-$HOME/.local/share}/trame
-appimage=$HOME/.local/bin/Trame.AppImage
-bundles=$HOME/.cache/trame/build/target/release/bundle/appimage
 log=${XDG_STATE_HOME:-$HOME/.local/state}/trame-desktop-trame.log
 backups=${XDG_DATA_HOME:-$HOME/.local/share}/trame-backups
 
@@ -20,39 +18,29 @@ refuse() {
   exit 1
 }
 
-link=
+args=()
 if [[ ${1:-} == --link ]]; then
-  link=${2:?usage: trame-desktop-trame --link trame://URL}
+  args=("${2:?usage: trame-desktop-trame --link trame://URL}")
 fi
 owner=
 pid=$(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' "$data/port.json" 2>/dev/null || true)
 if [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null; then
-  owner=old
-  if [[ $(readlink "/proc/$pid/exe" || true) == "$lib/trame-desktop" ]]; then
-    owner=new
+  owner=other
+  # a build replaced by a reinstall keeps running from its deleted file, or from lib.old
+  exe=$(readlink "/proc/$pid/exe" || true)
+  if [[ $exe == "$lib"/* || $exe == "$lib.old"/* ]]; then
+    owner=trame
   fi
 fi
-if [[ -n $link && $owner != new ]]; then
-  exec "$appimage" "$link"
-fi
-[[ $owner != new || -n $link ]] || refuse 'Trame is already open.'
-[[ $owner != old ]] || refuse 'Trame (old) is open on this data: quit it first.'
-# the installed Trame (old) is a local plugin build: a copy of the bundle named after its version
-installed=
-for bundle in "$bundles"/Trame_*_amd64.AppImage; do
-  if [[ -f $bundle ]] && cmp -s "$bundle" "$appimage"; then
-    installed=${bundle##*/Trame_}
-    installed=${installed%_amd64.AppImage}
-  fi
-done
-[[ -n $installed ]] || refuse "Can't tell which Trame (old) version $appimage is: it is not a local plugin build."
+[[ $owner != other ]] || refuse 'Another app is open on this data: quit it first.'
 
 run() {
-  env -u APPIMAGE -u APPDIR -u ARGV0 -u OWD TRAME_DESKTOP_TRAME_DATA="$installed" "$lib/trame-desktop" "$@"
+  env -u APPIMAGE -u APPDIR -u ARGV0 -u OWD TRAME_DESKTOP_TRAME_DATA=1 "$lib/trame-desktop" "$@"
 }
-if [[ -n $link ]]; then
+if [[ $owner == trame ]]; then
+  [[ ${#args[@]} -gt 0 ]] || refuse 'Trame is already open.'
   # handed to the open window through its link socket; the binary exits at once
-  out=$(run "$link" 2>&1) || refuse "$(grep -v '^\s*$' <<<"$out" | tail -n 1)" 'Trame could not open the link'
+  out=$(run "${args[@]}" 2>&1) || refuse "$(grep -v '^\s*$' <<<"$out" | tail -n 1)" 'Trame could not open the link'
   exit 0
 fi
 # a new build opens the data only after a copy taken while no app holds it
@@ -66,7 +54,7 @@ if [[ -d $data && $(cat "$backups/build" 2>/dev/null) != "$build" ]]; then
 fi
 mkdir -p "$(dirname "$log")"
 code=0
-run > "$log" 2>&1 || code=$?
+run "${args[@]}" > "$log" 2>&1 || code=$?
 if [[ $code -ne 0 ]]; then
   refuse "$(grep -v '^\s*$' "$log" | tail -n 1)"
 fi
