@@ -127,3 +127,17 @@ heading ({{yellow:API OK · labels not yet}}) is its status. Link a row to what 
 waits for:
 
   POST /api/udb/links  {"prop_id":"<Depends on id>","from_row":"<row>","to_row":"<dependency row>"}
+
+A row's PR is read through the `gh` (GitHub) or `glab` (GitLab) CLI every 60 s
+while the panel is open; an offline app (the demo, TRAME_OFFLINE=1) reads none.
+A merged, open or draft PR wins over the State cell (a closed one keeps the
+cell), and its CI checks feed the panel's Repos tab, one line per repo. A row's
+repo is its `Repo` cell (text or select), else the repo name in its PR link. A
+page section headed with the repo's name works like a stage's:
+
+  - a pill on the heading is the repo's status ({{red:Parked · release blocker}});
+    a pill containing "block" marks the repo a release blocker
+  - a `>` line is the note shown beside a failing PR or a blocker: why CI is red,
+    what the blocker waits for
+  - its first point is the repo's next step when its first open item is a draft
+    or not started and waits on nothing

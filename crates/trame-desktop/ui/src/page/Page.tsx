@@ -148,7 +148,7 @@ function Document({page: mountedPage, board, onRoute, onOpenSession, onChanged =
               title="Open the session this page is the specs of" onClick={() => onOpenSession(session.id)}>▦ Open session ↗</button>}
             {page.kind === "project" && project?.color && <div className="h-5 w-5 rounded-md border border-chipline" style={{backgroundColor: project.color}} />}
             <div className="flex shrink-0 flex-row items-center gap-1.5 pl-1">
-              {wave.udb && <WaveToggle udb={wave.udb} mode={wave.mode} setMode={wave.setMode} />}
+              {wave.udb && <WaveToggle udb={wave.udb} live={wave.live} mode={wave.mode} setMode={wave.setMode} />}
               <PresenceBar people={presence} />
             </div>
           </div>
@@ -190,7 +190,7 @@ function Document({page: mountedPage, board, onRoute, onOpenSession, onChanged =
           </SpanContext.Provider>
         </div>
       </div>
-      {wave.udb && wave.mode.open && <WavePanel udb={wave.udb} blocks={page.content} mode={wave.mode} setMode={wave.setMode} />}
+      {wave.udb && wave.mode.open && <WavePanel udb={wave.udb} live={wave.live} blocks={page.content} mode={wave.mode} setMode={wave.setMode} />}
       <CommentsPanel cv={cv} onLink={onLink} />
     </div>
   </RichBlockContext.Provider>;

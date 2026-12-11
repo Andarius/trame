@@ -81,7 +81,7 @@ fn lookup(url: &str) -> Option<Value> {
                 "view",
                 url,
                 "--json",
-                "state,isDraft,title,baseRefName,headRefName",
+                "state,isDraft,title,baseRefName,headRefName,mergedAt,statusCheckRollup",
             ],
             None,
         )?)
@@ -159,7 +159,26 @@ fn lookup(url: &str) -> Option<Value> {
                 .map(str::to_owned)
         }
     });
-    let mut info = json!({"state":state,"title":row["title"],"base":base});
+    let merged_at = row[if github { "mergedAt" } else { "merged_at" }].clone();
+    let checks = if github {
+        checks(&row["statusCheckRollup"])
+    } else {
+        // the MR's latest pipeline; a finished MR's jobs are not worth a request
+        row["head_pipeline"]["id"]
+            .as_i64()
+            .filter(|_| matches!(state, "open" | "draft"))
+            .and_then(|id| {
+                glab(
+                    &host,
+                    &format!("projects/{repo}/pipelines/{id}/jobs?per_page=100"),
+                )
+            })
+            .map_or_else(Vec::new, |jobs| gitlab_checks(&jobs))
+    };
+    let mut info = json!({
+        "state": state, "title": row["title"], "base": base, "head": head,
+        "merged_at": merged_at, "checks": checks,
+    });
     if let Some(def) = def {
         if base != def {
             info["stack"] = json!(format!("stacked on {base}"));
@@ -334,8 +353,15 @@ fn checks(rollup: &Value) -> Vec<Value> {
         .into_iter()
         .flatten()
         .map(|c| {
-            let name = c["name"].as_str().or(c["context"].as_str()).unwrap_or("check");
-            let state = match (c["status"].as_str(), c["conclusion"].as_str(), c["state"].as_str()) {
+            let name = c["name"]
+                .as_str()
+                .or(c["context"].as_str())
+                .unwrap_or("check");
+            let state = match (
+                c["status"].as_str(),
+                c["conclusion"].as_str(),
+                c["state"].as_str(),
+            ) {
                 (Some(status), _, _) if status != "COMPLETED" => "running",
                 (_, Some("SUCCESS"), _) | (_, _, Some("SUCCESS")) => "done",
                 (_, Some("SKIPPED" | "NEUTRAL"), _) => "skipped",
@@ -346,7 +372,47 @@ fn checks(rollup: &Value) -> Vec<Value> {
                 .zip(ms(&c["completedAt"]))
                 .filter(|_| state != "running")
                 .map(|(a, b)| (b - a).max(0) / 1000);
-            json!({"name": name, "state": state, "seconds": seconds, "started": ms(&c["startedAt"])})
+            let url = c["detailsUrl"]
+                .as_str()
+                .or(c["targetUrl"].as_str())
+                .filter(|u| !u.is_empty());
+            let workflow = c["workflowName"].as_str().filter(|w| !w.is_empty());
+            json!({"name": name, "state": state, "seconds": seconds, "started": ms(&c["startedAt"]),
+                   "url": url, "workflow": workflow})
+        })
+        .collect()
+}
+
+/// A GitLab pipeline's jobs in the same shape as `checks`; the stage stands for the workflow.
+fn gitlab_checks(jobs: &Value) -> Vec<Value> {
+    let ms = |v: &Value| {
+        v.as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|t| t.timestamp_millis())
+    };
+    jobs.as_array()
+        .into_iter()
+        .flatten()
+        .map(|j| {
+            let state = match j["status"].as_str().unwrap_or("") {
+                "success" => "done",
+                "failed" if j["allow_failure"] == true => "skipped",
+                "skipped" | "manual" => "skipped",
+                "created"
+                | "pending"
+                | "running"
+                | "preparing"
+                | "scheduled"
+                | "waiting_for_resource" => "running",
+                _ => "failed",
+            };
+            #[allow(clippy::cast_possible_truncation, reason = "a job's seconds fit i64")]
+            let seconds = j["duration"]
+                .as_f64()
+                .filter(|_| state != "running")
+                .map(|d| d.round() as i64);
+            json!({"name": j["name"].as_str().unwrap_or("job"), "state": state, "seconds": seconds,
+                   "started": ms(&j["started_at"]), "url": j["web_url"], "workflow": j["stage"]})
         })
         .collect()
 }
@@ -370,36 +436,112 @@ pub fn pr_info(url: &str, offline: bool) -> Value {
 }
 #[cfg(test)]
 mod tests {
+    type Row = (String, String, Option<i64>, Option<String>, Option<String>);
+    fn rows(checks: &[Value]) -> Vec<Row> {
+        checks
+            .iter()
+            .map(|c| {
+                let s = |k: &str| c[k].as_str().map(str::to_owned);
+                (
+                    s("name").unwrap(),
+                    s("state").unwrap(),
+                    c["seconds"].as_i64(),
+                    s("url"),
+                    s("workflow"),
+                )
+            })
+            .collect()
+    }
+    fn row(
+        name: &str,
+        state: &str,
+        seconds: Option<i64>,
+        url: Option<&str>,
+        workflow: Option<&str>,
+    ) -> Row {
+        (
+            name.into(),
+            state.into(),
+            seconds,
+            url.map(Into::into),
+            workflow.map(Into::into),
+        )
+    }
+
     #[test]
     fn checks_read_check_runs_and_commit_statuses() {
         let rollup = json!([
-            {"__typename":"CheckRun","name":"rust","status":"COMPLETED","conclusion":"SUCCESS",
+            {"__typename":"CheckRun","name":"rust","status":"COMPLETED","conclusion":"SUCCESS","workflowName":"CI",
+             "detailsUrl":"https://github.com/o/r/actions/runs/1/job/2",
              "startedAt":"2026-12-07T10:00:00Z","completedAt":"2026-12-07T10:04:12Z"},
             {"__typename":"CheckRun","name":"macos","status":"IN_PROGRESS","conclusion":"","startedAt":"2026-12-07T10:00:00Z"},
-            {"__typename":"CheckRun","name":"package","status":"COMPLETED","conclusion":"SKIPPED"},
+            {"__typename":"CheckRun","name":"package","status":"COMPLETED","conclusion":"SKIPPED","detailsUrl":""},
             {"__typename":"CheckRun","name":"e2e","status":"COMPLETED","conclusion":"FAILURE"},
-            {"__typename":"StatusContext","context":"deploy","state":"PENDING"},
+            {"__typename":"StatusContext","context":"deploy","state":"PENDING","targetUrl":"https://ci.example.com/7"},
             {"__typename":"StatusContext","context":"lint","state":"SUCCESS"},
         ]);
-        let got: Vec<(String, String, Option<i64>)> = super::checks(&rollup)
-            .iter()
-            .map(|c| {
-                (
-                    c["name"].as_str().unwrap().into(),
-                    c["state"].as_str().unwrap().into(),
-                    c["seconds"].as_i64(),
-                )
-            })
-            .collect();
         assert_eq!(
-            got,
+            rows(&super::checks(&rollup)),
             [
-                ("rust".into(), "done".into(), Some(252)),
-                ("macos".into(), "running".into(), None),
-                ("package".into(), "skipped".into(), None),
-                ("e2e".into(), "failed".into(), None),
-                ("deploy".into(), "running".into(), None),
-                ("lint".into(), "done".into(), None),
+                row(
+                    "rust",
+                    "done",
+                    Some(252),
+                    Some("https://github.com/o/r/actions/runs/1/job/2"),
+                    Some("CI")
+                ),
+                row("macos", "running", None, None, None),
+                row("package", "skipped", None, None, None),
+                row("e2e", "failed", None, None, None),
+                row(
+                    "deploy",
+                    "running",
+                    None,
+                    Some("https://ci.example.com/7"),
+                    None
+                ),
+                row("lint", "done", None, None, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn gitlab_jobs_read_as_checks() {
+        let jobs = json!([
+            {"name":"test","stage":"test","status":"success","duration":61.6,"web_url":"https://gl/j/1"},
+            {"name":"lint","stage":"test","status":"failed","allow_failure":true,"duration":3.0,"web_url":"https://gl/j/2"},
+            {"name":"build","stage":"build","status":"failed","allow_failure":false,"duration":40.2,"web_url":"https://gl/j/3"},
+            {"name":"e2e","stage":"test","status":"running","duration":12.0,"started_at":"2026-12-07T10:00:00Z"},
+            {"name":"deploy","stage":"deploy","status":"manual"},
+            {"name":"docs","stage":"build","status":"canceled"},
+        ]);
+        assert_eq!(
+            rows(&super::gitlab_checks(&jobs)),
+            [
+                row(
+                    "test",
+                    "done",
+                    Some(62),
+                    Some("https://gl/j/1"),
+                    Some("test")
+                ),
+                row(
+                    "lint",
+                    "skipped",
+                    Some(3),
+                    Some("https://gl/j/2"),
+                    Some("test")
+                ),
+                row(
+                    "build",
+                    "failed",
+                    Some(40),
+                    Some("https://gl/j/3"),
+                    Some("build")
+                ),
+                row("e2e", "running", None, None, Some("test")),
+                row("deploy", "skipped", None, None, Some("deploy")),
+                row("docs", "failed", None, None, Some("build")),
             ]
         );
     }

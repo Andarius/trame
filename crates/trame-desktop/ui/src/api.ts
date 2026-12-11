@@ -413,9 +413,12 @@ export const openInBrowser = (target: string) => post("/api/open", { target });
 export const resolveBoardView = (view: string) =>
   post("/api/open", { view }).then(jsonOrThrow) as Promise<{ query: string }>;
 export type PrInfo = {
-  state: string;
+  state: string; // open, draft, merged, closed, unknown
   title?: string;
   base?: string;
+  head?: string;
+  merged_at?: string | null;
+  checks?: PrCheck[];
   // human label when part of a gh-stack chain, e.g. "stacked on fix/x" or "#42 stacked on top"
   stack?: string;
 };
@@ -424,7 +427,14 @@ export const prInfo = (url: string) =>
     .then((r) => r.json() as Promise<PrInfo>)
     .catch(() => ({ state: "unknown" } as PrInfo));
 // the pull request of the branch checked out in a folder, with its CI checks (null: none, or no `gh`)
-export type PrCheck = { name: string; state: "done" | "failed" | "running" | "skipped"; seconds: number | null; started: number | null };
+export type PrCheck = {
+  name: string;
+  state: "done" | "failed" | "running" | "skipped";
+  seconds: number | null;
+  started: number | null;
+  url?: string | null; // the job's log
+  workflow?: string | null; // GitHub workflow, GitLab stage
+};
 export type BranchPr = {
   number: number;
   title: string;
