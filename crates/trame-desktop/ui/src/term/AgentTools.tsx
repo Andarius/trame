@@ -104,7 +104,9 @@ export function TermToolsRow({ t, card, children }: { t: TermTools; card: (c: Se
             onOpen={t.open}
             pinned={t.pinned}
             onPinned={t.setPinned}
-            foot={agent?.context ? <ContextRing tokens={agent.context} /> : undefined}
+            foot={agent?.context
+              ? <ContextRing tokens={agent.context} open={t.shown === "session"} onClick={() => t.open(t.shown === "session" ? null : "session")} />
+              : undefined}
           />
         </div>
       )}
@@ -189,16 +191,32 @@ const arc = (pct: number) => {
   return [["path", { d: `M12 2A10 10 0 ${pct > 50 ? 1 : 0} 1 ${x.toFixed(2)} ${y.toFixed(2)}` }]] as [string, Record<string, number | string>][];
 };
 
-// how full the agent's context window is, as a ring; windows past 200k tokens are the 1M ones
-export function ContextRing({ tokens }: { tokens: number }) {
+// how full the agent's context window is: windows past 200k tokens are the 1M ones
+const contextUse = (tokens: number) => {
   const window = tokens > 200_000 ? 1_000_000 : 200_000;
-  const pct = Math.min(100, Math.round((tokens / window) * 100));
+  return { window, pct: Math.min(100, Math.round((tokens / window) * 100)) };
+};
+const contextLabel = (tokens: number) => {
+  const { window, pct } = contextUse(tokens);
+  return `${Math.round(tokens / 1000)}k of ${window / 1000}k tokens (${pct}%)`;
+};
+
+// the context window's use as a ring; a click shows or hides the Session window, which spells it out
+export function ContextRing({ tokens, open, onClick }: { tokens: number; open: boolean; onClick: () => void }) {
+  const { pct } = contextUse(tokens);
   return (
-    <span title={`context: ${Math.round(tokens / 1000)}k of ${window / 1000}k tokens (${pct}%)`} className="relative flex h-7 w-7 items-center justify-center">
+    <IconButton
+      id="term-tool-context"
+      tone="close"
+      title={`context: ${contextLabel(tokens)} · ${open ? "hide" : "show"} its session`}
+      aria-label="its context"
+      onClick={onClick}
+      className="relative flex h-7 w-7 items-center justify-center rounded-md"
+    >
       <Icon iconNode={[["circle", { cx: 12, cy: 12, r: 10 }]]} size={28} strokeWidth={2.2} className="absolute left-0 top-0 text-line" />
       {pct > 0 && <Icon iconNode={arc(pct)} size={28} strokeWidth={2.2} className={`absolute left-0 top-0 ${pct > 80 ? "text-wait" : "text-copper"}`} />}
       <span className="font-mono text-[8.5px] text-ink-soft">{pct}</span>
-    </span>
+    </IconButton>
   );
 }
 
@@ -510,7 +528,7 @@ export function SessionPanel({ x, cwd, pr, footer, onClose }: { x: TermSession; 
     ["Branch", pr?.head ?? null],
     ["Model", x.model ?? null],
     ["Account", x.agent === "claude" ? (x.account?.split("/").pop() ?? "default") : null],
-    ["Context", x.context ? `${Math.round(x.context / 1000)}k tokens` : null],
+    ["Context", x.context ? contextLabel(x.context) : null],
     ["Memory", x.rss ? fmtMem(x.rss) : null],
     ["Started", x.started_at ? `${clock(x.started_at)} · ${ago(x.started_at)} ago` : null],
   ];
