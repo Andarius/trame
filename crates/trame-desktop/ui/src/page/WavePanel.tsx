@@ -4,7 +4,7 @@
 // Adapted from Trame app/web/src/page/WavePanel.tsx (licenses/trame-MIT.txt).
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowLeftFromLine, ArrowRightFromLine, Maximize, Minimize, Route } from "lucide-react";
-import { type Block, getUdb, openInBrowser, type Udb } from "../api";
+import { type Block, getUdb, openInBrowser, type PrInfo, prInfo, type Udb } from "../api";
 import { columnsOf, edgeGeometry, type EdgeGeo, type GEdge, type GNode } from "../md/graph";
 import { Inline } from "../md/md-inline";
 import { scrollElementIntoView, type HostRef } from "../reconciler";
@@ -13,19 +13,24 @@ import {
   computeWave,
   isWaveDb,
   itemsFromUdb,
+  repoCounts,
+  repoRows,
   type Status,
   stagesFromPage,
   statusLabel,
   type Wave,
   type WaveItem,
   type WaveStage,
+  withLive,
 } from "./wave";
+import { ChecksView, FilterChips, type RepoFilter, RepoList, RepoTable } from "./RepoView";
+import type { RepoRow } from "./wave";
 import { useEased, useEnter } from "./wave-motion";
 
 // The wave of a page: a side panel beside the spec, narrow by default, wider with
 // the dependency graph, or full screen. wave.ts computes, this file only draws.
 
-export type WaveMode = { open: boolean; width: number; full: boolean };
+export type WaveMode = { open: boolean; width: number; full: boolean; tab?: "repos" | "stages" };
 const NARROW = 372, WIDE = 640, WIDE_AT = 560;
 const DEFAULT: WaveMode = { open: true, width: NARROW, full: false };
 const modeKey = (pageId: string) => `trame.wave.${pageId}`;
@@ -35,6 +40,36 @@ function loadMode(pageId: string): WaveMode {
   } catch {
     return DEFAULT;
   }
+}
+
+// Each PR link's live state and checks: all once, then every minute those not merged or closed
+// (the backend caches a minute too). A few at a time, so a big wave doesn't start dozens of `gh`.
+function useLivePrs(urls: string[]): ReadonlyMap<string, PrInfo> {
+  const [live, setLive] = useState<ReadonlyMap<string, PrInfo>>(new Map());
+  const key = urls.join("\n");
+  useEffect(() => {
+    let on = true;
+    const known = new Map<string, PrInfo>();
+    const read = async (list: string[]) => {
+      const queue = [...list];
+      const worker = async () => {
+        for (let url = queue.shift(); url && on; url = queue.shift()) {
+          const info = await prInfo(url);
+          if (info.state !== "unknown" || !known.has(url)) known.set(url, info);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
+      if (on) setLive(new Map(known));
+    };
+    const all = key ? key.split("\n") : [];
+    void read(all);
+    const t = setInterval(() => void read(all.filter((u) => !["merged", "closed"].includes(known.get(u)?.state ?? ""))), 60_000);
+    return () => {
+      on = false;
+      clearInterval(t);
+    };
+  }, [key]);
+  return live;
 }
 
 // The first database attached to the page that is a wave, polled while the page is open.
@@ -72,14 +107,21 @@ export function useWave(pageId: string, dbIds: string[]) {
       clearInterval(t);
     };
   }, [ids]);
-  return { udb, mode, setMode };
+  const urls = useMemo(() => (udb ? [...new Set(itemsFromUdb(udb, []).flatMap((i) => (i.pr ? [i.pr] : [])))] : []), [udb]);
+  const live = useLivePrs(urls);
+  return { udb, live, mode, setMode };
 }
 
-export function WaveToggle({ udb, mode, setMode }: { udb: Udb; mode: WaveMode; setMode: (m: WaveMode) => void }) {
+export function WaveToggle({ udb, live, mode, setMode }: {
+  udb: Udb;
+  live: ReadonlyMap<string, PrInfo>;
+  mode: WaveMode;
+  setMode: (m: WaveMode) => void;
+}) {
   const merged = useMemo(() => {
-    const w = computeWave(itemsFromUdb(udb, []));
+    const w = computeWave(withLive(itemsFromUdb(udb, []), live));
     return `${w.items.filter((i) => i.state === "merged").length}/${w.items.length}`;
-  }, [udb]);
+  }, [udb, live]);
   return (
     <button
       id="wave-toggle"
@@ -158,14 +200,30 @@ function Enter({ className, style, children }: { className: string; style?: Reac
   return <div className={`relative ${className}`} style={{ ...style, opacity: p, left: 16 * (1 - p) }}>{children}</div>;
 }
 
-export function WavePanel({ udb, blocks, mode, setMode }: {
+export function WavePanel({ udb, live, blocks, mode, setMode }: {
   udb: Udb;
+  live: ReadonlyMap<string, PrInfo>;
   blocks: Block[];
   mode: WaveMode;
   setMode: (m: WaveMode) => void;
 }) {
   const stages = useMemo(() => stagesFromPage(udb, blocks), [udb, blocks]);
-  const wave = useMemo(() => computeWave(itemsFromUdb(udb, stages)), [udb, stages]);
+  const wave = useMemo(() => computeWave(withLive(itemsFromUdb(udb, stages), live)), [udb, stages, live]);
+  const rows = useMemo(() => repoRows(wave, blocks, live), [wave, blocks, live]);
+  // Repos leads once the wave spans repos; a one-repo wave reads better as stages
+  const tab = rows.length ? mode.tab ?? (rows.length > 1 ? "repos" : "stages") : "stages";
+  const [filter, setFilter] = useState<RepoFilter>("all");
+  const [ciFor, setCiFor] = useState<string | null>(null);
+  const ciRow = ciFor ? rows.find((r) => r.prs.some((p) => p.item.id === ciFor)) : undefined;
+  const ciPr = ciRow?.prs.find((p) => p.item.id === ciFor);
+  // a repo's section is on the page: leave full screen to show it
+  const showSection = (id: string) => {
+    if (mode.full) setMode({ ...mode, full: false });
+    setTimeout(() => scrollElementIntoView(`block-${id}`), mode.full ? 250 : 0);
+  };
+  const blocked = new Map(
+    rows.filter((r) => r.blocker && r.stage !== null).map((r) => [r.stage!, `blocked by ${r.repo}${r.prs[0] ? ` ${r.prs[0].item.key}` : ""}`]),
+  );
   const stats = stages.map((s) => stageStat(wave, s));
   const [picked, setPicked] = useState<number | null | undefined>(undefined);
   const [sel, setSel] = useState<string | null>(null);
@@ -298,10 +356,53 @@ export function WavePanel({ udb, blocks, mode, setMode }: {
                 <CritLine wave={wave} />
               </>
             )}
-          {wide
+          {rows.length > 0 && (
+            <div className="flex flex-row flex-wrap items-center gap-2.5 border-t border-line pt-3">
+              <div className="flex flex-row gap-0.5 rounded-lg border border-line bg-panel p-0.5">
+                {([["repos", "Repos", rows.length], ["stages", wide ? "Stages & graph" : "Stages", stages.length]] as const).map(([k, label, n]) => (
+                  <button
+                    key={k}
+                    id={`wave-tab-${k}`}
+                    type="button"
+                    onClick={() => setMode({ ...mode, tab: k })}
+                    className={`flex flex-row items-center gap-1.5 rounded-md px-2.5 text-[12px] leading-[21px] ${
+                      tab === k ? "bg-tab-active font-medium text-ink" : "text-ink-muted hover:text-ink-soft"
+                    }`}
+                  >
+                    <span>{label}</span>
+                    <span className="text-[10.5px] text-ink-faint">{n}</span>
+                  </button>
+                ))}
+              </div>
+              {tab === "repos" && <MergedToday rows={rows} />}
+              <div className="flex-1" />
+              {tab === "repos" && <FilterChips counts={repoCounts(rows)} filter={filter} onFilter={setFilter} compact={!mode.full} />}
+            </div>
+          )}
+          {tab === "repos"
+            ? mode.full
+              ? (
+                <>
+                  <StageChips
+                    stages={stages}
+                    stats={stats}
+                    si={null}
+                    blocked={blocked}
+                    onPick={(i) => {
+                      setMode({ ...mode, tab: "stages" });
+                      pickStage(i);
+                    }}
+                  />
+                  <RepoTable rows={rows} filter={filter} wave={wave} live={live} ciFor={ciFor} onCi={setCiFor} onSection={showSection} />
+                </>
+              )
+              : ciRow && ciPr
+              ? <ChecksView wave={wave} rows={rows} row={ciRow} pr={ciPr} onClose={() => setCiFor(null)} back />
+              : <RepoList rows={rows} filter={filter} ciFor={ciFor} onCi={setCiFor} onSection={showSection} />
+            : wide
             ? (
               <>
-                <StageChips stages={stages} stats={stats} si={item ? null : si} onPick={(i) => pickStage(i === si ? null : i)} />
+                <StageChips stages={stages} stats={stats} si={item ? null : si} blocked={blocked} onPick={(i) => pickStage(i === si ? null : i)} />
                 <WaveGraph wave={wave} lit={lit} sel={sel} vertical={!mode.full} onPick={(id) => setSel(id === sel ? null : id)} />
                 <Legend />
                 {card}
@@ -322,8 +423,24 @@ export function WavePanel({ udb, blocks, mode, setMode }: {
             )}
         </Enter>
       </Frame>
+      {/* full screen: a PR's checks slide over the table's right side; its repo and CI columns stay in view */}
+      {mode.full && tab === "repos" && ciRow && ciPr && (
+        <div
+          id="wave-checks-drawer"
+          className="absolute inset-y-0 right-0 flex w-[440px] flex-col overflow-y-auto border-l border-line bg-panel p-4 shadow-2xl"
+        >
+          <ChecksView wave={wave} rows={rows} row={ciRow} pr={ciPr} onClose={() => setCiFor(null)} />
+        </div>
+      )}
     </>
   );
+}
+
+// "15 merged today in 4 repos": a fact of the day, not a filter
+function MergedToday({ rows }: { rows: RepoRow[] }) {
+  const n = rows.reduce((a, r) => a + r.mergedToday, 0), repos = rows.filter((r) => r.mergedToday).length;
+  if (!n) return null;
+  return <span className="text-[12px] text-ink-muted">{n} merged today in {repos} repo{repos > 1 ? "s" : ""}</span>;
 }
 
 function Counter({ wave }: { wave: Wave }) {
@@ -453,10 +570,11 @@ function StageNo({ s, st }: { s: WaveStage; st: StageStat }) {
   );
 }
 
-function StageChips({ stages, stats, si, onPick }: {
+function StageChips({ stages, stats, si, blocked, onPick }: {
   stages: WaveStage[];
   stats: StageStat[];
   si: number | null;
+  blocked?: ReadonlyMap<number, string>; // stage → "blocked by analytics #33"
   onPick: (i: number) => void;
 }) {
   return (
@@ -469,7 +587,7 @@ function StageChips({ stages, stats, si, onPick }: {
           aria-current={i === si ? "step" : undefined}
           onClick={() => onPick(i)}
           className={`flex flex-row items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[12px] ${
-            i === si ? "border-copper bg-copper/10 text-ink" : "border-chipline text-ink-soft hover:text-ink"
+            i === si ? "border-copper bg-copper/10 text-ink" : blocked?.has(s.n) ? "border-blocked/50 text-ink-soft hover:text-ink" : "border-chipline text-ink-soft hover:text-ink"
           }`}
         >
           <StageNo s={s} st={stats[i]} />
@@ -478,6 +596,7 @@ function StageChips({ stages, stats, si, onPick }: {
             <span className="font-mono text-[10.5px] text-ink-faint">{stats[i].merged}/{stats[i].items.length}</span>
           )}
           {s.flag && <span className="text-[10.5px] text-wait">{s.flag}</span>}
+          {blocked?.has(s.n) && <span className="text-[10.5px] text-blocked">{blocked.get(s.n)}</span>}
         </button>
       ))}
     </div>

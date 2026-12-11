@@ -19,7 +19,7 @@ type InlinePiece = { word: Fragment[] } | { widget: Widget; style: string };
 const atomic = "max-w-full shrink-0 whitespace-pre";
 
 const markLabels: Record<string, string> = { created_at: "added", completed_at: "done", updated_at: "edited" };
-const pillColors: Record<string, string> = {
+export const pillColors: Record<string, string> = {
   green: "bg-active/15 text-active",
   yellow: "bg-paused/15 text-paused",
   red: "bg-blocked/15 text-blocked",

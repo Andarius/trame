@@ -7,7 +7,7 @@
 // headings named like the Stage column's options hold each stage's prose.
 // Pure — WavePanel.tsx renders it.
 
-import type { Block, Udb } from "../api";
+import type { Block, PrCheck, PrInfo, Udb } from "../api";
 
 export type WaveStage = {
   n: number;
@@ -29,31 +29,41 @@ export function isWaveDb(udb: Udb): boolean {
     udb.properties.some((p) => p.type === "relation" && /depends|blocked by/i.test(p.name) && p.config.target_db === udb.db.id);
 }
 
+// A page section: the heading named like a stage or a repo, its pill, its points and its `>` note.
+export type Section = { points: string[]; note?: string; flag?: string; flagColor?: string; headingId?: string };
+const PILL_COLOR = /\{\{([a-z]+):/;
+export function sectionOf(blocks: Block[], title: string): Section {
+  const out: Section = { points: [] };
+  const at = blocks.findIndex((b) => b.type === "heading" && norm(b.text) === title.trim().toLowerCase());
+  if (at < 0) return out;
+  const h = blocks[at] as { text: string; id?: string };
+  if (h.id) out.headingId = h.id;
+  const pill = h.text.match(PILL);
+  if (pill) out.flag = pill[1].trim();
+  const color = h.text.match(PILL_COLOR)?.[1];
+  if (pill && color) out.flagColor = color;
+  for (const b of blocks.slice(at + 1)) {
+    if (b.type === "heading") break;
+    if (b.type !== "text") continue;
+    for (const raw of b.text.split("\n")) {
+      const line = raw.trim();
+      if (!line || line.startsWith("```")) continue;
+      if (line.startsWith(">")) {
+        const note = line.slice(1).trim();
+        out.note = out.note ? `${out.note} ${note}` : note;
+      } else out.points.push(line.replace(/^[-*]\s+/, ""));
+    }
+  }
+  return out;
+}
+
 // Stages from the Stage column's options, in order; prose from the page section whose heading matches.
 export function stagesFromPage(udb: Udb, blocks: Block[]): WaveStage[] {
   const opts = stageProp(udb)?.config.options ?? [];
   return opts.map((o, i) => {
     const num = o.name.match(NUMBERED);
-    const stage: WaveStage = { n: num ? Number(num[1]) : i + 1, title: o.name.replace(NUMBERED, "").trim(), points: [] };
-    const at = blocks.findIndex((b) => b.type === "heading" && norm(b.text) === stage.title.toLowerCase());
-    if (at < 0) return stage;
-    const h = blocks[at] as { text: string; id?: string };
-    if (h.id) stage.headingId = h.id;
-    const pill = h.text.match(PILL);
-    if (pill) stage.flag = pill[1].trim();
-    for (const b of blocks.slice(at + 1)) {
-      if (b.type === "heading") break;
-      if (b.type !== "text") continue;
-      for (const raw of b.text.split("\n")) {
-        const line = raw.trim();
-        if (!line || line.startsWith("```")) continue;
-        if (line.startsWith(">")) {
-          const note = line.slice(1).trim();
-          stage.note = stage.note ? `${stage.note} ${note}` : note;
-        } else stage.points.push(line.replace(/^[-*]\s+/, ""));
-      }
-    }
-    return stage;
+    const title = o.name.replace(NUMBERED, "").trim();
+    return { n: num ? Number(num[1]) : i + 1, title, ...sectionOf(blocks, title) };
   });
 }
 
@@ -66,7 +76,15 @@ export type WaveItem = {
   state: ItemState;
   deps: string[]; // ids of the items this one waits for
   pr?: string;
+  repo?: string; // the Repo cell, else the PR link's repo name
 };
+
+// a PR or MR link's repo name: `web` for github.com/acme/web/pull/12 or gitlab.host/group/web/-/merge_requests/3
+export function repoOfPr(url: string): string | undefined {
+  const gh = url.match(/^https:\/\/github\.com\/[^/]+\/([^/]+)\/pull\/\d+/);
+  if (gh) return gh[1];
+  return url.match(/^https:\/\/[^/]+\/(?:[^/]+\/)*([^/]+)\/-\/merge_requests\/\d+/)?.[1];
+}
 
 // a row's state from its State cell: merged/done, PR/review/open, else to do
 const stateOf = (v: string): ItemState =>
@@ -83,6 +101,7 @@ export function itemsFromUdb(udb: Udb, stages: WaveStage[]): WaveItem[] {
   const stage = by(/^stage$/i);
   const state = by(/^(state|status)$/i);
   const pr = by(/^pr$/i, "url", "text");
+  const repo = by(/^repo(sitory)?$/i);
   const deps = by(/depends|blocked by|after/i, "relation");
   const text = (p: typeof key, v: unknown): string => {
     if (v == null || v === "") return "";
@@ -100,6 +119,7 @@ export function itemsFromUdb(udb: Udb, stages: WaveStage[]): WaveItem[] {
     const t = text(title, title && r.vals[title.id]) || "Untitled";
     const k = text(key, key && r.vals[key.id]);
     const p = text(pr, pr && r.vals[pr.id]);
+    const rp = text(repo, repo && r.vals[repo.id]).trim() || (p ? repoOfPr(p) : undefined);
     return {
       id: r.id,
       key: k || t,
@@ -108,6 +128,7 @@ export function itemsFromUdb(udb: Udb, stages: WaveStage[]): WaveItem[] {
       state: state ? stateOf(text(state, r.vals[state.id])) : "todo",
       deps: deps ? (r.relations[deps.id] ?? []).map((c) => c.id) : [],
       ...(p ? { pr: p } : {}),
+      ...(rp ? { repo: rp } : {}),
     };
   });
 }
@@ -220,3 +241,107 @@ export const statusLabel = (s: Status): string =>
     : s.kind === "stacked"
     ? `stacked on ${s.on}`
     : s.kind;
+
+// A PR's live state wins over the State cell: merged on GitHub is merged here.
+export function withLive(items: WaveItem[], live: ReadonlyMap<string, PrInfo>): WaveItem[] {
+  return items.map((i) => {
+    const s = i.pr ? live.get(i.pr)?.state : undefined;
+    const state: ItemState | undefined = s === "merged" ? "merged" : s === "open" || s === "draft" ? "pr" : undefined;
+    return state && state !== i.state ? { ...i, state } : i;
+  });
+}
+
+export type CiSummary = { pass: number; fail: number; run: number; skip: number };
+export function ciSummary(checks: PrCheck[] | undefined): CiSummary | null {
+  if (!checks) return null;
+  const n = (s: PrCheck["state"]) => checks.filter((c) => c.state === s).length;
+  return { pass: n("done"), fail: n("failed"), run: n("running"), skip: n("skipped") };
+}
+// one wording everywhere, worst state first; skipped checks are not counted
+export function ciLabel(c: CiSummary | null): string {
+  if (!c) return "checks unknown";
+  if (c.fail) return `${c.fail} fail · ${c.pass} pass`;
+  if (c.run) return `${c.run} running · ${c.pass} pass`;
+  return c.pass ? `${c.pass}/${c.pass} pass` : "no checks";
+}
+export const ciTone = (c: CiSummary | null) =>
+  !c ? "none" : c.fail ? "fail" : c.run ? "run" : c.pass ? "pass" : "none";
+
+export type RepoPr = { item: WaveItem; info?: PrInfo; ci: CiSummary | null; stackedOn?: string }; // stackedOn: a PR of the same repo
+export type RepoRow = {
+  repo: string;
+  section: Section;
+  stage: number | null; // first stage with work left, for the release order
+  prs: RepoPr[]; // open PRs, in database order
+  next: { text: string; lead?: boolean } | null; // lead: the wave's next action; else what is next here
+  mergedToday: number;
+  failing: boolean;
+  running: boolean;
+  blocker: boolean; // its status pill says it blocks
+};
+
+const sameDay = (iso: string | null | undefined, now: Date) => {
+  if (!iso) return false;
+  const d = new Date(iso);
+  return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+};
+
+// One row per repo of the wave, in release order (first unfinished stage, then database order).
+export function repoRows(wave: Wave, blocks: Block[], live: ReadonlyMap<string, PrInfo>, now = new Date()): RepoRow[] {
+  const names: string[] = [];
+  for (const i of wave.items) if (i.repo && !names.includes(i.repo)) names.push(i.repo);
+  const merged = (id: string) => wave.byId.get(id)?.state === "merged";
+  const rows = names.map((repo): RepoRow => {
+    const items = wave.items.filter((i) => i.repo === repo);
+    const left = items.filter((i) => i.state !== "merged");
+    const stages = left.map((i) => i.stage).filter((n): n is number => n !== null);
+    const prs = items.filter((i) => i.state === "pr").map((item): RepoPr => {
+      const info = item.pr ? live.get(item.pr) : undefined;
+      const s = wave.status.get(item.id);
+      const own = s?.kind === "stacked" && items.some((i) => i.key === s.on);
+      return { item, info, ci: ciSummary(info?.checks), ...(own ? { stackedOn: s.on } : {}) };
+    });
+    const section = sectionOf(blocks, repo);
+    return {
+      repo,
+      section,
+      stage: stages.length ? Math.min(...stages) : null,
+      prs,
+      next: nextOf(wave, items, section, live),
+      mergedToday: items.filter((i) => i.pr && sameDay(live.get(i.pr)?.merged_at, now)).length,
+      failing: prs.some((p) => p.ci?.fail),
+      running: prs.some((p) => !p.ci?.fail && p.ci?.run),
+      blocker: /block/i.test(section.flag ?? ""),
+    };
+  });
+  const order = (r: RepoRow) => r.stage ?? Number.MAX_SAFE_INTEGER;
+  return rows.map((r, i) => [r, i] as const).sort((a, b) => order(a[0]) - order(b[0]) || a[1] - b[1]).map(([r]) => r);
+}
+
+// The repo's next step: the wave's next action when it is here, else what its first open item waits on,
+// else the page's first point for a draft or unstarted repo.
+function nextOf(wave: Wave, items: WaveItem[], section: Section, live: ReadonlyMap<string, PrInfo>): RepoRow["next"] {
+  const here = wave.next && items.find((i) => i.id === wave.next!.id);
+  if (here) return { text: `${wave.next!.verb} ${here.key} · ${wave.downstream.get(here.id)} items wait on it`, lead: true };
+  const point = section.points[0] ? { text: plain(section.points[0]) } : null;
+  const open = items.find((i) => i.state !== "merged");
+  if (!open) return point;
+  const waits = open.deps.filter((d) => wave.byId.has(d) && wave.byId.get(d)!.state !== "merged").map((d) => wave.byId.get(d)!.key);
+  if (waits.length) return { text: `Waits on ${waits.join(", ")}` };
+  const draft = open.pr && live.get(open.pr)?.state === "draft";
+  if (draft || open.state !== "pr") return point ?? { text: draft ? `Finish ${open.key}` : `Start ${open.key}` };
+  return { text: `Review and merge ${open.key}` };
+}
+
+// one line of markdown as plain text, for truncated single-line spots
+export const plain = (md: string) => md.replace(/\*\*|__|`/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+
+// filter chips count repos; a repo can count in several
+export function repoCounts(rows: RepoRow[]) {
+  return {
+    all: rows.length,
+    failing: rows.filter((r) => r.failing).length,
+    running: rows.filter((r) => r.running).length,
+    blocker: rows.filter((r) => r.blocker).length,
+  };
+}
