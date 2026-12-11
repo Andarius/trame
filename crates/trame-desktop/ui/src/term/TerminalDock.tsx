@@ -8,7 +8,7 @@ import type { AgentPresence } from "../agents/presence";
 import { createPortal, type HostRef, useView, useWindowFocused } from "../reconciler";
 import { addKeyListener } from "../reconciler/services";
 import type { BoardData, Project } from "../api";
-import { projectFor } from "./project-for";
+import { shellProject } from "./project-for";
 import { AgentIcon, appConfirm, EntityIcon, IconButton, MenuRow, Popover, PresenceDot } from "./controls";
 import { useLocalStorage } from "./preferences";
 import { needsYou } from "./attention";
@@ -80,15 +80,15 @@ const PINS_CODEC = {
   stringify: (v: string[]) => JSON.stringify(v),
 };
 
-// the card's project, else the shell's own, else the project of whichever card works in that folder
+// the card's project, else the shell's own, else its folder's
 const projectOf = (
   board: BoardData | null | undefined,
   card: string | null | undefined,
   cwd: string | undefined,
   project?: string | null,
 ) => {
-  const client = (card ? board?.sessions.find((s) => s.id === card)?.client_id : null) ?? project;
-  return (client && board?.projects.find((p) => p.id === client)) || projectFor(board, cwd);
+  const id = shellProject(board, { card, cwd, project });
+  return board?.projects.find((p) => p.id === id) ?? null;
 };
 
 // The Terminals view narrows the dock to one card's tabs, a project's shells, plain ones, or keeps all of them.
@@ -131,8 +131,8 @@ export default function TerminalDock(
     const onBoard = (c: string) => !!board?.sessions.some((s) => s.id === c);
     const known = (p: string | null | undefined) => (p && board?.projects.some((x) => x.id === p) ? p : null);
     const cardProject = (c: string | null | undefined) => known(board?.sessions.find((s) => s.id === c)?.client_id);
-    // a shell's project: its card's, else the one it was opened for (as TermCards groups them)
-    const projectOf = (id: string) => cardProject(terms[id]?.card) ?? known(terms[id]?.project);
+    // a shell's project, as the sidebar groups it
+    const projectOf = (id: string) => shellProject(board, terms[id]);
     const lead = scope!.term ? terms[scope!.term] : undefined;
     const card = lead ? (lead.card && onBoard(lead.card) ? lead.card : null) : scope!.card;
     // a project's agent or card: every tab of that project, so projects don't share one strip

@@ -32,3 +32,15 @@ export function projectFor(board: BoardData | null | undefined, cwd: string | nu
   }
   return board.projects.find((p) => p.id === best?.client) ?? null;
 }
+
+// a shell's project id: its card's, else the one it was opened for, else its folder's (projects on the board only);
+// the sidebar's groups, the dock's tab strip and the agents' own windows all go by it
+export function shellProject(
+  board: BoardData | null | undefined,
+  t: { card?: string | null; project?: string | null; cwd?: string | null } | null | undefined,
+): string | null {
+  if (!board || !t) return null;
+  const known = (p: string | null | undefined) => (p && board.projects.some((x) => x.id === p) ? p : null);
+  const card = t.card ? board.sessions.find((s) => s.id === t.card) : undefined;
+  return known(card?.client_id) ?? known(t.project) ?? projectFor(board, t.cwd)?.id ?? null;
+}
