@@ -48,6 +48,10 @@ A second invocation sends the link to that workspace's private socket. For a sta
 AppImage, desktop integration must point the entry's `Exec` at the AppImage's permanent
 location and pass `%u`. Its embedded desktop entry supplies the icon and MIME type.
 
+The desktop entry has two actions, listed in a task manager's or launcher's menu: **Agents window** sends
+`trame://window/agents` and **Bots window** sends `trame://window/bots`. The running app opens or raises that
+window; when no app runs, Trame starts and opens it.
+
 ## Verify without installing
 
 These commands extract a deb to a private root, run the AppImage through its extraction

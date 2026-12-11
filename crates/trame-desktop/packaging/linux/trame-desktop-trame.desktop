@@ -7,3 +7,14 @@ Icon=trame-desktop
 StartupWMClass=trame-desktop
 Terminal=false
 Categories=Development;
+Actions=agents;bots;
+
+[Desktop Action agents]
+Name=Agents window
+Icon=trame-desktop-agents-symbolic
+Exec=@LAUNCHER@ --link trame://window/agents
+
+[Desktop Action bots]
+Name=Bots window
+Icon=trame-desktop-bots-symbolic
+Exec=@LAUNCHER@ --link trame://window/bots

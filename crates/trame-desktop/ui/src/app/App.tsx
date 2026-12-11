@@ -16,11 +16,12 @@ import { projectFolders } from "../term/NewTerminalDialog";
 import { TermCards } from "../term/TermCards";
 import { BotsColumn } from "../agents/Bots";
 import { BotsPane, useRunBot } from "../agents/BotsView";
+import { BOTS_WINDOW, BotsWindow } from "../agents/BotsWindow";
 import { TermToolsRow, useTermTools } from "../term/AgentTools";
 import TerminalDock from "../term/TerminalDock";
 import { TermWindows } from "../term/TermGroupPopout";
 import { UsageBar } from "../term/UsageBar";
-import { liveCards, onFindTerminal, openTerminal, restoreTerminals, revealTerminal, useTermDock } from "../term/term-api";
+import { liveCards, onFindTerminal, openTerminal, popOutAgents, restoreTerminals, revealTerminal, useTermDock } from "../term/term-api";
 import { subscribeDesktopLinks, trameHttpTarget, trameScheme } from "../term/trame-links";
 import { useAgentPresence } from "../agents/presence";
 import { LiveTodos, usePresenceSettings } from "../agents/live";
@@ -30,7 +31,7 @@ import { pagesById, projectOf } from "../tree";
 import { AppHeader } from "./AppHeader";
 import { useWorkspace } from "./data";
 import { AppDialogs, dialogs } from "./AppDialogs";
-import { scrollElementIntoView } from "../reconciler";
+import { activateWindow, scrollElementIntoView } from "../reconciler";
 import { resetExploreCache } from "../screens/Explore";
 import { Screens, screenTitle } from "./Screens";
 import { DemoBanner, onWorkspaceRestart, WelcomeCard } from "./Demo";
@@ -110,6 +111,8 @@ function Workspace() {
   const [recent, setRecent] = useState<ClaudeSession | null>(null);
   // the Bots view's selection: null for All bots, "new", "run:<id>", else a bot id
   const [botSel, setBotSel] = useState<string | null>(null);
+  // the Bots view in a window of its own (`trame://window/bots`)
+  const [botsWindow, setBotsWindow] = useState(false);
   const [termError, setTermError] = useState("");
   const dock = useTermDock();
   const shells = useMemo(() => Object.values(dock.terms), [dock.terms]);
@@ -241,7 +244,13 @@ function Workspace() {
     } else if (target?.kind === "page") navigate(`page:${target.id}`);
     else if (target?.kind === "db") navigate(`db:${target.id}`);
     else if (target?.kind === "board") boardView(target.q, target.group);
-    else if (target?.kind === "view") {
+    else if (target?.kind === "window") {
+      if (target.name === "agents") popOutAgents();
+      else {
+        setBotsWindow(true);
+        activateWindow(BOTS_WINDOW);
+      }
+    } else if (target?.kind === "view") {
       void resolveBoardView(target.name).then(({ query }) => {
         const params = new URLSearchParams(query);
         const group = params.get("group");
@@ -569,6 +578,7 @@ function Workspace() {
       </div>
       <TerminalConfirmation />
       <TermWindows board={board} presence={presence} onLink={openTerminalLink} />
+      {botsWindow && <BotsWindow onClose={() => setBotsWindow(false)} onTerminal={showTerm} />}
       {board && open && (
         <Drawer
           key={open}

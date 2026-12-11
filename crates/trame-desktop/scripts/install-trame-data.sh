@@ -53,6 +53,9 @@ rm -rf -- "$lib.old"
 
 install -Dm755 packaging/linux/trame-desktop-trame "$launcher"
 install -Dm644 packaging/linux/trame-desktop.png "$share/icons/hicolor/512x512/apps/trame-desktop.png"
+for icon in agents bots; do
+  install -Dm644 "packaging/linux/trame-desktop-$icon-symbolic.svg" "$share/icons/hicolor/scalable/apps/trame-desktop-$icon-symbolic.svg"
+done
 mkdir -p "$share/applications"
 sed "s#@LAUNCHER@#$launcher#" packaging/linux/trame-desktop-trame.desktop > "$share/applications/trame-desktop-trame.desktop"
 sed "s#@LAUNCHER@#$launcher#" packaging/linux/trame-desktop-link.desktop > "$share/applications/trame-desktop-link.desktop"

@@ -213,6 +213,11 @@ mkdir -p "$root/usr/bin"
 ln -s ../lib/trame-desktop/trame-desktop "$root/usr/bin/trame-desktop"
 install -Dm644 "$assets/trame-desktop.desktop" "$root/usr/share/applications/trame-desktop.desktop"
 install -Dm644 "$assets/trame-desktop.png" "$root/usr/share/icons/hicolor/512x512/apps/trame-desktop.png"
+# the desktop entry's Agents and Bots window actions
+for icon in agents bots; do
+  install -Dm644 "$assets/trame-desktop-$icon-symbolic.svg" \
+    "$root/usr/share/icons/hicolor/scalable/apps/trame-desktop-$icon-symbolic.svg"
+done
 
 if [[ "$mode" == deb ]]; then
   build_deb
