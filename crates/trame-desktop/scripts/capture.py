@@ -22,8 +22,25 @@ DEADLINE_SECONDS = 30
 type Box = tuple[int, int, int, int]
 
 
+def ensure_private_session() -> None:
+    """Refuse to start a nested KWin on the desktop's config or D-Bus session."""
+    config = os.environ.get("XDG_CONFIG_HOME")
+    if not config or Path(config).resolve() == (Path.home() / ".config").resolve():
+        raise RuntimeError("kwin_x11 would rewrite the desktop's KDE config: launch through scripts/headless.sh")
+    owner = subprocess.run(
+        ["dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.DBus", "/org/freedesktop/DBus",
+         "org.freedesktop.DBus.NameHasOwner", "string:org.kde.kglobalaccel"],
+        capture_output=True, text=True, timeout=3, check=False,
+    )
+    # its exit marks the desktop KWin's shortcuts inactive (Alt+Tab and the rest)
+    if "boolean true" in owner.stdout:
+        raise RuntimeError("kwin_x11 would join the desktop's D-Bus session: launch through scripts/headless.sh")
+
+
 @contextmanager
 def running(command: list[str | Path], log: Path) -> Iterator[subprocess.Popen[bytes]]:
+    if command[0] == "kwin_x11":
+        ensure_private_session()
     with log.open("wb") as output, subprocess.Popen(
         command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT
     ) as process:
