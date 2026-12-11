@@ -5,7 +5,7 @@
 #   update script its "Update now" runs (packaging/linux/trame-desktop-update).
 #   A Tauri AppImage still installed gets its menu entry renamed "Trame (old)".
 # USAGE: [TRAME_WEB_DIST=DIR] crates/trame-desktop/scripts/install-trame-data.sh BINARY
-#   BINARY and BINARY.web come from compose-plugins.sh --backend <release tag> --out BINARY; TRAME_WEB_DIST
+#   BINARY, BINARY.web and BINARY.helpers come from compose-plugins.sh --backend <release tag> --out BINARY; TRAME_WEB_DIST
 #   overrides the web app. Only release backends open Trame's data, since a development one can carry
 #   schema changes no release has; TRAME_DESKTOP_ANY_BACKEND=1 skips that check.
 # EXAMPLES: crates/trame-desktop/scripts/compose-plugins.sh ~/.local/share/trame/plugins.json --backend v0.39.0 --out .scratch/bins/trame
@@ -33,6 +33,11 @@ if [[ ! -f $web/index.html ]]; then
   echo "No web build in $web: compose with --out, which writes it, or set TRAME_WEB_DIST" >&2
   exit 1
 fi
+helpers=$binary.helpers
+if [[ ! -x $helpers/tramecli || ! -x $helpers/agent-relay || ! -x $helpers/trame-sandbox-relay ]]; then
+  echo "No helpers in $helpers: compose with --out, which builds them" >&2
+  exit 1
+fi
 
 mkdir -p "$HOME/.local/lib"
 staged=$(mktemp -d "$HOME/.local/lib/.trame-desktop-trame.XXXXXXXX")
@@ -42,6 +47,8 @@ mkdir -p "$staged/postgres/lib/postgresql" "$staged/postgres/share/postgresql"
 cp -a "$pg/usr/lib/postgresql/18" "$staged/postgres/lib/postgresql/"
 cp -a "$pg/usr/share/postgresql/18" "$staged/postgres/share/postgresql/"
 install -m755 "$binary" "$staged/trame-desktop"
+# the backend runs them from next to its binary: the sandbox, the agent relay, presence hooks
+install -m755 "$helpers"/* "$staged/"
 install -m755 packaging/linux/trame-desktop-update "$staged/update"
 # served at / by the embedded backend (config.web_dir = <exe dir>/web)
 cp -a "$web" "$staged/web"
