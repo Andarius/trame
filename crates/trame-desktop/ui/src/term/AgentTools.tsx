@@ -41,7 +41,7 @@ export function useTermTools({ board, presence, term, card, visible, drawer = fa
   const sessions = useTermSessions(visible);
   const started = useFollowStarted();
   const [tool, setTool] = useLocalStorage<Tool | "">("trame:termTool", "card", TOOL_CODEC);
-  // beside the terminal when pinned or on a wide window, else slid over it until a click in the terminal
+  // beside the terminal when pinned, else slid over it (the terminal keeps its size) until a click in it
   const [pinned, setPinned] = useLocalStorage("trame:termToolPinned", false, BOOL_CODEC);
   const agent = term ? sessions.find((x) => x.term === term) ?? null : null;
   const toolCard = card ??
@@ -76,8 +76,7 @@ export type TermTools = ReturnType<typeof useTermTools>;
 
 // the Terminals view's center (`children`) with the stripe on its right; `card` draws the card's details
 export function TermToolsRow({ t, card, children }: { t: TermTools; card: (c: Session, close: () => void) => ReactNode; children: ReactNode }) {
-  const { wide, probe } = useWide();
-  const docked = t.pinned || wide;
+  const docked = t.pinned;
   const close = () => t.open(null);
   const footer = t.pr ? <PrLine pr={t.pr} /> : undefined;
   const agent = t.agent;
@@ -93,7 +92,6 @@ export function TermToolsRow({ t, card, children }: { t: TermTools; card: (c: Se
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-row">
       {/* slid over the terminal: a click back in the terminal hides it */}
-      {probe}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col" onMouseDownCapture={() => panel && !docked && close()}>{children}</div>
       {t.tools.length > 0 && (
         <div className="relative flex shrink-0 flex-row">
@@ -115,7 +113,7 @@ export function TermToolsRow({ t, card, children }: { t: TermTools; card: (c: Se
 }
 
 // PyCharm-style stripe on the right edge: one button per tool window, a second click hides it; the pin keeps the
-// window docked beside the terminal (else it docks on a wide window only); `foot` sits at the bottom
+// window docked beside the terminal (else it slides over it); `foot` sits at the bottom
 export function ToolStripe({ tools, open, onOpen, pinned, onPinned, foot }: {
   tools: ToolButton[];
   open: Tool | null;
@@ -145,7 +143,7 @@ export function ToolStripe({ tools, open, onOpen, pinned, onPinned, foot }: {
       <div className="flex-1" />
       <IconButton
         tone={pinned ? undefined : "close"}
-        title={pinned ? "dock the panel only on a wide window" : "keep the panel docked beside the terminal"}
+        title={pinned ? "slide the panel over the terminal" : "keep the panel docked beside the terminal"}
         aria-label="Keep the panel docked"
         aria-pressed={pinned}
         onClick={() => onPinned(!pinned)}
@@ -158,8 +156,8 @@ export function ToolStripe({ tools, open, onOpen, pinned, onPinned, foot }: {
   );
 }
 
-// the window is wide enough to dock a tool window beside the terminal without squeezing it
-export function useWide(px = 1360) {
+// the region this renders in is at least `px` wide
+export function useWide(px: number) {
   const [width, setWidth] = useState(Infinity);
   const probe = createPortal(<div className="pointer-events-none absolute inset-0" onLayout={(box) => setWidth(box.width)} />);
   return { wide: width >= px, probe };
