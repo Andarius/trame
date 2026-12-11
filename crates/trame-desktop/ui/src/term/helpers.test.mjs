@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { keptOnClose } from "./attention.ts";
-import { projectFor } from "./project-for.ts";
+import { projectFor, shellProject } from "./project-for.ts";
 import { boardRepos, searchRepos } from "./repo-search.ts";
 import { claudeFork } from "./shell-quote.ts";
 import { trameScheme } from "./trame-links.ts";
@@ -40,6 +40,21 @@ test("a folder's project: a listed repo first, else the card working in it", () 
   for (const [cwd, want] of [["/Users/j/trame/app", "trame"], ["/Users/j/docs/site", "docs"], ["/Users/j/docs-other", null], [null, null]]) {
     assert.equal(projectFor(board, cwd)?.id ?? null, want, String(cwd));
   }
+});
+
+test("a shell's project: its card's, else the one it was opened for, else its folder's", () => {
+  const board = {
+    projects: [{ id: "trame" }, { id: "docs", repos: [{ path: "/Users/j/docs" }] }],
+    sessions: [{ id: "c1", client_id: "trame", repo_path: null, last_touched: "2026-10-01" }, { id: "c2", client_id: "gone", repo_path: null, last_touched: "2026-10-01" }],
+  };
+  for (const [shell, want] of [
+    [{ card: "c1", project: "docs", cwd: "/Users/j/docs" }, "trame"],
+    [{ card: null, project: "docs", cwd: null }, "docs"],
+    // an agent started outside Trame: no card, no project, only its folder
+    [{ card: null, project: null, cwd: "/Users/j/docs/site" }, "docs"],
+    [{ card: "c2", project: "gone", cwd: "/Users/j/docs" }, "docs"],
+    [{ card: null, project: null, cwd: "/tmp" }, null],
+  ]) assert.equal(shellProject(board, shell), want, JSON.stringify(shell));
 });
 
 test("trame://agent links name a run by its 32-hex id", () => {

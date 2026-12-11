@@ -12,7 +12,7 @@ import { keysOf, showCombo } from "../app/keymap";
 import { DockIcon, PlusIcon } from "../ui/icons";
 import { IconButton } from "../ui/ui";
 import { AgentIcon, EntityIcon, PresenceDot, TerminalConfirmation } from "./controls";
-import { projectFor } from "./project-for";
+import { shellProject } from "./project-for";
 import { GROUP_HEAD } from "./TermCards";
 import TerminalDock from "./TerminalDock";
 import { TermPopout } from "./TermPopout";
@@ -57,9 +57,8 @@ export function TermGroupPopout({ project, board, presence, onLink }: { project:
     return () => clearInterval(t);
   }, []);
 
-  // its agents: a card's project, else the project its shell was opened for
-  const cardProject = new Map(board?.sessions.map((s) => [s.id, s.client_id]));
-  const projectOf = (t: TermInfo | undefined) => (t?.card && cardProject.get(t.card)) || t?.project || projectFor(board, t?.cwd)?.id || null;
+  // its agents: a card's project, else the project its shell was opened for, else its folder's
+  const projectOf = (t: TermInfo | undefined) => shellProject(board, t);
   const name = (id: string | null) => (id && board?.projects.find((x) => x.id === id)?.name) || "No project";
   // as the sidebar: those waiting on you first, then the latest active; every agent's window by project first,
   // leaving the shells another window holds
