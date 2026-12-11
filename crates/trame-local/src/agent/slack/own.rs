@@ -219,7 +219,7 @@ pub(in crate::agent) fn manifest_value(bot: &Bot) -> Value {
     json!({
         "display_information": {"name": bot.name, "description": role, "background_color": color(hue)},
         "features": {"bot_user": {"display_name": bot.name, "always_online": true}},
-        "oauth_config": {"scopes": {"bot": ["app_mentions:read", "chat:write", "users:read"]}},
+        "oauth_config": {"scopes": {"bot": ["app_mentions:read", "assistant:write", "chat:write", "users:read"]}},
         "settings": {
             "socket_mode_enabled": true,
             "interactivity": {"is_enabled": true},
@@ -247,6 +247,7 @@ oauth_config:
   scopes:
     bot:
       - app_mentions:read
+      - assistant:write
       - chat:write
       - users:read
 settings:
@@ -615,7 +616,7 @@ mod tests {
             "  description: \"Reviews \\\"PRs\\\": fast\"\n",
             "  background_color: \"#9e2e2e\"\n",
             "    display_name: \"ada\"\n",
-            "      - app_mentions:read\n      - chat:write\n      - users:read\nsettings:",
+            "      - app_mentions:read\n      - assistant:write\n      - chat:write\n      - users:read\nsettings:",
             "  socket_mode_enabled: true\n",
             "    bot_events:\n      - app_mention\n",
         ] {
