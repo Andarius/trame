@@ -585,16 +585,30 @@ export function mergeTab(source: string, target: string, at: string, side: DropS
   return true;
 }
 
-// one shell dropped beside another: it leaves its own tab (which closes when emptied)
+const placed = (term: string) => state.tabs.some((t) => leaves(t.root).includes(term));
+// sidebar shells no tab holds (parked, or opened since this window loaded) joining a pane: unparked, info loaded
+function adopt(terms: string[]) {
+  const loose = terms.filter((id) => !placed(id));
+  for (const id of loose) unpark(id);
+  const unknown = loose.filter((id) => !state.terms[id]);
+  if (!unknown.length) return;
+  void listTerms().then((list) => {
+    const found = list.filter((t) => unknown.includes(t.id) && !state.terms[t.id] && placed(t.id));
+    if (found.length) set({ terms: { ...state.terms, ...Object.fromEntries(found.map((t) => [t.id, t])) } });
+  }, () => {});
+}
+
+// one shell dropped beside another: it leaves its own tab (which closes when emptied), if it has one
 export function moveTerm(term: string, target: string, at: string, side: DropSide) {
   const src = state.tabs.find((t) => leaves(t.root).includes(term));
   const dst = state.tabs.find((t) => t.id === target);
-  if (!src || !dst || term === at || !leaves(dst.root).includes(at)) return false;
-  if (src !== dst && leaves(src.root).length === 1) return mergeTab(src.id, target, at, side);
-  const rest = prune(src.root, (id) => id !== term)!;
-  if (groups(src === dst ? rest : dst.root).length >= MAX_PANES) return false;
+  if (!dst || term === at || !leaves(dst.root).includes(at)) return false;
+  if (src && src !== dst && leaves(src.root).length === 1) return mergeTab(src.id, target, at, side);
+  const rest = src ? prune(src.root, (id) => id !== term)! : null;
+  if (groups(src === dst ? rest! : dst.root).length >= MAX_PANES) return false;
+  adopt([term]);
   const tabs = state.tabs.map((t) => {
-    const root = t === src ? rest : t.root;
+    const root = t === src ? rest! : t.root;
     if (t === dst) return { ...t, root: insertAt(root, at, side, group([term])), focus: term };
     return t === src ? { ...t, root, focus: t.focus === term ? leaves(root)[0] : t.focus } : t;
   });
@@ -618,6 +632,7 @@ export function joinPane(terms: string[], target: string, at: string) {
   const into = dst && groupOf(dst.root, at);
   const moving = into ? terms.filter((t) => !into.terms.includes(t)) : [];
   if (!moving.length) return false;
+  adopt(moving);
   const tabs: TermTab[] = [];
   for (const t of state.tabs) {
     let root = prune(t.root, (id) => !moving.includes(id));
