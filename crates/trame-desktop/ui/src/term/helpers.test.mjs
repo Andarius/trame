@@ -64,6 +64,15 @@ test("trame://agent links name a run by its 32-hex id", () => {
   }
 });
 
+test("trame://window links name one of the app's own windows", () => {
+  for (const [uri, want] of [
+    ["trame://window/agents", { kind: "window", name: "agents" }],
+    ["trame://window/bots/", { kind: "window", name: "bots" }],
+    ["trame://window/settings", null],
+    ["trame://window/agents?x=1", null],
+  ]) assert.deepEqual(trameScheme(uri), want, uri);
+});
+
 test("claudeFork resumes the conversation as a fork, on its account, with a quoted prompt", () => {
   for (const [account, prompt, want] of [
     [undefined, undefined, "claude --resume 0f3a --fork-session"],

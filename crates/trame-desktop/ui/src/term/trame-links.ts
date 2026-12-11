@@ -8,7 +8,13 @@ export type TrameTarget =
   | { kind: "card" | "page" | "db"; id: string }
   | { kind: "agent"; run: string }
   | { kind: "board"; q: string; group?: "project" | "story" }
-  | { kind: "view"; name: string };
+  | { kind: "view"; name: string }
+  | { kind: "window"; name: AppWindow };
+
+// the windows of their own a `trame://window/<name>` link opens (the desktop entry's actions)
+export const APP_WINDOWS = ["agents", "bots"] as const;
+export type AppWindow = typeof APP_WINDOWS[number];
+const isAppWindow = (name: string): name is AppWindow => (APP_WINDOWS as readonly string[]).includes(name);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -20,7 +26,7 @@ function boardTarget(params: URLSearchParams): TrameTarget {
     : { kind: "board", q: params.get("q") ?? "" };
 }
 
-/** The target of a `trame://card|session|page|db/<id>`, `trame://board?q=…` or `trame://view/<name>` link. */
+/** The target of a `trame://card|session|page|db/<id>`, `board?q=…`, `view/<name>` or `window/<name>` link. */
 export function trameScheme(uri: string): TrameTarget | null {
   const m = uri.trim().match(/^trame(?:-gpui)?:\/\/([a-z]+)\/?([^?#]*)(\?[^#]*)?/i);
   if (!m) return null;
@@ -41,6 +47,8 @@ export function trameScheme(uri: string): TrameTarget | null {
         return null;
       }
     }
+    case "window":
+      return segs.length === 1 && isAppWindow(segs[0]) && !query ? { kind: "window", name: segs[0] } : null;
     case "card":
     case "session":
       return segs.length === 1 && UUID.test(segs[0])

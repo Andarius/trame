@@ -28,7 +28,10 @@ pub(crate) fn listen_for_links(
 ) {
     cx.spawn(async move |host, app| {
         while let Ok(url) = links.recv().await {
-            let _ = window.update(app, |_, window, _| window.activate_window());
+            // a window link raises the window it opens, not the main one
+            if !url.starts_with("trame://window/") {
+                let _ = window.update(app, |_, window, _| window.activate_window());
+            }
             if host
                 .update(app, |host, cx| {
                     let payload = serde_json::Value::String(url).to_string();
