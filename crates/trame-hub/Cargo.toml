@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 anyhow = "1.0.105"
 axum = "0.8.9"
-hyper = { version = "1.13.0", features = ["server", "http1"] }
+hyper = { version = "1.13.1", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "service"] }
 postgres = "0.19.15"
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

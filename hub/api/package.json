@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "hono": "4.13.23",
+    "hono": "4.13.24",
     "postgres": "3.4.10",
     "zod": "4.6.7"
   },
