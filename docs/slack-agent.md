@@ -67,7 +67,7 @@ Quit any running Trame instance before starting the desktop executable with thes
 
 ## Try it
 
-In the configured channel, send `@Trame my-project: summarize the README`, where `my-project` is the bot's name. With a single bot offered to Slack, `@Trame summarize the README` is enough. The card shows the requester's picture, the machine, the model, what the agent is doing and its latest reply, up to 11,000 characters. The full transcript and tool approvals stay in the desktop app. The picture needs the app's `users:read` scope; without it the card shows the requester's name only. Open the link from the named machine, then choose **Open in Trame**.
+In the configured channel, send `@Trame my-project: summarize the README`, where `my-project` is the bot's name. With a single bot offered to Slack, `@Trame summarize the README` is enough. The card shows the requester's picture, the machine, the model, what the agent is doing and its latest reply, up to 11,000 characters. The full transcript and tool approvals stay in the desktop app. The picture needs the app's `users:read` scope; without it the card shows the requester's name only. The `assistant:write` scope labels the bot as an agent in Slack; an app created before it is labeled once its manifest gains the scope and it is reinstalled. Open the link from the named machine, then choose **Open in Trame**.
 
 ## Connect another agent over the relay
 
