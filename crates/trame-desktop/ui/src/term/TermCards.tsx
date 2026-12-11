@@ -236,6 +236,8 @@ export function TermCards(
     await closeTerminal(term);
   };
   const STAY = "Claude conversations stay in Recent, to resume.";
+  const plural = (n: number) => (n === 1 ? "agent" : "agents");
+  const agentsN = (n: number) => `${n} ${plural(n)}`;
   const sessionOf = new Map(termSessions.map((x) => [x.term, x]));
   // a shell's state in a close confirmation: the ones that need you or work come first
   const shellState = (id: string): [number, string, string] => {
@@ -262,36 +264,56 @@ export function TermCards(
     </div>
   );
   // asks first, listing the shells it will close
-  const closeShells = async (ids: string[], msg = `Close these ${ids.length} shells? Their agents stop; ${STAY}`) => {
+  const closeShells = async (ids: string[], msg = `Close these ${agentsN(ids.length)}? ${STAY}`) => {
     if (!(await appConfirm(msg, "Close all", null, shellList(ids)))) return;
     await Promise.all(ids.map((id) => closeTerminal(id)));
   };
-  // the AGENTS header's right-click menu: close the sleeping shells, or every shell
-  const sleeping = termSessions.filter((x) => x.asleep).map((x) => x.term);
-  const engaged = termSessions.filter((x) => x.busy || x.waiting).length;
-  const shellsMenu: ActionItem[] = [
-    {
-      id: "close-sleeping",
-      label: `Close sleeping shells${sleeping.length ? ` (${sleeping.length})` : ""}`,
-      icon: <MoonIcon />,
-      run: sleeping.length ? () => void closeShells(sleeping, `Close the ${sleeping.length} sleeping shells? ${STAY}`) : undefined,
-      group: 0,
-      title: "close the shells of suspended agents and of those not resumed since launch",
-    },
-    {
-      id: "close-all",
-      label: `Close all shells${everyShell.length ? ` (${everyShell.length})` : ""}`,
-      icon: <CloseIcon />,
-      run: everyShell.length
-        ? () => void closeShells(everyShell.map((t) => t.id), `Close all ${everyShell.length} shells?${
-          engaged ? ` ${engaged} agent${engaged === 1 ? " is" : "s are"} working or waiting on you.` : ""
-        } Their agents stop; ${STAY}`)
-        : undefined,
-      tone: "danger",
-      group: 1,
-      title: "close every shell; running agents stop",
-    },
-  ];
+  // a header's right-click menu: close the sleeping agents under it, or all of them
+  const closeAgentsMenu = (xs: TermSession[], where = "") => {
+    const sleeping = xs.filter((x) => x.asleep).map((x) => x.term);
+    const engaged = xs.filter((x) => x.busy || x.waiting).length;
+    const items: ActionItem[] = [
+      {
+        id: "close-sleeping",
+        label: `Close sleeping agents${sleeping.length ? ` (${sleeping.length})` : ""}`,
+        icon: <MoonIcon />,
+        run: sleeping.length ? () => void closeShells(sleeping, `Close the ${sleeping.length} sleeping ${plural(sleeping.length)}${where}? ${STAY}`) : undefined,
+        group: 0,
+        title: "close the shells of suspended agents and of those not resumed since launch",
+      },
+      {
+        id: "close-all",
+        label: `Close all agents${xs.length ? ` (${xs.length})` : ""}`,
+        icon: <CloseIcon />,
+        run: xs.length
+          ? () => void closeShells(xs.map((x) => x.term), `Close all ${agentsN(xs.length)}${where}?${
+            engaged ? ` ${engaged} ${engaged === 1 ? "is" : "are"} working or waiting on you.` : ""
+          } ${STAY}`)
+          : undefined,
+        tone: "danger",
+        group: 1,
+        title: "close their shells; running agents stop",
+      },
+    ];
+    return (
+      <ActionMenu head={{ label: `${agentsN(xs.length)} · ${xs.length - sleeping.length} awake` }} items={items} done={() => setMenu(null)} />
+    );
+  };
+  // the SHELLS header's right-click menu
+  const shellsMenu: ActionItem[] = [{
+    id: "close-shells",
+    label: `Close all shells (${plain.length})`,
+    icon: <CloseIcon />,
+    run: () => void closeShells(plain.map((t) => t.id), `Close the ${plain.length} shell${plain.length === 1 ? "" : "s"} with no agent in them?`),
+    tone: "danger",
+    group: 0,
+    title: "close every shell with no agent in it",
+  }];
+  const openMenu = (key: string) => (e: { preventDefault: () => void; clientX: number; clientY: number }) => {
+    e.preventDefault();
+    setMenuAt({ x: e.clientX, y: e.clientY });
+    setMenu(key);
+  };
   const row = (key: string, active: boolean, onClick: () => void, children: React.ReactNode) => (
     <button
       key={key}
@@ -711,7 +733,7 @@ export function TermCards(
         <button
           type="button"
           onClick={() => void closeShells(xs.map((x) => x.term))}
-          title="close these shells: their agents stop, Claude conversations stay in Recent"
+          title="close these agents: Claude conversations stay in Recent"
           className="shrink-0 rounded px-1 text-[11px] text-ink-faint opacity-0 hover:bg-active-row hover:text-ink focus-visible:opacity-100 group-hover/older:opacity-100"
         >
           Close all
@@ -726,13 +748,9 @@ export function TermCards(
         <button
           type="button"
           onClick={onSelectAll}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setMenuAt({ x: e.clientX, y: e.clientY });
-            setMenu("agents-header");
-          }}
+          onContextMenu={openMenu("agents-header")}
           disabled={everyShell.length === 0}
-          title="show every shell · right-click: close shells"
+          title="show every shell · right-click: close agents"
           className={`flex min-w-0 flex-1 flex-row items-center gap-1 overflow-hidden whitespace-nowrap text-left ${SECTION_LABEL} ${all ? "text-ink" : "hover:text-ink-soft"}`}
         >
           <TerminalIcon size={12} />
@@ -748,11 +766,7 @@ export function TermCards(
         </button>
         {menu === "agents-header" && (
           <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
-            <ActionMenu
-              head={{ label: `${everyShell.length} shells · ${everyShell.length - sleeping.length} awake` }}
-              items={shellsMenu}
-              done={() => setMenu(null)}
-            />
+            {closeAgentsMenu(termSessions)}
           </Popover>
         )}
         {leftOver.length > 0 && (
@@ -842,12 +856,18 @@ export function TermCards(
       {sections.map(({ key, project, repo, xs }) => (
         <div key={key} className={`flex flex-col ${gap}`}>
           {grouping !== "none" && (
-            <div className={`group/head relative mb-0.5 ${GROUP_HEAD}`}>
+            <div className={`group/head relative mb-0.5 ${GROUP_HEAD}`} onContextMenu={openMenu(`group:${key}`)}>
+              {menu === `group:${key}` && (
+                <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
+                  {closeAgentsMenu(xs, ` in ${project ? projectName(board, project) : "no project"}${repo ? ` / ${repo}` : ""}`)}
+                </Popover>
+              )}
               <button
                 type="button"
+                id={`term-group-${key}`}
                 className="group/fold flex min-w-0 flex-1 flex-row items-center gap-1.5 text-left hover:text-ink-soft"
                 aria-expanded={!folded.has(gkey(key))}
-                title={folded.has(gkey(key)) ? "show this group" : "fold this group"}
+                title={`${folded.has(gkey(key)) ? "show this group" : "fold this group"} · right-click: close its agents`}
                 onClick={() => flip(folded, setFolded, gkey(key))}
               >
                 {project && <EntityIcon icon={board?.projects.find((p) => p.id === project)?.icon} size={14} />}
@@ -989,13 +1009,19 @@ export function TermCards(
             type="button"
             className={`group/fold flex flex-row items-center gap-1.5 px-2 pb-1 text-left ${SECTION_LABEL} hover:text-ink-soft`}
             id="term-shells-toggle" aria-expanded={shellsOpen}
-            title={shellsOpen ? "fold the shells" : "show the shells with no agent in them"}
+            title={`${shellsOpen ? "fold the shells" : "show the shells with no agent in them"} · right-click: close them`}
             onClick={() => setShellsOpen(!shellsOpen)}
+            onContextMenu={openMenu("shells-header")}
           >
             SHELLS
             <FoldMark folded={!shellsOpen} />
             <span className="ml-auto pr-1 tracking-normal tabular-nums text-ink-faint">{plain.length}</span>
           </button>
+          {menu === "shells-header" && (
+            <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-56 p-1">
+              <ActionMenu head={{ label: `${plain.length} shell${plain.length === 1 ? "" : "s"} with no agent` }} items={shellsMenu} done={() => setMenu(null)} />
+            </Popover>
+          )}
           {shellsOpen && plain.map(shellRow)}
         </div>
       )}
