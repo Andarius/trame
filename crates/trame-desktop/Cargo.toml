@@ -17,9 +17,9 @@ gpui = { version = "=0.2.2", default-features = false, features = ["x11", "wayla
 image = { version = "0.25.10", default-features = false }
 zed_reqwest = { package = "zed-reqwest", version = "0.12.15-zed", default-features = false, features = ["blocking"] }
 resvg = { version = "0.45", default-features = false }
-serde = { version = "1.0.228", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-unicode-segmentation = "1.13.3"
+unicode-segmentation = "1.14.0"
 unicode-properties = "0.1.5"
 
 # Share the backend's HTTP and WebSocket clients.
