@@ -25,6 +25,7 @@ import { AdviceCard, ChildCard, ForkCard, SubagentCard, useChildHover, WorkerCar
 import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { RestartAgy } from "./RestartAgy";
+import { ownWorkers } from "./attention";
 import { runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
 import { FollowBar } from "./FollowBar";
@@ -449,7 +450,7 @@ export function TermCards(
           </>
         ))}
         {(runs.get(x.id)?.forks ?? []).map((f) => forkRow(f, x))}
-        {(x.workers ?? []).map((w) => workerRow(w, x))}
+        {ownWorkers(x, runs.get(x.id)?.advices).map((w) => workerRow(w, x))}
         {(runs.get(x.id)?.subs ?? []).map((a) => subRow(a, x))}
         {(runs.get(x.id)?.advices ?? []).map((a) => adviceRow(a, x))}
         <button

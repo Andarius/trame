@@ -40,6 +40,12 @@ export type TermSession = {
   rss?: number; // bytes of memory the agent and its processes hold: what suspending frees
 };
 
+// an agent's headless runs but its /advices advisors, which their run's own row shows (`-o <run dir>/answers/…`)
+export const ownWorkers = (x: TermSession, advices: readonly { dir: string }[] = []) => {
+  const dirs = advices.map((a) => `${a.dir.replace(/\/+$/, "")}/`);
+  return (x.workers ?? []).filter((w) => !w.flags.some((f) => dirs.some((d) => f.startsWith(`-o ${d}`) || f.startsWith(`--output-last-message ${d}`))));
+};
+
 // shells to flag as finished: an agent going from busy to idle joins, one busy again or gone leaves
 export function nextUnseen(prev: TermSession[], next: TermSession[], unseen: ReadonlySet<string>): ReadonlySet<string> {
   const wasBusy = new Set(prev.filter((s) => s.busy).map((s) => s.term));
