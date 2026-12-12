@@ -204,9 +204,9 @@ def run(app: subprocess.Popen[bytes], log: Path, args: argparse.Namespace) -> No
         driver.click(f"term-popout-{project}")
         group_box = driver.place(group_title, main_box[2] + 20, 50)
         wait_for(app, "the window's agents", lambda: all(
-            f"term-window-agent-{t}" in driver.window_rects(group_title) for t in terms[:2]) or None)
+            f"term-agent-{t}" in driver.window_rects(group_title) for t in terms[:2]) or None)
         before = {t["id"] for t in cast(list[dict[str, str]], dock_terms(origin))}
-        driver.click_in(group_title, f"term-window-agent-{terms[1]}")
+        driver.click_in(group_title, f"term-agent-{terms[1]}")
         time.sleep(0.6)
         driver.click_in(group_title, "term-split-right")
         shell = wait_for(app, "the split shell", lambda: next(
@@ -249,7 +249,7 @@ def run(app: subprocess.Popen[bytes], log: Path, args: argparse.Namespace) -> No
         driver.drag((ax, ay), (main_box[2] - main_box[0] + 60, ay))
         all_box = driver.place("Agents", main_box[2] + 20, 50)
         wait_for(app, "the agents window's rows", lambda: all(
-            f"term-window-agent-{t}" in driver.window_rects("Agents") for t in terms) or None)
+            f"term-agent-{t}" in driver.window_rects("Agents") for t in terms) or None)
         time.sleep(2.0)
         shots["all-window"] = grab(app, all_box)
         shots["all-main"] = grab(app, main_box)
