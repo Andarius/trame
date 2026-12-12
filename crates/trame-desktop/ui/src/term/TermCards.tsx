@@ -4,7 +4,8 @@
 // Adapted from Trame app/web/src/term/TermCards.tsx (licenses/trame-MIT.txt).
 
 import { useEffect, useRef, useState } from "react";
-import type { BoardData, ClaudeSession } from "../api";
+import type { BoardData, BoardPage, ClaudeSession } from "../api";
+import { PageIcon, pageGlyph } from "../sessions/session-chips";
 import type { HostRef } from "../reconciler";
 import { useRefreshAt } from "../app/clock";
 import { RecentList } from "../agents/RecentList";
@@ -31,13 +32,16 @@ import { shellProject } from "./project-for";
 import { claudeEnv, claudeFork } from "./shell-quote";
 import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, setTermDrag, showGroupPopout, type Fork, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
 
-// by project with a folder per repo, by project and repo, by project (the repo on each agent's line), or not at all
-const GROUPINGS = ["tree", "paths", "project", "none"] as const;
+// by project with a folder per repo, by project and repo, by project (the repo on each agent's line), by story, by
+// project with a folder per story, or not at all
+const GROUPINGS = ["tree", "paths", "project", "story", "storytree", "none"] as const;
 type Grouping = typeof GROUPINGS[number];
 const GROUPING_LABEL: Record<Grouping, string> = {
   tree: "Project › repo",
   paths: "Project / repo",
   project: "Project",
+  story: "Story",
+  storytree: "Project › story",
   none: "No grouping",
 };
 const SPACINGS = ["comfortable", "compact"] as const;
@@ -54,9 +58,9 @@ const TINT_LABEL: Record<Tint, string> = { live: "Green", copper: "Copper", off:
 const TINT_BG: Record<Tint, string> = { live: "rounded-md bg-live/[0.10]", copper: "rounded-md bg-copper/[0.12]", off: "" };
 
 const SAMPLE = [
-  { name: "invoice-export", project: "Acme", repo: "api", what: "sonnet · working", working: true },
-  { name: "landing-copy", project: "Acme", repo: "web", what: "idle", working: false },
-  { name: "cluster-upgrade", project: "Atlas", repo: "infra", what: "opus · working", working: true },
+  { name: "invoice-export", project: "Acme", repo: "api", story: "Invoice export", what: "sonnet · working", working: true },
+  { name: "landing-copy", project: "Acme", repo: "web", story: "Spring launch", what: "idle", working: false },
+  { name: "cluster-upgrade", project: "Atlas", repo: "infra", story: "Cluster upgrade", what: "opus · working", working: true },
 ];
 
 // The Terminals view's sidebar column: the agents running in Trame's shells (and outside it, from their card's
@@ -184,37 +188,64 @@ export function TermCards(
     const t = terms[x.term];
     return repoName((t?.card && cardOf.get(t.card)?.repo_path) || t?.cwd || null);
   };
-  // one section per project, or per project and repo with "Project / repo"
-  type Group = { key: string; project: string | null; repo: string | null; xs: TermSession[] };
+  const pageOf = new Map(board?.pages.map((p) => [p.id, p]));
+  // an agent's story: the page its card works toward, as in Working now
+  const storyOf = (x: TermSession) => {
+    const card = terms[x.term]?.card;
+    const id = card ? cardOf.get(card)?.page_id : null;
+    return (id && pageOf.get(id)) || null;
+  };
+  const byStoryGroup = grouping === "story";
+  // one section per project, per project and repo with "Project / repo", or per story with "Story"
+  type Group = { key: string; project: string | null; repo: string | null; story: BoardPage | null; xs: TermSession[] };
   const groups = new Map<string, Group>();
   for (const x of running) {
     if (pinned.has(x.id)) continue;
-    const project = byProject ? projectOf(x) : null;
+    const story = byStoryGroup ? storyOf(x) : null;
+    // a story's section names its project; NO STORY gathers every project's
+    const project = byStoryGroup ? (story ? (story.client_id ?? projectOf(x)) : null) : byProject ? projectOf(x) : null;
     const repo = grouping === "paths" ? repoOf(x) : null;
-    const key = byProject ? `${project ?? ""}/${repo ?? ""}` : "all";
-    const g = groups.get(key) ?? { key, project, repo, xs: [] };
+    const key = byStoryGroup ? `story:${story?.id ?? ""}` : byProject ? `${project ?? ""}/${repo ?? ""}` : "all";
+    const g = groups.get(key) ?? { key, project, repo, story, xs: [] };
     g.xs.push(x);
     groups.set(key, g);
   }
   // a project whose agents are in their own window keeps its header, pointing there
-  if (byProject && grouping !== "paths") {
+  if (byProject && grouping !== "paths" && !byStoryGroup) {
     for (const project of popped) {
       const key = `${project}/`;
-      if (!groups.has(key) && knownProjects.has(project)) groups.set(key, { key, project, repo: null, xs: [] });
+      if (!groups.has(key) && knownProjects.has(project)) groups.set(key, { key, project, repo: null, story: null, xs: [] });
     }
   }
   const windowed = (project: string) => termSessions.filter((x) => inWindow(x) && out[x.term]?.group === project).length;
   const last = (a: string | null, b: string | null, cmp: (a: string, b: string) => number) =>
     a === b ? 0 : a === null ? 1 : b === null ? -1 : cmp(a, b);
+  const latestOf = (xs: TermSession[]) => Math.max(0, ...xs.map(seen));
+  // stories: the ones that need you first, then the most recent; NO STORY last
   const sections = [...groups.values()].sort((a, b) =>
-    last(a.project, b.project, (x, y) => projectName(board, x).localeCompare(projectName(board, y))) ||
-    last(a.repo, b.repo, (x, y) => x.localeCompare(y))
+    byStoryGroup
+      ? last(a.story?.id ?? null, b.story?.id ?? null, () => 0) ||
+        Number(b.xs.some(isWaiting)) - Number(a.xs.some(isWaiting)) || latestOf(b.xs) - latestOf(a.xs)
+      : last(a.project, b.project, (x, y) => projectName(board, x).localeCompare(projectName(board, y))) ||
+        last(a.repo, b.repo, (x, y) => x.localeCompare(y))
   );
   const byRepo = (xs: TermSession[]) => {
     const m = new Map<string | null, TermSession[]>();
     for (const x of xs) m.set(repoOf(x), [...(m.get(repoOf(x)) ?? []), x]);
     return [...m].sort(([a], [b]) => last(a, b, (x, y) => x.localeCompare(y)));
   };
+  // a project's agents by story, for "Project › story"; those with none last
+  const byStory = (xs: TermSession[]) => {
+    const m = new Map<string | null, TermSession[]>();
+    for (const x of xs) {
+      const k = storyOf(x)?.id ?? null;
+      m.set(k, [...(m.get(k) ?? []), x]);
+    }
+    return [...m].sort(([a], [b]) => last(a, b, (x, y) => (pageOf.get(x)?.title ?? "").localeCompare(pageOf.get(y)?.title ?? "")));
+  };
+  const storyMark = (story: BoardPage, size: number) => <PageIcon icon={story.icon} glyph={pageGlyph(story.kind, story.mark_role)} size={size} />;
+  // the agents of a story section stay listed when their project has a window of its own
+  const poppedHere = (project: string | null) => !byStoryGroup && !!project && popped.has(project);
   const label = (project: string | null) => (project ? projectName(board, project).toUpperCase() : "NO PROJECT");
   // agents running in a terminal outside Trame: a card's presence with no shell here, waiting ones first
   const shelled = new Set(Object.values(terms).map((t) => t.card));
@@ -394,7 +425,7 @@ export function TermCards(
               {/* room for the pin button */}
               <span className="w-4 shrink-0" />
             </span>
-            <AgentLine l={l} x={x} fu={fu} repo={flat || grouping === "project" || grouping === "none" ? repoOf(x) : null} />
+            <AgentLine l={l} x={x} fu={fu} repo={flat || grouping === "project" || grouping === "story" || grouping === "storytree" || grouping === "none" ? repoOf(x) : null} />
           </>
         ))}
         {(runs.get(x.id)?.forks ?? []).map((f) => forkRow(f, x))}
@@ -638,6 +669,7 @@ export function TermCards(
         name: sessionLabel(x),
         project: projectOf(x) ? projectName(board, projectOf(x)!) : "No project",
         repo: repoOf(x) ?? "",
+        story: storyOf(x)?.title ?? "No story",
         what: [shortModel(liveOf(x)?.a.model ?? x.model), working ? "working" : x.done ? "done" : "idle"].filter(Boolean).join(" · "),
         working,
       };
@@ -653,9 +685,9 @@ export function TermCards(
         <span className="truncate pl-[11px] text-[10px] text-ink-faint">{repoOnLine && x.repo ? `${x.repo} · ${x.what}` : x.what}</span>
       </div>
     );
-    const head = (t: string, sub?: string) => (
+    const head = (t: string, sub?: string, story = false) => (
       <div className={`flex flex-row truncate pt-1 text-[9.5px] tracking-[0.08em] text-ink-faint ${roomy ? "pb-0.5" : ""}`}>
-        {t.toUpperCase()}
+        {story ? <span className="flex flex-row items-center gap-1 text-[10.5px] tracking-normal text-ink-muted"><PageIcon glyph="◇" size={8} />{t}</span> : t.toUpperCase()}
         {sub && <span className="tracking-normal text-ink-muted">{` / ${sub}`}</span>}
       </div>
     );
@@ -667,22 +699,27 @@ export function TermCards(
     if (g === "none") return <div className="flex flex-col">{xs.map((x) => item(x, true))}{shellsHead}</div>;
     const by = new Map<string, typeof xs>();
     for (const x of xs) {
-      const k = g === "paths" ? `${x.project}\u0000${x.repo}` : x.project;
+      const k = g === "paths" ? `${x.project}\u0000${x.repo}` : g === "story" ? x.story : x.project;
       by.set(k, [...(by.get(k) ?? []), x]);
     }
+    // the folder each agent sits in under its project: its repo, or its story
+    const folder = (y: typeof xs[number]) => (g === "tree" ? y.repo : y.story);
     return (
       <div className="flex flex-col">
-        {[...by.values()].map((ys) => (
-          <div key={`${ys[0].project}/${g === "paths" ? ys[0].repo : ""}`} className="flex flex-col">
-            {head(ys[0].project, g === "paths" ? ys[0].repo : undefined)}
-            {g === "tree"
-              ? [...new Set(ys.map((y) => y.repo))].map((r) => (
+        {[...by].map(([k, ys]) => (
+          <div key={k} className="flex flex-col">
+            {g === "story" ? head(ys[0].story, undefined, true) : head(ys[0].project, g === "paths" ? ys[0].repo : undefined)}
+            {g === "tree" || g === "storytree"
+              ? [...new Set(ys.map(folder))].map((r) => (
                 <div key={r} className="flex flex-col">
-                  <div className="flex flex-row items-center gap-1 pt-0.5 text-[10.5px] text-ink-faint"><FolderIcon size={10} />{r}</div>
-                  <div className="ml-[5px] flex flex-col border-l border-line pl-1.5">{ys.filter((y) => y.repo === r).map((y) => item(y, false))}</div>
+                  <div className="flex flex-row items-center gap-1 pt-0.5 text-[10.5px] text-ink-faint">
+                    {g === "tree" ? <FolderIcon size={10} /> : <PageIcon glyph="◇" size={8} />}
+                    {r}
+                  </div>
+                  <div className="ml-[5px] flex flex-col border-l border-line pl-1.5">{ys.filter((y) => folder(y) === r).map((y) => item(y, g === "storytree"))}</div>
                 </div>
               ))
-              : ys.map((y) => item(y, g === "project"))}
+              : ys.map((y) => item(y, g === "project" || g === "story"))}
           </div>
         ))}
         {shellsHead}
@@ -849,13 +886,18 @@ export function TermCards(
           {pins.map((x) => agentRow(x, true))}
         </div>
       )}
-      {sections.map(({ key, project, repo, xs }) => (
+      {sections.map(({ key, project, repo, story, xs }) => (
         <div key={key} className={`flex flex-col ${gap}`}>
           {grouping !== "none" && (
             <div className={`group/head relative mb-0.5 ${GROUP_HEAD}`} onContextMenu={openMenu(`group:${key}`)}>
               {menu === `group:${key}` && (
                 <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
-                  {closeAgentsMenu(xs, ` in ${project ? projectName(board, project) : "no project"}${repo ? ` / ${repo}` : ""}`)}
+                  {closeAgentsMenu(
+                    xs,
+                    byStoryGroup
+                      ? ` in ${story ? story.title : "no story"}`
+                      : ` in ${project ? projectName(board, project) : "no project"}${repo ? ` / ${repo}` : ""}`,
+                  )}
                 </Popover>
               )}
               <button
@@ -866,22 +908,31 @@ export function TermCards(
                 title={`${folded.has(gkey(key)) ? "show this group" : "fold this group"} · right-click: close its agents`}
                 onClick={() => flip(folded, setFolded, gkey(key))}
               >
-                {project && <EntityIcon icon={board?.projects.find((p) => p.id === project)?.icon} size={14} />}
-                <span className="truncate">
-                  {label(project)}
+                {byStoryGroup
+                  ? story && storyMark(story, 12)
+                  : project && <EntityIcon icon={board?.projects.find((p) => p.id === project)?.icon} size={14} />}
+                <span className={`truncate ${byStoryGroup ? "min-w-[64px]" : ""}`}>
+                  {byStoryGroup
+                    ? story ? <span className="normal-case tracking-normal text-ink-soft">{story.title}</span> : "NO STORY"
+                    : label(project)}
                   {repo && <span className="normal-case tracking-normal text-ink-soft">{` / ${repo}`}</span>}
                 </span>
                 <FoldMark folded={folded.has(gkey(key))} />
+                {byStoryGroup && story && project && (
+                  <span className="ml-auto min-w-0 max-w-[35%] truncate text-[10.5px] normal-case tracking-normal text-ink-faint" title={`a story of ${projectName(board, project)}`}>
+                    {projectName(board, project)}
+                  </span>
+                )}
                 {xs.some(isWaiting) && (
-                  <span className="ml-auto tracking-normal tabular-nums text-wait" title="agents waiting on you">
+                  <span className={`${byStoryGroup && story && project ? "" : "ml-auto "}shrink-0 whitespace-nowrap tracking-normal tabular-nums text-wait`} title="agents waiting on you">
                     {xs.filter(isWaiting).length} waiting
                   </span>
                 )}
-                <span className={`${xs.some(isWaiting) ? "" : "ml-auto "}pr-1 tracking-normal tabular-nums text-ink-faint`}>
-                  {xs.length + (project ? windowed(project) : 0)}
+                <span className={`${xs.some(isWaiting) || (byStoryGroup && story && project) ? "" : "ml-auto "}pr-1 tracking-normal tabular-nums text-ink-faint`}>
+                  {xs.length + (project && !byStoryGroup ? windowed(project) : 0)}
                 </span>
               </button>
-              {project && !popped.has(project) && grouping !== "paths" && (
+              {project && !popped.has(project) && grouping !== "paths" && !byStoryGroup && (
                 <button
                   type="button"
                   id={`term-popout-${project}`}
@@ -917,10 +968,10 @@ export function TermCards(
               )}
             </div>
           )}
-          {project && popped.has(project) && (
+          {project && poppedHere(project) && (
             <PoppedLink n={windowed(project)} onShow={() => showGroupPopout(project)} title="show the window holding this project's agents" />
           )}
-          {!folded.has(gkey(key)) && !(project && popped.has(project)) && (grouping === "tree"
+          {!folded.has(gkey(key)) && !poppedHere(project) && (grouping === "tree"
             ? byRepo(xs.filter((x) => !older(x))).map(([r, rs]) =>
               r === null ? rs.map((x) => agentRow(x)) : (
                 <div key={r} className={`flex flex-col ${gap}`}>
@@ -932,9 +983,31 @@ export function TermCards(
                 </div>
               )
             )
+            : grouping === "storytree"
+            ? byStory(xs.filter((x) => !older(x))).map(([id, rs]) => {
+              const page = id ? pageOf.get(id) : undefined;
+              const fold = gkey(`${key}~${id ?? ""}`);
+              return (
+                <div key={id ?? ""} className={`flex flex-col ${gap}`}>
+                  <button
+                    type="button"
+                    className="group/fold flex flex-row items-center gap-1.5 px-2 pt-0.5 text-left text-[11.5px] text-ink-faint hover:text-ink-soft"
+                    aria-expanded={!folded.has(fold)}
+                    title={`${folded.has(fold) ? "show" : "fold"} the agents of ${page ? page.title : "no story"}`}
+                    onClick={() => flip(folded, setFolded, fold)}
+                  >
+                    {page ? storyMark(page, 10) : <span className="w-3 shrink-0" />}
+                    <span className="min-w-0 truncate">{page?.title ?? "No story"}</span>
+                    <FoldMark folded={folded.has(fold)} />
+                    <span className="ml-auto pr-1 tabular-nums">{rs.length}</span>
+                  </button>
+                  {!folded.has(fold) && <div className={`ml-[13px] flex flex-col ${gap} border-l border-line pl-1`}>{rs.map((x) => agentRow(x))}</div>}
+                </div>
+              );
+            })
             : xs.filter((x) => !older(x)).map((x) => agentRow(x)))}
           {/* the older ones in one list, newest first, each with its repo */}
-          {!folded.has(gkey(key)) && !(project && popped.has(project)) && xs.some(older) && (
+          {!folded.has(gkey(key)) && !poppedHere(project) && xs.some(older) && (
             <>
               {olderRow(key, xs.filter(older))}
               {olderOpen.has(key) &&
