@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { BoardData, BoardPage, ClaudeSession } from "../api";
 import { PageIcon, pageGlyph } from "../sessions/session-chips";
-import type { HostRef } from "../reconciler";
+import { type HostRef, useView } from "../reconciler";
 import { useRefreshAt } from "../app/clock";
 import { RecentList } from "../agents/RecentList";
 import { AgentRuns } from "../agents/AgentRuns";
@@ -64,7 +64,7 @@ const SAMPLE = [
 ];
 
 // The Terminals view's sidebar column: the agents running in Trame's shells (and outside it, from their card's
-// presence), grouped by project or not at all.
+// presence), grouped by project or not at all. With `popout`, the list of an agents' window (TermGroupPopout).
 export function TermCards(
   {
     board,
@@ -83,6 +83,7 @@ export function TermCards(
     onSelectHistory,
     agentRun,
     onSelectAgent,
+    popout,
   }: {
     board: BoardData | null;
     presence: AgentPresence;
@@ -100,11 +101,15 @@ export function TermCards(
     onSelectHistory: () => void;
     agentRun: string | null; // the agent-view run shown
     onSelectAgent: (run: string) => void;
+    // an agents' window: only its agents, no main-window sections; + opens its dock's dialog
+    popout?: { only: (x: TermSession) => boolean; onNew: () => void };
   },
 ) {
   const { terms: dockTerms, tabs, out } = useTermDock();
+  // the window this list is in: rows reveal and open shells there
+  const win = useView();
   // projects whose agents are in a window of their own (TermGroupPopout)
-  const popped = new Set(Object.values(out).flatMap((o) => (o.group ? [o.group] : [])));
+  const popped = new Set(popout ? [] : Object.values(out).flatMap((o) => (o.group ? [o.group] : [])));
   const [grouping, setGrouping] = useLocalStorage<Grouping>("trame:termGrouping", "tree", enumCodec(GROUPINGS));
   const [spacing, setSpacing] = useLocalStorage<Spacing>("trame:termSpacing", "comfortable", enumCodec(SPACINGS));
   const [tint, setTint] = useLocalStorage<Tint>("trame:termRunningTint", "live", enumCodec(TINTS));
@@ -160,12 +165,13 @@ export function TermCards(
   const followUps = (x: TermSession) => followUpsOf(x, started, terms, termSessions, isWaiting);
   // agents in their project's own window are listed there, not here
   const inWindow = (x: TermSession) => !!out[x.term]?.group;
+  const listed = (x: TermSession) => (popout ? popout.only(x) : !inWindow(x));
   // agents waiting on you stay in their project, first in it, and are counted in the header
-  const asking = termSessions.filter((x) => !inWindow(x) && isWaiting(x));
+  const asking = termSessions.filter((x) => listed(x) && isWaiting(x));
   // idle agents whose follow-ups have waited over a day: last in their section, the AGENTS header's menu suspends them
   const left = (x: TermSession) =>
     !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && isLeftOver(x, openCount(followUps(x)));
-  const running = termSessions.filter((x) => !inWindow(x))
+  const running = termSessions.filter(listed)
     .sort((a, b) => Number(isWaiting(b)) - Number(isWaiting(a)) || Number(left(a)) - Number(left(b)) || seen(b) - seen(a));
   const pins = running.filter((x) => pinned.has(x.id));
   // idle past the cut-off: folded into one row at the bottom of their section, opened per section until a reload
@@ -217,7 +223,7 @@ export function TermCards(
       if (!groups.has(key) && knownProjects.has(project)) groups.set(key, { key, project, repo: null, story: null, xs: [] });
     }
   }
-  const windowed = (project: string) => termSessions.filter((x) => inWindow(x) && out[x.term]?.group === project).length;
+  const windowed = (project: string) => popout ? 0 : termSessions.filter((x) => inWindow(x) && out[x.term]?.group === project).length;
   const last = (a: string | null, b: string | null, cmp: (a: string, b: string) => number) =>
     a === b ? 0 : a === null ? 1 : b === null ? -1 : cmp(a, b);
   const latestOf = (xs: TermSession[]) => Math.max(0, ...xs.map(seen));
@@ -249,11 +255,13 @@ export function TermCards(
   const label = (project: string | null) => (project ? projectName(board, project).toUpperCase() : "NO PROJECT");
   // agents running in a terminal outside Trame: a card's presence with no shell here, waiting ones first
   const shelled = new Set(Object.values(terms).map((t) => t.card));
-  const outside = live.filter((l) => cardOf.has(l.a.session_id) && !shelled.has(l.a.session_id)).sort((a, b) =>
+  const outside = popout ? [] : live.filter((l) => cardOf.has(l.a.session_id) && !shelled.has(l.a.session_id)).sort((a, b) =>
     Number(b.state === "waiting") - Number(a.state === "waiting")
   );
   const selectedCard = selected ? cardOf.get(selected) : undefined;
-  const everyShell = Object.values(terms);
+  // an agents' window: the shells of its own tabs
+  const held = new Set(tabs.flatMap((t) => leaves(t.root)));
+  const everyShell = Object.values(terms).filter((t) => !popout || held.has(t.id));
   // shells with no agent in them, running ones first
   const agentTerms = new Set(termSessions.map((x) => x.term));
   const plain = everyShell.filter((t) => !agentTerms.has(t.id)).sort((a, b) => Number(a.exited) - Number(b.exited));
@@ -404,7 +412,7 @@ export function TermCards(
                   });
                 }
                 : undefined}
-              onAgentView={x.agent === "claude"
+              onAgentView={!popout && x.agent === "claude"
                 ? () => terminalToRun(x.term).then((r) => onSelectAgent(r.id), (e: Error) => setLaunchError(e.message))
                 : undefined}
               onStop={() => void interruptTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
@@ -416,7 +424,7 @@ export function TermCards(
         )}
         {row(key, selectedTerm === x.term, () => {
           onSelectTerm(x.term, sessionLabel(x));
-          void revealTerminal(x.term).catch((e: Error) => setLaunchError(e.message));
+          void revealTerminal(x.term, win).catch((e: Error) => setLaunchError(e.message));
         }, (
           <>
             <span className="flex w-full flex-row items-center gap-2" title={`${x.agent} · ${x.id}`}>
@@ -466,7 +474,7 @@ export function TermCards(
           const open = attached.get(f.job);
           if (open && terms[open] && !terms[open].exited) {
             onSelectTerm(open, label);
-            return void revealTerminal(open);
+            return void revealTerminal(open, win);
           }
           const info = await launch({
             cwd: f.cwd ?? t?.cwd,
@@ -649,7 +657,7 @@ export function TermCards(
       )}
       {row(`shell:${t.id}`, selectedTerm === t.id, () => {
         onSelectTerm(t.id, t.title);
-        void revealTerminal(t.id).catch((e: Error) => setLaunchError(e.message));
+        void revealTerminal(t.id, win).catch((e: Error) => setLaunchError(e.message));
       }, (
         <span className="flex w-full flex-row items-center gap-2" title={t.cwd}>
           <span className="w-[7px] shrink-0 text-center font-mono text-[10px] leading-none text-ink-faint">$</span>
@@ -660,7 +668,7 @@ export function TermCards(
     </div>
   );
   const gkey = (key: string | null) => `${grouping}:${key ?? ""}`;
-  const agents = termSessions.length + outside.length;
+  const agents = (popout ? running.length : termSessions.length) + outside.length;
   // the sliders menu's picture of the list: the first agents (else a sample) as `g` and `space` lay them out
   const preview = (g: Grouping, more: Record<string, string>) => {
     const real = running.slice(0, 3).map((x) => {
@@ -730,7 +738,7 @@ export function TermCards(
   const launch = async (opts: Parameters<typeof openTerminal>[0]) => {
     setLaunchError("");
     try {
-      const info = await openTerminal(opts);
+      const info = await openTerminal(opts, null, win);
       onSelectTerm(info.id, info.title);
       return info;
     } catch (error) {
@@ -799,7 +807,7 @@ export function TermCards(
         </button>
         {menu === "agents-header" && (
           <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
-            {closeAgentsMenu(termSessions)}
+            {closeAgentsMenu(popout ? running : termSessions)}
           </Popover>
         )}
         {leftOver.length > 0 && (
@@ -819,7 +827,7 @@ export function TermCards(
         )}
         <button
           type="button"
-          onClick={() => setNewOpen(true)}
+          onClick={() => (popout ? popout.onNew() : setNewOpen(true))}
           title="New terminal or agent (Ctrl+T)"
           aria-label="New terminal or agent"
           id="agents-new-terminal"
@@ -932,7 +940,7 @@ export function TermCards(
                   {xs.length + (project && !byStoryGroup ? windowed(project) : 0)}
                 </span>
               </button>
-              {project && !popped.has(project) && grouping !== "paths" && !byStoryGroup && (
+              {project && !popout && !popped.has(project) && grouping !== "paths" && !byStoryGroup && (
                 <button
                   type="button"
                   id={`term-popout-${project}`}
@@ -1033,7 +1041,7 @@ export function TermCards(
           {!folded.has("outside") && outside.map(outsideRow)}
         </div>
       )}
-      {fleet.filter((d) => d.agents.length > 0).map((d) => {
+      {!popout && fleet.filter((d) => d.agents.length > 0).map((d) => {
         const by = new Map<string | null, RemoteAgent[]>();
         for (const a of [...d.agents].sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting))) {
           by.set(remoteProject(a), [...(by.get(remoteProject(a)) ?? []), a]);
@@ -1094,8 +1102,12 @@ export function TermCards(
           {shellsOpen && plain.map(shellRow)}
         </div>
       )}
-      <AgentRuns selected={agentRun} onSelect={onSelectAgent} />
-      <RecentList board={board} selected={recent} history={history} onSelect={onSelectRecent} onHistory={onSelectHistory} />
+      {!popout && (
+        <>
+          <AgentRuns selected={agentRun} onSelect={onSelectAgent} />
+          <RecentList board={board} selected={recent} history={history} onSelect={onSelectRecent} onHistory={onSelectHistory} />
+        </>
+      )}
       {linkFor && (
         <LinkCardDialog
           board={board}
