@@ -20,7 +20,7 @@ import { PresenceCard } from "./AgentPresenceSection";
 import { KeymapSettings } from "./KeymapSettings";
 import { SCALES, setAppearance, useScale, useTheme, type Theme } from "./preferences";
 import {
-  Card, type Find, Row, SETTINGS_FIND, SETTINGS_SAVED, SettingsPage, track, useSave, useSaved,
+  Card, type Find, Row, SETTINGS_FIND, SETTINGS_SAVED, SettingsPage, Toggle, track, useSave, useSaved,
 } from "./settings-ui";
 import { TerminalCards } from "./TerminalPreferences";
 
@@ -63,6 +63,12 @@ const S = {
   activity: { page: "agents", label: "Activity line", help: "Under the todo: what the agent is doing.", words: "presence" },
   rowStyle: { page: "agents", label: "Row", help: "How the todo's row moves while an agent works.", words: "presence tint timer animation" },
   liveStale: { page: "agents", label: "Live, then stale", help: "Minutes since an agent was last seen before it shows as live, then as stale.", words: "presence" },
+  agySandbox: {
+    page: "agents",
+    label: "Gemini sandbox + skip permissions",
+    help: "Start Gemini with --sandbox --dangerously-skip-permissions. Right-click a Gemini agent › Restart with… to change one.",
+    words: "agy gemini sandbox yolo dangerously skip permissions approve",
+  },
   foldOlder: { page: "agents", label: "Fold idle agents after", help: "In the sidebar, agents idle longer than this fold into one row at the bottom of their project.", words: "older hide collapse sidebar stale" },
   relay: { page: "agents", label: "Manage the relay with Trame", words: "agent relay" },
   hub: { page: "hub", label: "Hub address", help: "The hub's API URL.", words: "sync url" },
@@ -401,6 +407,14 @@ function AgentsPage({ data, saver, local }: PageProps) {
       <ClaudeAccountsCard />
       {data && <PresenceCard value={data.agentPresence} status={saver.status}
         onSave={(id, agentPresence) => void saver.save(id, { agentPresence }).then((ok) => ok && notifyPresenceSettings(agentPresence))} />}
+      {data && (
+        <Card title="GEMINI">
+          <Row id="agySandbox" label={S.agySandbox.label} help={S.agySandbox.help} scope="machine" status={saver.status("agySandbox")}>
+            <AgySandboxToggle on={!!data.agySandboxSkipPermissions}
+              onChange={(v) => void saver.save("agySandbox", { agySandboxSkipPermissions: v })} />
+          </Row>
+        </Card>
+      )}
       <Card title="IN THE SIDEBAR">
         <Row id="foldOlder" label={S.foldOlder.label} help={S.foldOlder.help} scope="browser" status={local.status("foldOlder")}>
           <div className={track}>
@@ -419,6 +433,12 @@ function AgentsPage({ data, saver, local }: PageProps) {
       <RelayCard />
     </SettingsPage>
   );
+}
+
+// shown at once, then saved; the saved settings come back on the next load
+function AgySandboxToggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
+  const [value, setValue] = useState(on);
+  return <Toggle id="settings-agy-sandbox" on={value} onChange={(v) => (setValue(v), onChange(v))} />;
 }
 
 // connecting tests the hub first, then saves and syncs: a half-typed address is never saved

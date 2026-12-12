@@ -16,7 +16,7 @@ import { type AgentPresence, type Live } from "../agents/presence";
 import { GroupMenu } from "./GroupMenu";
 import { Elapsed } from "../app/WorkingNow";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
-import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, StopIcon, TerminalIcon } from "../ui/icons";
+import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TerminalIcon } from "../ui/icons";
 import { fmtMem } from "../ui/ui";
 import Icon from "../components/lucide";
 import { AgentIcon, appConfirm, EntityIcon, MenuRow, Popover, PresenceDot, SECTION_LABEL } from "./controls";
@@ -24,6 +24,7 @@ import { BOOL_CODEC, enumCodec, SET_CODEC, useLocalStorage } from "./preferences
 import { AdviceCard, ChildCard, ForkCard, SubagentCard, useChildHover, WorkerCard } from "./ChildCard";
 import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
+import { RestartAgy } from "./RestartAgy";
 import { runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
 import { FollowBar } from "./FollowBar";
@@ -126,6 +127,7 @@ export function TermCards(
   const [newOpen, setNewOpen] = useState(false);
   const [linkFor, setLinkFor] = useState<string | null>(null); // the shell to link to a card
   const [menu, setMenu] = useState<string | null>(null); // the agent row right-clicked
+  const [restartFor, setRestartFor] = useState<string | null>(null); // the Gemini row whose menu shows Restart with…
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | undefined>(); // where it was right-clicked
   const leftOverButton = useRef<HostRef>(null);
   const { live } = presence;
@@ -382,7 +384,12 @@ export function TermCards(
           setMenu(key);
         }}
       >
-        {menu === key && (
+        {menu === key && restartFor === key && (
+          <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => (setMenu(null), setRestartFor(null))} className="w-60 p-1">
+            <RestartAgy term={x.term} done={() => (setMenu(null), setRestartFor(null))} />
+          </Popover>
+        )}
+        {menu === key && restartFor !== key && (
           <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
             <AgentMenu
               x={x}
@@ -410,6 +417,7 @@ export function TermCards(
               onStop={() => void interruptTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
               onSuspend={() => void suspendTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
               onResume={() => void resumeTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
+              onRestart={x.agent === "agy" ? () => (setMenu(key), setRestartFor(key)) : undefined}
               onClose={() => void closeShell(x.term)}
             />
           </Popover>
@@ -1221,7 +1229,7 @@ const STATE_LABEL: Record<MenuState, string> = { idle: "Idle", working: "Working
 const STATE_DOT: Record<MenuState, string> = { idle: "bg-ink-faint", working: "bg-live", waiting: "bg-wait", suspended: "border border-dashed border-ink-faint", asleep: "border border-dashed border-ink-faint" };
 
 // an agent row's right-click menu: its state and memory, then workspace, conversation and process actions
-export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onAgentView, onStop, onSuspend, onResume, onClose, keys }: {
+export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onAgentView, onStop, onSuspend, onResume, onRestart, onClose, keys }: {
   x: Pick<TermSession, "rss">;
   state: MenuState;
   since: string | null;
@@ -1234,6 +1242,7 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
   onStop: () => void;
   onSuspend: () => void;
   onResume: () => void;
+  onRestart?: () => void; // Gemini: pick its flags, then stop it and start it again
   onClose: () => void;
   keys?: boolean;
 }) {
@@ -1278,6 +1287,9 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
           ? "answer it first"
           : "stop the agent to free its memory; opening the tab or typing in it resumes the same conversation",
       },
+    ...(onRestart && !asleep
+      ? [{ id: "restart", label: "Restart with…", icon: <RestartIcon />, combo: { key: "r", label: "R" }, run: onRestart, group: 2, title: "stop it, even mid-turn, and start it again on this conversation: sandbox, skip permissions" }]
+      : []),
     { id: "close", label: "Close shell", icon: <CloseIcon />, combo: { key: "w", mod: true, label: `${MOD}W` }, run: onClose, tone: "danger", group: 2 },
   ];
   return (
