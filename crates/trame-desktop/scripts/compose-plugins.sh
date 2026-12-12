@@ -33,6 +33,10 @@ cd "$repo"
 export CARGO_HOME=${CARGO_HOME:-"$main/.build/cargo"} CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 export CARGO_NET_GIT_FETCH_WITH_CLI=true
 export HERMES_BUILD_DIR=${HERMES_BUILD_DIR:-"$main/.build/hermes"}
+# a local build skips LTO and splits crates across codegen units (as rust-package.sh does); TRAME_FULL_RELEASE=1 keeps both
+if [[ -z "${TRAME_FULL_RELEASE:-}" ]]; then
+  export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+fi
 "$project_dir/scripts/build-hermes.sh"
 
 # copy files with their mtimes, which Cargo fingerprints path crates by
@@ -137,20 +141,27 @@ npm ci --prefix "$stage/trame/crates/trame-desktop/ui" --prefer-offline --cache 
 mkdir -p "$repo/.scratch"
 ln -sfnT "$(realpath "$repo/.scratch")" "$stage/trame/.scratch"
 
-# Another source can carry older mtimes than the last build: rebuild the path crates then.
+# git archive stamps the backend's crates with their commit's time, which can predate the last build: rebuild them
+# when the source changes (crates/trame-desktop, compat crates included, is copied with its checkout's mtimes). The
+# marker is written only after a build succeeds, so an interrupted one cleans again; a crate this source lacks is skipped.
 if [[ $(cat "$stage/source" 2>/dev/null) != "$source" ]]; then
-  (cd "$stage/trame" && cargo clean --release --target-dir "$stage/target" -p gpui -p taffy -p blade-graphics -p xattr \
-    -p trame-desktop -p trame-local -p trame-core -p trame-protocol 2>/dev/null || true)
-  echo "$source" > "$stage/source"
+  rm -f "$stage/source"
+  for crate in trame-local trame-core trame-protocol trame-cli trame-sandbox-relay; do
+    if (cd "$stage/trame" && cargo pkgid "$crate" >/dev/null 2>&1); then
+      (cd "$stage/trame" && cargo clean --release --target-dir "$stage/target" -p "$crate")
+    fi
+  done
 fi
+# the helpers the backend runs from next to its binary, from its own source, in the same build: shared crates compile once
+packages=(-p trame-desktop)
+[[ -n $out ]] && packages+=(-p trame-cli -p trame-sandbox-relay)
 (cd "$stage/trame" && TRAME_DESKTOP_PLUGINS_BUNDLE="$web/dist-plugins/plugins.js" \
-  cargo build --release -p trame-desktop --target-dir "$stage/target")
+  cargo build --release "${packages[@]}" --target-dir "$stage/target")
+echo "$source" > "$stage/source"
 binary="$stage/target/release/trame-desktop"
 if [[ -n $out ]]; then
-  # the helpers the backend runs from next to its binary, from its own source
   triple=$(rustc -vV | sed -n 's/^host: //p')
-  (cd "$stage/trame" && cargo build --release -p trame-cli -p trame-sandbox-relay --target-dir "$stage/target" &&
-    bash scripts/fetch-agent-relay.sh "$stage/package" "$triple")
+  (cd "$stage/trame" && bash scripts/fetch-agent-relay.sh "$stage/package" "$triple")
   mkdir -p "$(dirname "$out")"
   cp -f "$binary" "$out.tmp"
   mv -f "$out.tmp" "$out"
