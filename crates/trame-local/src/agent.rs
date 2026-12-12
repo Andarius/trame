@@ -1136,6 +1136,8 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
     let Some(cwd) = agent.cwd.map(PathBuf::from).filter(|p| p.is_dir()) else {
         return json_response(409, json!({"error":"the conversation's folder is gone"}));
     };
+    // held: the agent's clean exit closes its shell, and a failed start resumes it in one like it
+    let shell = crate::pty::get(term);
     // the first Ctrl+C clears a draft, the next ones exit an idle prompt
     for _ in 0..4 {
         if !alive(agent.pid) {
@@ -1172,7 +1174,11 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
         };
         if let Some(cmd) = cmd {
             let cmd = crate::settings::agy_command(&native.root, &cmd);
-            crate::pty::type_into(term, format!("{cmd}\r").as_bytes());
+            if let Some(shell) = &shell {
+                if let Err(e) = shell.type_or_reopen(&cmd) {
+                    eprintln!("agent view: could not resume {label} in a shell: {e:#}");
+                }
+            }
         }
     }
     started

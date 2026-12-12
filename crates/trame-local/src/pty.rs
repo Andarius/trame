@@ -302,7 +302,7 @@ impl Term {
         }
         if let Some(command) = command {
             self.task.store(true, Ordering::SeqCst);
-            self.write(format!(" {command}\r").as_bytes());
+            self.write(format!(" {command} && exit\r").as_bytes());
         }
         true
     }
@@ -355,10 +355,7 @@ pub fn spawn(
     cmd.args(["-l", "-i"]);
     if let Some(command) = command {
         cmd.arg("-c");
-        cmd.arg(format!(
-            "{command}; exec {} -l -i",
-            crate::terminal::shq(&shell)
-        ));
+        cmd.arg(agent_script(command, &crate::terminal::shq(&shell)));
     }
     cmd.cwd(cwd);
     // launched from an agent session, Trame inherits its env: an agent started here would
@@ -2107,6 +2104,32 @@ pub(crate) async fn agent_in_shell(term: &str) -> Option<ShellAgent> {
         idle: !r.session.busy && r.session.waiting.is_none(),
         id,
     })
+}
+
+/// A shell's `-c` script for `command`: a clean exit (`/exit`) ends the shell and so its tab; a crash or a
+/// stop (suspend, restart) leaves an interactive shell behind.
+fn agent_script(command: &str, shell: &str) -> String {
+    format!("{command} || exec {shell} -l -i")
+}
+
+impl Term {
+    /// Types `command` into this shell, or runs it in a new shell like this one when the agent's exit closed it.
+    pub(crate) fn type_or_reopen(&self, command: &str) -> anyhow::Result<()> {
+        if !self.exited() {
+            self.write(format!("{command}\r").as_bytes());
+            return Ok(());
+        }
+        let card = self.card.lock().unwrap().clone();
+        spawn(
+            None,
+            &self.cwd,
+            Some(command),
+            &self.title,
+            card,
+            self.project.clone(),
+        )
+        .map(|_| ())
+    }
 }
 
 /// Type `data` into shell `term`, as its keyboard would.
@@ -3889,17 +3912,22 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_whose_task_ended_is_a_leftover_and_a_plain_one_is_not() {
+    fn a_task_that_exits_cleanly_ends_its_shell_and_a_failed_one_leaves_it() {
         let cwd = std::env::temp_dir().to_string_lossy().into_owned();
-        let task = super::spawn(None, &cwd, Some("true"), "task", None, None).unwrap();
+        let clean = super::spawn(None, &cwd, Some("true"), "clean", None, None).unwrap();
+        let failed = super::spawn(None, &cwd, Some("false"), "failed", None, None).unwrap();
         let plain = super::spawn(None, &cwd, None, "plain", None, None).unwrap();
-        let done = (0..100).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            task.task_done()
-        });
-        assert!(done);
+        let within = |ok: &dyn Fn() -> bool| {
+            (0..100).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                ok()
+            })
+        };
+        assert!(within(&|| clean.exited()));
+        assert!(within(&|| failed.task_done()));
+        assert!(!failed.exited());
         assert!(!plain.task_done());
-        for t in [task, plain] {
+        for t in [failed, plain] {
             t.signal(libc::SIGKILL);
         }
     }
