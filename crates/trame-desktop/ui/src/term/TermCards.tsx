@@ -9,8 +9,8 @@ import { PageIcon, pageGlyph } from "../sessions/session-chips";
 import { type HostRef, useView } from "../reconciler";
 import { useRefreshAt } from "../app/clock";
 import { RecentList } from "../agents/RecentList";
-import { AgentRuns } from "../agents/AgentRuns";
-import { terminalToRun } from "../agents/agent-run";
+import { deleteRun, runToTerminal, terminalToRun, useAgentRuns } from "../agents/agent-run";
+import type { RunSummary } from "../agents/agent-run-state";
 import { AccountDot } from "../agents/claude-accounts";
 import { type AgentPresence, type Live } from "../agents/presence";
 import { GroupMenu } from "./GroupMenu";
@@ -31,7 +31,7 @@ import { FollowBar } from "./FollowBar";
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
 import { claudeEnv, claudeFork } from "./shell-quote";
-import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, setTermDrag, showGroupPopout, type Fork, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, setTermDrag, showGroupPopout, type Fork, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), by story, by
 // project with a folder per story, or not at all
@@ -139,13 +139,16 @@ export function TermCards(
   const agentOf = new Map<string, Live>(live.map((l) => [l.a.session_id, l]));
   const cardOf = new Map(board?.sessions.map((s) => [s.id, s]));
   const knownProjects = new Set(board?.projects.map((p) => p.id));
-  const termSessions = useTermSessions();
+  // the agent view's runs (not a bot's) listed among the agents, as stand-in shells `run:<id>`
+  const viewRuns = useAgentRuns(!popout).filter((r) => !r.bot);
+  const shellSessions = useTermSessions();
+  const termSessions = [...shellSessions, ...viewRuns.map(runSession)];
   // a shell opened before its agent's card existed: linked through the agent's session id
   const byAgent = new Map([
     ...(board?.sessions.flatMap((s): [string, string][] => (s.claude_id ? [[s.claude_id, s.id]] : [])) ?? []),
     ...live.flatMap((l): [string, string][] => (l.a.agent_id ? [[l.a.agent_id, l.a.session_id]] : [])),
   ]);
-  const terms = { ...dockTerms };
+  const terms = { ...dockTerms, ...Object.fromEntries(viewRuns.map((r) => [`${RUN}${r.id}`, runInfo(r)])) };
   for (const x of termSessions) {
     const t = terms[x.term], c = byAgent.get(x.id);
     if (t && !t.card && c) terms[x.term] = { ...t, card: c };
@@ -156,7 +159,7 @@ export function TermCards(
   const cards = new Map<string, () => React.ReactNode>();
   const fleet = usePolledItems(termFleet, FLEET_POLL_MS);
   // each agent's /fork jobs, /advices runs and subagents (polled with the Runs tool window)
-  const runs = runsBySession(usePolledRuns(termSessions.filter((x) => x.agent === "claude").map((x) => x.id)), termSessions);
+  const runs = runsBySession(usePolledRuns(shellSessions.filter((x) => x.agent === "claude").map((x) => x.id)), shellSessions);
   // the hooks report model, step and question per card: an agent gets its shell's card's
   const liveOf = (x: TermSession) => {
     const c = terms[x.term]?.card;
@@ -303,7 +306,7 @@ export function TermCards(
   // asks first, listing the shells it will close
   const closeShells = async (ids: string[], msg = `Close these ${agentsN(ids.length)}? ${STAY}`) => {
     if (!(await appConfirm(msg, "Close all", null, shellList(ids)))) return;
-    await Promise.all(ids.map((id) => closeTerminal(id)));
+    await Promise.all(ids.map((id) => (isRun(id) ? deleteRun(id.slice(RUN.length)) : closeTerminal(id))));
   };
   // a header's right-click menu: close the sleeping agents under it, or all of them
   const closeAgentsMenu = (xs: TermSession[], where = "") => {
@@ -354,7 +357,7 @@ export function TermCards(
   const row = (key: string, active: boolean, onClick: () => void, children: React.ReactNode) => (
     <button
       key={key}
-      id={key.startsWith("out:") ? `agent-card-${key.slice(4)}` : key.startsWith("term:") ? `term-agent-${key.split(":")[1]}` : undefined}
+      id={key.startsWith("out:") ? `agent-card-${key.slice(4)}` : key.startsWith("term:") ? `term-agent-${key.split(":")[1]}` : key.startsWith("run:") ? `agent-run-${key.slice(4)}` : undefined}
       type="button"
       onClick={onClick}
       className={`flex w-full flex-col rounded-md px-2 ${spacing === "compact" ? "py-1" : "py-2"} text-left text-[12.5px] ${
@@ -372,6 +375,7 @@ export function TermCards(
       : <PresenceDot size="md" state={waiting ? "waiting" : working ? "working" : "off"} className="shrink-0" />;
   // one agent running in a Trame shell
   const agentRow = (x: TermSession, flat = false) => {
+    if (isRun(x.term)) return runRow(x, flat);
     const key = `term:${x.term}:${x.id}`;
     const l = liveOf(x);
     const fu = followUps(x);
@@ -465,6 +469,58 @@ export function TermCards(
   };
   // a child row's hover target, measured so the card can sit beside it
   const childRow = hover.row;
+  // an agent view run, among the agents: a click opens it there, its menu continues it in a terminal
+  const runRow = (x: TermSession, flat: boolean) => {
+    const id = x.term.slice(RUN.length);
+    const key = `run:${id}`;
+    const working = x.busy;
+    const toTerminal = () =>
+      runToTerminal(id).then((r) => {
+        onSelectTerm(r.term, sessionLabel(x));
+        return revealTerminal(r.term, win);
+      }).catch((e: Error) => setLaunchError(e.message));
+    const items: ActionItem[] = [
+      {
+        id: "terminal",
+        label: "Continue in terminal",
+        icon: <TerminalIcon />,
+        combo: { key: "t", label: "T" },
+        run: working ? undefined : toTerminal,
+        pill: working ? { text: "Working", tone: "live" } : undefined,
+        group: 0,
+        title: working ? "let it finish first" : "stop this run and resume the same conversation in a Trame shell",
+      },
+      {
+        id: "close",
+        label: "Close run",
+        icon: <CloseIcon />,
+        run: () => void deleteRun(id).catch((e: Error) => setLaunchError(e.message)),
+        tone: "danger",
+        group: 1,
+        title: "stop the agent and remove the run",
+      },
+    ];
+    return (
+      <div key={key} className={`group/row relative ${x.waiting ? "rounded-md bg-wait/[0.14]" : working ? TINT_BG[tint] : ""}`}
+        title="in the agent view · right-click: continue in terminal, close" onContextMenu={openMenu(key)}>
+        {menu === key && (
+          <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
+            <ActionMenu head={{ label: `Agent view · ${working ? "working" : x.waiting ? "failed" : "idle"}` }} items={items} done={() => setMenu(null)} />
+          </Popover>
+        )}
+        {row(key, agentRun === id, () => onSelectAgent(id), (
+          <>
+            <span className="flex w-full flex-row items-center gap-2">
+              {dot(!!x.waiting, working, false)}
+              <span className="min-w-0 flex-1 truncate">{sessionLabel(x)}</span>
+              <span className="shrink-0 text-ink-faint" title="runs in the agent view"><AgentViewIcon size={11} /></span>
+            </span>
+            <AgentLine x={x} repo={flat || grouping === "project" || grouping === "story" || grouping === "storytree" || grouping === "none" ? repoOf(x) : null} />
+          </>
+        ))}
+      </div>
+    );
+  };
   // a `/fork` of `x` running in the background: a click attaches to it in a new shell, or shows the one attached
   const forkRow = (f: Fork, x: TermSession) => {
     const t = terms[x.term];
@@ -952,7 +1008,7 @@ export function TermCards(
                 <button
                   type="button"
                   id={`term-popout-${project}`}
-                  onClick={() => popOutGroup(project, termSessions.filter((x) => projectOf(x) === project).map((x) => x.term))}
+                  onClick={() => popOutGroup(project, shellSessions.filter((x) => projectOf(x) === project).map((x) => x.term))}
                   title="move this project's agents to a window of their own"
                   aria-label={`Open ${label(project)} in its own window`}
                   className="-my-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-muted opacity-0 hover:bg-active-row hover:text-ink focus-visible:opacity-100 group-hover/head:opacity-100"
@@ -1112,7 +1168,6 @@ export function TermCards(
       )}
       {!popout && (
         <>
-          <AgentRuns selected={agentRun} onSelect={onSelectAgent} />
           <RecentList board={board} selected={recent} history={history} onSelect={onSelectRecent} onHistory={onSelectHistory} />
         </>
       )}
@@ -1133,6 +1188,24 @@ export function TermCards(
     </div>
   );
 }
+
+// an agent view run as a shell of the list: its folder, project and repo come from its cwd
+const RUN = "run:";
+const isRun = (term: string) => term.startsWith(RUN);
+const runSession = (r: RunSummary): TermSession => ({
+  term: `${RUN}${r.id}`,
+  agent: r.provider ?? "claude",
+  id: r.sessionId || r.id,
+  name: r.cwd.split("/").pop() || r.cwd,
+  named: false,
+  busy: r.status === "busy" || r.status === "interrupting" || r.status === "starting",
+  waiting: r.status === "failed" ? "failed" : null,
+  started_at: null,
+  updated_at: null,
+  done: false,
+  account: r.account ?? undefined,
+});
+const runInfo = (r: RunSummary): TermInfo => ({ id: `${RUN}${r.id}`, title: r.cwd.split("/").pop() || r.cwd, cwd: r.cwd, card: null, project: null, exited: false });
 
 const FLEET_POLL_MS = 5_000;
 type RemoteAgent = {
