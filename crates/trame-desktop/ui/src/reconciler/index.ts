@@ -8,7 +8,7 @@ import {
 import { createElement } from "react";
 import { flushLayoutEffects } from "./layout";
 import {
-  hostEvents, command, rect, zeroRect, type Rect, dispatchWindowKey, dataTransfer, receiveClipboard, receiveImage, receiveSave,
+  hostEvents, windowEvents, command, rect, zeroRect, type Rect, dispatchWindowKey, dataTransfer, receiveClipboard, receiveImage, receiveSave,
   receiveResolvedTheme, pickedFiles, activeWindowNode, receiveActiveWindow, subscribeActiveWindow,
 } from "./services";
 
@@ -489,6 +489,7 @@ export function textInputFocused() {
   return focusedInput !== undefined;
 }
 hostEvents.dispatchEvent = (nodeId, name, payloadJSON) => {
+  if (typeof nodeId !== "number") return windowEvents.dispatchEvent(nodeId as unknown as Event);
   const payload = JSON.parse(payloadJSON);
   if (name === "hostLayout") {
     const next = new Set<ElementNode>();
