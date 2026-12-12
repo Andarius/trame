@@ -501,6 +501,10 @@ export const interruptTerminal = (id: string) => call(`/api/term/${id}/interrupt
 // stop an idle agent to free its memory; the tab sleeps and resume reopens the same conversation
 export const suspendTerminal = (id: string) => call(`/api/term/${id}/suspend`, { method: "POST" });
 export const resumeTerminal = (id: string) => call(`/api/term/${id}/resume`, { method: "POST" });
+// Gemini stopped, in any state, and started again on its conversation with these flags
+export type AgyFlags = { sandbox: boolean; skipPermissions: boolean };
+export const restartAgy = (id: string, flags: AgyFlags) =>
+  call(`/api/term/${id}/restart`, { method: "POST", body: JSON.stringify(flags) });
 
 export async function closeTab(tabId: string) {
   const t = state.tabs.find((x) => x.id === tabId);

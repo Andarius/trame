@@ -234,6 +234,7 @@ export type Settings = {
   authorAvatar: string;
   agentPresence: AgentPresenceSettings;
   terminalLimit: number; // the most awake shells at once (suspended tabs don't count); the server clamps it to 8–256
+  agySandboxSkipPermissions?: boolean; // Gemini starts with --sandbox --dangerously-skip-permissions
   boardViews: BoardView[]; // saved session queries, this machine only
 };
 // mirrors app/files.ts — the server fills defaults and clamps
@@ -329,6 +330,7 @@ export const patchSettings = (
     authorAvatar?: string;
     agentPresence?: AgentPresenceSettings;
     terminalLimit?: number;
+    agySandboxSkipPermissions?: boolean;
     boardViews?: BoardView[];
   },
 ) =>

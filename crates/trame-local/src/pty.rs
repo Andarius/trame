@@ -291,9 +291,9 @@ impl Term {
                 .unwrap()
                 .as_ref()
                 .and_then(|p| p.parent().map(Path::to_path_buf));
-            resume_command(&agent).map(|cmd| {
-                root.as_deref()
-                    .map_or(cmd.clone(), |r| crate::settings::agy_command(r, &cmd))
+            resume_command(&agent).map(|cmd| match (agent.agy, root.as_deref()) {
+                (None, Some(r)) => crate::settings::agy_command(r, &cmd),
+                _ => cmd,
             })
         };
         drop(state);
@@ -951,11 +951,36 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             let Some(term) = get(id) else {
                 return json_response(404, json!({"error":"not found"}));
             };
-            match crate::blocking::spawn(move || suspend(&term)).await {
+            match crate::blocking::spawn(move || suspend(&term, None)).await {
                 Ok(Ok(())) => json_response(200, json!({"ok":true})),
                 Ok(Err(e)) => json_response(409, json!({"error":e})),
                 Err(_) => json_response(500, json!({"error":"suspend failed"})),
             }
+        }
+        // stop Gemini, even mid-turn, and start it again on the same conversation with the flags picked
+        (Method::POST, ["", "api", "term", id, "restart"]) => {
+            let Some(term) = get(id) else {
+                return json_response(404, json!({"error":"not found"}));
+            };
+            let Ok(bytes) = axum::body::to_bytes(req.into_body(), 64 * 1024).await else {
+                return json_response(400, json!({"error":"body unavailable"}));
+            };
+            let Ok(flags) = serde_json::from_slice::<AgyFlags>(&bytes) else {
+                return json_response(400, json!({"error":"expected {sandbox, skipPermissions}"}));
+            };
+            let stopping = term.clone();
+            match crate::blocking::spawn(move || suspend(&stopping, Some(flags))).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => return json_response(409, json!({"error":e})),
+                Err(_) => return json_response(500, json!({"error":"restart failed"})),
+            }
+            if !term.wake().await {
+                return json_response(
+                    409,
+                    json!({"error":"stopped, but another job is in the foreground: choose Resume"}),
+                );
+            }
+            json_response(200, json!({"ok":true}))
         }
         (Method::POST, ["", "api", "term", id, "resume"]) => {
             let Some(term) = get(id) else {
@@ -977,8 +1002,8 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
     }
 }
 
-/// Stops the idle agent in `term` and leaves the tab asleep on its session.
-fn suspend(term: &Term) -> Result<(), &'static str> {
+/// Stops the idle agent in `term` and leaves the tab asleep on its session; `restart`: Gemini, in any state, to wake with these flags.
+fn suspend(term: &Term, restart: Option<AgyFlags>) -> Result<(), &'static str> {
     let shell = term
         .pid
         .and_then(|pid| u32::try_from(pid).ok())
@@ -998,7 +1023,12 @@ fn suspend(term: &Term) -> Result<(), &'static str> {
     let osc = term.foreground_record(&state);
     let (pid, mut agent, known) =
         active_agent(term, osc, &running).ok_or("no agent to suspend in this shell")?;
-    if known.is_some_and(|r| r.session.busy || r.session.waiting.is_some()) {
+    if let Some(flags) = restart {
+        if agent.kind != "agy" || agent.osc.is_some() {
+            return Err("only Gemini restarts with other flags");
+        }
+        agent.agy = Some(flags);
+    } else if known.is_some_and(|r| r.session.busy || r.session.waiting.is_some()) {
         return Err("the agent is working or waiting on you");
     }
     state.suspending = true;
@@ -1016,10 +1046,14 @@ fn suspend(term: &Term) -> Result<(), &'static str> {
             .ok_or("the program withdrew its resume record")?;
         osc.record = latest.record;
     }
-    agent.suspended = true;
+    agent.suspended = restart.is_none();
     state.asleep = Some(agent);
     drop(state);
-    term.push(b"\r\n\x1b[2m[trame] suspended to free memory: press any key here, or choose Resume, to bring it back\x1b[0m\r\n");
+    term.push(if restart.is_some() {
+        b"\r\n\x1b[2m[trame] restarting Gemini with the flags picked\x1b[0m\r\n".as_slice()
+    } else {
+        b"\r\n\x1b[2m[trame] suspended to free memory: press any key here, or choose Resume, to bring it back\x1b[0m\r\n"
+    });
     save_now(false);
     Ok(())
 }
@@ -2456,6 +2490,29 @@ struct SavedAgent {
     suspended: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     osc: Option<ResumeRecord>,
+    /// Gemini's flags picked at a restart, in place of the settings' default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agy: Option<AgyFlags>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgyFlags {
+    sandbox: bool,
+    skip_permissions: bool,
+}
+
+impl AgyFlags {
+    fn args(self) -> String {
+        [
+            (self.sandbox, "--sandbox "),
+            (self.skip_permissions, "--dangerously-skip-permissions "),
+        ]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, flag)| *flag)
+        .collect()
+    }
 }
 
 fn active_agent<'a>(
@@ -2482,6 +2539,7 @@ fn active_agent<'a>(
         named: known.is_some_and(|r| r.session.named),
         suspended: false,
         osc: osc.map(ResumeRecord::capture),
+        agy: None,
     };
     if saved.osc.is_none() && resume_command(&saved).is_none() {
         return None;
@@ -2634,7 +2692,10 @@ fn resume_command(agent: &SavedAgent) -> Option<String> {
             crate::claude_accounts::resume_prefix(id)
         )),
         "codex" => Some(format!("codex resume {id}")),
-        "agy" => Some(format!("agy --resume {id}")),
+        "agy" => Some(format!(
+            "agy {}--resume {id}",
+            agent.agy.map(AgyFlags::args).unwrap_or_default()
+        )),
         _ => None,
     }
 }
@@ -3283,11 +3344,11 @@ fn parse_ghostty(config: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentSession, Outside, Saved, SavedAgent, advice_runs, agy_id_from_path, card_id,
+        AgentSession, AgyFlags, Outside, Saved, SavedAgent, advice_runs, agy_id_from_path, card_id,
         claude_session, codex_options, find_outside, follow_ups, konsole_colors_in, last_context,
         last_model, parse_claude_session, parse_ghostty, preview_image, process_cwd, process_name,
-        reopen_plan, reply_follow_ups, reply_text, repo_root, resolve_cwd, running_agents,
-        sets_colors, strip_preamble, subagent_detail, usage_rows,
+        reopen_plan, reply_follow_ups, reply_text, repo_root, resolve_cwd, resume_command,
+        running_agents, sets_colors, strip_preamble, subagent_detail, usage_rows,
     };
     use crate::diagnostics::Process;
     use serde_json::{Value, json};
@@ -3867,6 +3928,7 @@ mod tests {
                 named: false,
                 suspended: false,
                 osc: None,
+                agy: None,
             }),
         };
         let plan = reopen_plan(
@@ -3890,6 +3952,7 @@ mod tests {
                 named: false,
                 suspended: false,
                 osc: None,
+                agy: None,
             })
         };
         let shell = |id: Option<&str>, agent: Option<SavedAgent>, card: Option<&str>| {
@@ -4102,6 +4165,50 @@ mod tests {
         ] {
             assert_eq!(repo_root(asked), repo, "{asked}");
         }
+    }
+
+    #[test]
+    fn a_restarted_gemini_resumes_with_the_flags_picked() {
+        let id = "6f0a2c1e-0000-4000-8000-0000000000aa";
+        for (sandbox, skip_permissions, want) in [
+            (false, false, format!("agy --resume {id}")),
+            (true, false, format!("agy --sandbox --resume {id}")),
+            (
+                false,
+                true,
+                format!("agy --dangerously-skip-permissions --resume {id}"),
+            ),
+            (
+                true,
+                true,
+                format!("agy --sandbox --dangerously-skip-permissions --resume {id}"),
+            ),
+        ] {
+            let agent = SavedAgent {
+                kind: "agy".into(),
+                session: id.into(),
+                name: None,
+                named: false,
+                suspended: false,
+                osc: None,
+                agy: Some(AgyFlags {
+                    sandbox,
+                    skip_permissions,
+                }),
+            };
+            assert_eq!(resume_command(&agent), Some(want));
+        }
+        let saved: SavedAgent = serde_json::from_value(json!({
+            "kind":"agy","session":id,"agy":{"sandbox":true,"skipPermissions":false}
+        }))
+        .unwrap();
+        assert_eq!(
+            saved.agy,
+            Some(AgyFlags {
+                sandbox: true,
+                skip_permissions: false
+            })
+        );
     }
 
     #[test]
