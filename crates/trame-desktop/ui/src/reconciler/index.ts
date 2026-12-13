@@ -489,7 +489,7 @@ export function textInputFocused() {
   return focusedInput !== undefined;
 }
 hostEvents.dispatchEvent = (nodeId, name, payloadJSON) => {
-  if (typeof nodeId !== "number") return windowEvents.dispatchEvent(nodeId as unknown as Event);
+  if (typeof nodeId !== "number") return windowEvents().dispatchEvent(nodeId as unknown as Event);
   const payload = JSON.parse(payloadJSON);
   if (name === "hostLayout") {
     const next = new Set<ElementNode>();
