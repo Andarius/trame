@@ -438,3 +438,96 @@ fn artifacts_call_allowed_hosts_through_trame() {
     );
     assert_eq!(status, 404);
 }
+
+#[test]
+fn public_links_serve_a_read_only_copy_until_revoked() {
+    use trame_local::artifact_links::{api, ensure_schema, page};
+    let mut t = TestDb::new();
+    ensure_schema(&mut t.db.client).unwrap();
+    let member = "00000000-0000-4000-8000-0000000000bb";
+    let id = create(
+        &mut t,
+        json!({"title":"Picker","html":"<head></head><p>pick</p>"}),
+    );
+    let saved = json!({"</script><b>x":{"size":"M"}});
+    let (status, _) = t.request(
+        "POST",
+        &format!("/api/artifacts/{id}/state"),
+        json!({"key":"</script><b>x","value":{"size":"M"}}),
+    );
+    assert_eq!(status, 200);
+    let mint = |t: &mut TestDb, artifact: &str| {
+        api(
+            &mut t.db,
+            "POST",
+            &format!("/api/artifacts/{artifact}/link"),
+            member,
+        )
+        .unwrap()
+    };
+
+    let (status, link) = mint(&mut t, &id).unwrap();
+    assert_eq!(status, 200);
+    let token = link["token"].as_str().unwrap().to_owned();
+    assert_eq!(link["path"], json!(format!("/l/a/{token}")));
+    let (status, _) = mint(&mut t, "00000000-0000-4000-8000-000000000000").unwrap();
+    assert_eq!(status, 404);
+    assert!(
+        api(
+            &mut t.db,
+            "GET",
+            &format!("/api/artifacts/{id}/link"),
+            member
+        )
+        .unwrap()
+        .is_none()
+    );
+
+    let html = page(&mut t.db, &token).unwrap().unwrap();
+    assert!(
+        html.contains("<p>pick</p>") && html.contains("readOnly:true"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("postMessage"),
+        "the writable bridge must not ship: {html}"
+    );
+    // the embedded state parses back and a saved `</script>` can't close the bridge
+    let state = html
+        .split("var s=")
+        .nth(1)
+        .unwrap()
+        .split(",c=function")
+        .next()
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(state).unwrap(), saved);
+    assert!(!state.contains('<'));
+    assert!(page(&mut t.db, "not-a-token").unwrap().is_none());
+
+    let second = mint(&mut t, &id).unwrap().1["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, revoked) = api(
+        &mut t.db,
+        "POST",
+        &format!("/api/artifacts/{id}/unlink"),
+        member,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(revoked["revoked"], 2);
+    for gone in [&token, &second] {
+        assert!(page(&mut t.db, gone).unwrap().is_none());
+    }
+
+    let third = mint(&mut t, &id).unwrap().1["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    t.request("POST", &format!("/api/artifacts/{id}/delete"), json!({}));
+    assert!(
+        page(&mut t.db, &third).unwrap().is_none(),
+        "a deleted artifact stays private"
+    );
+}

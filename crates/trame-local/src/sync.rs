@@ -323,38 +323,15 @@ impl Sync {
         let kind = crate::fleet::device_kind();
         let Ok(client) = self.client() else { return };
         loop {
-            let pass = async {
-                let (url, token) =
-                    settings::hub_api(&self.settings).ok_or_else(|| anyhow::anyhow!("no hub"))?;
-                let body =
-                    json!({"label":label,"kind":kind,"agents":crate::pty::fleet_snapshot().await});
-                // the Bun hub has no /api/fleet: the Rust hub beside it answers on port 8445
-                let mut last = None;
-                for base in [Some(url.clone()), rust_hub(&url)].into_iter().flatten() {
-                    let res = client
-                        .post(format!("{base}/api/fleet"))
-                        .timeout(Duration::from_secs(10))
-                        .header("x-trame-protocol", registry().version)
-                        .bearer_auth(&token)
-                        .json(&body)
-                        .send()
-                        .await
-                        .map_err(reqwest::Error::without_url);
-                    match res {
-                        Ok(r) if r.status().is_success() => {
-                            return Ok(r
-                                .json::<Value>()
-                                .await
-                                .map_err(reqwest::Error::without_url)?);
-                        }
-                        Ok(r) => last = Some(anyhow::anyhow!("hub answered {}", r.status())),
-                        Err(e) => last = Some(e.into()),
-                    }
-                }
-                Err(last.unwrap_or_else(|| anyhow::anyhow!("no hub")))
-            };
+            let body =
+                json!({"label":label,"kind":kind,"agents":crate::pty::fleet_snapshot().await});
+            let pass = self.hub_post(&client, "/api/fleet", &body).await;
             // no hub, or none answering /api/fleet: nobody else is shown
-            crate::fleet::set_remote(&pass.await.unwrap_or(Value::Null));
+            let remote = match pass {
+                Ok((status, value)) if (200..300).contains(&status) => value,
+                _ => Value::Null,
+            };
+            crate::fleet::set_remote(&remote);
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     }
@@ -454,6 +431,43 @@ impl Sync {
                 }}
             }
         }
+    }
+}
+
+impl Sync {
+    /// POSTs to the hub, then to the Rust hub beside a Bun one (routes Bun lacks): the first success, else the last answer.
+    pub async fn hub_post(
+        &self,
+        client: &reqwest::Client,
+        path: &str,
+        body: &Value,
+    ) -> Result<(u16, Value)> {
+        let (url, token) =
+            settings::hub_api(&self.settings).ok_or_else(|| anyhow::anyhow!("no hub"))?;
+        let mut last = None;
+        for base in [Some(url.clone()), rust_hub(&url)].into_iter().flatten() {
+            let res = client
+                .post(format!("{base}{path}"))
+                .timeout(Duration::from_secs(10))
+                .header("x-trame-protocol", registry().version)
+                .bearer_auth(&token)
+                .json(body)
+                .send()
+                .await
+                .map_err(reqwest::Error::without_url);
+            match res {
+                Ok(r) => {
+                    let status = r.status().as_u16();
+                    let value = r.json::<Value>().await.unwrap_or(Value::Null);
+                    if (200..300).contains(&status) {
+                        return Ok((status, value));
+                    }
+                    last = Some(Ok((status, value)));
+                }
+                Err(e) => last = Some(Err(e.into())),
+            }
+        }
+        last.unwrap_or_else(|| Err(anyhow::anyhow!("no hub")))
     }
 }
 

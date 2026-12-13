@@ -3,8 +3,9 @@ use anyhow::Result;
 use axum::{
     Json, Router,
     body::{Body, to_bytes},
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, Request, StatusCode},
+    response::{IntoResponse, Response},
     routing::{any, get},
 };
 use postgres::{Client, Config, NoTls};
@@ -14,7 +15,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Semaphore;
-use trame_local::{db::Db, routes, udb::formula::Executor};
+use trame_local::{artifacts, db::Db, routes, udb::formula::Executor};
 
 struct Hub {
     database: Config,
@@ -25,8 +26,18 @@ struct Hub {
 
 type Reply = (u16, Value);
 
-pub(crate) fn router(database: Config, client: Client, formula: Executor) -> Router {
-    Router::new()
+/// The member API, and the public link listener's router (`/l/a/<token>` only), on one connection pool.
+pub(crate) fn routers(database: Config, client: Client, formula: Executor) -> (Router, Router) {
+    let hub = Arc::new(Hub {
+        database,
+        idle: Mutex::new(vec![client]),
+        slots: Arc::new(Semaphore::new(4)),
+        formula,
+    });
+    let links = Router::new()
+        .route("/l/a/{token}", get(shared_artifact))
+        .with_state(Arc::clone(&hub));
+    let api = Router::new()
         .route(
             "/health",
             get(async || Json(json!({"ok":true,"protocol":trame_protocol::registry().version}))),
@@ -34,12 +45,8 @@ pub(crate) fn router(database: Config, client: Client, formula: Executor) -> Rou
         .route("/api/{*path}", any(api))
         .route("/api", any(api))
         .route("/api/", any(api))
-        .with_state(Arc::new(Hub {
-            database,
-            idle: Mutex::new(vec![client]),
-            slots: Arc::new(Semaphore::new(4)),
-            formula,
-        }))
+        .with_state(hub);
+    (api, links)
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -98,13 +105,17 @@ fn dispatch(db: &mut Db, token: &str, req: Request<Body>) -> Result<Reply> {
         "SELECT set_config('trame.source','api',true), set_config('trame.actor',$1,true)",
         &[&member],
     )?;
+    if let Some(reply) = trame_local::artifact_links::api(db, method, path, &member)? {
+        return Ok(reply);
+    }
     routes::hub_handle(db, method, path, request.uri.query().unwrap_or(""), &body)
 }
 
-async fn request(hub: Arc<Hub>, request: Request<Body>) -> Result<Reply> {
-    let Some(token) = bearer(request.headers()).map(str::to_owned) else {
-        return Ok(error(401, "invalid or missing token"));
-    };
+/// Runs `work` on a pooled connection, off the async runtime.
+async fn with_db<T: Send + 'static>(
+    hub: Arc<Hub>,
+    work: impl FnOnce(&mut Db) -> Result<T> + Send + 'static,
+) -> Result<T> {
     let slot = Arc::clone(&hub.slots).acquire_owned().await?;
     tokio::task::spawn_blocking(move || {
         let _slot = slot;
@@ -114,14 +125,58 @@ async fn request(hub: Arc<Hub>, request: Request<Body>) -> Result<Reply> {
             _ => hub.database.connect(NoTls)?,
         };
         let mut db = Db::for_hub(client, String::new(), hub.formula.clone());
-        let reply = db.transaction_if(
-            |db| dispatch(db, &token, request),
-            |(status, _)| *status < 400,
-        )?;
-        hub.idle.lock().unwrap().push(db.client);
-        Ok(reply)
+        let out = work(&mut db);
+        if out.is_ok() {
+            hub.idle.lock().unwrap().push(db.client);
+        }
+        out
     })
     .await?
+}
+
+async fn request(hub: Arc<Hub>, request: Request<Body>) -> Result<Reply> {
+    let Some(token) = bearer(request.headers()).map(str::to_owned) else {
+        return Ok(error(401, "invalid or missing token"));
+    };
+    with_db(hub, move |db| {
+        db.transaction_if(
+            |db| dispatch(db, &token, request),
+            |(status, _)| *status < 400,
+        )
+    })
+    .await
+}
+
+// public: the token is the capability; any miss is the same 404
+#[expect(clippy::print_stderr, reason = "stderr is the container log")]
+async fn shared_artifact(State(hub): State<Arc<Hub>>, Path(token): Path<String>) -> Response {
+    let page = with_db(hub, move |db| trame_local::artifact_links::page(db, &token)).await;
+    let (status, body) = match page {
+        Ok(Some(html)) => (StatusCode::OK, html),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            "<!doctype html><p>This link doesn't exist or was revoked.</p>".to_owned(),
+        ),
+        Err(error) => {
+            eprintln!("link: {error:#}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "<!doctype html><p>Something went wrong.</p>".to_owned(),
+            )
+        }
+    };
+    (
+        status,
+        [
+            ("content-type", "text/html; charset=utf-8"),
+            ("content-security-policy", artifacts::CSP),
+            ("cache-control", "no-store"),
+            ("referrer-policy", "no-referrer"),
+            ("x-robots-tag", "noindex"),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 async fn api(State(hub): State<Arc<Hub>>, req: Request<Body>) -> (StatusCode, Json<Value>) {

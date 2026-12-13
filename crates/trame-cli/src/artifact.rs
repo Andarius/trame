@@ -134,6 +134,28 @@ pub async fn main(args: &[String], json_out: bool) -> Result<()> {
                 );
             }
         }
+        Some(action @ ("share" | "unshare")) => {
+            let Some(id) = args.get(1).filter(|a| !a.starts_with("--")) else {
+                bail!("usage: tramecli artifact {action} <id>");
+            };
+            let route = if action == "share" { "link" } else { "unlink" };
+            let saved = target()
+                .await?
+                .post(&format!("/api/artifacts/{id}/{route}"), &json!({}))
+                .await?;
+            if json_out {
+                println!("{saved}");
+            } else if action == "unshare" {
+                println!("ok: revoked {} link(s) of artifact {id}", saved["revoked"]);
+            } else {
+                // no linkBase configured: the hub's path, to prefix with the public host
+                let link = saved["url"]
+                    .as_str()
+                    .or(saved["path"].as_str())
+                    .unwrap_or_default();
+                println!("ok: artifact {id} shared read-only — {link}");
+            }
+        }
         Some("state") => {
             let Some(id) = args.get(1).filter(|a| !a.starts_with("--")) else {
                 bail!("usage: tramecli artifact state <id> [--key <key> | --prefix <prefix>]");
