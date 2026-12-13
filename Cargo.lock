@@ -8665,6 +8665,31 @@ dependencies = [
 name = "trame-desktop"
 version = "0.2.0"
 dependencies = [
+ "anyhow",
+ "gpui",
+ "tempfile",
+ "tokio",
+ "trame-desktop-shell",
+ "trame-local",
+]
+
+[[package]]
+name = "trame-desktop-old"
+version = "0.42.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tokio",
+ "trame-local",
+]
+
+[[package]]
+name = "trame-desktop-shell"
+version = "0.2.0"
+dependencies = [
  "alacritty_terminal",
  "anyhow",
  "async-channel 2.5.0",
@@ -8681,24 +8706,10 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
- "trame-local",
  "unicode-properties",
  "unicode-segmentation",
  "url",
  "zed-reqwest",
-]
-
-[[package]]
-name = "trame-desktop-old"
-version = "0.42.0"
-dependencies = [
- "anyhow",
- "libc",
- "serde_json",
- "tauri",
- "tauri-build",
- "tokio",
- "trame-local",
 ]
 
 [[package]]

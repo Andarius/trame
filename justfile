@@ -153,7 +153,7 @@ web-live:
 [group('dev')]
 test *args:
     bash scripts/rust-package.sh prepare
-    TRAME_ISOLATED=1 TRAME_OFFLINE=1 TRAME_LOCAL_DIR="$PWD/.scratch/test" TRAME_PG_BIN="$PWD/.scratch/package/pg/usr/lib/postgresql/18/bin" cargo test --workspace --exclude trame-desktop --locked {{ args }}
+    TRAME_ISOLATED=1 TRAME_OFFLINE=1 TRAME_LOCAL_DIR="$PWD/.scratch/test" TRAME_PG_BIN="$PWD/.scratch/package/pg/usr/lib/postgresql/18/bin" cargo test --workspace --exclude trame-desktop --exclude trame-desktop-shell --locked {{ args }}
     bun install --frozen-lockfile --silent
     bun scripts/rust-protocol.ts --check
     bun test ./app/web/src ./scripts
@@ -197,8 +197,8 @@ desktop-check:
     npm ci --prefix crates/trame-desktop/ui --no-audit --no-fund
     npm run typecheck --prefix crates/trame-desktop/ui
     cd crates/trame-desktop && node --test 'native/*.test.mjs' 'ui/src/**/*.test.mjs'
-    cargo clippy -p trame-desktop --all-targets --locked -- -D warnings
-    cargo test -p trame-desktop --locked
+    cargo clippy -p trame-desktop -p trame-desktop-shell --all-targets --locked -- -D warnings
+    cargo test -p trame-desktop -p trame-desktop-shell --locked
 
 # Record your navigation on real data: this branch's production UI against the running app (real data, real writes); records land in .scratch/perf/live
 [group('dev')]
@@ -223,7 +223,7 @@ e2e-perf *args: web-build
 [group('dev')]
 lint: lint-sql
     cargo fmt --all -- --check
-    cargo clippy --workspace --exclude trame-desktop --all-targets --locked -- -D warnings
+    cargo clippy --workspace --exclude trame-desktop --exclude trame-desktop-shell --all-targets --locked -- -D warnings
 
 # Lint the SQL schema: sqlfluff, plus squawk for changes that break older replicas (no install needed)
 [group('dev')]
@@ -250,7 +250,7 @@ fmt-check-sql:
 [group('dev')]
 check:
     bash scripts/rust-package.sh prepare
-    cargo check --workspace --exclude trame-desktop --locked
+    cargo check --workspace --exclude trame-desktop --exclude trame-desktop-shell --locked
     npm run typecheck --prefix app/web
 
 # The hub API is its own Bun project (own deps) — check and test it too (matches CI; `just ts-check` lints it)

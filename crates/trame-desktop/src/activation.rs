@@ -8,7 +8,7 @@ use std::{
 
 const LIMIT: usize = 4096;
 
-pub(crate) fn link(arg: &str) -> Result<&str> {
+pub fn link(arg: &str) -> Result<&str> {
     ensure!(
         arg.len() <= LIMIT && (arg.starts_with("trame-desktop://") || arg.starts_with("trame://")),
         "expected a trame:// or trame-desktop:// URL"
