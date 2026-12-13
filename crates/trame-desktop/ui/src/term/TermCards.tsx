@@ -128,6 +128,17 @@ export function TermCards(
   };
   // agents kept at the top of the list, by session id
   const [pinned, setPinned] = useLocalStorage("trame:termPinned", new Set<string>(), SET_CODEC);
+  // pinned first in their own section, never folded with the idle ones
+  const [sectionPinned, setSectionPinned] = useLocalStorage("trame:termSectionPinned", new Set<string>(), SET_CODEC);
+  const pinOf = (x: TermSession) => pinned.has(x.id) ? "top" as const : sectionPinned.has(x.id) ? "section" as const : null;
+  // one pin per agent: the other kind is dropped
+  const pin = (x: TermSession, kind: "top" | "section") => {
+    const [mine, save, other, saveOther] = kind === "top"
+      ? [pinned, setPinned, sectionPinned, setSectionPinned]
+      : [sectionPinned, setSectionPinned, pinned, setPinned];
+    flip(mine, save, x.id);
+    if (other.has(x.id)) flip(other, saveOther, x.id);
+  };
   const started = useFollowStarted();
   const [menuFor, setMenuFor] = useState<string | null>(null); // the project right-clicked for a new terminal
   const [newOpen, setNewOpen] = useState(false);
@@ -176,15 +187,16 @@ export function TermCards(
   const asking = termSessions.filter((x) => listed(x) && isWaiting(x));
   // idle agents whose follow-ups have waited over a day: last in their section, the AGENTS header's menu suspends them
   const left = (x: TermSession) =>
-    !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && isLeftOver(x, openCount(followUps(x)));
+    !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && !sectionPinned.has(x.id) && isLeftOver(x, openCount(followUps(x)));
   const running = termSessions.filter(listed)
-    .sort((a, b) => Number(isWaiting(b)) - Number(isWaiting(a)) || Number(left(a)) - Number(left(b)) || seen(b) - seen(a));
+    .sort((a, b) => Number(sectionPinned.has(b.id)) - Number(sectionPinned.has(a.id)) || Number(isWaiting(b)) - Number(isWaiting(a)) || Number(left(a)) - Number(left(b)) || seen(b) - seen(a));
   const pins = running.filter((x) => pinned.has(x.id));
   // idle past the cut-off: folded into one row at the bottom of their section, opened per section until a reload
   const [foldOlder] = useFoldOlder();
   const [olderOpen, setOlderOpen] = useState(new Set<string>());
   const older = (x: TermSession) =>
-    !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && seen(x) > 0 && Date.now() - seen(x) > foldAfterMs(foldOlder);
+    !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && !sectionPinned.has(x.id) && seen(x) > 0 &&
+    Date.now() - seen(x) > foldAfterMs(foldOlder);
   const leftOver = running.filter((x) => !pinned.has(x.id) && left(x));
   // the next time an agent with follow-ups turns left over
   const now = Date.now();
@@ -408,9 +420,9 @@ export function TermCards(
               x={x}
               state={waiting ? "waiting" : working ? "working" : x.asleep ? (x.suspended ? "suspended" : "asleep") : "idle"}
               since={seen(x) > 0 ? age(seen(x)) : null}
-              pinned={pinned.has(x.id)}
+              pinned={pinOf(x)}
               done={() => setMenu(null)}
-              onPin={() => flip(pinned, setPinned, x.id)}
+              onPin={(kind) => pin(x, kind)}
               onLink={() => setLinkFor(x.term)}
               onFork={x.agent === "claude"
                 ? () => {
@@ -455,12 +467,12 @@ export function TermCards(
         {(runs.get(x.id)?.advices ?? []).map((a) => adviceRow(a, x))}
         <button
           type="button"
-          onClick={() => flip(pinned, setPinned, x.id)}
-          title={pinned.has(x.id) ? "unpin" : "pin to the top"}
-          aria-label={pinned.has(x.id) ? `Unpin ${sessionLabel(x)}` : `Pin ${sessionLabel(x)}`}
-          aria-pressed={pinned.has(x.id)}
+          onClick={() => pin(x, pinOf(x) ?? "top")}
+          title={pinOf(x) === "section" ? "unpin from its section" : pinOf(x) ? "unpin" : "pin to the top; right-click: pin in its section"}
+          aria-label={pinOf(x) ? `Unpin ${sessionLabel(x)}` : `Pin ${sessionLabel(x)}`}
+          aria-pressed={!!pinOf(x)}
           className={`absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded hover:bg-active-row ${
-            pinned.has(x.id) ? "text-copper" : "text-ink-faint opacity-0 hover:text-ink focus-visible:opacity-100 group-hover/row:opacity-100"
+            pinOf(x) ? "text-copper" : "text-ink-faint opacity-0 hover:text-ink focus-visible:opacity-100 group-hover/row:opacity-100"
           }`}
         >
           <PinIcon size={12} />
@@ -1319,9 +1331,9 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
   x: Pick<TermSession, "rss">;
   state: MenuState;
   since: string | null;
-  pinned: boolean;
+  pinned: "top" | "section" | null;
   done: () => void;
-  onPin: () => void;
+  onPin: (kind: "top" | "section") => void;
   onLink: () => void;
   onFork?: () => void;
   onAgentView?: () => void;
@@ -1334,7 +1346,11 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
 }) {
   const asleep = state === "suspended" || state === "asleep";
   const items: ActionItem[] = [
-    { id: "pin", label: pinned ? "Unpin" : "Pin to top", icon: <PinIcon />, combo: { key: "p", label: "P" }, run: onPin, group: 0 },
+    { id: "pin", label: pinned === "top" ? "Unpin from top" : "Pin to top", icon: <PinIcon />, combo: { key: "p", label: "P" }, run: () => onPin("top"), group: 0 },
+    {
+      id: "pin-section", label: pinned === "section" ? "Unpin from section" : "Pin in section", icon: <PinIcon />,
+      combo: { key: "p", shift: true, label: "⇧P" }, run: () => onPin("section"), group: 0, title: "first in its own section, never folded with the idle ones",
+    },
     { id: "link", label: "Link to card…", icon: <LinkIcon />, combo: { key: "l", label: "L" }, run: onLink, group: 0 },
     ...(onFork
       ? [{ id: "fork", label: "Fork", icon: <ForkIcon />, combo: { key: "f", shift: true, label: "⇧F" }, run: onFork, group: 1, title: "a new agent in a new shell that starts from this conversation" }]
