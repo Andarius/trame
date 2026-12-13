@@ -162,11 +162,16 @@ export function receiveSave(reply: { request: number; saved?: boolean; error?: s
 }
 
 globalThis.window = globalThis as any;
-window.addEventListener = ((type: string, listener: (event: any) => void) => {
+// the app's own window events (`window.dispatchEvent(new Event(...))`), as the native dispatcher holds that name
+let events: EventTarget | undefined;
+export const windowEvents = () => (events ??= new EventTarget());
+window.addEventListener = ((type: string, listener: (event: any) => void, options?: AddEventListenerOptions | boolean) => {
   if (type === "keydown") addKeyListener(null, listener);
+  else windowEvents().addEventListener(type, listener, options);
 }) as typeof window.addEventListener;
 window.removeEventListener = ((type: string, listener: (event: any) => void) => {
   if (type === "keydown") keyboard.get(null)?.delete(listener);
+  else windowEvents().removeEventListener(type, listener);
 }) as typeof window.removeEventListener;
 Object.assign(globalThis, {
   navigator: {
