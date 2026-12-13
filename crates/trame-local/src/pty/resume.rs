@@ -110,7 +110,11 @@ pub fn helper_args() -> Option<Result<()>> {
         if let Some(cwd) = &saved.record.cwd {
             if std::env::set_current_dir(cwd).is_err() {
                 std::io::stderr().write_all(b"\x1b[2m[trame] cannot resume: the saved working directory is unavailable\x1b[0m\n")?;
-                return Ok(());
+                #[expect(
+                    clippy::exit,
+                    reason = "a failure, so the shell stays; an Err would print twice"
+                )]
+                std::process::exit(1);
             }
         } else if let Some(cwd) = saved.owner_cwd.filter(|cwd| Path::new(cwd).is_absolute()) {
             let _ = std::env::set_current_dir(cwd);

@@ -302,7 +302,7 @@ impl Term {
         }
         if let Some(command) = command {
             self.task.store(true, Ordering::SeqCst);
-            self.write(format!(" {command}\r").as_bytes());
+            self.write(format!(" {command} && exit\r").as_bytes());
         }
         true
     }
@@ -355,10 +355,7 @@ pub fn spawn(
     cmd.args(["-l", "-i"]);
     if let Some(command) = command {
         cmd.arg("-c");
-        cmd.arg(format!(
-            "{command}; exec {} -l -i",
-            crate::terminal::shq(&shell)
-        ));
+        cmd.arg(shell_script(command, &crate::terminal::shq(&shell)));
     }
     cmd.cwd(cwd);
     // launched from an agent session, Trame inherits its env: an agent started here would
@@ -2107,6 +2104,43 @@ pub(crate) async fn agent_in_shell(term: &str) -> Option<ShellAgent> {
         idle: !r.session.busy && r.session.waiting.is_none(),
         id,
     })
+}
+
+/// A shell's `-c` script for `command`, then an interactive shell; an agent's clean exit (`/exit`) ends the
+/// shell and so its tab instead, while its crash or stop (suspend, restart) keeps the shell.
+fn shell_script(command: &str, shell: &str) -> String {
+    let then = if runs_agent(command) { "||" } else { ";" };
+    format!("{command} {then} exec {shell} -l -i")
+}
+
+/// Whether `command`'s last step starts an agent CLI, after any `VAR=value` prefixes.
+fn runs_agent(command: &str) -> bool {
+    let last = command.rsplit("&&").next().unwrap_or(command);
+    let program = last.split_whitespace().find(|w| !w.contains('='));
+    matches!(
+        program.map(|p| p.rsplit('/').next().unwrap_or(p)),
+        Some("claude" | "codex" | "agy")
+    )
+}
+
+impl Term {
+    /// Types `command` into this shell, or runs it in a new shell like this one when the agent's exit closed it.
+    pub(crate) fn type_or_reopen(&self, command: &str) -> anyhow::Result<()> {
+        if !self.exited() {
+            self.write(format!("{command}\r").as_bytes());
+            return Ok(());
+        }
+        let card = self.card.lock().unwrap().clone();
+        spawn(
+            None,
+            &self.cwd,
+            Some(command),
+            &self.title,
+            card,
+            self.project.clone(),
+        )
+        .map(|_| ())
+    }
 }
 
 /// Type `data` into shell `term`, as its keyboard would.
@@ -3889,19 +3923,37 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_whose_task_ended_is_a_leftover_and_a_plain_one_is_not() {
-        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
-        let task = super::spawn(None, &cwd, Some("true"), "task", None, None).unwrap();
+    fn an_agent_that_exits_cleanly_ends_its_shell_and_a_failed_one_or_a_command_leaves_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "trame-agent-exit-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("claude");
+        fs::write(&fake, "#!/bin/sh\nexit \"$1\"\n").unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        let agent = |code: u8| format!("cd {cwd} && PATH={cwd}:$PATH claude {code}");
+        let clean = super::spawn(None, &cwd, Some(&agent(0)), "clean", None, None).unwrap();
+        let failed = super::spawn(None, &cwd, Some(&agent(1)), "failed", None, None).unwrap();
+        let command = super::spawn(None, &cwd, Some("true"), "command", None, None).unwrap();
         let plain = super::spawn(None, &cwd, None, "plain", None, None).unwrap();
-        let done = (0..100).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            task.task_done()
-        });
-        assert!(done);
+        let within = |ok: &dyn Fn() -> bool| {
+            (0..100).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                ok()
+            })
+        };
+        assert!(within(&|| clean.exited()));
+        assert!(within(&|| failed.task_done()));
+        assert!(within(&|| command.task_done()));
+        assert!(!failed.exited() && !command.exited());
         assert!(!plain.task_done());
-        for t in [task, plain] {
+        for t in [failed, command, plain] {
             t.signal(libc::SIGKILL);
         }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
