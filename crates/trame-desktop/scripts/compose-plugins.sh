@@ -33,10 +33,6 @@ cd "$repo"
 export CARGO_HOME=${CARGO_HOME:-"$main/.build/cargo"} CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 export CARGO_NET_GIT_FETCH_WITH_CLI=true
 export HERMES_BUILD_DIR=${HERMES_BUILD_DIR:-"$main/.build/hermes"}
-# a local build skips LTO and splits crates across codegen units (as rust-package.sh does); TRAME_FULL_RELEASE=1 keeps both
-if [[ -z "${TRAME_FULL_RELEASE:-}" ]]; then
-  export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-fi
 "$project_dir/scripts/build-hermes.sh"
 
 # copy files with their mtimes, which Cargo fingerprints path crates by
