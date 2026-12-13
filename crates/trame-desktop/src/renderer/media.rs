@@ -310,7 +310,6 @@ pub(super) struct Media {
 }
 
 const SPIN_FRAMES: usize = 24;
-static SPIN_START: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
 // for pixel checks that wait for a still screen
 static FREEZE_SPIN: LazyLock<bool> =
     LazyLock::new(|| std::env::var_os("TRAME_DESKTOP_FREEZE_SPINNERS").is_some());
@@ -405,7 +404,7 @@ impl Element for Media {
         let mut style = Style::default().refined(self.style.clone());
         if let Some(frames) = &self.spin {
             // one turn a second; a frame not decoded yet shows the first
-            let index = (SPIN_START.elapsed().as_millis() % 1000) as usize * frames.len() / 1000;
+            let index = (super::tick::elapsed().as_millis() % 1000) as usize * frames.len() / 1000;
             let mut ready = false;
             for (i, frame) in frames.iter().enumerate() {
                 let loaded = window.use_asset::<MediaAsset>(frame, cx);
@@ -521,7 +520,7 @@ impl Element for Media {
             return;
         }
         if self.spin.is_some() {
-            window.request_animation_frame();
+            super::tick::request(window, cx);
         }
         window.with_content_mask(Some(ContentMask { bounds }), |window| match layout {
             MediaLayout::Image(original) => {

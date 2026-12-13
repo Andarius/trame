@@ -16,6 +16,7 @@ mod regions;
 mod scroll;
 mod style;
 mod terminals;
+mod tick;
 mod windows;
 
 use crate::{
@@ -25,8 +26,8 @@ use crate::{
 };
 use focus::Focus;
 use gpui::{
-    AnimationExt, AnyElement, Context, Modifiers, MouseButton, NavigationDirection, Pixels, Point,
-    Size, Task, Window, div, prelude::*, px, rgb,
+    AnyElement, Context, Modifiers, MouseButton, NavigationDirection, Pixels, Point, Size, Task,
+    Window, div, prelude::*, px, rgb,
 };
 pub(crate) use io_turn::listen_for_links;
 use serde_json::json;
@@ -890,13 +891,7 @@ impl Frame<'_> {
             None
         };
         let el = if animation == Some(style::Animation::Pulse) {
-            // Tailwind's pulse: opacity down to .5 and back every 2s
-            el.with_animation(
-                ("pulse", id),
-                gpui::Animation::new(std::time::Duration::from_secs(2)).repeat(),
-                |el, t| el.opacity(0.75 + 0.25 * (t * std::f32::consts::TAU).cos()),
-            )
-            .into_any_element()
+            tick::Ticking(el.opacity(tick::pulse_opacity()).into_any_element()).into_any_element()
         } else {
             el.into_any_element()
         };
