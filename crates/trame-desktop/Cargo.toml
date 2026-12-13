@@ -34,7 +34,7 @@ trame-local = { path = "../trame-local", default-features = false }
 url = "2.5.9"
 
 [dev-dependencies]
-taffy = "=0.9.0"
+taffy = "=0.16.1"
 
 [build-dependencies]
 cc = "1.13.0"
