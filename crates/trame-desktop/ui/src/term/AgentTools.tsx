@@ -13,6 +13,7 @@ import { BranchIcon, CardIcon, ChecklistIcon, CloseIcon, FolderIcon, PinIcon, Pr
 import { Button, CountBadge, fmtMem, IconButton, Pill } from "../ui/ui";
 import { AdviceCard, clock, FIELD_LABEL, ForkCard, SubagentCard, WorkerCard } from "./ChildCard";
 import { AgentIcon } from "./controls";
+import { ownWorkers } from "./attention";
 import { liveRuns, runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, startFollowUp, useFollowStarted } from "./follow-ups";
 import { FollowBar } from "./FollowBar";
@@ -432,7 +433,7 @@ export function RunsPanel({ x, footer, onClose }: { x: TermSession; footer?: Rea
       return { key: `fork:${f.id}`, state, agent: "claude", name: f.name ?? f.intent ?? "fork", kind: "fork", at: f.updated_at ? Date.parse(f.updated_at) : null, live: state !== "done",
         card: () => <ForkCard f={f} parent={parent} label={f.name ?? "fork"} state={<ForkState state={state} />} pinned={false} inline /> };
     }),
-    ...(x.workers ?? []).map((w): Run => ({
+    ...ownWorkers(x, r?.advices).map((w): Run => ({
       key: `worker:${w.pid}`, state: "running", agent: w.agent, name: w.prompt ?? `${w.agent} exec`, kind: "worker", at: w.started_at, live: true,
       card: () => <WorkerCard w={w} parent={parent} state={<ForkState state="running" />} pinned={false} inline />,
     })),

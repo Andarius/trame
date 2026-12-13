@@ -4,7 +4,7 @@
 // Adapted from Trame app/web/src/term/children.ts (licenses/trame-MIT.txt).
 
 import { useEffect, useSyncExternalStore } from "react";
-import type { TermSession } from "./attention";
+import { ownWorkers, type TermSession } from "./attention";
 import { type Advice, type Fork, type Subagent, termAdvices, termForks, termSubagents } from "./term-api";
 
 // An agent's runs (its /fork jobs, /advices runs and subagents), polled once for every view that shows them
@@ -83,4 +83,4 @@ export function runsBySession({ forks, advices, subs }: Polled, sessions: TermSe
 // the agent's runs that are still going: the Runs button's count
 export const liveRuns = (r: Runs | undefined, x: TermSession) =>
   !r ? (x.workers?.length ?? 0) : r.forks.filter((f) => f.state !== "done").length + r.advices.filter((a) => !a.done).length +
-    r.subs.filter((s) => !s.done).length + (x.workers?.length ?? 0);
+    r.subs.filter((s) => !s.done).length + ownWorkers(x, r.advices).length;

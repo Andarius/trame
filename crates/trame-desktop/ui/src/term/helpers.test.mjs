@@ -1,7 +1,7 @@
 // Adapted from Trame app/web/src/term/*_test.ts at v0.38.0 (licenses/trame-MIT.txt).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { keptOnClose } from "./attention.ts";
+import { keptOnClose, ownWorkers } from "./attention.ts";
 import { projectFor, shellProject } from "./project-for.ts";
 import { boardRepos, searchRepos } from "./repo-search.ts";
 import { claudeFork } from "./shell-quote.ts";
@@ -78,4 +78,12 @@ test("claudeFork resumes the conversation as a fork, on its account, with a quot
     [undefined, undefined, "claude --resume 0f3a --fork-session"],
     ["/home/u/.claude-work", "Check the user's export", "CLAUDE_CONFIG_DIR=/home/u/.claude-work claude --resume 0f3a --fork-session 'Check the user'\\''s export'"],
   ]) assert.equal(claudeFork("0f3a", account, prompt), want);
+});
+
+test("an /advices run's advisors are not listed again as workers", () => {
+  const worker = (pid, flags) => ({ pid, agent: "codex", model: null, cwd: null, effort: null, sandbox: null, flags, prompt: null });
+  const x = { ...session("t1", true), workers: [worker(1, ["-o /runs/r1/answers/codex.md"]), worker(2, ["-s read-only"]), worker(3, ["--output-last-message /runs/r10/answers/codex.md"])] };
+  for (const [advices, want] of [[[], [1, 2, 3]], [[{ dir: "/runs/r1" }], [2, 3]], [[{ dir: "/runs/r1/" }, { dir: "/runs/r10" }], [2]]]) {
+    assert.deepEqual(ownWorkers(x, advices).map((w) => w.pid), want);
+  }
 });
