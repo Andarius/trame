@@ -77,3 +77,6 @@ export const enumCodec = <T extends string>(values: readonly T[]): Codec<T> => (
   parse: (raw) => values.find((value) => value === raw) ?? values[0],
   stringify: String,
 });
+
+// a plain click opens a shell's link, also while a program (Claude Code fullscreen) takes the mouse
+export const useClickLinks = () => useLocalStorage("trame:termClickLinks", true, BOOL_CODEC);

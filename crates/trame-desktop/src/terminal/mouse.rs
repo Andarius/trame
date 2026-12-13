@@ -34,6 +34,8 @@ pub(super) struct MouseState {
     selection_origin: Option<(Point, Side)>,
     pub(super) selection_end: Option<super::SelectionEnd>,
     pressed_link: Option<Link>,
+    // a link clicked while a program has the mouse: not reported, opened on release
+    claimed_link: Option<Link>,
     dragging: bool,
     reported: Option<MouseButton>,
     last_report: Option<Point>,
@@ -70,6 +72,14 @@ impl Terminal {
         cx: &mut Context<Self>,
     ) {
         if self.report_mouse(event.modifiers) {
+            if self.click_links
+                && event.button == MouseButton::Left
+                && event.click_count == 1
+                && let Some(link) = link_at(&self.model, point)
+            {
+                self.mouse.claimed_link = Some(link);
+                return;
+            }
             if let Some(button) = button_code(event.button) {
                 self.send_mouse(point, button, false, event.modifiers);
                 self.mouse.reported = Some(event.button);
@@ -111,6 +121,14 @@ impl Terminal {
         hovered: bool,
         cx: &mut Context<Self>,
     ) {
+        if event.button == MouseButton::Left
+            && let Some(claimed) = self.mouse.claimed_link.take()
+        {
+            if hovered && link_at(&self.model, point).is_some_and(|l| l.url == claimed.url) {
+                self.open_link(claimed, cx);
+            }
+            return;
+        }
         if self.mouse.reported == Some(event.button) {
             self.mouse.reported = None;
             if let Some(button) = button_code(event.button) {
@@ -128,16 +146,7 @@ impl Terminal {
             && link_at(&self.model, point).is_some_and(|released| released.url == pressed.url)
         {
             self.model.selection = None;
-            let callbacks = self.callbacks.clone();
-            cx.defer(move |app: &mut App| {
-                let open = if pressed.image {
-                    &callbacks.image
-                } else {
-                    &callbacks.link
-                };
-                open(pressed.url, app);
-            });
-            cx.notify();
+            self.open_link(pressed, cx);
         }
         self.mouse.dragging = false;
         if self
@@ -256,6 +265,20 @@ impl Terminal {
             self.report_selection(None, cx);
             cx.notify();
         }
+    }
+
+    /// Hands `link` to the UI: a URL to open, an image path to show.
+    fn open_link(&mut self, link: Link, cx: &mut Context<Self>) {
+        let callbacks = self.callbacks.clone();
+        cx.defer(move |app: &mut App| {
+            let open = if link.image {
+                &callbacks.image
+            } else {
+                &callbacks.link
+            };
+            open(link.url, app);
+        });
+        cx.notify();
     }
 
     fn report_mouse(&self, modifiers: Modifiers) -> bool {

@@ -241,6 +241,7 @@ impl Host {
             }
             self.terminals[&id].view.update(cx, |view, cx| {
                 view.set_key_bindings(node.props.key_bindings.as_deref());
+                view.set_click_links(node.props.click_links);
                 view.configure(
                     node.props.font_size.unwrap_or(13.),
                     node.props.glyph_hinting.as_deref(),

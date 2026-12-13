@@ -55,6 +55,10 @@ const S = {
   avatar: { page: "appearance", label: "Avatar", help: "Shown next to your comments.", words: "picture image photo" },
   termLimit: { page: "terminals", label: "Awake shells at most", help: "Suspended tabs don't count. One more awake shell is refused; each keeps up to 1 MB of scrollback. 8–256.", words: "terminal limit maximum suspended" },
   preview: { page: "terminals", label: "Image preview", help: "Hover an image path in a shell; click for full size." },
+  clickLinks: {
+    page: "terminals", label: "Open links with one click",
+    help: "Also while a program takes the mouse, like Claude Code fullscreen, which otherwise wants Ctrl+click.", words: "url browser ctrl hyperlink",
+  },
   bubble: { page: "terminals", label: "Copy / Reply bubble", help: "Shows over text you select in a shell.", words: "selection" },
   shellKeys: { page: "terminals", label: "Keys sent to the shell", help: "Typed as other input, like Konsole: ^U is Ctrl+U, \\e is Escape.", words: "key bindings konsole" },
   runIn: { page: "agents", label: "Run each agent in", words: "agent view beta terminal" },

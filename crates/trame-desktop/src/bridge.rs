@@ -93,6 +93,8 @@ pub(crate) struct Props {
     pub glyph_hinting: Option<String>,
     pub glyph_contrast: bool,
     pub key_bindings: Option<String>,
+    // a link opens on a plain click even while a program takes the mouse
+    pub click_links: bool,
     pub theme: Option<Value>,
     pub tab_index: Option<i32>,
     pub measure: bool,
