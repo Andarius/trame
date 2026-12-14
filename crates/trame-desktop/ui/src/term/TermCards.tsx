@@ -26,13 +26,13 @@ import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { RestartAgy } from "./RestartAgy";
 import { ownWorkers } from "./attention";
-import { runsBySession, usePolledRuns } from "./children";
+import { type ForkRun, runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
 import { FollowBar } from "./FollowBar";
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
 import { claudeEnv, claudeFork } from "./shell-quote";
-import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, setTermDrag, showGroupPopout, type Fork, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, setTermDrag, showGroupPopout, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), by story, by
 // project with a folder per story, or not at all
@@ -172,6 +172,9 @@ export function TermCards(
   const fleet = usePolledItems(termFleet, FLEET_POLL_MS);
   // each agent's /fork jobs, /advices runs and subagents (polled with the Runs tool window)
   const runs = runsBySession(usePolledRuns(shellSessions.filter((x) => x.agent === "claude").map((x) => x.id)), shellSessions);
+  // a fork attached in a shell is listed under the agent it was forked from, when that one runs in a shell too
+  const forkShells = new Set([...runs].flatMap(([parent, r]) =>
+    shellSessions.some((s) => s.id === parent) ? r.forks.flatMap((f) => (f.term ? [f.term] : [])) : []));
   // the hooks report model, step and question per card: an agent gets its shell's card's
   const liveOf = (x: TermSession) => {
     const c = terms[x.term]?.card;
@@ -182,7 +185,7 @@ export function TermCards(
   const followUps = (x: TermSession) => followUpsOf(x, started, terms, termSessions, isWaiting);
   // agents in their project's own window are listed there, not here
   const inWindow = (x: TermSession) => !!out[x.term]?.group;
-  const listed = (x: TermSession) => (popout ? popout.only(x) : !inWindow(x));
+  const listed = (x: TermSession) => !forkShells.has(x.term) && (popout ? popout.only(x) : !inWindow(x));
   // agents waiting on you stay in their project, first in it, and are counted in the header
   const asking = termSessions.filter((x) => listed(x) && isWaiting(x));
   // idle agents whose follow-ups have waited over a day: last in their section, the AGENTS header's menu suspends them
@@ -535,10 +538,13 @@ export function TermCards(
     );
   };
   // a `/fork` of `x` running in the background: a click attaches to it in a new shell, or shows the one attached
-  const forkRow = (f: Fork, x: TermSession) => {
+  const forkRow = (f: ForkRun, x: TermSession) => {
     const t = terms[x.term];
     const label = f.intent || f.name || f.job;
-    const state = f.state === "blocked" ? "waiting" : f.state ?? "running";
+    const shell = f.term ? shellSessions.find((s) => s.term === f.term) : undefined;
+    const state = shell
+      ? isWaiting(shell) ? "waiting" : shell.busy || liveOf(shell)?.state === "working" ? "running" : "idle"
+      : f.state === "blocked" ? "waiting" : f.state ?? "running";
     const key = `fork:${f.job}`;
     cards.set(key, () => <ForkCard f={f} parent={sessionLabel(x)} label={label} state={<ForkState state={state} />} pinned={hover.pinned} />);
     return (
@@ -548,7 +554,7 @@ export function TermCards(
         {...childRow(key)}
         onClick={async () => {
           // select the shell, so the dock shows it; a second click goes back to the same one
-          const open = attached.get(f.job);
+          const open = f.term ?? attached.get(f.job);
           if (open && terms[open] && !terms[open].exited) {
             onSelectTerm(open, label);
             return void revealTerminal(open, win);
