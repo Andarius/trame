@@ -214,18 +214,18 @@ The hub is a small API in front of Postgres on a machine you own (Docker + opens
 CA key never leaves it). Laptops reach it over the home LAN; install Tailscale on the hub to sync away from home.
 
 ```bash
-just db-deploy       # ssh: copies compose+schema+hba+api to ~/Apps/trame, creates .env+certs, starts it
+just db-deploy       # ssh: copies compose+schema+hba, the hub binary and link viewer to ~/Apps/trame, creates .env+certs, starts it
 just hub-ca          # per laptop: fetch ca.crt (trusts the API's TLS)
 ```
 First run generates the password and the CA/server certs, and binds to the hub's LAN IP
-(never 0.0.0.0). Postgres itself has **no host port** — laptops talk to the Bun API on
-`:8443`, which terminates TLS with the same private-CA cert. Idempotent — rerun to redeploy
+(never 0.0.0.0). Postgres itself has **no host port** — laptops talk to the hub API
+(`crates/trame-hub`) on `:8443`, which terminates TLS with the same private-CA cert. Idempotent — rerun to redeploy
 (re-applies the schema and restarts the API).
 
 Then on each laptop, mint a device token on the hub (`<node-id>` = the laptop's `TRACKER_NODE_ID`), then point the app at the API:
 ```bash
 # e.g. for the laptop whose TRACKER_NODE_ID is "mbp-14"
-ssh <hub> "docker exec trame-api bun /srv/hub/api/main.ts mint mbp-14"
+ssh <hub> "docker exec trame-hub trame-hub token mint mbp-14"
 # → prints the token ONCE (only its sha-256 is stored); re-run mint for a fresh one, revoke old rows in api_tokens
 ```
 Paste the URL + token in ⚙ Settings → Sync hub, or add to `~/.local/share/trame/settings.json` (chmod 600):
@@ -263,8 +263,8 @@ Repository layout:
 db/schema.sql              shared schema (hub AND local PostgreSQL) — idempotent; re-applying it IS the migration
 docs-site/                 Astro + Starlight docs (data model, hub API design, release notes) — `just docs`
 protocol/                  versioned sync protocol shared by app and hub (entities, LWW rule, html-block bridge)
-hub/docker-compose.yml     the hub: Postgres (docker-network only) + the Bun API in front of it
-hub/api/                   the API: device tokens, changeset /sync, per-page ACLs, WSS nudges, public /l/* pages
+hub/docker-compose.yml     the hub: Postgres (docker-network only) + the Rust API (crates/trame-hub) in front of it
+hub/api/                   the retired Bun API, kept as the hub/parity.py baseline until its removal
 hub/deploy.sh              deploy the hub over ssh (~/Apps/trame) — `just db-deploy`
 hub/gen-certs.sh           private CA + server certs, runs on the hub (called by deploy)
 hub/fetch-ca.sh            fetch the hub's ca.crt so this laptop trusts the API's TLS — `just hub-ca`

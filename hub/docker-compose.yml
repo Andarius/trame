@@ -21,7 +21,7 @@ services:
       - ssl_key_file=/etc/tracker-tls/server.key
       - -c
       - hba_file=/etc/tracker-hba.conf
-    # No host port: laptops sync through trame-api (the auth boundary); Postgres is
+    # No host port: laptops sync through trame-hub (the auth boundary); Postgres is
     # reachable only on the docker network.
     volumes:
       # postgres:18 moved PGDATA to a version subdir — mount the parent, not .../data
@@ -39,60 +39,10 @@ services:
       timeout: 5s
       retries: 5
 
-  # Hub API (phase 3 of docs-site/src/content/docs/hub-api.md): the auth boundary in front of Postgres.
-  # Bun terminates TLS itself with the same gen-certs material as the db. DB access
-  # is docker-network-only; pg_hba scopes a scram rule to the fixed subnet below.
-  trame-api:
-    image: oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b
-    container_name: trame-api
-    restart: unless-stopped
-    depends_on:
-      trame-db:
-        condition: service_healthy
-    environment:
-      DATABASE_URL: postgres://tracker:${POSTGRES_PASSWORD}@trame-db:5432/tracker
-      # udb formula sandbox role; unset = formulas are not evaluated on the hub
-      TRACKER_FORMULA_PASSWORD: ${TRACKER_FORMULA_PASSWORD:-}
-      # the public link listener speaks plain HTTP: the front proxy (Traefik/DSM)
-      # terminates TLS and talks HTTP to backends, like every other service here
-      TRACKER_LINK_TLS: "0"
-    # deps install beside the read-only api mount (Bun resolves /srv/hub/node_modules from
-    # api/, core/ needs none); --frozen-lockfile validates the shipped lockfile, never writes it
-    working_dir: /srv/hub
-    entrypoint: ["sh", "-c"]
-    command:
-      - cp api/package.json api/bun.lock . && bun install --frozen-lockfile --production && exec bun api/main.ts
-    volumes:
-      # TRACKER_*_SRC: deploy.sh layout is flat; default = repo layout.
-      # Mount paths preserve the api → ../../protocol and ../../core relative imports.
-      - ${TRACKER_API_SRC:-./api}:/srv/hub/api:ro
-      - ${TRACKER_PROTOCOL_SRC:-../protocol}:/srv/protocol:ro
-      # core/: the /api routes the hub shares with the laptop app
-      - ${TRACKER_CORE_SRC:-../core}:/srv/core:ro
-      - ./certs:/certs:ro
-      - trame-hub-deps:/srv/hub/node_modules
-    ports:
-      - "${TRACKER_BIND:-127.0.0.1}:${TRACKER_API_PORT:-8443}:8443"
-      # public link viewer (plain HTTP; see TRACKER_LINK_TLS). Reached via Traefik
-      # on the proxy network — the host mapping is only a LAN debugging convenience.
-      - "${TRACKER_BIND:-127.0.0.1}:${TRACKER_API_PUBLIC_PORT:-8444}:8444"
-    # Route ONLY the link listener through the host's Traefik (docker provider,
-    # exposedbydefault=false): Host <TRACKER_LINK_HOST> → :8444, which serves /l/*
-    # and nothing else — /sync and /ws stay unreachable through the proxy.
-    labels:
-      traefik.enable: "true"
-      traefik.docker.network: proxy
-      # PathPrefix, not Host: /l/* is unique to this listener, and the front proxy
-      # (DSM) rewrites the Host header on the way in — a Host rule never matches.
-      traefik.http.routers.trame-links.rule: PathPrefix(`/l/`)
-      traefik.http.routers.trame-links.entrypoints: web
-      traefik.http.services.trame-links.loadbalancer.server.port: "8444"
-    networks:
-      - default
-      - proxy
-
-  # Rust hub (crates/trame-hub) next to Bun, which keeps /sync, /ws and /l/* until it is ported:
-  # desktops use it for /api/fleet (the agents running on each device). Same DB, tokens and certs.
+  # Hub API (crates/trame-hub): the auth boundary in front of Postgres. It terminates TLS itself
+  # with the gen-certs material on :8443 (/health, /sync, /ws, /usage, /api) and serves the public
+  # link viewer (/l/*) as plain HTTP on :8444. DB access is docker-network-only; pg_hba scopes a
+  # scram rule to the fixed subnet below. deploy.sh removes the retired Bun trame-api first.
   trame-hub:
     image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 # glibc 2.39, like the host that builds trame-hub
     container_name: trame-hub
@@ -102,37 +52,46 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://tracker:${POSTGRES_PASSWORD}@trame-db:5432/tracker
+      # udb formula sandbox role; unset = formulas are not evaluated on the hub
       TRACKER_FORMULA_PASSWORD: ${TRACKER_FORMULA_PASSWORD:-}
-      # public artifact links (/l/a/*), plain HTTP behind Traefik like Bun's link listener
+      # the public link listener speaks plain HTTP: the front proxy (Traefik/DSM) terminates TLS
       TRACKER_LINK_PORT: "8444"
+      # the link viewer bundle (app/web `npm run build:link`), copied by deploy.sh
+      TRACKER_LINK_WEB_DIR: /srv/link-web
     command: ["/usr/local/bin/trame-hub", "serve"]
     volumes:
       - ./bin/trame-hub:/usr/local/bin/trame-hub:ro
+      - ${TRACKER_LINK_WEB_SRC:-../app/web/dist-link}:/srv/link-web:ro
       - ./certs:/certs:ro
     ports:
-      - "${TRACKER_BIND:-127.0.0.1}:${TRACKER_HUB_PORT:-8445}:8443"
-    # the longer prefix outranks Bun's PathPrefix(`/l/`), so only /l/a/* reaches this listener
+      - "${TRACKER_BIND:-127.0.0.1}:${TRACKER_API_PORT:-8443}:8443"
+      # public link viewer (plain HTTP). Reached via Traefik on the proxy network;
+      # the host mapping is only a LAN debugging convenience.
+      - "${TRACKER_BIND:-127.0.0.1}:${TRACKER_API_PUBLIC_PORT:-8444}:8444"
+    # Route ONLY the link listener through the host's Traefik (docker provider,
+    # exposedbydefault=false): /l/* reaches :8444, which serves nothing else, so
+    # /sync and /ws stay unreachable through the proxy.
     labels:
       traefik.enable: "true"
       traefik.docker.network: proxy
-      traefik.http.routers.trame-artifact-links.rule: PathPrefix(`/l/a/`)
-      traefik.http.routers.trame-artifact-links.entrypoints: web
-      traefik.http.services.trame-artifact-links.loadbalancer.server.port: "8444"
+      # PathPrefix, not Host: the front proxy (DSM) rewrites the Host header on the way in
+      traefik.http.routers.trame-links.rule: PathPrefix(`/l/`)
+      traefik.http.routers.trame-links.entrypoints: web
+      traefik.http.services.trame-links.loadbalancer.server.port: "8444"
     networks:
       - default
       - proxy
 
 networks:
-  # Fixed subnet so the pg_hba rule for trame-api can be scoped tightly.
+  # Fixed subnet so the pg_hba rule for the hub API can be scoped tightly.
   default:
     ipam:
       config:
         - subnet: 172.28.94.0/24
   # The host's existing Traefik network (created outside this stack). Traefik joins
-  # trame-api here for the link routing; the db stays on the default network only.
+  # trame-hub here for the link routing; the db stays on the default network only.
   proxy:
     external: true
 
 volumes:
   trame-db-data:
-  trame-hub-deps:

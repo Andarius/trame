@@ -435,7 +435,7 @@ impl Sync {
 }
 
 impl Sync {
-    /// POSTs to the hub, then to the Rust hub beside a Bun one (routes Bun lacks): the first success, else the last answer.
+    /// POSTs `body` to the hub's `path`: its status and JSON answer.
     pub async fn hub_post(
         &self,
         client: &reqwest::Client,
@@ -444,44 +444,21 @@ impl Sync {
     ) -> Result<(u16, Value)> {
         let (url, token) =
             settings::hub_api(&self.settings).ok_or_else(|| anyhow::anyhow!("no hub"))?;
-        let mut last = None;
-        for base in [Some(url.clone()), rust_hub(&url)].into_iter().flatten() {
-            let res = client
-                .post(format!("{base}{path}"))
-                .timeout(Duration::from_secs(10))
-                .header("x-trame-protocol", registry().version)
-                .bearer_auth(&token)
-                .json(body)
-                .send()
-                .await
-                .map_err(reqwest::Error::without_url);
-            match res {
-                Ok(r) => {
-                    let status = r.status().as_u16();
-                    let value = r.json::<Value>().await.unwrap_or(Value::Null);
-                    if (200..300).contains(&status) {
-                        return Ok((status, value));
-                    }
-                    last = Some(Ok((status, value)));
-                }
-                Err(e) => last = Some(Err(e.into())),
-            }
-        }
-        last.unwrap_or_else(|| Err(anyhow::anyhow!("no hub")))
+        let res = client
+            .post(format!("{url}{path}"))
+            .timeout(Duration::from_secs(10))
+            .header("x-trame-protocol", registry().version)
+            .bearer_auth(&token)
+            .json(body)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        let status = res.status().as_u16();
+        Ok((status, res.json::<Value>().await.unwrap_or(Value::Null)))
     }
 }
 
 /// HTTP status and short reason for a failed sync, for the UI.
-/// The Rust hub beside a Bun hub on the default port: same host, port 8445.
-fn rust_hub(url: &str) -> Option<String> {
-    let mut u = reqwest::Url::parse(url).ok()?;
-    if u.port_or_known_default() != Some(8443) {
-        return None;
-    }
-    u.set_port(Some(8445)).ok()?;
-    Some(u.as_str().trim_end_matches('/').to_owned())
-}
-
 pub fn failure(error: &anyhow::Error) -> (u16, String) {
     let unreachable = error
         .chain()
@@ -496,16 +473,7 @@ pub fn failure(error: &anyhow::Error) -> (u16, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sync, rust_hub};
-
-    #[test]
-    fn the_rust_hub_sits_beside_the_default_port() {
-        assert_eq!(
-            rust_hub("https://10.0.0.2:8443").as_deref(),
-            Some("https://10.0.0.2:8445")
-        );
-        assert_eq!(rust_hub("https://hub.example:9000"), None);
-    }
+    use super::Sync;
 
     #[tokio::test]
     async fn failure_names_an_unreachable_hub() {
