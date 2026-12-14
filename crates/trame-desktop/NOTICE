@@ -3,17 +3,12 @@ Trame host
 The React mutation host and native retained renderer adapt the design of gpuix
 (packages/react/src/reconciler and packages/native/src), Copyright 2026 remorses.
 Source: https://github.com/remorses/gpuix at 6a5c7c142ac32f9eb0caefe0121be995cfc18631.
-This port replaces napi calls with a batched Hermes JSI protocol and targets GPUI 0.2.2.
+This port replaces napi calls with a batched Hermes JSI protocol and targets GPUI 0.3.0.
 See licenses/gpuix-Apache-2.0.txt for the upstream license.
 
-The vendored GPUI 0.2.2 library is Copyright 2022–2025 Zed Industries, Inc.
-Trame adapts its Wayland frame scheduling. See compat/gpui/LICENSE-APACHE.
-
-The vendored blade-graphics 0.7.1 library is Copyright (c) 2022 Dzmitry Malyshau.
-Trame exposes the Vulkan acquire and present outcomes. See compat/blade-graphics/LICENSE.
-
-The vendored taffy 0.9.0 library is licensed under MIT; it was forked from stretch,
-Copyright 2018 Visly Inc. Trame keeps flex gaps beside auto margins. See compat/taffy/LICENSE.md.
+The vendored GPUI 0.3.0 and gpui_renderer_wgpu 0.3.0 libraries are Copyright 2022–2025
+Zed Industries, Inc. Trame adapts their view caching, layout and text rendering.
+See compat/gpui/LICENSE-APACHE and compat/gpui_renderer_wgpu/LICENSE-APACHE.
 
 Hermes (including JSI) and React (including react-reconciler and scheduler) are
 distributed under the MIT license. See the corresponding files in licenses/.

@@ -20,7 +20,7 @@ mod terminal;
 mod webview;
 
 use engine::Engine;
-use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{App, Bounds, TextRenderingMode, WindowBounds, WindowOptions, prelude::*, px, size};
 use std::path::{Path, PathBuf};
 
 pub use activation::link;
@@ -62,13 +62,16 @@ pub fn run(
     )
     .map_err(anyhow::Error::msg)?;
     let engine = Engine::open(false).map_err(anyhow::Error::msg)?;
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
+        // keeps the grayscale text of GPUI 0.2 (0.3 defaults to subpixel on Linux)
+        cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
         fonts::register(cx.text_system()).expect("register bundled fonts");
         terminal::fallback::warm_up();
         gpui::set_char_fallback(terminal::fallback::interface_family);
+        terminal::follow_desktop_hinting(cx);
         cx.spawn(async move |cx| {
             if termination.await.is_ok() {
-                let _ = cx.update(|cx| cx.quit());
+                cx.update(|cx| cx.quit());
             }
         })
         .detach();
@@ -97,7 +100,7 @@ pub fn run(
         let app_id =
             std::env::var("TRAME_DESKTOP_APP_ID").unwrap_or_else(|_| "trame-desktop".into());
         let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-        cx.open_window(
+        let opened = cx.open_window(
             WindowOptions {
                 app_id: Some(app_id),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -118,8 +121,10 @@ pub fn run(
                 });
                 host
             },
-        )
-        .expect("open Trame window");
+        );
+        // the window opens on a later turn of the event loop
+        cx.spawn(async move |_| opened.await.expect("open Trame window"))
+            .detach();
         // The Linux platform exits its event loop when the last window drops.
         #[cfg(not(target_os = "linux"))]
         cx.on_window_closed(|cx| {

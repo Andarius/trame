@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, Element, ElementId, EntityId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Window, WindowId,
+    AnyElement, App, Element, ElementId, EntityId, GlobalElementId, InspectorElementId, LayoutId,
+    Window, WindowId,
 };
 use std::{
     cell::RefCell,
@@ -57,14 +57,6 @@ pub(super) fn pulse_opacity() -> f32 {
 
 /// Wraps an element so its view redraws at the next tick.
 pub(super) struct Ticking(pub(super) AnyElement);
-
-impl IntoElement for Ticking {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl Element for Ticking {
     type RequestLayoutState = ();

@@ -102,7 +102,9 @@ fn open(host: WeakEntity<Host>, node: Id, title: String, size: Size<Pixels>, cx:
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         ..Default::default()
     };
-    let opened = cx.open_window(options, |window, cx| {
+    let view_host = host.clone();
+    let opened = cx.open_window(options, move |window, cx| {
+        let host = view_host;
         // also sets _NET_WM_NAME, so the window manager shows a UTF-8 title
         window.set_window_title(&title);
         let closing = host.clone();
@@ -119,8 +121,9 @@ fn open(host: WeakEntity<Host>, node: Id, title: String, size: Size<Pixels>, cx:
             _host_changes: entity.map(|host| cx.observe(&host, |_, _, cx| cx.notify())),
         })
     });
-    match opened {
-        Ok(handle) => {
+    // the window opens on a later turn; a surface unmounted meanwhile closes it
+    cx.spawn(async move |cx| match opened.await {
+        Ok(handle) => cx.update(|cx| {
             let _ = host.update(cx, |host, cx| match host.surfaces.get_mut(&node) {
                 Some(surface) => {
                     surface.window = Some(Opened::Open(handle));
@@ -128,9 +131,10 @@ fn open(host: WeakEntity<Host>, node: Id, title: String, size: Size<Pixels>, cx:
                 }
                 None => close(handle, cx),
             });
-        }
+        }),
         Err(error) => eprintln!("Open window: {error}"),
-    }
+    })
+    .detach();
 }
 
 fn close(handle: WindowHandle<WindowView>, cx: &mut App) {

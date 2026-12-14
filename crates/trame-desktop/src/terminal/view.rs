@@ -22,9 +22,9 @@ use alacritty_terminal::{
 use gpui::{
     App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, Font, FontStyle, FontWeight, GlobalElementId, GlyphRendering, Hitbox, HitboxBehavior,
-    Hsla, InspectorElementId, IntoElement, LayoutId, LineLayout, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollWheelEvent, SharedString, Size, Style, TextRun,
-    UnderlineStyle, WeakEntity, Window, fill, font, point, px, relative, size,
+    Hsla, InspectorElementId, LayoutId, LineLayout, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollEvent, SharedString, Size, Style, TextRun, UnderlineStyle, WeakEntity,
+    Window, fill, font, point, px, relative, size,
 };
 
 use super::{GridSize, Terminal, fallback::Fallback};
@@ -171,14 +171,6 @@ impl Metrics {
 
 pub(super) struct GridElement(pub(super) Entity<Terminal>);
 
-impl IntoElement for GridElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for GridElement {
     type RequestLayoutState = ();
     type PrepaintState = Option<(Hitbox, Metrics)>;
@@ -280,7 +272,7 @@ impl GridElement {
                 && !window.default_prevented()
             {
                 entity.update(cx, |terminal, cx| {
-                    terminal.focus.focus(window);
+                    terminal.focus.focus(window, cx);
                     let (point, side) =
                         geometry.mouse_cell(terminal, target.bounds, event.position);
                     terminal.mouse_down(event, point, side, cx);
@@ -315,7 +307,7 @@ impl GridElement {
         });
 
         let entity = self.0.clone();
-        window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                 entity.update(cx, |terminal, cx| {
                     let (point, _) = metrics.mouse_cell(terminal, hitbox.bounds, event.position);
@@ -607,14 +599,6 @@ fn paint_grid(terminal: &Terminal, bounds: Bounds<Pixels>, metrics: &Metrics, wi
 
 /// The caret in its own view, so a blink repaints one cell and the cached grid stays untouched.
 pub(super) struct CaretElement(pub(super) WeakEntity<Terminal>);
-
-impl IntoElement for CaretElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl Element for CaretElement {
     type RequestLayoutState = ();

@@ -16,14 +16,13 @@ use std::{
     time::Duration,
 };
 
+use anyhow::{Result, anyhow};
 use data_url::DataUrl;
 use gpui::{
     AnyElement, App, Asset, Bounds, ContentMask, DefiniteLength, Element, ElementId,
     GlobalElementId, Hsla, ImageCacheError, ImageId, InspectorElementId, LayoutId, Length,
     ObjectFit, Pixels, RenderImage, Rgba, Size, Style, StyleRefinement, Styled, Window, div,
-    http_client::{Result, Url, anyhow},
-    prelude::*,
-    px,
+    http_client::Url, prelude::*, px,
 };
 use image::{
     Frame, ImageReader, RgbaImage,
@@ -373,14 +372,6 @@ impl Styled for Media {
     }
 }
 
-impl IntoElement for Media {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Media {
     type RequestLayoutState = MediaLayout;
     type PrepaintState = Option<Arc<RenderImage>>;
@@ -536,9 +527,14 @@ impl Element for Media {
                     .corner_radii
                     .to_pixels(window.rem_size())
                     .clamp_radii_for_quad_size(image_bounds.size);
-                if let Err(error) =
-                    window.paint_image(image_bounds, radii, image.clone(), 0, self.grayscale)
-                {
+                if let Err(error) = window.paint_image(
+                    image_bounds,
+                    image_bounds,
+                    radii,
+                    image.clone(),
+                    0,
+                    self.grayscale,
+                ) {
                     eprintln!("trame-desktop: could not paint image: {error}");
                 }
             }

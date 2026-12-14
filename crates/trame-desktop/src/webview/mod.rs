@@ -399,7 +399,7 @@ impl Views {
             }
             cx.spawn(async move |cx| {
                 scripts::fetch(missing).await;
-                let _ = cx.update(gpui::App::refresh_windows);
+                cx.update(gpui::App::refresh_windows);
             })
             .detach();
             return;

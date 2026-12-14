@@ -222,7 +222,7 @@ impl Host {
         cx: &mut Context<Self>,
     ) {
         if let Some(handle) = self.focus.handles.get(&id) {
-            window.focus(handle);
+            window.focus(handle, cx);
         }
         self.range.0.set(Some((id, thumb)));
         self.range_pointer(position, cx);

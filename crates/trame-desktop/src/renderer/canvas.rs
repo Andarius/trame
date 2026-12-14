@@ -168,7 +168,14 @@ pub(super) fn element(props: Rc<Props>, dark: bool) -> impl gpui::IntoElement {
                                 Some(Align::End) => *x - f32::from(line.width),
                                 _ => *x,
                             };
-                            let _ = line.paint(at(x, *y), px(*size + 2.), window, cx);
+                            let _ = line.paint(
+                                at(x, *y),
+                                px(*size + 2.),
+                                gpui::TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
                         }
                     }
                 }

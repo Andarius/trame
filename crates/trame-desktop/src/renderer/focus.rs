@@ -108,10 +108,10 @@ impl Host {
             .take()
             .and_then(|id| self.focus.handles.get(&id))
         {
-            window.focus(handle);
+            window.focus(handle, cx);
         }
         if self.focus.detect(window).is_none() && !surface.focus_root.is_focused(window) {
-            window.focus(&surface.focus_root);
+            window.focus(&surface.focus_root, cx);
         }
         self.focus_changed(root, window, cx);
     }
@@ -195,7 +195,7 @@ impl Host {
                 }
                 Command::Focus => {
                     if let Some(handle) = self.focus.handles.get(&id) {
-                        window.focus(handle);
+                        window.focus(handle, cx);
                     }
                 }
                 Command::Blur => {
@@ -206,7 +206,7 @@ impl Host {
                         .is_some_and(|h| h.is_focused(window))
                         && let Some(surface) = self.surfaces.get(&root)
                     {
-                        window.focus(&surface.focus_root);
+                        window.focus(&surface.focus_root, cx);
                     }
                 }
                 Command::Activate => self.activate(id, cx),
@@ -215,7 +215,7 @@ impl Host {
                     if let Some(pane) = self.terminals.get(&id) {
                         pane.view
                             .update(cx, |view, cx| view.act_on_selection(reply, cx));
-                        window.focus(&pane.focus);
+                        window.focus(&pane.focus, cx);
                     }
                 }
                 Command::SetSelectionRange {
@@ -381,7 +381,7 @@ impl Host {
                 };
                 let target = order[next];
                 self.focus.keyboard = true;
-                window.focus(&self.focus.handles[&target]);
+                window.focus(&self.focus.handles[&target], cx);
                 self.scroll.queue_into_view(target);
                 self.focus_changed(root, window, cx);
                 cx.notify();

@@ -2,15 +2,17 @@
 
 The raw traces, tables and screenshots behind these numbers (`evidence/`) are not in this repository.
 
+The measurements below were taken on GPUI 0.2.2 with Trame's Wayland patches.
+GPUI 0.3.0 schedules frames upstream and Trame no longer patches it.
+
 GPUI dispatches every pointer event. A dirty window draws when the compositor
 has released its previous frame callback. Once the window is clean, the event
-loop sleeps. MouseDown dispatches directly to the application. After the initial
-XDG handshake, Vulkan WSI commits pending Wayland state with its buffer.
-The draw requests a callback immediately before presentation. If acquire or
-present returns out-of-date, GPUI retains the pending scene, recreates the
-swapchain and wakes the event loop for a retry. A suboptimal acquire succeeds.
+loop sleeps. After the initial XDG handshake, Vulkan WSI commits pending Wayland
+state with its buffer. The draw requests a callback before it renders. If acquire
+returns out-of-date or suboptimal, wgpu reconfigures the surface and the frame is
+retried. Wayland asks wgpu for MAILBOX and falls back to FIFO.
 
-Both the baseline and the candidate use upstream GPUI’s `DisplaySync::Recent`.
+The 0.2.2 baseline and candidate both used GPUI’s `DisplaySync::Recent`.
 The measurement driver records the actual mode from each successful
 `vkCreateSwapchainKHR` in the GPUI process. Nitro uses GTK on the same Sway
 compositor. Earlier trials did not capture GPUI's selected mode.
@@ -188,10 +190,8 @@ python3 -B scripts/wayland-perf/summary.py "$out" --round --markdown > "$out/rou
 
 ## Limitations
 
-Blade 0.7.1 tries MAILBOX, FIFO_RELAXED and IMMEDIATE for `DisplaySync::Recent`.
-A FIFO-only device reaches upstream’s `.unwrap()` with no match and panics.
-The IMMEDIATE fallback permits tearing. Headless capture does not verify physical
-scanout, variable refresh or behavior on every desktop compositor.
+Headless capture does not verify physical scanout, variable refresh or behavior
+on every desktop compositor.
 
 ## Explore
 

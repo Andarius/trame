@@ -137,7 +137,7 @@ impl ScrollState {
         let wheel = entry.clone();
         let listener = props.on_scroll.then(|| cx.weak_entity());
         let host = cx.weak_entity();
-        element = element.on_scroll_wheel(move |event, window, cx| {
+        element = element.on_scroll(move |event, window, cx| {
             if !pointer_enabled {
                 return;
             }
@@ -336,8 +336,8 @@ impl ScrollContainer {
             "scrollTop": f32::from(offset.y),
             "clientWidth": f32::from(width),
             "clientHeight": f32::from(height),
-            "scrollWidth": f32::from(width + max.width),
-            "scrollHeight": f32::from(height + max.height),
+            "scrollWidth": f32::from(width + max.x),
+            "scrollHeight": f32::from(height + max.y),
         });
         host.turn(Turn::Event(id, c"onScroll", &payload.to_string()), cx);
     }
@@ -345,12 +345,12 @@ impl ScrollContainer {
     fn set_offset(&self, wanted: Point<Pixels>) -> bool {
         let limit = self.handle.max_offset();
         let x = if self.horizontal {
-            wanted.x.clamp(-limit.width, Pixels::ZERO)
+            wanted.x.clamp(-limit.x, Pixels::ZERO)
         } else {
             Pixels::ZERO
         };
         let y = if self.vertical {
-            wanted.y.clamp(-limit.height, Pixels::ZERO)
+            wanted.y.clamp(-limit.y, Pixels::ZERO)
         } else {
             Pixels::ZERO
         };
@@ -479,14 +479,6 @@ struct ScrollElement {
     on_scroll: bool,
     virtual_rows: Option<VirtualRows>,
     host: gpui::WeakEntity<Host>,
-}
-
-impl IntoElement for ScrollElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for ScrollElement {

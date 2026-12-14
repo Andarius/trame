@@ -148,7 +148,7 @@ impl Host {
             surface.current = None;
             surface.order.clear();
             surface.autofocus = None;
-            window.focus(&surface.focus_root);
+            window.focus(&surface.focus_root, cx);
         }
         self.webviews.retain(&Tree::default());
         self.terminals.clear();
@@ -461,6 +461,8 @@ impl Frame<'_> {
             el = el.on_click(cx.listener(move |_, event: &gpui::ClickEvent, window, cx| {
                 let button = match event {
                     gpui::ClickEvent::Mouse(event) => Some(event.up.button),
+                    // a tap is a primary click, as in a browser
+                    gpui::ClickEvent::Touch(_) => Some(MouseButton::Left),
                     gpui::ClickEvent::Keyboard(_) => None,
                 };
                 let position = event.position();
@@ -502,7 +504,7 @@ impl Frame<'_> {
             ));
         }
         if pointer && props.on_wheel {
-            el = el.on_scroll_wheel(cx.listener(move |host, e: &gpui::ScrollWheelEvent, _, cx| {
+            el = el.on_scroll(cx.listener(move |host, e: &gpui::ScrollEvent, _, cx| {
                 let delta = e.delta.pixel_delta(px(24.));
                 let mut payload = json!({
                     "clientX": f32::from(e.position.x), "clientY": f32::from(e.position.y),
@@ -731,7 +733,7 @@ impl Frame<'_> {
                 );
                 if node.kind != Kind::Input {
                     let scroll = editor.clone();
-                    el = el.on_scroll_wheel(move |e, w, cx| {
+                    el = el.on_scroll(move |e, w, cx| {
                         scroll.update(cx, |input, cx| input.scroll_wheel(e, w, cx));
                     });
                 }
@@ -838,7 +840,14 @@ impl Frame<'_> {
                     if let Some((image, first)) = &image
                         && window.content_mask().bounds.intersects(&bounds)
                         && window
-                            .paint_image(bounds, gpui::Corners::default(), image.clone(), 0, false)
+                            .paint_image(
+                                bounds,
+                                bounds,
+                                gpui::Corners::default(),
+                                image.clone(),
+                                0,
+                                false,
+                            )
                             .is_ok()
                         && let Some(start) = first.take()
                     {
@@ -868,14 +877,14 @@ impl Frame<'_> {
             };
             if pointer && !app {
                 el = el.on_click(
-                    cx.listener(move |host, event: &gpui::ClickEvent, window, _| {
+                    cx.listener(move |host, event: &gpui::ClickEvent, window, cx| {
                         let rect = hit_bounds.get();
                         if let gpui::ClickEvent::Mouse(mouse) = event
                             && mouse.up.button == MouseButton::Left
                             && rect.contains(&event.position())
                         {
                             if let Some(handle) = host.focus.handles.get(&id) {
-                                window.focus(handle);
+                                window.focus(handle, cx);
                             }
                             let p = event.position() - rect.origin;
                             host.webviews.click(id, p.x.into(), p.y.into());

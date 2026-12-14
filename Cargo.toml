@@ -57,9 +57,5 @@ codegen-units = 1
 
 # GPUI's vendored fixes (see crates/trame-desktop/NOTICE)
 [patch.crates-io]
-blade-graphics = { path = "crates/trame-desktop/compat/blade-graphics" }
 gpui = { path = "crates/trame-desktop/compat/gpui" }
-# Flex gaps next to an auto margin, backported from taffy main.
-taffy = { path = "crates/trame-desktop/compat/taffy" }
-# zed-async-tar requests xattr 0.2, which uses libc's removed Linux ENOATTR.
-xattr = { path = "crates/trame-desktop/compat/xattr" }
+gpui_renderer_wgpu = { path = "crates/trame-desktop/compat/gpui_renderer_wgpu" }
