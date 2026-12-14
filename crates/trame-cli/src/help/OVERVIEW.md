@@ -18,6 +18,7 @@ Commands:
   connector  set up where Trame sends messages (Telegram), test and list them
   miniapp    serve the read-only Telegram Mini App of due todos (`miniapp serve`)
   stories    open stories similar to a topic (pick one before tracking)
+  rules      list, save or delete the status rules (WIP limits, no reopening)
   convert    turn a page into a session card whose specs are that page
   archive    fold a page or user story away (--restore brings it back)
   move       reparent a page under another page (or --top)

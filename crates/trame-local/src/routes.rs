@@ -327,7 +327,7 @@ fn parses_json(method: &str, path: &str) -> bool {
             "api",
             "pages" | "comments" | "sessions" | "stories" | "statuses" | "tags" | "presence"
             | "fleet" | "settings" | "reports" | "shares" | "page-links" | "open-path" | "udb"
-            | "repos" | "claude-accounts" | "artifacts",
+            | "repos" | "claude-accounts" | "artifacts" | "rules",
         ] => true,
         ["", "api", "pages" | "repos" | "artifacts", _]
         | ["", "api", "pages", _, "move"]

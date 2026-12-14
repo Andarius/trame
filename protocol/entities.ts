@@ -10,7 +10,8 @@
 // v9: sessions.done_at (when a card entered a terminal status).
 // v10: project_repos entity + sessions.repo_id (a project's repos, matched by git remote).
 // v11: artifacts, artifact_versions and artifact_state entities (HTML apps agents publish).
-export const PROTOCOL_VERSION = 11;
+// v12: status_rules entity (WIP limits and transition rules on card status changes).
+export const PROTOCOL_VERSION = 12;
 
 export const ENTITIES = [
   {
@@ -120,6 +121,10 @@ export const ENTITIES = [
       "updated_at",
       "deleted",
     ],
+  },
+  {
+    name: "status_rules",
+    cols: ["id", "name", "definition", "sort_key", "origin", "updated_at", "deleted"],
   },
   {
     name: "sessions",

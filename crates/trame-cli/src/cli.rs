@@ -1,6 +1,6 @@
 use crate::{
     agent, artifact, board, bot, claude_hook, comment, connectors, db, digest, due, help, mcp,
-    miniapp, open, page, plugin_cmd, plugins, presence, setup,
+    miniapp, open, page, plugin_cmd, plugins, presence, rules, setup,
     target::{self, resolve_target},
     track, watch,
 };
@@ -129,6 +129,7 @@ pub async fn run(args: &[String]) -> Result<i32> {
         "plugins" => Some("PLUGINS_HELP"),
         "db" => Some("UDB_CONTRACT"),
         "query" => Some("QUERY_SYNTAX"),
+        "rules" => Some("RULES_HELP"),
         _ => None,
     };
     if !wants_help
@@ -178,6 +179,7 @@ pub async fn run(args: &[String]) -> Result<i32> {
             "plugins" => Some("PLUGINS_HELP"),
             "db" => Some("UDB_CONTRACT"),
             "query" => Some("QUERY_SYNTAX"),
+            "rules" => Some("RULES_HELP"),
             _ => None,
         });
         println!("{}", help::topic(topic.unwrap_or("OVERVIEW")));
@@ -232,6 +234,7 @@ pub async fn run(args: &[String]) -> Result<i32> {
         "connector" => connectors::main(&rest).await?,
         "miniapp" => miniapp::main(&rest).await?,
         "stories" => board::stories(&rest, json_out, &resolve_target().await?).await?,
+        "rules" => rules::main(&rest, json_out, &resolve_target().await?).await?,
         "convert" => board::convert(&rest, json_out, &resolve_target().await?).await?,
         "archive" => board::archive(&rest, json_out, &resolve_target().await?).await?,
         "move" => board::move_page(&rest, json_out, &resolve_target().await?).await?,

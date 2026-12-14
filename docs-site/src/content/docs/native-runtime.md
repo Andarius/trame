@@ -20,6 +20,24 @@ relocatable PostgreSQL 18 (theseus-rs/postgresql-binaries) and the native CLI; i
 quickstart, which does not quarantine the download. A DMG downloaded through a browser needs
 right-click → Open the first time.
 
+## Status rules
+
+Status rules are guardrails on card status changes: a limit on how many cards match a board
+query (for example 5 ongoing cards in one project), or a forbidden move (for example done
+back to todo). They live in the synced `status_rules` table, so every machine shares them.
+`tramecli rules --help` gives their format; `tramecli rules` lists, saves and deletes them.
+
+A rule only warns. The desktop app checks the rules on status moves, `tramecli track`,
+page-to-card conversion and restore. A write that breaks one still saves, and the response's
+`note` gets a `Rule "<name>": …` line.
+
+### Limitations
+
+- Sync, imports, outbox replay, plugins, agent presence and column deletion change statuses
+  without a check, and the hub never evaluates rules.
+- The web UI does not show the `note` of a status move; the CLI, MCP tools and the desktop
+  board do.
+
 ## Legacy migration and rollback
 
 On macOS, legacy `pglite/` data is left untouched: run a final sync from the old app, quit it,

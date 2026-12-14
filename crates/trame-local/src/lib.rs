@@ -36,6 +36,7 @@ pub mod proxy;
 pub mod pty;
 pub mod repos;
 pub mod routes;
+pub mod rules;
 pub mod runtime;
 pub mod sessions;
 pub mod settings;

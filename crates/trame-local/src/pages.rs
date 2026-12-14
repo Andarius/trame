@@ -657,7 +657,13 @@ pub fn handle(db: &mut Db, method: &str, path: &str, body: &Value) -> Option<Res
             [_, "delete"] => delete(db, id).map(|()| json!({"ok":true})),
             [_, "move"] => move_page(db, id, body).map(|()| json!({"ok":true})),
             [_, "story"] => story_from_page(db, id),
-            [_, "session"] => session_from_page(db, id),
+            [_, "session"] => session_from_page(db, id).map(|mut v| {
+                if v["created"] == true {
+                    let card = v["id"].as_str().unwrap_or_default().to_owned();
+                    crate::rules::warn(db, &card, &Value::Null, &mut v);
+                }
+                v
+            }),
             _ => return None,
         };
         return Some(Ok(match result {

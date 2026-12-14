@@ -1,5 +1,5 @@
 {
-  "version": 11,
+  "version": 12,
   "entities": [
     {
       "name": "users",
@@ -134,6 +134,18 @@
         "label",
         "color",
         "terminal",
+        "sort_key",
+        "origin",
+        "updated_at",
+        "deleted"
+      ]
+    },
+    {
+      "name": "status_rules",
+      "cols": [
+        "id",
+        "name",
+        "definition",
         "sort_key",
         "origin",
         "updated_at",
