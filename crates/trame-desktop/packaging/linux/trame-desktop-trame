@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# DESCRIPTION: Open Trame's own data (~/.local/share/trame) in Trame. Refused while another app, such as the
-#   Tauri AppImage, runs on it. The first start of a newly installed build copies the data to
+# DESCRIPTION: Open Trame's own data (~/.local/share/trame) in Trame. Refused while another app, such as a
+#   packaged Trame, runs on it. The first start of a newly installed build copies the data to
 #   ~/.local/share/trame-backups first (the newest two are kept; restore: quit Trame, then copy one back
 #   over ~/.local/share/trame).
 #   With --link it is the trame:// handler: the open window shows the link, else Trame starts on it.
@@ -37,7 +37,7 @@ fi
 [[ $owner != other ]] || refuse 'Another app is open on this data: quit it first.'
 
 run() {
-  env -u APPIMAGE -u APPDIR -u ARGV0 -u OWD TRAME_DESKTOP_TRAME_DATA=1 TRAME_DESKTOP_LAUNCHER="$self" "$lib/trame-desktop" "$@"
+  env -u APPIMAGE -u APPDIR -u ARGV0 -u OWD TRAME_DESKTOP_LAUNCHER="$self" "$lib/trame-desktop" "$@"
 }
 if [[ $owner == trame ]]; then
   [[ ${#args[@]} -gt 0 ]] || refuse 'Trame is already open.'

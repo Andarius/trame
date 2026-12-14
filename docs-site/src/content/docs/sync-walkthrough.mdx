@@ -5,7 +5,7 @@ description: 'The hub TypeScript API server (Bun) and the changeset sync protoco
 
 import SyncFlow from '../../components/SyncFlow.astro';
 
-Trame is local-first: each laptop runs the native Trame app (Tauri + Rust) over a bundled PostgreSQL 18 and works
+Trame is local-first: each laptop runs the native Trame app (GPUI + Rust) over a bundled PostgreSQL 18 and works
 fully offline. Laptops sync through a **TypeScript API server on the hub** (Bun), which fronts the hub
 Postgres as the auth/authz boundary and the realtime fan-out — laptops never talk to the hub
 database directly. `LISTEN/NOTIFY` runs between Postgres and the API only.

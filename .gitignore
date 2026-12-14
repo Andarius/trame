@@ -25,7 +25,6 @@ app/web/playwright-report/
 .env
 .scratch/
 /target/
-/crates/trame-desktop-old/gen/
 hub/certs/
 hub/ca/
 

@@ -16,7 +16,7 @@ platforms:
 apps:
   trame:
     command: usr/bin/trame
-    desktop: usr/share/applications/trame.desktop
+    desktop: usr/share/applications/trame-desktop.desktop
   tramecli:
     command: usr/bin/tramecli
 
@@ -26,7 +26,7 @@ parts:
     build-packages: [dpkg]
     override-pull: |
       craftctl default
-      version="$(sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "${CRAFT_PROJECT_DIR}/package.json" | head -n1)"
+      version="$(awk -F '"' '/^version[[:space:]]*=/ { print $2; exit }' "${CRAFT_PROJECT_DIR}/crates/trame-local/Cargo.toml")"
       craftctl set version="${version}"
     override-build: |
       craftctl default

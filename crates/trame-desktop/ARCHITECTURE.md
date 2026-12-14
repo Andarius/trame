@@ -26,9 +26,8 @@ trame-desktop (one binary)
 
 ### Backend: trame-local from the same workspace, in process
 `trame-local = { path = "../trame-local", default-features = false }`.
-The Tauri shell already runs it exactly this way (`trame_local::supervise(config, ready, stop)`
-on a tokio runtime, `pg::supervisor_args()` first thing in `main`), so we copy that 40-line
-contract instead of inventing a sidecar protocol. Why not spawn a separate backend binary: two
+The app embeds it through a 40-line contract (`trame_local::supervise(config, ready, stop)` on a
+tokio runtime, `pg::supervisor_args()` first thing in `main`) instead of a sidecar protocol. Why not spawn a separate backend binary: two
 binaries to package and version-match, an extra process, and the pg supervisor re-exec trick
 already expects the shell binary. Why not rewrite: the decision is to keep the backend. A build
 on Trame's own data takes the backend from the installed release's tag

@@ -53,7 +53,7 @@ jobs:
           git checkout --detach "${{ steps.tag.outputs.commit }}"
           version="$(sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' package.json | head -n1)"
           test "${RELEASE_TAG}" = "v${version}"
-          test "${version}" = "$(sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' crates/trame-desktop-old/tauri.conf.json | head -n1)"
+          test "${version}" = "$(awk -F '"' '/^version[[:space:]]*=/ { print $2; exit }' crates/trame-local/Cargo.toml)"
           gh release view "${RELEASE_TAG}" --repo "${GH_REPO}" >/dev/null 2>&1 || gh release create "${RELEASE_TAG}" --repo "${GH_REPO}" --draft --generate-notes --title "${RELEASE_TAG}"
 
   verify:
@@ -81,9 +81,16 @@ jobs:
         run: |
           rustup toolchain install  # reads rust-toolchain.toml
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev \
-            libicu74 liburing2 libnuma1 libxml2 libldap2 libpam0g libzstd1 liblz4-1 libpq5
+          sudo apt-get install -y libssl-dev libicu74 liburing2 libnuma1 libxml2 libldap2 libpam0g libzstd1 liblz4-1 libpq5
+          sudo apt-get install -y cmake ninja-build libicu-dev libfontconfig-dev libfreetype-dev \
+            libvulkan-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwebkit2gtk-4.1-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build/hermes
+            .build/hermes-src
+          key: hermes-${{ runner.os }}-${{ hashFiles('crates/trame-desktop/scripts/build-hermes.sh') }}
       - name: Build deb
         run: bash scripts/rust-package.sh deb
       - name: Build snap
@@ -93,7 +100,7 @@ jobs:
           sudo snapcraft pack --destructive-mode
       - name: Build AppImage (best effort)
         continue-on-error: true
-        run: TRAME_BUNDLE_ONLY=1 bash scripts/rust-package.sh appimage
+        run: bash scripts/rust-package.sh appimage
       - name: Upload native assets
         env:
           GH_TOKEN: ${{ github.token }}

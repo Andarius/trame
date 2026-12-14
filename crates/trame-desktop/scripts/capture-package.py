@@ -111,7 +111,7 @@ def new_page(api: Api) -> str:
 
 
 def open_page(binary: Path, page: str) -> None:
-    subprocess.run([binary, f"trame-desktop://page/{page}"], timeout=10, check=True)
+    subprocess.run([binary, f"trame://page/{page}"], timeout=10, check=True)
 
 
 def calibrate(
@@ -306,7 +306,7 @@ def main() -> None:
             measurements: dict[str, object] = {}
             with tempfile.TemporaryDirectory(prefix="gpui-m9-") as private, patch.dict(os.environ):
                 home = Path(private)
-                data = home / ".local/share/trame-desktop"
+                data = home / ".local/share/trame"
                 (data / "demo").mkdir(parents=True, mode=0o700)
                 shutil.copyfile(bundle, data / "demo/bundle.json")
                 os.environ.update(HOME=private, TRACKER_PORT_FILE=str(home / "foreign-port"), TRAME_OFFLINE="1")
@@ -318,8 +318,8 @@ def main() -> None:
                 locations = exercise(args.binary.absolute(), args.appimage, data, pilot, measurements, home, trial)
                 if locations is not None:
                     pilot = locations
-                if (home / "foreign-port").exists() or (home / ".local/share/trame").exists():
-                    raise RuntimeError("Foreign workspace or port file created")
+                if (home / "foreign-port").exists():
+                    raise RuntimeError("Foreign port file created")
                 if measurements:
                     records.append(measurements)
                     (OUT / "gpui.json").write_text(json.dumps(records, indent=2) + "\n")

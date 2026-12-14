@@ -85,11 +85,11 @@ wasm-plugin-install dir:
 wasm-fixture:
     bash scripts/wasm-fixture.sh
 
-# Run the native desktop app
+# Run the desktop app (GPUI) from this checkout on isolated demo data
 [group('dev')]
-dev: web-build
+dev:
     bash scripts/rust-package.sh prepare
-    AGENT_RELAY_HOME="${AGENT_RELAY_HOME:-$PWD/.scratch/dev/relay}" TRAME_ISOLATED=1 TRAME_OFFLINE=1 TRAME_LOCAL_DIR="$PWD/.scratch/dev" TRACKER_PORT=0 TRAME_PG_BIN="$PWD/.scratch/package/pg/usr/lib/postgresql/18/bin" TRAME_WEB_DIR="$PWD/app/web/dist" cargo run -p trame-desktop-old --locked
+    bash crates/trame-desktop/scripts/dev.sh
 
 # Run the desktop app like `dev`, with its bots answering their own Slack apps
 [group('dev')]

@@ -1,6 +1,6 @@
 # Native local runtime
 
-Trame runs an axum backend in the Tauri 2 process and supervises bundled PostgreSQL
+Trame runs an axum backend in the desktop app's process and supervises bundled PostgreSQL
 18 on a private Unix socket. React and the hub protocol remain unchanged. Normal
 startup does not run a TypeScript backend. The standalone `trame-local`
 binary serves the same backend without a window.
@@ -67,8 +67,7 @@ Release `Config::from_env()` uses `TRAME_LOCAL_DIR`, otherwise `$XDG_DATA_HOME/t
 (or `~/.local/share/trame`); debug defaults to `.scratch/dev-local`. Release
 `TRAME_OFFLINE=1` disables network activity without changing the data root.
 The desktop supplies its bundled PostgreSQL and web
-resource paths; `TRAME_PG_BIN` and `TRAME_WEB_DIR` override them. Window geometry is
-persisted by Tauri. Device settings, outbox, assets and port discovery retain their
+resource paths; `TRAME_PG_BIN` and `TRAME_WEB_DIR` override them. Device settings, outbox, assets and port discovery retain their
 existing environment overrides. Node identity defaults to the hostname.
 
 The schema remains `db/schema.sql`, embedded into Rust and reapplied at startup.

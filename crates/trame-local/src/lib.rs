@@ -444,28 +444,11 @@ fn bind_webview_port(main: &Config) -> Result<std::net::TcpListener> {
     Ok(listener)
 }
 
-/// The saved port, else the one of the webview's newest `localStorage` file (installs from before it was saved).
+/// The port saved by the previous launch.
 fn last_webview_port(root: &Path) -> Option<u16> {
-    if let Some(port) = fs::read_to_string(root.join("webview-port"))
+    fs::read_to_string(root.join("webview-port"))
         .ok()
         .and_then(|s| s.trim().parse().ok())
-    {
-        return Some(port);
-    }
-    fs::read_dir(root.join("webview/localstorage"))
-        .ok()?
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let port = name
-                .strip_prefix("http_127.0.0.1_")?
-                .strip_suffix(".localstorage")?
-                .parse::<u16>()
-                .ok()?;
-            Some((entry.metadata().ok()?.modified().ok()?, port))
-        })
-        .max()
-        .map(|(_, port)| port)
 }
 
 /// Runs the backend on `main` and restarts it on the demo root (or back) when a demo route
@@ -606,19 +589,13 @@ mod tests {
     }
 
     #[test]
-    fn webview_port_is_the_saved_one_else_the_newest_storage() {
+    fn webview_port_is_the_saved_one() {
         let root = scratch_root(
             &workspace().join(format!(".scratch/webview-port-{}", uuid::Uuid::new_v4())),
         )
         .unwrap();
         assert_eq!(last_webview_port(&root), None);
-        let store = root.join("webview/localstorage");
-        fs::create_dir_all(&store).unwrap();
-        fs::write(store.join("http_127.0.0.1_41000.localstorage"), "").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        fs::write(store.join("http_127.0.0.1_42000.localstorage"), "").unwrap();
-        fs::write(store.join("tauri_localhost_0.localstorage"), "").unwrap();
-        assert_eq!(last_webview_port(&root), Some(42000));
+        fs::create_dir_all(&root).unwrap();
         fs::write(root.join("webview-port"), "41000\n").unwrap();
         assert_eq!(last_webview_port(&root), Some(41000));
         fs::remove_dir_all(root).unwrap();

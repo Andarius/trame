@@ -3,7 +3,6 @@
 # USAGE: scripts/rust-package.sh [prepare|cli|deb|appimage|dmg]
 # Locally (plugin rebuilds included) it builds without LTO (fast rebuilds); CI, or TRAME_FULL_RELEASE=1
 # (bin/quickstart.sh), uses the shipped release profile. Switching between the two rebuilds everything once.
-# TRAME_BUNDLE_ONLY=1 (Linux) bundles the binary an earlier run built, without rebuilding.
 # EXAMPLES: scripts/rust-package.sh deb
 #           scripts/rust-package.sh dmg   # on macOS arm64
 set -euo pipefail
@@ -64,8 +63,15 @@ gen_licenses() {
 }
 
 package="$PWD/.scratch/package"
+
+# Composed plugins' frontends (scripts/compose-plugins.ts): the desktop app embeds them as one bundle.
+plugins_bundle() {
+    grep -q 'LOCAL_PLUGINS: FrontendPlugin\[\] = \[\];' app/web/src/plugins/local.gen.ts && return
+    (cd app/web && TRAME_PLUGINS_WEB_OUT="$package/plugins-web" npx vite build -c vite.plugins.config.ts --logLevel warn)
+    export TRAME_DESKTOP_PLUGINS_BUNDLE="$package/plugins-web/plugins.js"
+}
+
 pg="$package/pg"
-# tauri-build requires every resource dir to exist, even for test builds after `prepare`
 mkdir -p "$package/licenses"
 if [[ "$platform" == Darwin/arm64 ]]; then
     # relocatable build: bin/, lib/ and share/ must stay siblings
@@ -106,6 +112,7 @@ if [[ "$platform" == Darwin/arm64 ]]; then
     cargo build -p trame-cli -p trame-sandbox-relay --release --locked
     bash crates/trame-desktop/scripts/build-hermes.sh
     npm ci --prefix crates/trame-desktop/ui --no-audit --no-fund
+    plugins_bundle
     # rich previews still need a WKWebView port: the app offers source and Open in browser
     cargo build -p trame-desktop --release --locked --no-default-features --features wasm-plugins
     bash scripts/macos-app.sh "$package" "$(awk -F '"' '/^version[[:space:]]*=/ { print $2; exit }' crates/trame-local/Cargo.toml)"
@@ -155,42 +162,26 @@ if [[ "$mode" == prepare ]]; then
     exit 0
 fi
 
-cd crates/trame-desktop-old
-if [[ -n "${TRAME_BUNDLE_ONLY:-}" ]]; then
-    # reuse the binary of a previous build: `tauri build` would relink it after its bundle-type patch
-    (cd ../.. && gen_licenses)
-    npx --yes @tauri-apps/cli@2.12.2 bundle --ci --bundles "$mode"
-else
-    npm ci --prefix ../../app/web
-    (cd ../.. && gen_licenses)
-    npm run build --prefix ../../app/web
-    cargo build -p trame-cli -p trame-sandbox-relay --release --locked
-    cp ../../target/release/tramecli "$package/tramecli-$triple"
-    cp ../../target/release/trame-sandbox-relay "$package/trame-sandbox-relay-$triple"
-    npx --yes @tauri-apps/cli@2.12.2 build --ci --bundles "$mode"
-fi
-cd ../..
+npm ci --prefix app/web
+gen_licenses
+npm run build --prefix app/web
+cargo build -p trame-cli -p trame-sandbox-relay --release --locked
+extra="$package/linux-extra"
+rm -rf "$extra"
+mkdir -p "$extra"
+cp target/release/tramecli target/release/trame-sandbox-relay "$extra/"
+cp "$package/agent-relay-$triple" "$extra/agent-relay"
+cp -a "$package/licenses" "$extra/licenses"
+cp -a app/web/dist "$extra/web"
+plugins_bundle
+TRAME_PACKAGE_EXTRA="$extra" bash crates/trame-desktop/scripts/package.sh "$mode"
 mkdir -p dist/linux
+rm -f dist/linux/trame.deb dist/linux/Trame.AppImage
 if [[ "$mode" == deb ]]; then
-    find target/release/bundle/deb -maxdepth 1 -name '*.deb' -exec cp '{}' dist/linux/trame.deb \;
+    find crates/trame-desktop/.scratch/package/dist/linux -maxdepth 1 -name 'trame_*_amd64.deb' -newer "$extra" -exec cp '{}' dist/linux/trame.deb \;
     [[ -f dist/linux/trame.deb ]]
-    # the window's Wayland app id is `trame`; the menu entry needs that exact name to own the window
-    unpacked="$(mktemp -d)"
-    trap 'rm -rf -- "$unpacked"' EXIT
-    dpkg-deb -R dist/linux/trame.deb "$unpacked"
-    [[ -x "$unpacked/usr/bin/agent-relay" ]]
-    [[ -x "$unpacked/usr/bin/trame-sandbox-relay" ]]
-    entry="$unpacked/usr/share/applications/trame.desktop"
-    mv "$unpacked/usr/share/applications/Trame.desktop" "$entry"
-    # trame://page/<id> and trame://card/<id> links open in the app
-    sed -i 's|^Exec=trame$|Exec=trame %u|' "$entry"
-    echo 'MimeType=x-scheme-handler/trame;' >>"$entry"
-    if [[ -f "$unpacked/DEBIAN/md5sums" ]]; then
-        sed -i '\| usr/share/applications/Trame.desktop$|d' "$unpacked/DEBIAN/md5sums"
-        (cd "$unpacked" && md5sum usr/share/applications/trame.desktop) >>"$unpacked/DEBIAN/md5sums"
-    fi
-    dpkg-deb --root-owner-group -b "$unpacked" dist/linux/trame.deb >/dev/null
+    [[ "$(dpkg-deb -c dist/linux/trame.deb)" == *" ./usr/lib/trame/agent-relay"* ]]
 else
-    find target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' -exec cp '{}' dist/linux/Trame.AppImage \;
+    find crates/trame-desktop/.scratch/package/dist/linux -maxdepth 1 -name 'Trame-*-x86_64.AppImage' ! -name '*no-webview*' -newer "$extra" -exec cp '{}' dist/linux/Trame.AppImage \;
     [[ -f dist/linux/Trame.AppImage ]]
 fi
