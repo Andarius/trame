@@ -1,9 +1,9 @@
 // DESCRIPTION: compare UI perf recordings (JSONL from the in-app recorder) side by side as one HTML page:
 // navigations by destination and by hop, API calls (client vs server time), input latency.
-// USAGE: bun scripts/perf-report.ts [label=path[#engine] ...] [--out file.html]
-// EXAMPLES: bun scripts/perf-report.ts live=.scratch/perf/live seeded=app/web/test-results/perf-log
-//           bun scripts/perf-report.ts react=runs/react solid=runs/solid   (two sources add a Δ column)
-//           bun scripts/perf-report.ts desktop=~/.local/share/trame/perf seeded=app/web/test-results/perf-log#webkit
+// USAGE: node scripts/perf-report.ts [label=path[#engine] ...] [--out file.html]
+// EXAMPLES: node scripts/perf-report.ts live=.scratch/perf/live seeded=app/web/test-results/perf-log
+//           node scripts/perf-report.ts react=runs/react solid=runs/solid   (two sources add a Δ column)
+//           node scripts/perf-report.ts desktop=~/.local/share/trame/perf seeded=app/web/test-results/perf-log#webkit
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";

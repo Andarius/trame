@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import {
   carryMarks,
   normalizeMarks,
@@ -10,7 +10,7 @@ import {
   stripMarks,
   todayMark,
   touchTodo,
-} from "../core/todo-marks.ts";
+} from "../../../../core/todo-marks.ts";
 
 const CREATED = "{{trame:created_at=2026-08-20}}";
 const DONE = "{{trame:completed_at=2026-08-31}}";

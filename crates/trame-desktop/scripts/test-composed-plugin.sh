@@ -23,7 +23,7 @@ mkdir -p "$stage"/{trame,external}
 git -C "$plugin_repo" archive deployments-v0.1.0 | tar -x -C "$stage/external"
 
 echo '{"plugins":["../external/plugins/deployments"]}' > "$stage/trame/plugins.local.json"
-(cd "$stage/trame" && GIT_CEILING_DIRECTORIES="$stage" bun scripts/gen-plugins.ts)
+(cd "$stage/trame" && GIT_CEILING_DIRECTORIES="$stage" node scripts/gen-plugins.ts)
 web="$stage/trame/app/web"
 npm ci --prefix "$web" --no-audit --no-fund
 (cd "$web" && node node_modules/vite/bin/vite.js build --config vite.plugins.config.ts)

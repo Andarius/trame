@@ -23,7 +23,7 @@ db:
 [group('infra')]
 link-build:
     cd app/web && npm install && npm run build:link
-    bun scripts/gen-link-embed.ts
+    node scripts/gen-link-embed.ts
 
 # Deploy the Postgres hub over ssh (~/Apps/trame) and start it — host via TRACKER_HUB_HOST in .env
 [group('infra')]
@@ -48,7 +48,7 @@ psql host=env_var_or_default('TRACKER_HUB_HOST', 'hub'):
 # Compose the out-of-tree plugins listed in plugins.local.json (then rebuild)
 [group('dev')]
 plugins:
-    bun scripts/gen-plugins.ts
+    node scripts/gen-plugins.ts
 
 # Install the plugins.local.json plugins' web bundle for the installed app (their backends compile into the app itself)
 [group('setup')]
@@ -59,7 +59,6 @@ plugins-install: plugins
     mkdir -p .scratch "$dest"
     tmp="$(mktemp -d "$PWD/.scratch/plugins.XXXXXX")"
     trap 'rm -rf -- "$tmp"' EXIT
-    bun install --frozen-lockfile --silent
     (cd app/web && TRAME_PLUGINS_WEB_OUT="$tmp/web" npx vite build -c vite.plugins.config.ts --logLevel warn)
     rm -rf "$dest/web.old" && { [[ ! -d "$dest/web" ]] || mv "$dest/web" "$dest/web.old"; }
     mv "$tmp/web" "$dest/web" && rm -rf "$dest/web.old"
@@ -118,7 +117,7 @@ web-build:
     npm ci --prefix app/web
     npm run build --prefix app/web
     npm run build:link --prefix app/web
-    bun scripts/gen-link-embed.ts
+    node scripts/gen-link-embed.ts
 
 # Frontend dev server with HMR
 [group('dev')]
@@ -154,27 +153,16 @@ web-live:
 test *args:
     bash scripts/rust-package.sh prepare
     TRAME_ISOLATED=1 TRAME_OFFLINE=1 TRAME_LOCAL_DIR="$PWD/.scratch/test" TRAME_PG_BIN="$PWD/.scratch/package/pg/usr/lib/postgresql/18/bin" cargo test --workspace --exclude trame-desktop --exclude trame-desktop-shell --locked {{ args }}
-    bun install --frozen-lockfile --silent
-    bun scripts/rust-protocol.ts --check
-    bun test ./app/web/src ./scripts
+    node scripts/rust-protocol.ts --check
+    npm test --prefix app/web
 
-# Typecheck, tests and lint for the TS still shipped or shared (plugin host, core, protocol)
+# Typecheck, tests and lint for the shared TypeScript (core, protocol, scripts)
 [group('dev')]
 ts-check:
-    bash scripts/ts-check.sh
-
-# Synthetic PGlite migration: source preservation and idempotency
-[group('dev')]
-migration:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    bash scripts/rust-package.sh prepare
-    cargo build -p trame-local --locked
-    dir="$(mktemp -d "$PWD/.scratch/cif.XXXXXX")"
-    trap 'rm -rf -- "$dir"' EXIT
-    export TRAME_CI_FIXTURE_DIR="$dir" TRAME_ISOLATED=1 TRAME_OFFLINE=1
-    export TRAME_PG_BIN="$PWD/.scratch/package/pg/usr/lib/postgresql/18/bin"
-    bun scripts/rust-ci-fixture.ts
+    npm ci --no-audit --no-fund --loglevel=error
+    npm run typecheck
+    npm test
+    npm run lint
 
 # PostgreSQL ownership, crash recovery and startup failure gate
 [group('dev')]
@@ -210,7 +198,7 @@ perf-live port="4173":
 # Compare perf recordings side by side as HTML: `just perf-report live=.scratch/perf/live seeded=app/web/test-results/perf-log`
 [group('dev')]
 perf-report *sources:
-    bun scripts/perf-report.ts {{ sources }}
+    node scripts/perf-report.ts {{ sources }}
 
 # Run the perf e2e suite (release backend, large seeded workspace; TRAME_PERF_SCALE=2 loosens budgets)
 [group('dev')]
@@ -260,7 +248,7 @@ check-hub:
 
 # Native and hub checks
 [group('dev')]
-ci: lint fmt-check-sql check test ts-check check-hub e2e migration lifecycle
+ci: lint fmt-check-sql check test ts-check check-hub e2e lifecycle
 
 # Build the native CLI into dist/tramecli.
 [group('track')]
@@ -303,7 +291,7 @@ demo: web-build
       sleep 1
     done
     DEMO_CLAUDE_DIR="$dir/claude-projects" TRAME_URL=http://127.0.0.1:8799 \
-      bun scripts/demo-seed.ts
+      node scripts/demo-seed.ts
     echo "demo → http://127.0.0.1:8799  (ctrl-c to stop)"
     wait
 
@@ -330,7 +318,7 @@ demo-bundle:
       sleep 1
     done
     DEMO_RECORD="$dir/demo.json" TRAME_URL=http://127.0.0.1:8797 \
-      bun scripts/demo-seed.ts
+      node scripts/demo-seed.ts
 
 # Upload the recorded bundle to the demo-f<format> release the app downloads from
 [group('docs')]

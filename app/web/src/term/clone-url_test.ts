@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { cloneUrl } from "./clone-url.ts";
 
 test("clone URL from a card's PR link", () => {

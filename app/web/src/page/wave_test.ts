@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import type { Block, Udb } from "../api.ts";
 import { computeWave, isWaveDb, stagesFromPage, statusLabel, type WaveItem } from "./wave.ts";
 

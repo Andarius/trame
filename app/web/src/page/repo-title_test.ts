@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { repoTitle } from "./repo-title.ts";
 
 for (

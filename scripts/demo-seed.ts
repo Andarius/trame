@@ -2,7 +2,7 @@
 // screenshots (docs/*.png) and the in-app demo workspace. Fictional projects only — never
 // point this at a real instance. With DEMO_RECORD set, also write the calls as a demo bundle
 // the app replays (UUIDs keyed by JSON pointer, dates shifted from recorded_on).
-// USAGE: TRAME_URL=http://127.0.0.1:8799 [DEMO_RECORD=demo.json] bun scripts/demo-seed.ts
+// USAGE: TRAME_URL=http://127.0.0.1:8799 [DEMO_RECORD=demo.json] node scripts/demo-seed.ts
 // EXAMPLES: just demo   (spins up an isolated instance, seeds it, and serves it)
 //           just demo-bundle   (records .scratch/demo-bundle/demo.json)
 import { mkdir, writeFile } from "node:fs/promises";

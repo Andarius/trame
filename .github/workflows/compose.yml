@@ -59,6 +59,10 @@ jobs:
         with:
           path: .scratch/caller
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22.24.0"
+      # releases before the Node port run their scripts with Bun
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.5"
@@ -67,9 +71,10 @@ jobs:
           PLUGINS: .scratch/caller/${{ inputs.plugins }}
         run: |
           gh auth setup-git
-          bun scripts/compose-plugins.ts "$PLUGINS" --lock lock.json
+          runtime=node; if grep -q 'Bun\.' scripts/compose-plugins.ts; then runtime=bun; fi
+          "$runtime" scripts/compose-plugins.ts "$PLUGINS" --lock lock.json
           # the build jobs compose exactly these tags; they check the commits against lock.json
-          bun -e 'const l = await Bun.file("lock.json").json(); console.log(JSON.stringify({ plugins: l.plugins.map((p) => `${p.repo}@${p.tag}`) }))' > pinned.json
+          node -e 'const l = JSON.parse(require("fs").readFileSync("lock.json", "utf8")); console.log(JSON.stringify({ plugins: l.plugins.map((p) => `${p.repo}@${p.tag}`) }))' > pinned.json
       - name: Skip or name the release
         id: release
         env:
@@ -120,6 +125,10 @@ jobs:
           name: compose
           path: .scratch/compose
       - uses: ./.github/actions/native-setup
+      # releases before the Node port run their scripts with Bun
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
       - name: GPUI and Hermes build libraries
         run: |
           sudo apt-get install -y cmake ninja-build libicu-dev libfontconfig-dev libfreetype-dev \
@@ -133,7 +142,8 @@ jobs:
       - name: Compose
         run: |
           gh auth setup-git
-          bun scripts/compose-plugins.ts .scratch/compose/pinned.json --lock .scratch/built.json
+          runtime=node; if grep -q 'Bun\.' scripts/compose-plugins.ts; then runtime=bun; bun install --frozen-lockfile; fi
+          "$runtime" scripts/compose-plugins.ts .scratch/compose/pinned.json --lock .scratch/built.json
           cmp .scratch/compose/lock.json .scratch/built.json
       - name: Build
         env:
@@ -172,6 +182,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22.24.0"
+      # releases before the Node port run their scripts with Bun
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.5"
@@ -186,8 +197,8 @@ jobs:
       - name: Compose
         run: |
           gh auth setup-git
-          bun install --frozen-lockfile
-          bun scripts/compose-plugins.ts .scratch/compose/pinned.json --lock .scratch/built.json
+          runtime=node; if grep -q 'Bun\.' scripts/compose-plugins.ts; then runtime=bun; bun install --frozen-lockfile; fi
+          "$runtime" scripts/compose-plugins.ts .scratch/compose/pinned.json --lock .scratch/built.json
           cmp .scratch/compose/lock.json .scratch/built.json
       - name: Build
         env:

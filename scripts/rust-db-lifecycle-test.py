@@ -63,19 +63,12 @@ def main():
     scratch = WORKSPACE / ".scratch"
     scratch.mkdir(exist_ok=True)
     root = Path(tempfile.mkdtemp(dir=scratch, prefix="pg-lifecycle-"))
-    (root / "unused-pglite").mkdir(mode=0o700)
-    (root / "unused-pglite/PG_VERSION").write_text("18\n")
     app = None
     try:
         app = launch(root)
         wait_until(lambda: query(root, "SELECT 1").returncode == 0)
         assert not lock_available(root), "running database released root lock"
         assert query(root, "CREATE TABLE lifecycle(value text); INSERT INTO lifecycle VALUES ('preserved')").returncode == 0
-        refused = subprocess.run(
-            [BINARY, "migrate", root / "unused-pglite"],
-            env={**os.environ, "TRAME_LOCAL_DIR": str(root)}, capture_output=True, text=True,
-        )
-        assert refused.returncode != 0 and "already running or migrating" in refused.stderr
         app.kill()
         app.wait()
         wait_until(lambda: lock_available(root))
@@ -92,12 +85,6 @@ def main():
         app.terminate()
         app.wait(timeout=20)
         assert lock_available(root)
-        refused = subprocess.run(
-            [BINARY, "migrate", root / "unused-pglite"],
-            env={**os.environ, "TRAME_LOCAL_DIR": str(root)}, capture_output=True, text=True,
-        )
-        assert refused.returncode != 0 and "existing PostgreSQL cluster" in refused.stderr
-        assert (root / "postgres/PG_VERSION").exists(), "refusal destroyed existing data"
         (root / "postgres/PG_VERSION").write_text("17\n")
         app = launch(root)
         app.wait(timeout=20)
@@ -114,7 +101,7 @@ def main():
         wait_until(lambda: query(root, "SELECT 1").returncode == 0)
         app.terminate()
         app.wait(timeout=20)
-        print("PASS: concurrent-owner refusal, parent SIGKILL, preserved restart, SIGQUIT/WAL recovery, graceful shutdown, existing-cluster refusal, wrong-version refusal, startup death/restart")
+        print("PASS: root lock held, parent SIGKILL, preserved restart, SIGQUIT/WAL recovery, graceful shutdown, wrong-version refusal, startup death/restart")
     finally:
         if app is not None and app.poll() is None:
             app.terminate()

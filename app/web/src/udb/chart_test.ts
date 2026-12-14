@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import type { UdbProp, UdbRow } from "../api.ts";
 import { type ChartSeries, chartData, sanitizeChart } from "./chart.ts";
 

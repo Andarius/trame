@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import type { BoardData, LiveAgent } from "../api.ts";
 import { type CardNode, workingNow } from "./working-now.ts";
 

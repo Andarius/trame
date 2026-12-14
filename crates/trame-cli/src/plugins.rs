@@ -198,7 +198,7 @@ fn checkout(tag: &str) -> Result<PathBuf> {
 }
 
 fn build(list: &Path, format: &str, tag: &str) -> Result<PathBuf> {
-    let missing: Vec<_> = ["git", "bun", "npm", "cargo"]
+    let missing: Vec<_> = ["git", "node", "npm", "cargo"]
         .into_iter()
         .filter(|t| !on_path(t))
         .collect();
@@ -210,11 +210,20 @@ fn build(list: &Path, format: &str, tag: &str) -> Result<PathBuf> {
     }
     let dir = checkout(tag)?;
     let path = build_path();
-    run(Command::new("bun")
-        .args(["install", "--frozen-lockfile"])
-        .env("PATH", &path)
-        .current_dir(&dir))?;
-    run(Command::new("bun")
+    // releases before the Node port ran their scripts with Bun
+    let compose = fs::read_to_string(dir.join("scripts/compose-plugins.ts"))?;
+    let runtime = if compose.contains("Bun.") {
+        "bun"
+    } else {
+        "node"
+    };
+    if runtime == "bun" {
+        run(Command::new("bun")
+            .args(["install", "--frozen-lockfile"])
+            .env("PATH", &path)
+            .current_dir(&dir))?;
+    }
+    run(Command::new(runtime)
         .arg("scripts/compose-plugins.ts")
         .arg(list)
         .env("PATH", &path)

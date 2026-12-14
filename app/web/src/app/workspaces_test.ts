@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { activate, arrive, close, HOME, move, parse, previous, save, type Workspaces } from "./workspaces";
 
 const base = (): Workspaces => ({

@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { markdownToPageBlocks, pageBlocksToMarkdown } from "../core/page-markdown.ts";
+import { expect, test } from "vitest";
+import { markdownToPageBlocks, pageBlocksToMarkdown } from "../../../../core/page-markdown.ts";
 
 const withoutIds = (blocks: ReturnType<typeof markdownToPageBlocks>) =>
   blocks.map(({ id: _id, ...block }) => block);

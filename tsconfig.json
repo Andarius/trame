@@ -1,7 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
@@ -11,10 +15,13 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true,
-    "types": ["bun"],
-    "paths": {
-      "@trame/plugin-test": ["./app/test_tmp.ts"]
-    }
+    "types": [
+      "node"
+    ]
   },
-  "include": ["app/*.ts", "core", "protocol", "scripts", "app/web/src/**/*_test.ts", "types.d.ts"]
+  "include": [
+    "core",
+    "protocol",
+    "scripts"
+  ]
 }

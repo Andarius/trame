@@ -51,7 +51,7 @@ pub mod update;
 pub mod web;
 pub mod whats_new;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
     io::Write,
@@ -242,14 +242,14 @@ pub async fn run(
         }
         refuse_live_port(&published)?;
         // macOS leaves pglite/ untouched: a new cluster starts empty and the hub sync refills it
-        if cfg!(target_os = "linux")
-            && !config.demo
-            && legacy.join("PG_VERSION").is_file()
-            && !config.root.join("postgres").exists()
-        {
-            fs::create_dir_all(&config.root)?;
-            pg::migrate(&legacy, &config.root, &config.pg_bin)?;
-        }
+        ensure!(
+            !cfg!(target_os = "linux")
+                || config.demo
+                || !legacy.join("PG_VERSION").is_file()
+                || config.root.join("postgres").exists(),
+            "legacy PGlite data at {} needs migrating: run Trame v0.19.x once, then upgrade",
+            legacy.display()
+        );
         pg::check_staging(&config.root)?;
         let pg = pg::Pg::start(&config.root, &config.pg_bin)?;
         let settings = settings_file(&config.root);

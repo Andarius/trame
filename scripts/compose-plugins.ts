@@ -1,12 +1,14 @@
 // Fetches native plugins from GitHub and composes them into this checkout for a build.
-// USAGE: bun scripts/compose-plugins.ts <plugins.json> [--lock <out.json>]
+// USAGE: node scripts/compose-plugins.ts <plugins.json> [--lock <out.json>]
 //   plugins.json: { "plugins": ["owner/repo", "owner/repo@v1.2.0", "owner/plugins/name"] }   (no tag = latest release)
 // `owner/repo/name` is one plugin of a plugins repo: its `plugins/<name>/`, released as `<name>-vX.Y.Z`.
 // Clones each into .scratch/plugins/, refuses one whose `TRAME` range (version.ts) excludes this
 // Trame, writes plugins.local.json, runs gen-plugins, and writes a lock (Trame version + each
 // plugin's tag, commit and range) that identifies the build.
+import { spawnSync } from "node:child_process";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const DIR = join(ROOT, ".scratch/plugins");
@@ -72,8 +74,8 @@ export async function trameRange(dir: string): Promise<string | null> {
 // a private plugin repo needs a token; locally that is the gh login git already clones with
 function ghToken() {
   try {
-    const out = Bun.spawnSync(["gh", "auth", "token"], { stderr: "ignore" });
-    return out.exitCode === 0 ? out.stdout.toString().trim() : "";
+    const out = spawnSync("gh", ["auth", "token"], { stdio: ["ignore", "pipe", "ignore"] });
+    return out.status === 0 ? out.stdout.toString().trim() : "";
   } catch {
     return ""; // no gh installed
   }
@@ -103,12 +105,12 @@ function tagCommit(url: string, tag: string) {
 }
 
 function git(args: string[], cwd = ROOT) {
-  const out = Bun.spawnSync(["git", "-c", "advice.detachedHead=false", ...args], { cwd, stderr: "pipe" });
-  if (out.exitCode !== 0) fail(`git ${args.join(" ")}: ${out.stderr.toString().trim()}`);
+  const out = spawnSync("git", ["-c", "advice.detachedHead=false", ...args], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+  if (out.status !== 0) fail(`git ${args.join(" ")}: ${out.stderr.toString().trim()}`);
   return out.stdout.toString().trim();
 }
 
-if (import.meta.main) {
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const [specFile, flag, lockOut] = process.argv.slice(2);
   if (!specFile || (flag && (flag !== "--lock" || !lockOut))) fail("usage: compose-plugins.ts <plugins.json> [--lock <out.json>]");
   const entries: unknown = JSON.parse(await readFile(specFile, "utf8")).plugins;
@@ -160,8 +162,8 @@ if (import.meta.main) {
 
   const paths = specs.map((s) => relative(ROOT, pluginDir(s)));
   await writeFile(LOCAL, JSON.stringify({ composed: true, plugins: paths }, null, 2) + "\n");
-  const gen = Bun.spawnSync(["bun", join(ROOT, "scripts/gen-plugins.ts")], { cwd: ROOT, stdout: "inherit", stderr: "inherit" });
-  if (gen.exitCode !== 0) process.exit(gen.exitCode ?? 1);
+  const gen = spawnSync(process.execPath, [join(ROOT, "scripts/gen-plugins.ts")], { cwd: ROOT, stdio: "inherit" });
+  if (gen.status !== 0) process.exit(gen.status ?? 1);
 
   const text = JSON.stringify({ trame, plugins: lock }, null, 2) + "\n";
   await writeFile(resolve(lockOut ?? join(DIR, "lock.json")), text);
