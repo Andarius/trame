@@ -42,21 +42,26 @@ copy_tree() {
     tar --null -T - -c) | tar -x -C "$2"
 }
 
+# The sources are assembled afresh in next/ and plugins.next/, then synced into trame/ and plugins/ by content:
+# a changed file gets the sync's time and an unchanged one keeps its own, so Cargo rebuilds only what changed.
+sync_tree() {
+  rsync -rlpc --delete --exclude=node_modules --exclude=/.scratch --exclude=/app/web/dist \
+    --exclude=/app/web/dist-plugins "$1/" "$2/"
+}
 mkdir -p "$stage"
-rm -rf -- "$stage/trame" "$stage/plugins"
-mkdir -p "$stage"/{trame,plugins}
+rm -rf -- "$stage/next" "$stage/plugins.next"
+mkdir -p "$stage"/{next,plugins.next,trame,plugins}
 if [[ -z $backend ]]; then
-  copy_tree "$repo" "$stage/trame"
-  source="$repo $(git rev-parse HEAD)"
+  copy_tree "$repo" "$stage/next"
   backend_desc="$(git rev-parse --abbrev-ref HEAD) $(git rev-parse HEAD)"
 else
   commit=$(git rev-parse --verify "$backend^{commit}")
-  git archive "$commit" | tar -x -C "$stage/trame"
-  rm -rf -- "$stage/trame/crates/trame-desktop"
-  mkdir -p "$stage/trame/crates/trame-desktop"
-  copy_tree "$project_dir" "$stage/trame/crates/trame-desktop"
+  git archive "$commit" | tar -x -C "$stage/next"
+  rm -rf -- "$stage/next/crates/trame-desktop"
+  mkdir -p "$stage/next/crates/trame-desktop"
+  copy_tree "$project_dir" "$stage/next/crates/trame-desktop"
   # releases from before the import lack its workspace entries (their crates/trame-desktop was the Tauri shell)
-  python3 - "$repo/Cargo.toml" "$stage/trame/Cargo.toml" <<'PY'
+  python3 - "$repo/Cargo.toml" "$stage/next/Cargo.toml" <<'PY'
 import re, sys
 ours, theirs = (open(p).read() for p in sys.argv[1:])
 if '"crates/trame-desktop"' not in theirs:
@@ -69,7 +74,6 @@ if "[patch.crates-io]" not in theirs:
     theirs = theirs.rstrip("\n") + "\n\n" + patch.group(0)
 open(sys.argv[2], "w").write(theirs)
 PY
-  source="$repo $commit"
   backend_desc="${backend#origin/} $commit"
 fi
 echo "backend: $backend_desc"
@@ -95,7 +99,8 @@ for spec in "${specs[@]}"; do
     ref=$(sed -n 's#.*refs/tags/##p' <<<"$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
     [[ -n $ref ]] || { echo "$repo_name has no release tag" >&2; exit 1; }
   fi
-  dir="$stage/plugins/${repo_name//\//__}"
+  name=${repo_name//\//__}
+  dir="$stage/plugins.next/$name"
   git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$ref" "https://github.com/$repo_name.git" "$dir"
   head=$(git -C "$dir" rev-parse HEAD)
   if [[ -n $commit && $head != "$commit" ]]; then
@@ -104,16 +109,28 @@ for spec in "${specs[@]}"; do
   fi
   [[ -f $dir/src/mod.rs ]] || { echo "$repo_name@$ref has no native backend (src/mod.rs)" >&2; exit 1; }
   echo "$repo_name@$ref $head"
-  paths+=("$dir")
+  mkdir -p "$stage/plugins/$name"
+  sync_tree "$dir" "$stage/plugins/$name"
+  paths+=("$stage/plugins/$name")
 done
-node -e 'console.log(JSON.stringify({ plugins: process.argv.slice(1) }, null, 2))' "${paths[@]}" > "$stage/trame/plugins.local.json"
+for dir in "$stage"/plugins/*/; do
+  [[ -d $stage/plugins.next/$(basename "$dir") ]] || rm -rf -- "$dir"
+done
+node -e 'console.log(JSON.stringify({ plugins: process.argv.slice(1) }, null, 2))' "${paths[@]}" > "$stage/next/plugins.local.json"
 
-# gen-plugins must not reach this repository's git index; releases before Node support need Bun.
+# gen-plugins runs before the sync, so its unchanged output keeps its mtime; next/ sits beside plugins/ like
+# trame/, so its relative paths hold. It must not reach this repository's git index; releases before Node need Bun.
 runtime=node
-if grep -q 'Bun\.' "$stage/trame/scripts/gen-plugins.ts"; then runtime=bun; fi
-(cd "$stage/trame" && GIT_CEILING_DIRECTORIES="$stage" "$runtime" scripts/gen-plugins.ts)
+if grep -q 'Bun\.' "$stage/next/scripts/gen-plugins.ts"; then runtime=bun; fi
+(cd "$stage/next" && GIT_CEILING_DIRECTORIES="$stage" "$runtime" scripts/gen-plugins.ts)
+sync_tree "$stage/next" "$stage/trame"
+rm -rf -- "$stage/next" "$stage/plugins.next"
+# gen-plugins pointed each plugin's node_modules at next/'s web app
+for dir in "${paths[@]}"; do
+  if [[ -L $dir/node_modules ]]; then ln -sfnT "$stage/trame/app/web/node_modules" "$dir/node_modules"; fi
+done
 web="$stage/trame/app/web"
-npm ci --prefix "$web" --no-audit --no-fund --loglevel=error
+npm ci --prefix "$web" --prefer-offline --cache "$main/.build/npm" --no-audit --no-fund --loglevel=error
 # the web app as the live build makes it, before the GPUI patches: the reference, and OUT.web
 if $reference || [[ -n $out ]]; then
   (cd "$web" && node node_modules/vite/bin/vite.js build --logLevel warn)
@@ -131,26 +148,23 @@ for dir in "${paths[@]}"; do
   fi
 done
 (cd "$web" && node node_modules/vite/bin/vite.js build --config vite.plugins.config.ts --logLevel warn)
+# the desktop build reruns its UI bundling when the plugins bundle's mtime changes: copy it only when its content does
+bundle="$stage/plugins.js"
+cmp -s "$web/dist-plugins/plugins.js" "$bundle" || cp "$web/dist-plugins/plugins.js" "$bundle"
 npm ci --prefix "$stage/trame/crates/trame-desktop/ui" --prefer-offline --cache "$main/.build/npm" --no-audit --no-fund --loglevel=error
 
 # The backend's isolation root is its workspace's .scratch: this checkout's, where dev-data.sh puts isolated runs.
 mkdir -p "$repo/.scratch"
 ln -sfnT "$(realpath "$repo/.scratch")" "$stage/trame/.scratch"
 
-# Another source can carry older mtimes than the last build: rebuild the path crates then.
-if [[ $(cat "$stage/source" 2>/dev/null) != "$source" ]]; then
-  (cd "$stage/trame" && cargo clean --release --target-dir "$stage/target" -p gpui -p taffy -p blade-graphics -p xattr \
-    -p trame-desktop -p trame-local -p trame-core -p trame-protocol 2>/dev/null || true)
-  echo "$source" > "$stage/source"
-fi
-(cd "$stage/trame" && TRAME_DESKTOP_PLUGINS_BUNDLE="$web/dist-plugins/plugins.js" \
-  cargo build --release -p trame-desktop --target-dir "$stage/target")
+# the helpers the backend runs from next to its binary, from its own source, in the same build: shared crates compile once
+packages=(-p trame-desktop)
+[[ -n $out ]] && packages+=(-p trame-cli -p trame-sandbox-relay)
+(cd "$stage/trame" && TRAME_DESKTOP_PLUGINS_BUNDLE="$bundle" cargo build --release "${packages[@]}" --target-dir "$stage/target")
 binary="$stage/target/release/trame-desktop"
 if [[ -n $out ]]; then
-  # the helpers the backend runs from next to its binary, from its own source
   triple=$(rustc -vV | sed -n 's/^host: //p')
-  (cd "$stage/trame" && cargo build --release -p trame-cli -p trame-sandbox-relay --target-dir "$stage/target" &&
-    bash scripts/fetch-agent-relay.sh "$stage/package" "$triple")
+  (cd "$stage/trame" && bash scripts/fetch-agent-relay.sh "$stage/package" "$triple")
   mkdir -p "$(dirname "$out")"
   cp -f "$binary" "$out.tmp"
   mv -f "$out.tmp" "$out"
@@ -167,7 +181,7 @@ if [[ -n $out ]]; then
   binary=$out
 fi
 echo "Binary: $binary"
-echo "Plugins bundle: $web/dist-plugins/plugins.js"
+echo "Plugins bundle: $bundle"
 if $reference; then
   echo "Web reference: $web"
 fi
