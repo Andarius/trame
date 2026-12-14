@@ -35,7 +35,7 @@ url = "2.5.9"
 
 # The desktop's font hinting, read from the same portal client GPUI uses.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "settings"] }
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "settings"] }
 
 [dev-dependencies]
 taffy = "=0.16.1"
