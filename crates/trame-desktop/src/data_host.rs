@@ -1,11 +1,11 @@
 #![allow(unsafe_code, reason = "Hermes JSI FFI")]
-use crate::{backend::Backend, host_url, io::Io};
+use crate::{host_url, io::Io};
 use std::{
     cell::RefCell,
     ffi::{CStr, CString, c_char},
     fs,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr,
 };
 
@@ -36,20 +36,21 @@ fn result_string(value: String) -> *const c_char {
 pub(crate) struct DataHost;
 
 impl DataHost {
+    /// Connects the UI to the backend at `base`, whose data dir is `root`.
     pub(crate) fn attach(
-        backend: &Backend,
+        runtime: &tokio::runtime::Handle,
+        base: &str,
+        root: &Path,
+        preferences: PathBuf,
     ) -> Result<(Self, async_channel::Receiver<String>), String> {
-        let (io, events) = Io::new(backend.runtime.handle().clone(), &backend.base)?;
-        let base = CString::new(backend.base.as_str()).map_err(|e| e.to_string())?;
-        let terminal_preferences = crate::terminal::preferences::Preferences::load(
-            &backend.root,
-            backend.runtime.handle(),
-        );
+        let (io, events) = Io::new(runtime.clone(), base)?;
+        let base = CString::new(base).map_err(|e| e.to_string())?;
+        let terminal_preferences = crate::terminal::preferences::Preferences::load(root, runtime);
         CONNECTION.with_borrow_mut(|slot| {
             *slot = Some(Connection {
                 io,
                 base,
-                preferences: backend.preferences.clone(),
+                preferences,
                 terminal_preferences,
             });
         });

@@ -123,10 +123,11 @@ in different clients can overwrite one another. A failed write keeps the local d
 
 ### Repo layout
 ```
-Cargo.toml            the trame-desktop binary
+Cargo.toml            trame-desktop-shell, the GUI library: it does not depend on trame-local
 build.rs              Hermes static libs + bridge.cpp; JS bundle → HBC
 native/               bridge.cpp, host.js (globals, timers, fetch shim)
-src/                  main.rs, engine.rs (Hermes), bridge ops, renderer/, backend.rs, io.rs
+src/                  lib.rs (run), engine.rs (Hermes), bridge ops, renderer/, io.rs
+app/                  the trame-desktop binary: main.rs, backend.rs (starts trame-local)
 ui/                   package.json, esbuild config, src/ (reconciler + ported Trame UI)
 scripts/              build-hermes.sh, headless.sh (Xvfb + lavapipe screenshots), dev.sh
 docs/                 PLAN.md, porting notes
@@ -153,7 +154,7 @@ pointing to the JS file. The release binary embeds optimized bytecode. To select
 `HERMES_BUILD_DIR` and optionally `HERMES_SOURCE_DIR` (defaults to its sibling `hermes-src`).
 
 ```sh
-cargo test --locked -p trame-desktop
+cargo test --locked -p trame-desktop -p trame-desktop-shell
 ../../target/release/trame-desktop --self-test
 scripts/headless.sh --click 166 380 --expect-change 245 314 30 34 --idle 10
 ```

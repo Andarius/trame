@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    any::Any,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use tokio::{
     sync::{Notify, Semaphore},
     task::JoinHandle,
@@ -25,15 +28,23 @@ impl Drop for Active {
     }
 }
 
+type Output = Box<dyn Any + Send>;
+type Work = Box<dyn FnOnce() -> Output + Send>;
+
 /// Track blocking work even if its async waiter is cancelled.
 pub fn spawn<F, T>(work: F) -> JoinHandle<T>
 where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
+    // boxed, the work compiles the task below once, and only the result's unboxing per result type
+    finish(start(Box::new(move || Box::new(work()) as Output)))
+}
+
+fn start(work: Work) -> impl Future<Output = Output> + Send + 'static {
     ACTIVE.fetch_add(1, Ordering::SeqCst);
     let guard = Active;
-    tokio::spawn(async move {
+    async move {
         let permit = CAPACITY
             .acquire()
             .await
@@ -46,6 +57,14 @@ where
             Ok(value) => value,
             Err(error) => std::panic::resume_unwind(error.into_panic()),
         }
+    }
+}
+
+fn finish<T: Send + 'static>(run: impl Future<Output = Output> + Send + 'static) -> JoinHandle<T> {
+    tokio::spawn(async move {
+        *run.await
+            .downcast::<T>()
+            .expect("blocking work returns its own type")
     })
 }
 

@@ -41,7 +41,7 @@ The fixed-height optimization requires uniform rows. Animated images display the
 ```sh
 export CARGO_HOME="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.build/cargo"
 cargo build --locked --release -p trame-desktop
-cargo test --locked -p trame-desktop
+cargo test --locked -p trame-desktop -p trame-desktop-shell
 ../../target/release/trame-desktop --self-test
 KWIN_COMPOSE=N scripts/headless.sh --m1b --idle 10
 ```

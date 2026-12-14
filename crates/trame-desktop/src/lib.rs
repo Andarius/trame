@@ -3,9 +3,9 @@
     clippy::print_stderr,
     reason = "CLI output is the product; stderr is the app log"
 )]
+//! The GPUI shell: renderer, Hermes engine and terminals, built apart from the backend.
 
 mod activation;
-mod backend;
 mod bridge;
 mod data_host;
 mod engine;
@@ -21,36 +21,47 @@ mod webview;
 
 use engine::Engine;
 use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+use std::path::{Path, PathBuf};
 
-fn main() -> anyhow::Result<()> {
-    trame_local::tune_allocator();
-    if let Some(result) = trame_local::pg::supervisor_args() {
-        return result;
-    }
-    if std::env::args().any(|arg| arg == "--self-test") {
-        Engine::self_test().map_err(anyhow::Error::msg)?;
-        println!("Hermes reconciler and timer self-test passed");
-        return Ok(());
-    }
-    let initial = std::env::args()
-        .nth(1)
-        .map(|arg| activation::link(&arg).map(str::to_owned))
-        .transpose()?;
-    let (mut config, main) = backend::Backend::configuration()?;
-    if let Some(url) = &initial
-        && activation::Activation::forward(&main, url)?
-    {
-        return Ok(());
-    }
-    // POST /api/open (`tramecli open`, a run's "open in Trame") shows its view in the window
-    let (open, opened) = tokio::sync::mpsc::unbounded_channel();
-    config.open = Some(open);
-    let mut backend = backend::Backend::start(config, main.clone())?;
+pub use activation::link;
+
+/// The backend the shell talks to.
+pub struct Backend<'a> {
+    pub runtime: &'a tokio::runtime::Runtime,
+    /// The workspace's main data dir, where the activation socket lives.
+    pub main: &'a Path,
+    pub base: &'a str,
+    pub root: &'a Path,
+    pub preferences: PathBuf,
+}
+
+/// Runs the Hermes reconciler and timer self-test.
+pub fn self_test() -> Result<(), String> {
+    Engine::self_test()
+}
+
+/// Hands `url` to a running Trame of the workspace `main`; false when none is running.
+pub fn forward(main: &Path, url: &str) -> anyhow::Result<bool> {
+    activation::Activation::forward(main, url)
+}
+
+/// Opens the main window and runs the event loop until it closes or `termination` resolves.
+pub fn run(
+    backend: &Backend<'_>,
+    initial: Option<String>,
+    opened: tokio::sync::mpsc::UnboundedReceiver<String>,
+    termination: tokio::task::JoinHandle<()>,
+) -> anyhow::Result<()> {
     remote::init(backend.runtime.handle().clone());
-    let links = activation::Activation::listen(&main, &backend.runtime, initial, opened)?;
-    let (connection, events) = data_host::DataHost::attach(&backend).map_err(anyhow::Error::msg)?;
+    let links = activation::Activation::listen(backend.main, backend.runtime, initial, opened)?;
+    let (connection, events) = data_host::DataHost::attach(
+        backend.runtime.handle(),
+        backend.base,
+        backend.root,
+        backend.preferences.clone(),
+    )
+    .map_err(anyhow::Error::msg)?;
     let engine = Engine::open(false).map_err(anyhow::Error::msg)?;
-    let termination = backend.termination()?;
     Application::new().run(move |cx: &mut App| {
         fonts::register(cx.text_system()).expect("register bundled fonts");
         terminal::fallback::warm_up();
@@ -120,5 +131,5 @@ fn main() -> anyhow::Result<()> {
         cx.activate(true);
     });
     drop(connection);
-    backend.shutdown()
+    Ok(())
 }

@@ -64,9 +64,10 @@ else
   python3 - "$repo/Cargo.toml" "$stage/next/Cargo.toml" <<'PY'
 import re, sys
 ours, theirs = (open(p).read() for p in sys.argv[1:])
-if '"crates/trame-desktop"' not in theirs:
-    members = re.search(r'^members = \[(.*)\]$', theirs, re.M)
-    theirs = theirs[:members.end(1)] + ', "crates/trame-desktop"' + theirs[members.end(1):]
+for member in ("crates/trame-desktop", "crates/trame-desktop/app"):
+    if f'"{member}"' not in theirs:
+        members = re.search(r'^members = \[(.*)\]$', theirs, re.M)
+        theirs = theirs[:members.end(1)] + f', "{member}"' + theirs[members.end(1):]
 if '"crates/trame-desktop/compat"' not in theirs:
     theirs = theirs.replace('resolver = "2"', 'exclude = ["crates/trame-desktop/compat"]\nresolver = "2"', 1)
 if "[patch.crates-io]" not in theirs:
