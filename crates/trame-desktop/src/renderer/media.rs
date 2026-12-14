@@ -271,14 +271,13 @@ fn halve(image: &RenderImage, level: u32) -> Option<RgbaImage> {
 }
 
 pub(super) fn decode_svg(bytes: &[u8]) -> Result<RgbaImage> {
-    let options = usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
-        ..Default::default()
     };
-    let tree = usvg::Tree::from_data(bytes, &options)?;
+    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default(), &resolvers)?;
     let size = tree.size().to_int_size();
     if u64::from(size.width()) * u64::from(size.height()) > MAX_IMAGE_PIXELS {
         return Err(anyhow!("SVG exceeds the pixel limit"));
