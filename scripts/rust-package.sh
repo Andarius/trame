@@ -90,7 +90,7 @@ if [[ "$platform" == Darwin/arm64 ]]; then
         [[ -f "$f" ]] && cp "$f" "$pg/usr/share/doc/postgresql/"
     done
     triple=aarch64-apple-darwin
-    # tauri builds with tauri.macos.conf.json's minimumSystemVersion; the same value keeps C deps cached across both builds
+    # Info.plist's LSMinimumSystemVersion; the same value keeps C deps cached across builds
     export MACOSX_DEPLOYMENT_TARGET=12.0
     [[ "$(rustc -vV | sed -n 's/^host: //p')" == "$triple" ]]
     bash scripts/fetch-agent-relay.sh "$package" "$triple"
@@ -104,16 +104,12 @@ if [[ "$platform" == Darwin/arm64 ]]; then
     gen_licenses
     npm run build --prefix app/web
     cargo build -p trame-cli -p trame-sandbox-relay --release --locked
-    cp target/release/tramecli "$package/tramecli-$triple"
-    cp target/release/trame-sandbox-relay "$package/trame-sandbox-relay-$triple"
-    cd crates/trame-desktop-old
-    # CI=true skips the Finder AppleScript window styling, which fails without a GUI session (ssh)
-    CI=true npx --yes @tauri-apps/cli@2.12.2 build --ci --bundles dmg
-    cd ../..
+    bash crates/trame-desktop/scripts/build-hermes.sh
+    npm ci --prefix crates/trame-desktop/ui --no-audit --no-fund
+    # rich previews still need a WKWebView port: the app offers source and Open in browser
+    cargo build -p trame-desktop --release --locked --no-default-features --features wasm-plugins
+    bash scripts/macos-app.sh "$package" "$(awk -F '"' '/^version[[:space:]]*=/ { print $2; exit }' crates/trame-local/Cargo.toml)"
     mkdir -p dist/macos
-    find target/release/bundle/dmg -maxdepth 1 -name '*.dmg' -exec cp '{}' dist/macos/Trame.dmg \;
-    [[ -f dist/macos/Trame.dmg ]]
-    [[ -x target/release/bundle/macos/Trame.app/Contents/MacOS/agent-relay ]]
     cp target/release/tramecli dist/macos/tramecli
     exit 0
 fi

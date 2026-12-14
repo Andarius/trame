@@ -123,6 +123,14 @@ jobs:
       - name: Rust toolchain
         run: rustup toolchain install  # reads rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build/hermes
+            .build/hermes-src
+          key: hermes-${{ runner.os }}-${{ hashFiles('crates/trame-desktop/scripts/build-hermes.sh') }}
+      - name: Hermes build tools
+        run: brew install ninja
       - name: Build dmg (ad-hoc signed)
         run: bash scripts/rust-package.sh dmg
       - name: Upload macOS assets

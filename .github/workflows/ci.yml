@@ -271,5 +271,21 @@ jobs:
           TRAME_OFFLINE: "1"
           TRAME_LOCAL_DIR: ${{ github.workspace }}/.scratch/test
           TRAME_PG_BIN: ${{ github.workspace }}/.scratch/package/pg/usr/lib/postgresql/18/bin
-        # trame-desktop is Linux-only (the desktop job)
+        # trame-desktop needs Hermes: its own steps below
         run: cargo clippy --workspace --exclude trame-desktop --exclude trame-desktop-shell --all-targets --locked -- -D warnings && cargo test --workspace --exclude trame-desktop --exclude trame-desktop-shell --locked --no-fail-fast
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build/hermes
+            .build/hermes-src
+          key: hermes-${{ runner.os }}-${{ hashFiles('crates/trame-desktop/scripts/build-hermes.sh') }}
+
+      - name: Hermes static libraries
+        run: brew install ninja && JOBS=4 bash crates/trame-desktop/scripts/build-hermes.sh
+
+      - name: Desktop app clippy and tests (no webview on macOS yet)
+        run: |
+          npm ci --prefix crates/trame-desktop/ui --no-audit --no-fund
+          cargo clippy -p trame-desktop -p trame-desktop-shell --no-default-features --features wasm-plugins --all-targets --locked -- -D warnings
+          cargo test -p trame-desktop -p trame-desktop-shell --no-default-features --features wasm-plugins --locked

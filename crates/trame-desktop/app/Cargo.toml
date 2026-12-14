@@ -6,8 +6,10 @@ publish.workspace = true
 license = "Apache-2.0"
 
 [features]
-default = ["webview"]
+default = ["webview", "wasm-plugins"]
 webview = ["trame-desktop-shell/webview"]
+# `--no-default-features` builds the app without the WebAssembly plugin runtime
+wasm-plugins = ["trame-local/wasm-plugins"]
 
 # The backend lives here, apart from the shell, so a backend change does not recompile the GUI.
 [dependencies]

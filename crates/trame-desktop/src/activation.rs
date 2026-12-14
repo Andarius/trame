@@ -68,7 +68,10 @@ impl Activation {
         runtime: &tokio::runtime::Runtime,
         initial: Option<String>,
         mut open: tokio::sync::mpsc::UnboundedReceiver<String>,
-    ) -> Result<async_channel::Receiver<String>> {
+    ) -> Result<(
+        async_channel::Sender<String>,
+        async_channel::Receiver<String>,
+    )> {
         let path = main.join(".gpui-open");
         // The caller holds the workspace lock, so only a stale socket can remain.
         if let Ok(meta) = path.symlink_metadata() {
@@ -86,6 +89,7 @@ impl Activation {
         };
         let (send, receive) = async_channel::bounded(16);
         let opened = send.clone();
+        let links = send.clone();
         runtime.spawn(async move {
             while let Some(query) = open.recv().await {
                 if let Some(url) = query_link(&query)
@@ -109,7 +113,7 @@ impl Activation {
                 }
             }
         });
-        Ok(receive)
+        Ok((links, receive))
     }
 }
 

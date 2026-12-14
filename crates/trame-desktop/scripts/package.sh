@@ -186,7 +186,7 @@ target=${CARGO_TARGET_DIR:-../../target}
 features=()
 suffix=''
 if [[ -n "$feature" ]]; then
-  features=(--no-default-features)
+  features=(--no-default-features --features wasm-plugins)
   suffix=-no-webview
 fi
 scripts/build-hermes.sh
