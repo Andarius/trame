@@ -67,6 +67,18 @@ insert into statuses (id, key, label, color, terminal, sort_key) values
 ('00000000-0000-4000-8000-000000000004', 'done', 'Done', '#6b7280', true, 'a3')
 on conflict (id) do nothing;
 
+-- Status rules: guardrails on card status changes (WIP limits, no reopening). They only
+-- warn. `definition` holds the rule ({count, limit} or {from, to}) so a new kind needs no migration.
+create table if not exists status_rules (
+  id uuid primary key default uuidv7(),
+  name text not null,
+  definition jsonb not null default '{}',
+  sort_key text not null default 'a0',       -- fractional key: evaluation and display order
+  origin text not null default 'seed',
+  updated_at timestamptz not null default now(),
+  deleted boolean not null default false
+);
+
 -- Tags: libres, posées sur les pages. Même forme que `statuses` — vocabulaire
 -- synchronisé, édité par l'utilisateur. `pages.tags` stocke la `key` (slug
 -- stable) et non l'id, comme `sessions.status` : une page reste lisible même si
@@ -566,7 +578,7 @@ $fn$;
 do $$
 declare t text;
 begin
-  foreach t in array array['users','devices','pages','page_shares','page_links','page_comments','comment_agent_status','statuses','tags','sessions',
+  foreach t in array array['users','devices','pages','page_shares','page_links','page_comments','comment_agent_status','statuses','status_rules','tags','sessions',
                            'session_events','reports','udb_databases','udb_properties','udb_rows','udb_links','project_repos',
                            'artifacts','artifact_versions','artifact_state'] loop
     execute format(
@@ -626,6 +638,7 @@ comment on column sessions.repo_id is 'project_repos row the card works in; set 
 comment on column sessions.done_at is 'When the card entered a terminal status; null while open. Kept by the sessions_done_at trigger.';
 
 comment on table statuses is 'Kanban board columns — user-editable. sessions.status stores statuses.key (a stable slug), not the id. terminal marks done-like columns. Built-ins (active/paused/blocked/done) are seeded with fixed ids so LWW sync dedupes them.';
+comment on table status_rules is 'Guardrails on card status changes, checked by the local app routes (status move, track, page to card, restore). Warn only: a broken rule adds a line to the response note. definition: {count, limit} (a board query and a maximum) or {from, to} (status keys, *, terminal, open).';
 comment on column statuses.key is 'Stable slug written to sessions.status; immutable after creation so existing sessions never orphan.';
 comment on column statuses.terminal is 'Done-like: collapses the card and excludes the session from the (repo,branch) active-session lookup.';
 
@@ -674,7 +687,7 @@ comment on column sync_state.last_pushed_at is 'Local-clock watermark: push send
 do $$
 declare t text;
 begin
-  foreach t in array array['pages','page_comments','comment_agent_status','statuses','sessions','session_events','reports',
+  foreach t in array array['pages','page_comments','comment_agent_status','statuses','status_rules','sessions','session_events','reports',
                            'udb_databases','udb_properties','udb_rows','udb_links','users','devices','page_shares','page_links','project_repos',
                            'artifacts','artifact_versions','artifact_state'] loop
     execute format('comment on column %I.id is %L', t, 'PK. uuidv7() on newer tables (time-ordered), gen_random_uuid() v4 on the originals — minted per node, no sequence (offline multi-writer).');

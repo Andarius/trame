@@ -80,6 +80,8 @@ pub fn owns(method: &str, path: &str) -> bool {
         ["", "api", "stories"] => method == "POST",
         ["", "api", "sessions" | "statuses"] => method == "POST",
         ["", "api", "stories", "similar"] => true,
+        ["", "api", "rules"] => true,
+        ["", "api", "rules", id, "delete"] => !id.is_empty() && method == "POST",
         ["", "api", "stories", id] => !id.is_empty() && method == "POST",
         ["", "api", "sessions", id] => !id.is_empty() && method == "GET",
         [
@@ -148,13 +150,24 @@ fn route(db: &mut Db, method: &str, path: &str, query: &str, body: &Value) -> Re
         }
         ["", "api", "sessions", id, "delete" | "restore"] => {
             db.query("update sessions set deleted=$2, origin=$3, updated_at=clock_timestamp() where id=$1", &[json!(id),json!(parts[4]=="delete"),origin(db)])?;
-            (200, ok())
+            let mut out = ok();
+            if parts[4] == "restore" { crate::rules::warn(db, id, &Value::Null, &mut out); }
+            (200, out)
         }
         ["", "api", "sessions", id, "status"] => {
+            let before = if crate::rules::active(db) { crate::rules::snapshot(db, id)? } else { Value::Null };
             set_status(db, id, &body["status"])?;
             let mut out = ok();
             if let Some(note) = board::open_todos_note(db, id)? { out["note"] = json!(note); }
+            if !before.is_null() { crate::rules::warn(db, id, &before, &mut out); }
             (200, out)
+        }
+        ["", "api", "rules"] if method == "POST" => crate::rules::save(db, body)?,
+        ["", "api", "rules"] => (200, crate::rules::report(db)?),
+        ["", "api", "rules", id, "delete"] => {
+            if !crate::routes::valid_uuid(id) { return Ok((400, json!({"error":"not a rule id"}))); }
+            crate::rules::delete(db, id)?;
+            (200, ok())
         }
         ["", "api", "stories", "similar"] => (200, find_similar_stories(db, query)?),
         ["", "api", "stories"] => (200, json!({"id":stories::create_story(db,body)?})),
