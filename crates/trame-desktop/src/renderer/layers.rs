@@ -38,13 +38,6 @@ pub(super) fn stack(children: Vec<(i32, AnyElement)>) -> Vec<AnyElement> {
         .collect()
 }
 
-impl IntoElement for PaintSlot {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for PaintSlot {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -178,13 +171,6 @@ pub(super) struct Measured {
     pub outer: Option<BoundsMap>,
     pub sticky: Option<(Id, gpui::Length)>,
     pub child: AnyElement,
-}
-
-impl IntoElement for Measured {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for Measured {

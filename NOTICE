@@ -25,5 +25,5 @@ https://github.com/Andarius/trame/issues.
 Trame
 
 crates/trame-desktop is licensed under Apache-2.0. It adapts gpuix and vendors patched
-GPUI, blade-graphics and taffy releases under crates/trame-desktop/compat; their
+GPUI and gpui_renderer_wgpu releases under crates/trame-desktop/compat; their
 copyright notices and licenses are listed in crates/trame-desktop/NOTICE.

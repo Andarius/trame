@@ -11,4 +11,4 @@ npm ci --prefix ui --prefer-offline --cache "$main/.build/npm" --no-audit --no-f
 mkdir -p .scratch/ui
 node ui/build.mjs .scratch/ui/gallery.js
 export TRAME_DESKTOP_BUNDLE="$PWD/.scratch/ui/gallery.js"
-exec scripts/dev-data.sh cargo run --locked -j "${CARGO_BUILD_JOBS:-4}" -- "$@"
+exec scripts/dev-data.sh cargo run -p trame-desktop --locked -j "${CARGO_BUILD_JOBS:-4}" -- "$@"

@@ -252,15 +252,23 @@ fn brighten(color: gpui::Hsla, factor: f32) -> gpui::Hsla {
     .into()
 }
 
+/// `repeat(n, minmax(0, 1fr))`, as Tailwind's `grid-cols-<n>`.
+fn equal_tracks(repeat: u16) -> gpui::GridTemplate {
+    gpui::GridTemplate {
+        repeat,
+        min_size: gpui::GridTemplateMinSize::Zero,
+    }
+}
+
 impl ResolvedStyle {
     pub(super) fn apply<E: Styled>(&self, mut element: E, viewport: Size<Pixels>) -> E {
         let native = element.style();
         native.refine(&self.style.native);
         if let Some(columns) = self.style.grid_cols {
-            native.grid_cols = columns;
+            native.grid_cols = columns.map(equal_tracks);
         }
         if let Some(rows) = self.style.grid_rows {
-            native.grid_rows = rows;
+            native.grid_rows = rows.map(equal_tracks);
         }
         for (property, value) in &self.style.lengths {
             if self.style.sticky == Some(true) && matches!(property, Slot::Inset(_)) {
@@ -286,7 +294,7 @@ impl ResolvedStyle {
 
         let leading = self.style.leading.or(self.style.default_leading);
         if !self.style.text.is_empty() || leading.is_some() || self.style.tabular.is_some() {
-            let text = native.text.get_or_insert_default();
+            let text = &mut native.text;
             text.refine(&self.style.text);
             if let Some(leading) = leading {
                 text.line_height = Some(leading);
@@ -302,9 +310,8 @@ impl ResolvedStyle {
                 text.font_features = Some(gpui::FontFeatures(std::sync::Arc::new(features)));
             }
         }
-        if let Some(decoration) = self.style.decoration
-            && let Some(text) = native.text.as_mut()
-        {
+        if let Some(decoration) = self.style.decoration {
+            let text = &mut native.text;
             let color = Some(decoration.resolve(text.color.unwrap_or_else(color::ink)));
             if let Some(underline) = text.underline.as_mut() {
                 underline.color = color;
@@ -318,11 +325,7 @@ impl ResolvedStyle {
                 edge.set(&mut native.border_widths, Some(px(0.0).into()));
             }
         }
-        let foreground = native
-            .text
-            .as_ref()
-            .and_then(|text| text.color)
-            .unwrap_or_else(color::ink);
+        let foreground = native.text.color.unwrap_or_else(color::ink);
         if let (Some(color), Some(layers)) = (self.style.shadow_color, native.box_shadow.as_mut()) {
             for layer in layers {
                 layer.color = color.resolve(foreground);
@@ -356,9 +359,7 @@ impl ResolvedStyle {
                 native.background = Some(brighten(background.resolve(foreground), factor).into());
             }
             native.border_color = native.border_color.map(|c| brighten(c, factor));
-            if let Some(text) = native.text.as_mut() {
-                text.color = text.color.map(|c| brighten(c, factor));
-            }
+            native.text.color = native.text.color.map(|c| brighten(c, factor));
         }
         if let Some(alignment) = self.style.align_self {
             native.align_self = alignment;
@@ -1139,6 +1140,7 @@ fn shadow(x: f32, y: f32, blur: f32, spread: f32, color: impl Into<gpui::Hsla>) 
         offset: gpui::point(px(x), px(y)),
         blur_radius: px(blur),
         spread_radius: px(spread),
+        inset: false,
     }
 }
 
@@ -1269,7 +1271,7 @@ mod tests {
         assert_eq!(hovering.opacity, Some(0.5));
         assert_eq!(idle.align_self, Some(AlignItems::Center));
         assert_eq!(hovering.align_self, None);
-        let text = hovering.text.unwrap();
+        let text = hovering.text;
         assert_eq!(text.font_size, Some(px(13.0).into()));
         assert_eq!(text.font_weight, Some(gpui::FontWeight(700.0)));
         assert_eq!(text.line_height, Some(relative(1.25)));
@@ -1299,7 +1301,7 @@ mod tests {
         assert_eq!(style.corner_radii.top_left, Some(px(5.0).into()));
         assert_eq!(style.corner_radii.bottom_left, Some(px(8.0).into()));
         assert_eq!(style.box_shadow.unwrap().len(), 2);
-        let text = style.text.unwrap();
+        let text = style.text;
         assert_eq!(text.color, Some(rgb(0x004b_5262).into()));
         assert_eq!(text.white_space, Some(WhiteSpace::Nowrap));
         assert_eq!(text.text_overflow, Some(TextOverflow::Truncate("…".into())));
@@ -1404,7 +1406,7 @@ mod tests {
         assert_eq!(lit.background, Some(brighten(grey, 1.1).into()));
         assert!((brighten(grey, 1.1).to_rgb().r - 128.0 / 255.0 * 1.1).abs() < 0.001);
         assert!((lit.border_color.unwrap().to_rgb().r - 0x20 as f32 / 255.0 * 1.1).abs() < 0.01);
-        assert_eq!(lit.text.unwrap().color.unwrap().to_rgb().r, 1.0);
+        assert_eq!(lit.text.color.unwrap().to_rgb().r, 1.0);
         let shadow = &idle.box_shadow.unwrap()[0];
         assert_eq!((shadow.color.l, shadow.color.a), (0.0, 0.5));
     }
@@ -1455,7 +1457,10 @@ mod tests {
                 800.0,
                 600.0,
             );
-            (style.grid_template_columns, style.grid_cols)
+            (
+                style.grid_template_columns,
+                style.grid_cols.map(|template| template.repeat),
+            )
         };
         let px24 = Length(px(24.0).into());
         assert_eq!(
@@ -1490,10 +1495,10 @@ mod tests {
         let resolved = resolver.resolve(Some(classes), None, StyleState::default());
         let style = native(&resolved, 800.0, 600.0);
         assert_eq!(style.display, Some(Display::Grid));
-        assert_eq!(style.grid_cols, Some(3));
+        assert_eq!(style.grid_cols.map(|template| template.repeat), Some(3));
         assert_eq!(style.gap.width, Some(px(16.0).into()));
         assert_eq!(style.gap.height, Some(px(8.0).into()));
-        assert_eq!(style.text.unwrap().line_clamp, Some(2));
+        assert_eq!(style.text.line_clamp, Some(2));
         assert_eq!(style.inset.top, None);
         assert_eq!(
             resolved.sticky_top(size(px(800.0), px(600.0))),
@@ -1661,7 +1666,7 @@ mod tests {
         assert_eq!(style.display, Some(Display::Block));
         assert_eq!(style.mouse_cursor, Some(CursorStyle::OpenHand));
         assert_eq!(style.box_shadow.unwrap()[0].offset.y, px(10.0));
-        let text = style.text.unwrap();
+        let text = style.text;
         let features = text.font_features.unwrap();
         assert!(features.0.contains(&("tnum".into(), 1)));
         assert!(features.0.contains(&("liga".into(), 0)));

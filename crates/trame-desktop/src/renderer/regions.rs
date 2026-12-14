@@ -167,7 +167,7 @@ impl Regions {
         id: Id,
         inherited: Inherited,
         container: StyleRefinement,
-    ) -> AnyView {
+    ) -> AnyElement {
         let entry = self.entries.get_mut(&id).expect("a region entry");
         let content = entry.kind == Contain::Content;
         let height = entry.height.get();
@@ -191,7 +191,7 @@ impl Regions {
             entry.container = container;
             // an uncached view renders inline now; the next frame caches it again
             entry.used.set(0.);
-            return view;
+            return view.into_any_element();
         }
         if dirty {
             self.invalidated.push(entry.view.entity_id());
@@ -199,8 +199,9 @@ impl Regions {
         if content {
             entry.used.set(height);
             view.cached(container.w_full().h(px(height)).flex_shrink_0())
+                .into_any_element()
         } else {
-            view.cached(container.size_full())
+            view.cached(container.size_full()).into_any_element()
         }
     }
 
@@ -244,14 +245,6 @@ pub(super) struct Probe {
     pub height: Rc<Cell<f32>>,
     pub used: Rc<Cell<f32>>,
     pub host: WeakEntity<Host>,
-}
-
-impl IntoElement for Probe {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for Probe {

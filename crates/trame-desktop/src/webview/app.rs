@@ -3,7 +3,7 @@ use super::keys;
 use gpui::{
     App, Bounds, CursorStyle, DispatchPhase, FocusHandle, Hitbox, InputHandler, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
-    ScrollWheelEvent, UTF16Selection, Window, px, size,
+    ScrollEvent, UTF16Selection, Window, px, size,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -310,7 +310,7 @@ impl AppInput {
             if phase == DispatchPhase::Capture {
                 // a press elsewhere takes the keyboard back, as when leaving an iframe
                 if !inside && focus.as_ref().is_some_and(|f| f.is_focused(window)) {
-                    window.blur();
+                    window.blur(cx);
                 }
                 return;
             }
@@ -318,7 +318,7 @@ impl AppInput {
                 return;
             };
             if let Some(focus) = &focus {
-                window.focus(focus);
+                window.focus(focus, cx);
             }
             input.button(true, button, e.position - origin, e.modifiers);
             cx.stop_propagation();
@@ -354,7 +354,7 @@ impl AppInput {
             input.0.hovered.set(inside);
         });
         let (input, area) = (self.clone(), hitbox.clone());
-        window.on_mouse_event(move |e: &ScrollWheelEvent, phase, window, cx| {
+        window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && area.is_hovered(window) {
                 input.scroll(e.position - origin, e.delta, e.modifiers);
                 cx.stop_propagation();

@@ -62,8 +62,8 @@ microtasks drained after every host callback.
 `explore-libs/gpuix` (Apache-2.0) already has a React host config, a retained tree keyed by u64
 ids, a style system, text input with IME and selection, scroll, images and a headless test
 renderer. We port its `packages/native` renderer and `packages/react` reconciler, replace the
-napi layer with our JSI ops buffer, and credit the upstream in `NOTICE`. Cargo pins GPUI 0.2.2
-and uses the local patch for [Wayland frame scheduling](docs/PERFORMANCE.md). Its public div,
+napi layer with our JSI ops buffer, and credit the upstream in `NOTICE`. Cargo pins GPUI 0.3.0
+with the local patches in `compat/gpui/VENDOR.md`. Its public div,
 text, input-event and timer APIs cover the M1a host. Taffy lays out children in React order.
 Prepaint and paint visit siblings in z-index order.
 

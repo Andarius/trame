@@ -83,6 +83,6 @@ if [[ ! -e $root/bundle.json ]]; then
 fi
 
 if (($# == 0)); then
-  set -- cargo run --locked
+  set -- cargo run -p trame-desktop --locked
 fi
 "$@"

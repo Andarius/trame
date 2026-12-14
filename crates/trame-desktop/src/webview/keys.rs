@@ -84,7 +84,7 @@ pub(crate) fn pastes(k: &Keystroke) -> bool {
 mod tests {
     use super::*;
 
-    fn stroke(source: &str, key_char: Option<&str>) -> Keystroke {
+    fn stroke(source: &'static str, key_char: Option<&str>) -> Keystroke {
         let mut k = Keystroke::parse(source).unwrap();
         k.key_char = key_char.map(Into::into);
         k

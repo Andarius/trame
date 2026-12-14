@@ -8,7 +8,7 @@ use buffer::{Buffer, Edit, normalized, utf8_range, utf16_range};
 use gpui::{
     App, Bounds, ClipboardItem, Context, DispatchPhase, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, GlobalElementId, InspectorElementId, KeyDownEvent, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollWheelEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
     SharedString, Subscription, TextStyle, UTF16Selection, Window, point, prelude::*, px,
 };
 use layout::{BlockLayouts, TextLayout, TextShape, layout_style};
@@ -365,7 +365,7 @@ impl Input {
         }
 
         let modifiers = event.keystroke.modifiers;
-        let shortcut = modifiers.secondary() && !modifiers.alt && !modifiers.function;
+        let shortcut = modifiers.secondary(cx) && !modifiers.alt && !modifiers.function;
         if shortcut {
             match key {
                 "a" => {
@@ -670,7 +670,7 @@ impl Input {
 
     pub(super) fn scroll_wheel(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -834,14 +834,6 @@ struct TextElement(Entity<Input>);
 struct TextRequest {
     shape: TextShape,
     measured: Option<Rc<BlockLayouts>>,
-}
-
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for TextElement {

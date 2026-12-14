@@ -33,6 +33,7 @@ use crate::fonts;
 use blink::{Blink, blinks};
 use colors::Palette;
 use glyphs::Glyphs;
+pub(crate) use glyphs::follow_desktop_hinting;
 use mouse::MouseState;
 use view::{CaretElement, GridElement, Metrics};
 
@@ -526,7 +527,7 @@ impl Terminal {
         }
         let text = format!("{} ", words.join(" "));
         self.send_text(keys::paste(&text, *self.model.mode()), cx);
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
     }
 
     fn send_text(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {

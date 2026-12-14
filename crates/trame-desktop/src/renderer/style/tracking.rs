@@ -83,14 +83,6 @@ struct TrackedText {
     wrap: Wrap,
 }
 
-impl IntoElement for TrackedText {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for TrackedText {
     type RequestLayoutState = Rc<RefCell<ShapedText>>;
     type PrepaintState = ();
@@ -353,12 +345,16 @@ fn spaced_layout(line: &LineLayout, spacing: Pixels) -> LineLayout {
     let mut runs = line.runs.clone();
     let mut previous = None;
     let mut offset = px(0.0);
-    for glyph in runs.iter_mut().flat_map(|run| &mut run.glyphs) {
-        if previous.is_some() && previous != Some(glyph.index) {
-            offset += spacing;
+    for run in &mut runs {
+        let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+        for glyph in &mut glyphs {
+            if previous.is_some() && previous != Some(glyph.index) {
+                offset += spacing;
+            }
+            previous = Some(glyph.index);
+            glyph.position.x += offset;
         }
-        previous = Some(glyph.index);
-        glyph.position.x += offset;
+        run.glyphs = gpui::ShapedGlyphs::from_vec(glyphs);
     }
     LineLayout {
         width: (line.width + offset).max(px(0.0)),
