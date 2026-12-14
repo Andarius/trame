@@ -6,7 +6,7 @@
 mod app;
 mod document;
 mod keys;
-#[cfg(all(target_os = "linux", feature = "webview"))]
+#[cfg(webview_helper)]
 mod process;
 mod scripts;
 
@@ -21,7 +21,7 @@ type Token = u64;
 // documents kept after their node goes away
 const PARKED: usize = 3;
 
-#[cfg(all(target_os = "linux", feature = "webview"))]
+#[cfg(webview_helper)]
 enum Command {
     Load {
         id: Token,
@@ -106,27 +106,27 @@ enum Command {
 
 pub(crate) enum Event {
     Update(Token, Update),
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     Closed(String, bool),
 }
 
 pub(crate) enum Update {
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     Frame(Arc<RenderImage>),
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     Height(u32),
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     Message(Value),
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     Location(String),
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     Cursor(String),
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     Open(String),
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     Clipboard(String),
     /// The frame just sent answers input `seq`, `helper_ms` after the helper dispatched it.
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     Answered {
         seq: u64,
         helper_ms: f64,
@@ -157,10 +157,10 @@ pub(crate) struct Views {
     // views whose node went away or changed: a node that later asks for the same document adopts one
     parked: Vec<View>,
     next: Token,
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     worker: Option<process::Worker>,
     // loopback plugin pages run in a helper of their own, with network access
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     app_worker: Option<process::Worker>,
     failure: Option<String>,
     app_failure: Option<String>,
@@ -182,17 +182,17 @@ impl View {
 impl Views {
     pub(crate) fn new() -> (Self, async_channel::Receiver<Event>) {
         let (events, rx) = async_channel::bounded(16);
-        let disabled = std::env::var_os("TRAME_DESKTOP_DISABLE_WEBVIEW").is_some()
-            || !cfg!(all(target_os = "linux", feature = "webview"));
+        let disabled =
+            std::env::var_os("TRAME_DESKTOP_DISABLE_WEBVIEW").is_some() || !cfg!(webview_helper);
         (
             Self {
                 nodes: HashMap::default(),
                 retired: Vec::new(),
                 parked: Vec::new(),
                 next: 0,
-                #[cfg(all(target_os = "linux", feature = "webview"))]
+                #[cfg(webview_helper)]
                 worker: None,
-                #[cfg(all(target_os = "linux", feature = "webview"))]
+                #[cfg(webview_helper)]
                 app_worker: None,
                 events,
                 failure: disabled.then(|| "Embedded webview unavailable".into()),
@@ -230,7 +230,7 @@ impl Views {
     }
 
     fn discard(&mut self, view: View) {
-        #[cfg(all(target_os = "linux", feature = "webview"))]
+        #[cfg(webview_helper)]
         if let Some(worker) = self.worker_for(view.app.is_some()) {
             worker.send(Command::Remove(view.token));
         }
@@ -273,7 +273,7 @@ impl Views {
         }
     }
 
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     fn worker_for(&self, app: bool) -> Option<&process::Worker> {
         if app {
             self.app_worker.as_ref()
@@ -314,7 +314,7 @@ impl Views {
                 if view.size != (width, height) || view.scale != scale {
                     view.size = (width, height);
                     view.scale = scale;
-                    #[cfg(all(target_os = "linux", feature = "webview"))]
+                    #[cfg(webview_helper)]
                     if let Some(worker) = if view.app.is_some() {
                         &self.app_worker
                     } else {
@@ -408,7 +408,7 @@ impl Views {
         if self.trace {
             eprintln!("webview_load node={id} token={token}");
         }
-        #[cfg(all(target_os = "linux", feature = "webview"))]
+        #[cfg(webview_helper)]
         if self.failure.is_none() {
             if self.worker.is_none() {
                 let started = Instant::now();
@@ -472,7 +472,7 @@ impl Views {
         scale: f32,
         cx: &mut App,
     ) {
-        #[cfg(all(target_os = "linux", feature = "webview"))]
+        #[cfg(webview_helper)]
         if self.app_failure.is_none() && self.app_worker.is_none() {
             match process::Worker::start(self.events.clone(), true) {
                 Ok(worker) => self.app_worker = Some(worker),
@@ -480,15 +480,15 @@ impl Views {
             }
         }
         let scope = app::scope(&url, crate::data_host::base_url().as_deref());
-        #[cfg(all(target_os = "linux", feature = "webview"))]
+        #[cfg(webview_helper)]
         let input = self
             .app_worker
             .as_ref()
             .filter(|_| scope.is_some())
             .map(|worker| AppInput::new(worker.sender(), token, self.trace));
-        #[cfg(not(all(target_os = "linux", feature = "webview")))]
+        #[cfg(not(webview_helper))]
         let input: Option<AppInput> = None;
-        #[cfg(all(target_os = "linux", feature = "webview"))]
+        #[cfg(webview_helper)]
         if let (Some(worker), Some(scope)) = (&self.app_worker, &scope) {
             worker.send(Command::App {
                 id: token,
@@ -540,13 +540,13 @@ impl Views {
         }
     }
 
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     fn preview(&self, id: Id) -> Option<&View> {
         self.nodes.get(&id).filter(|view| view.app.is_none())
     }
 
     pub(crate) fn click(&self, id: Id, x: f32, y: f32) {
-        #[cfg(all(target_os = "linux", feature = "webview"))]
+        #[cfg(webview_helper)]
         if let (Some(worker), Some(view)) = (&self.worker, self.preview(id)) {
             worker.send(Command::Click {
                 id: view.token,
@@ -554,12 +554,12 @@ impl Views {
                 y,
             });
         }
-        #[cfg(not(all(target_os = "linux", feature = "webview")))]
+        #[cfg(not(webview_helper))]
         let _ = (id, x, y);
     }
 
     pub(crate) fn key(&self, id: Id, key: &str, shift: bool) -> bool {
-        #[cfg(all(target_os = "linux", feature = "webview"))]
+        #[cfg(webview_helper)]
         if let (Some(worker), Some(view)) = (&self.worker, self.preview(id)) {
             if key.chars().count() == 1
                 || matches!(
@@ -584,17 +584,17 @@ impl Views {
                 return true;
             }
         }
-        #[cfg(not(all(target_os = "linux", feature = "webview")))]
+        #[cfg(not(webview_helper))]
         let _ = (id, key, shift);
         false
     }
 
     pub(crate) fn update(&mut self, event: Event, cx: &mut App) -> Vec<(Id, &'static CStr, Value)> {
-        #[cfg(not(all(target_os = "linux", feature = "webview")))]
+        #[cfg(not(webview_helper))]
         let _ = cx;
         let (token, update) = match event {
             Event::Update(token, update) => (token, update),
-            #[cfg(all(target_os = "linux", feature = "webview"))]
+            #[cfg(webview_helper)]
             Event::Closed(reason, app) => {
                 if app {
                     self.app_failure = Some(reason.clone());
@@ -620,17 +620,17 @@ impl Views {
                 None => return vec![],
             },
         };
-        #[cfg(not(all(target_os = "linux", feature = "webview")))]
+        #[cfg(not(webview_helper))]
         let _ = view;
         // a parked view only keeps its picture and height current
-        #[cfg(all(target_os = "linux", feature = "webview"))]
+        #[cfg(webview_helper)]
         if parked && !matches!(update, Update::Frame(_) | Update::Height(_)) {
             return vec![];
         }
-        #[cfg(not(all(target_os = "linux", feature = "webview")))]
+        #[cfg(not(webview_helper))]
         let _ = parked;
         match update {
-            #[cfg(all(target_os = "linux", feature = "webview"))]
+            #[cfg(webview_helper)]
             Update::Frame(image) => {
                 if crate::perf::enabled() {
                     let size = image.size(0);
@@ -653,7 +653,7 @@ impl Views {
                 }
                 vec![]
             }
-            #[cfg(all(target_os = "linux", feature = "webview"))]
+            #[cfg(webview_helper)]
             Update::Height(height) => {
                 if crate::perf::enabled() {
                     crate::perf::mark(format_args!(
@@ -663,32 +663,32 @@ impl Views {
                 view.height = height;
                 vec![]
             }
-            #[cfg(all(target_os = "linux", feature = "webview"))]
+            #[cfg(webview_helper)]
             Update::Message(message) => {
                 vec![(id, c"onMessage", json!({"message":message}))]
             }
-            #[cfg(all(target_os = "linux", feature = "webview"))]
+            #[cfg(webview_helper)]
             Update::Location(url) => vec![(id, c"onLocation", json!({"url":url}))],
-            #[cfg(all(target_os = "linux", feature = "webview"))]
+            #[cfg(webview_helper)]
             Update::Cursor(cursor) => {
                 if let Some(input) = &view.app {
                     input.set_cursor(&cursor);
                 }
                 vec![]
             }
-            #[cfg(all(target_os = "linux", feature = "webview"))]
+            #[cfg(webview_helper)]
             Update::Open(url) => {
                 if url.starts_with("http://") || url.starts_with("https://") {
                     cx.open_url(&url);
                 }
                 vec![]
             }
-            #[cfg(all(target_os = "linux", feature = "webview"))]
+            #[cfg(webview_helper)]
             Update::Clipboard(text) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 vec![]
             }
-            #[cfg(all(target_os = "linux", feature = "webview"))]
+            #[cfg(webview_helper)]
             Update::Answered {
                 seq,
                 helper_ms,

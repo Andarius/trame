@@ -1,5 +1,5 @@
 use data_url::DataUrl;
-#[cfg(all(target_os = "linux", feature = "webview"))]
+#[cfg(webview_helper)]
 use std::fmt::Write as _;
 
 const MAX_SOURCE: usize = 10 * 1024 * 1024;
@@ -23,7 +23,7 @@ pub(super) fn decode_html(src: &str) -> anyhow::Result<String> {
     Ok(String::from_utf8(bytes)?)
 }
 
-#[cfg(all(target_os = "linux", feature = "webview"))]
+#[cfg(webview_helper)]
 pub(super) fn document(
     html: Option<&str>,
     src: Option<&str>,
@@ -97,7 +97,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     #[test]
     fn source_is_data_in_diagram_script() {
         let doc = document(Some("</ScRiPt><b>"), None, Some("mermaid"), false).unwrap();

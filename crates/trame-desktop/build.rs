@@ -47,41 +47,63 @@ fn main() {
     assert!(compiler.is_file(), "Run scripts/build-hermes.sh first");
     println!("cargo:rerun-if-changed={}", compiler.display());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let target = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    println!("cargo:rustc-check-cfg=cfg(webview_helper)");
     if env::var_os("CARGO_FEATURE_WEBVIEW").is_some()
-        && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+        && matches!(target.as_str(), "linux" | "macos")
     {
         for path in [
             "src/webview/worker.c",
+            "src/webview/worker.m",
             "ui/webview-assets",
             "ui/build-webview.mjs",
         ] {
             println!("cargo:rerun-if-changed={path}");
         }
-        let flags = Command::new("pkg-config")
-            .args(["--cflags", "--libs", "webkit2gtk-4.1"])
-            .output()
-            .expect("pkg-config is required by the webview feature");
-        assert!(
-            flags.status.success(),
-            "Install webkit2gtk-4.1 development files or build with --no-default-features"
-        );
+        let helper = out.join("trame-webview");
         let mut compiler = cc::Build::new().get_compiler().to_command();
-        run(compiler
-            .args([
-                "-std=gnu11",
-                "-O2",
-                "-Wall",
-                "-Wextra",
-                "src/webview/worker.c",
-                "-o",
-            ])
-            .arg(out.join("trame-webview"))
-            .args(
-                std::str::from_utf8(&flags.stdout)
-                    .unwrap()
-                    .split_whitespace(),
-            ));
+        if target == "macos" {
+            run(compiler
+                .args([
+                    "-fobjc-arc",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "src/webview/worker.m",
+                    "-framework",
+                    "Cocoa",
+                    "-framework",
+                    "WebKit",
+                    "-o",
+                ])
+                .arg(&helper));
+        } else {
+            let flags = Command::new("pkg-config")
+                .args(["--cflags", "--libs", "webkit2gtk-4.1"])
+                .output()
+                .expect("pkg-config is required by the webview feature");
+            assert!(
+                flags.status.success(),
+                "Install webkit2gtk-4.1 development files or build with --no-default-features"
+            );
+            run(compiler
+                .args([
+                    "-std=gnu11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "src/webview/worker.c",
+                    "-o",
+                ])
+                .arg(&helper)
+                .args(
+                    std::str::from_utf8(&flags.stdout)
+                        .unwrap()
+                        .split_whitespace(),
+                ));
+        }
         run(Command::new("node").arg("ui/build-webview.mjs").arg(&out));
+        println!("cargo:rustc-cfg=webview_helper");
     }
     let bundle = out.join("gallery.js");
     run(Command::new("node").arg("ui/build.mjs").arg(&bundle));
@@ -127,7 +149,7 @@ fn main() {
         );
     }
     // Apple builds Hermes on libc++ and CoreFoundation's Unicode instead of ICU.
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+    if target == "macos" {
         println!("cargo:rustc-link-lib=c++");
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
         println!("cargo:rustc-link-lib=framework=Foundation");

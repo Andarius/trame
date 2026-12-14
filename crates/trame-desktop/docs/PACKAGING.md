@@ -78,13 +78,13 @@ three fresh workspaces and renderer tracing disabled. Input latency ends when pi
 ## macOS arm64 development build — verified, 2026-12-10
 
 Tested on macOS 27.2 with Xcode 26.6, Homebrew `cmake` and `ninja`, Node 22 and Rust 1.100.0.
-Rich previews are not ported yet, so the build disables the `webview` feature. Run from
+Rich previews use the [WKWebView helper](WEBVIEW.md#macos-helper). Run from
 `crates/trame-desktop`:
 
 ```bash
 scripts/build-hermes.sh
 npm ci --prefix ui
-cargo build -p trame-desktop --locked --no-default-features
+cargo build -p trame-desktop --locked
 scripts/dev-data.sh ../../target/debug/trame-desktop
 ```
 
@@ -99,7 +99,6 @@ stops the app and its PostgreSQL cleanly.
 
 Still Linux-only:
 
-- Rich previews: the `webview` feature only builds the WebKitGTK helper.
 - `scripts/package.sh` (deb, AppImage) and the `scripts/headless.sh` capture harness.
 - Release builds with Hermes bytecode have not been tried on macOS yet.
 
@@ -121,9 +120,8 @@ Mac, Xcode with Metal tooling and a separate clean test account.
    PostgreSQL distribution from Trame's macOS recipe, retaining its relative bin, lib and share
    paths. Locate it from the app bundle, audit dylibs with `otool -L`, fix install names and
    verify server initialization after moving the app to another directory.
-3. **Implement rich previews.** Create nonpersistent WKWebViews on the main thread and send
-   asynchronous snapshots to GPUI. Port the message bridge, navigation restrictions, input,
-   clipping and source fallback. Exercise each in a signed bundle. [Webview design](WEBVIEW.md)
+3. **Implement rich previews.** Done in the [WKWebView helper](WEBVIEW.md#macos-helper);
+   still to exercise in a signed bundle.
 4. **Sign and distribute.** Sign nested Mach-O libraries, helpers and executables inside out
    with Developer ID Application, hardened runtime and timestamps. Sign the app, verify its
    signature, build the read-only DMG and sign the disk image. Submit the DMG with
