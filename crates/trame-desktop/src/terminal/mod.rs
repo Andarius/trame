@@ -136,6 +136,7 @@ pub(crate) struct Terminal {
     // a read-only terminal: this text, drawn again at each new size
     replay: Option<Rc<[u8]>>,
     bindings: Option<Vec<keys::Binding>>,
+    click_links: bool,
 }
 
 impl Terminal {
@@ -177,6 +178,7 @@ impl Terminal {
                 trace: std::env::var_os("TRAME_DESKTOP_TRACE_XTEST").is_some(),
                 replay: None,
                 bindings: None,
+                click_links: false,
             }
         })
     }
@@ -184,6 +186,10 @@ impl Terminal {
     /// The user's key bindings (JSON from Settings); `None` keeps the built-in defaults.
     pub(crate) fn set_key_bindings(&mut self, json: Option<&str>) {
         self.bindings = json.map(keys::parse_bindings);
+    }
+
+    pub(crate) fn set_click_links(&mut self, on: bool) {
+        self.click_links = on;
     }
 
     pub(crate) fn configure(

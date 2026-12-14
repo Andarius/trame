@@ -11,7 +11,7 @@ import { BINDINGS_CODEC, DEFAULT_BINDINGS } from "../settings/TerminalPreference
 import { closeTerminal, setTermTitle, termImage, type TermTheme, termTheme } from "./term-api";
 import { useSelectionBubble } from "./selection-bubble";
 import { Floating, LinkPreview, type LinkHover, previewable } from "./LinkPreview";
-import { BOOL_CODEC, FONT_STEPS, FONT_STEP_CODEC, HINTING_CODEC, useLocalStorage } from "./preferences";
+import { BOOL_CODEC, FONT_STEPS, FONT_STEP_CODEC, HINTING_CODEC, useClickLinks, useLocalStorage } from "./preferences";
 
 // How big the image hover preview gets (Settings › Terminal image preview), kept inside the window
 const PREVIEW_SIZES: Record<string, { w: number; h: number }> = {
@@ -119,6 +119,7 @@ export function TerminalView({ id, visible, focused, fontSize, theme, glyphHinti
 }) {
   const terminal = useRef<HostRef>(null);
   const [bindings] = useLocalStorage("trame:termKeyBindings", DEFAULT_BINDINGS, BINDINGS_CODEC);
+  const [clickLinks] = useClickLinks();
   const [connection, setConnection] = useState<TermConnection>("connected");
   const [skipped, setSkipped] = useState(0);
   // a selection's Copy / Reply bubble, where the mouse let go (px in the pane); `paste`: Reply is safe
@@ -154,6 +155,7 @@ export function TerminalView({ id, visible, focused, fontSize, theme, glyphHinti
       <terminal id={`term-shell-${id}`} ref={terminal} terminalId={id} visible={visible}
         className="min-h-0 flex-1" tabIndex={visible ? 0 : -1} fontSize={fontSize} theme={theme}
         glyphHinting={glyphHinting} glyphContrast={glyphContrast} keyBindings={BINDINGS_CODEC.stringify(bindings)}
+        clickLinks={clickLinks}
         onFocus={onFocus}
         // the shell keeps the keyboard: Escape closes a full-size image before it reaches the shell
         onKeyDown={(e) => {

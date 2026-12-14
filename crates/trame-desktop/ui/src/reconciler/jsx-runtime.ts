@@ -109,6 +109,7 @@ export namespace JSX {
       glyphHinting?: string;
       glyphContrast?: boolean;
       keyBindings?: string;
+      clickLinks?: boolean;
       theme?: Record<string, string>;
       onTitle?: (event: { title: string }) => void;
       onReplayGap?: (event: { bytes: number }) => void;

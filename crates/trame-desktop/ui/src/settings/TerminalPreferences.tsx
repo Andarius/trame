@@ -3,7 +3,7 @@ import { usePreference } from "../screens/controls";
 import { IconButton, pill, seg } from "../modals/modal-ui";
 import { Card, Row, Stepper, Toggle, track, type useSave, type useSaved } from "./settings-ui";
 import type { Settings as Config } from "../api";
-import { BOOL_CODEC, FONT_STEP_CODEC, FONT_STEPS, HINTING_CODEC, HINTINGS, useLocalStorage, type Hinting } from "../term/preferences";
+import { BOOL_CODEC, FONT_STEP_CODEC, FONT_STEPS, HINTING_CODEC, HINTINGS, useClickLinks, useLocalStorage, type Hinting } from "../term/preferences";
 import { termTheme } from "../term/term-api";
 import { useSelectionBubble } from "../term/selection-bubble";
 import { useEffect, useState } from "react";
@@ -53,6 +53,7 @@ export function TerminalCards({ data, saver, local, onSection }: { data: Config 
   const [bindings, setBindings] = useLocalStorage("trame:termKeyBindings", DEFAULT_BINDINGS, BINDINGS_CODEC);
   const [hinting, setHinting] = useLocalStorage<Hinting>("trame:termGlyphHinting", "desktop", HINTING_CODEC);
   const [contrast, setContrast] = useLocalStorage("trame:termGlyphContrast", false, BOOL_CODEC);
+  const [clickLinks, setClickLinks] = useClickLinks();
   const [step, setStep] = useLocalStorage("trame:termFontStep", 0, FONT_STEP_CODEC);
   const [limit, setLimit] = useState<number | null>(null);
   const [baseSize, setBaseSize] = useState(13);
@@ -80,6 +81,9 @@ export function TerminalCards({ data, saver, local, onSection }: { data: Config 
                 aria-pressed={size === value} className={seg(size === value)} onClick={() => { setSize(value); saved("preview"); }}>{name}</button>
             ))}
           </div>
+        </Row>
+        <Row id="clickLinks" label="Open links with one click" help="Also while a program takes the mouse, like Claude Code fullscreen, which otherwise wants Ctrl+click." scope="browser" status={local.status("clickLinks")}>
+          <Toggle id="settings-terminal-click-links" on={clickLinks} onChange={(v) => { setClickLinks(v); saved("clickLinks"); }} />
         </Row>
         <Row id="bubble" label="Copy / Reply bubble" help="Shows over text you select in a shell." scope="browser" status={local.status("bubble")}>
           <Toggle id="settings-terminal-bubble" on={bubble} onChange={(v) => { setBubble(v); saved("bubble"); }} />
