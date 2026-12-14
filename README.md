@@ -264,7 +264,6 @@ db/schema.sql              shared schema (hub AND local PostgreSQL) — idempote
 docs-site/                 Astro + Starlight docs (data model, hub API design, release notes) — `just docs`
 protocol/                  versioned sync protocol shared by app and hub (entities, LWW rule, html-block bridge)
 hub/docker-compose.yml     the hub: Postgres (docker-network only) + the Rust API (crates/trame-hub) in front of it
-hub/api/                   the retired Bun API, kept as the hub/parity.py baseline until its removal
 hub/deploy.sh              deploy the hub over ssh (~/Apps/trame) — `just db-deploy`
 hub/gen-certs.sh           private CA + server certs, runs on the hub (called by deploy)
 hub/fetch-ca.sh            fetch the hub's ca.crt so this laptop trusts the API's TLS — `just hub-ca`

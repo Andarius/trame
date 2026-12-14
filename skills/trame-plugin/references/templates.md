@@ -376,7 +376,7 @@ jobs:
       - name: Compose the plugin into Trame
         run: |
           echo '{ "plugins": ["../trame-demo"] }' > trame/plugins.local.json
-          cd trame && bun install --frozen-lockfile && (cd app/web && npm ci) && bun scripts/gen-plugins.ts
+          cd trame && npm ci && (cd app/web && npm ci) && node scripts/gen-plugins.ts
 
       - name: Backend under Trame's lints and the plugin's unit tests
         run: |

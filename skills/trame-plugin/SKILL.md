@@ -140,7 +140,7 @@ just e2e                                                            # runs e2e/*
 ```
 
 CI reproduces this: check out `Andarius/trame` beside the plugin, write `plugins.local.json`,
-`bun install` + `npm ci` + `bun scripts/gen-plugins.ts`, install the toolchain from Trame's
+`npm ci` (in Trame and its `app/web`) + `node scripts/gen-plugins.ts`, install the toolchain from Trame's
 `rust-toolchain.toml`, then the same commands. A plugin that uses a new `Plugin` or
 `FrontendPlugin` method fails CI until that Trame change is on `master`, so merge the Trame PR
 first and re-run. Integration tests that need PostgreSQL go in `tests/*.rs`: gen-plugins wraps each

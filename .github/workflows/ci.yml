@@ -176,21 +176,11 @@ jobs:
             package-lock.json
             app/web/package-lock.json
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4.5"
-
-      - name: Build link viewer assets for the hub
-        run: |
-          cd app/web && npm ci && cd ../..
-          npm run build:link --prefix app/web
-          node scripts/gen-link-embed.ts
+      - name: Build the link viewer the hub serves
+        run: cd app/web && npm ci && npm run build:link
 
       - name: Core, protocol and scripts typecheck + tests + lint
         run: npm ci --no-audit --no-fund && npm run typecheck && npm test && npm run lint
-
-      - name: Hub API typecheck + tests
-        run: cd hub/api && bun install --frozen-lockfile && bun run typecheck && bun test
 
       - name: Lint SQL schema (sqlfluff, pinned)
         run: pipx run sqlfluff==4.2.2 lint db/schema.sql

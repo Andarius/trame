@@ -19,11 +19,10 @@ db:
     cd hub && ./gen-certs.sh init 127.0.0.1 localhost
     docker compose -f hub/docker-compose.yml up -d
 
-# Build the public link viewer bundle + regenerate hub/api/link-embed.ts
+# Build the public link viewer bundle into app/web/dist-link
 [group('infra')]
 link-build:
-    cd app/web && npm install && npm run build:link
-    node scripts/gen-link-embed.ts
+    cd app/web && npm ci && npm run build:link
 
 # Deploy the hub over ssh (~/Apps/trame); builds the link viewer itself — host via TRACKER_HUB_HOST in .env
 [group('infra')]
@@ -117,7 +116,6 @@ web-build:
     npm ci --prefix app/web
     npm run build --prefix app/web
     npm run build:link --prefix app/web
-    node scripts/gen-link-embed.ts
 
 # Frontend dev server with HMR
 [group('dev')]
@@ -241,14 +239,9 @@ check:
     cargo check --workspace --exclude trame-desktop --exclude trame-desktop-shell --locked
     npm run typecheck --prefix app/web
 
-# The hub API is its own Bun project (own deps) — check and test it too (matches CI; `just ts-check` lints it)
-[group('dev')]
-check-hub:
-    cd hub/api && bun install --frozen-lockfile && bun run typecheck && bun test
-
 # Native and hub checks
 [group('dev')]
-ci: lint fmt-check-sql check test ts-check check-hub e2e lifecycle
+ci: lint fmt-check-sql check test ts-check e2e lifecycle
 
 # Build the native CLI into dist/tramecli.
 [group('track')]

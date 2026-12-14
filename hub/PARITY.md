@@ -1,17 +1,20 @@
 # Hub API parity
 
-The Rust hub (`crates/trame-hub`) replaces the Bun one (`hub/api`). This harness compares them until `hub/api` is deleted.
+The Rust hub (`crates/trame-hub`) replaced the Bun one, which was deleted from this repository after the production cut-over. This harness compares the two: the Bun baseline runs from a checkout of a release that still has `hub/api` (v0.43.0 or earlier).
 
-Run from the repository root with Python 3.12, OpenSSL, Bun 1.4.5 (the hub image version), Node.js, and PostgreSQL 18 binaries.
+Run from the repository root with Python 3.12, OpenSSL, Bun 1.4.5, Node.js, and PostgreSQL 18 binaries.
 
 ```sh
-(cd hub/api && bun install --frozen-lockfile)
+git worktree add .scratch/bun-hub v0.43.0
+(cd .scratch/bun-hub/hub/api && bun install --frozen-lockfile)
+(cd .scratch/bun-hub && npm ci --prefix app/web && npm run build:link --prefix app/web && bun scripts/gen-link-embed.ts)
 just link-build
 cargo build --locked -p trame-hub
-TRAME_PG_BIN=/path/to/postgresql/18/bin python3 hub/parity.py
+TRAME_PG_BIN=/path/to/postgresql/18/bin python3 hub/parity.py \
+  --baseline "bun --no-env-file .scratch/bun-hub/hub/api/main.ts"
 ```
 
-`just link-build` builds the link viewer into `app/web/dist-link`. The Rust hub serves that directory (`TRACKER_LINK_WEB_DIR`). Bun embeds the same files through the generated `hub/api/link-embed.ts`.
+`just link-build` builds the link viewer into `app/web/dist-link`. The Rust hub serves that directory (`TRACKER_LINK_WEB_DIR`). The Bun baseline embeds its own build in `hub/api/link-embed.ts`, generated in its checkout.
 
 The harness launches a temporary PostgreSQL cluster with two independently seeded databases. It mints tokens with each hub's CLI and invites a guest with it. It sends HTTPS requests to the API listener using a disposable pinned CA, and plain HTTP requests to the public link listener. It compares responses, persisted rows, and ordered `change_log` entries after each request. Generated UUIDs are matched by their first logged write. Timestamps generated during the run are normalized. Per-run secrets are masked: link tokens, expiry times, comment-link ids, and visitor tags. Any unexplained mismatch exits with status `1`.
 

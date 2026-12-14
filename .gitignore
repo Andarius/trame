@@ -14,7 +14,6 @@ dist/
 app/web/dist/
 app/web/dist-link/
 app/web/dist-plugins/
-hub/api/link-embed.ts
 node_modules/
 
 # e2e artifacts

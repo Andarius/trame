@@ -6,7 +6,7 @@ import tailwindcss from "@tailwindcss/vite";
 // Public link viewer — a second, standalone build (`npm run build:link`) of the
 // read-only page renderer the hub serves on /l/<token>. Reuses the app's md.tsx
 // and Tailwind theme so shared pages look exactly like the app. Assets land in
-// dist-link and are embedded into hub/api/link-embed.ts by scripts/gen-link-embed.ts.
+// dist-link, which the hub serves (TRACKER_LINK_WEB_DIR).
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   // md.tsx reaches the plugin registry: same resolution as vite.config.ts
