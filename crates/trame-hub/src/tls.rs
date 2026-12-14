@@ -13,6 +13,17 @@ fn pem(var: &str, default: &str) -> Result<BufReader<File>> {
     })?))
 }
 
+fn host() -> String {
+    env::var("TRACKER_API_HOST").unwrap_or_else(|_| "0.0.0.0".into())
+}
+
+/// Plain HTTP for the public link listener: the front proxy terminates TLS, as for the Bun one.
+pub(crate) async fn serve_plain(router: Router, port: u16) -> Result<()> {
+    let listener = TcpListener::bind((host().as_str(), port)).await?;
+    axum::serve(listener, router).await?;
+    Ok(())
+}
+
 pub(crate) async fn serve(router: &Router) -> Result<()> {
     let certs = rustls_pemfile::certs(&mut pem("TRACKER_API_CERT", "/certs/server.crt")?)
         .collect::<std::io::Result<_>>()?;
@@ -26,8 +37,7 @@ pub(crate) async fn serve(router: &Router) -> Result<()> {
     .with_single_cert(certs, key)?;
     let acceptor = TlsAcceptor::from(Arc::new(tls));
     let port: u16 = env::var("PORT").unwrap_or_else(|_| "8443".into()).parse()?;
-    let host = env::var("TRACKER_API_HOST").unwrap_or_else(|_| "0.0.0.0".into());
-    let listener = TcpListener::bind((host.as_str(), port)).await?;
+    let listener = TcpListener::bind((host().as_str(), port)).await?;
     loop {
         let (stream, _) = listener.accept().await?;
         let acceptor = acceptor.clone();

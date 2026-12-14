@@ -55,10 +55,7 @@ fn artifact_html(body: String) -> Response {
         StatusCode::OK,
         [
             ("content-type", "text/html; charset=utf-8"),
-            (
-                "content-security-policy",
-                "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads",
-            ),
+            ("content-security-policy", crate::artifacts::CSP),
             ("cache-control", "no-cache"),
         ],
         body,

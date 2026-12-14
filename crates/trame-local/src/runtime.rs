@@ -12,7 +12,48 @@ use serde_json::{Value, json};
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
+/// `/api/artifacts/<id>/link` or `/unlink`: the artifact and the action.
+fn artifact_link(path: &str) -> Option<(&str, &str)> {
+    let (id, action) = path.strip_prefix("/api/artifacts/")?.split_once('/')?;
+    (crate::routes::valid_uuid(id) && matches!(action, "link" | "unlink")).then_some((id, action))
+}
+
+/// Mints (`link`) or revokes every (`unlink`) public read-only link of an artifact on the hub.
+async fn share_artifact(state: &Native, id: &str, action: &str) -> Response {
+    if state.sync.offline {
+        return json_response(503, json!({"error":"unavailable in offline mode"}));
+    }
+    // the hub serves what it holds: push the latest version first
+    if let Err(error) = state.sync.once().await {
+        let (status, reason) = crate::sync::failure(&error);
+        return json_response(status, json!({"error":reason}));
+    }
+    let Ok(client) = state.sync.client() else {
+        return json_response(500, json!({"error":"no http client"}));
+    };
+    let path = format!("/api/artifacts/{id}/{action}");
+    match state.sync.hub_post(&client, &path, &json!({})).await {
+        Ok((200, mut value)) => {
+            if let (Some(base), Some(link)) = (
+                settings::link_base(&state.settings),
+                value["path"].as_str().map(str::to_owned),
+            ) {
+                value["url"] = json!(format!("{base}{link}"));
+            }
+            json_response(200, value)
+        }
+        Ok((status, value)) => json_response(status, value),
+        Err(error) => {
+            let (status, reason) = crate::sync::failure(&error);
+            json_response(status, json!({"error":reason}))
+        }
+    }
+}
+
 pub fn owns(method: &str, path: &str) -> bool {
+    if method == "POST" && artifact_link(path).is_some() {
+        return true;
+    }
     matches!(path, "/api/status" | "/api/update" | "/api/plugin-updates")
         || (method == "POST"
             && matches!(
@@ -33,6 +74,9 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
         .unwrap_or("")
         .split('&')
         .any(|q| q.split('=').next() == Some("force"));
+    if let Some((id, action)) = artifact_link(&path) {
+        return share_artifact(&state, id, action).await;
+    }
     if path == "/api/update" {
         let (status, value) = crate::update::serve(
             req.method() == "POST",

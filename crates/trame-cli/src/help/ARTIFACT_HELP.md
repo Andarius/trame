@@ -13,6 +13,8 @@ Pipe ONE JSON object on stdin (or pass it as the single argument):
   tramecli artifact list                     every artifact, newest change first
   tramecli artifact state <id> [--key <k> | --prefix <p>]
                                              what the artifact saved, as one JSON object
+  tramecli artifact share <id>               a public read-only link (anyone with it can view)
+  tramecli artifact unshare <id>             revoke every link of the artifact
 
 The HTML is one self-contained document (inline CSS and JS, up to 512 KB). It runs
 sandboxed on an opaque origin: scripts, forms, modals, popups and downloads work,
@@ -34,5 +36,12 @@ Artifacts: the user is asked once before a new host, and local addresses (localh
 A plain fetch() still works for APIs that allow any origin.
 
 Prints `ok: artifact <id> v<n> — trame://artifact/<id>`; report that link (it opens
-the desktop app on the artifact). Needs the running Trame app: artifacts sync to the
-hub but are not served by it.
+the desktop app on the artifact). Needs the running Trame app.
+
+`share` syncs the artifact, then the hub mints a link and prints
+`ok: artifact <id> shared read-only — <linkBase>/l/a/<token>` (just `/l/a/<token>`
+when no `linkBase` is set). Anyone with it sees the latest version and its saved state
+as of each visit; it stays live until `unshare`. On a shared link `trame.storage` only
+reads (set and remove reject), `trame.fetch` rejects, and `trame.readOnly` is true.
+Fails offline, and with 404 when the artifact has not reached the hub. Share only when
+the user asked to.

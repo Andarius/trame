@@ -16,6 +16,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let mut client = config.connect(NoTls)?;
     auth::ensure_schema(&mut client)?;
+    trame_local::artifact_links::ensure_schema(&mut client)?;
     match args
         .iter()
         .map(String::as_str)
@@ -36,8 +37,20 @@ fn main() -> Result<()> {
                 &config,
                 env::var("TRACKER_FORMULA_PASSWORD").ok().as_deref(),
             )?;
-            let router = api::router(config, client, formula);
-            tokio::runtime::Runtime::new()?.block_on(tls::serve(&router))
+            let (api, links) = api::routers(config, client, formula);
+            // the public link listener runs only where a port is given (the compose file sets it)
+            let link_port = env::var("TRACKER_LINK_PORT")
+                .ok()
+                .filter(|p| !p.is_empty())
+                .map(|p| p.parse::<u16>())
+                .transpose()?;
+            tokio::runtime::Runtime::new()?.block_on(async {
+                match link_port {
+                    Some(port) => tokio::try_join!(tls::serve(&api), tls::serve_plain(links, port))
+                        .map(|_| ()),
+                    None => tls::serve(&api).await,
+                }
+            })
         }
         _ => bail!("usage: trame-hub [serve | token mint <node-id> [user-id]]"),
     }

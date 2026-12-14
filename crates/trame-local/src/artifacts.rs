@@ -67,8 +67,32 @@ pub fn html(db: &mut Db, id: &str, version: Option<i64>) -> Result<Option<String
 // `window.trame.storage` and `trame.fetch`: the frame asks the Trame window hosting it, which checks the sender and answers
 const BRIDGE: &str = r#"<script>(function(){var n=0,w={};function ask(op,a){return new Promise(function(ok,no){if(parent===window)return no(new Error("trame.storage works inside Trame"));var id=++n;w[id]=[ok,no];parent.postMessage({trame:"ask",id:id,op:op,args:a},"*")})}addEventListener("message",function(e){var d=e.data;if(e.source!==parent||!d||d.trame!=="reply"||!w[d.id])return;var p=w[d.id];delete w[d.id];d.error?p[1](new Error(d.error)):p[0](d.value)});window.trame={storage:{get:function(k){return ask("get",{key:k})},set:function(k,v){return ask("set",{key:k,value:v===undefined?null:v})},remove:function(k){return ask("set",{key:k,value:null})},list:function(p){return ask("list",{prefix:p||""})}},fetch:function(u,o){o=o||{};var h={};if(o.headers)new Headers(o.headers).forEach(function(v,k){h[k]=v});if(o.body!=null&&typeof o.body!=="string")return Promise.reject(new TypeError("trame.fetch sends a string body"));return ask("fetch",{url:String(u),method:o.method||"GET",headers:h,body:o.body==null?null:o.body}).then(function(r){var b=atob(r.body),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return new Response([101,103,204,205,304].indexOf(r.status)<0?a:null,{status:r.status,statusText:r.statusText,headers:r.headers})})}}})()</script>"#;
 
+// a shared link: the saved state as of the visit, writes and `trame.fetch` refused
+const READ_ONLY_BRIDGE: &str = r#"<script>(function(){var s=__STATE__,c=function(v){return v==null?null:JSON.parse(JSON.stringify(v))},no=function(){return Promise.reject(new Error("this shared artifact is read-only"))};window.trame={readOnly:true,storage:{get:function(k){return Promise.resolve(Object.prototype.hasOwnProperty.call(s,k)?c(s[k]):null)},set:no,remove:no,list:function(p){p=p||"";var o={};Object.keys(s).forEach(function(k){if(k.indexOf(p)===0)o[k]=c(s[k])});return Promise.resolve(o)}},fetch:no}})()</script>"#;
+
+/// Sandbox for served artifact HTML: an opaque origin, so its scripts can't call the API serving it.
+pub const CSP: &str = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads";
+
 /// The HTML with the `window.trame` bridge as its first script: inside `<head>`, else after the doctype.
 pub fn with_bridge(html: &str) -> String {
+    inject(html, BRIDGE)
+}
+
+/// The latest HTML with a read-only `window.trame` over its saved state, for a public link; None when missing.
+pub fn shared_page(db: &mut Db, id: &str) -> Result<Option<String>> {
+    let Some(html) = html(db, id, None)? else {
+        return Ok(None);
+    };
+    let (_, state) = read_state(db, id, "")?;
+    // `<` escaped: a saved `</script>` must not close the bridge
+    let state = serde_json::to_string(&state)?.replace('<', "\\u003c");
+    Ok(Some(inject(
+        &html,
+        &READ_ONLY_BRIDGE.replace("__STATE__", &state),
+    )))
+}
+
+fn inject(html: &str, script: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let head = lower.match_indices("<head").find_map(|(i, _)| {
         let rest = &lower[i + 5..];
@@ -85,7 +109,7 @@ pub fn with_bridge(html: &str) -> String {
             .flatten()
     };
     let at = head.or_else(doctype).unwrap_or(0);
-    format!("{}{BRIDGE}{}", &html[..at], &html[at..])
+    format!("{}{script}{}", &html[..at], &html[at..])
 }
 
 fn error(status: u16, message: &str) -> (u16, Value) {
