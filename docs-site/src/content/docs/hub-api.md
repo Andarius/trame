@@ -29,7 +29,7 @@ Every one of those lives on the server side of a line the current design doesn't
 - **Identity & onboarding** — today a new person needs a client cert + the raw DB password +
   LAN/Tailscale. Accounts + tokens replace that.
 
-**Decision: put a TypeScript API server on the hub in front of Postgres.** (Written for Deno; the hub has run the same code on Bun since the native runtime.) Laptops sync through it;
+**Decision: put a TypeScript API server on the hub in front of Postgres.** (Written for Deno; the hub later ran it on Bun and now runs a Rust port, `crates/trame-hub`.) Laptops sync through it;
 it is the auth/authz boundary and the realtime fan-out. The mTLS-direct-to-PG model was a
 transport hack for a single user; the API is the correct abstraction.
 
@@ -40,7 +40,7 @@ between Postgres and laptops.
 
 | Area | Decision |
 | :--- | :--- |
-| Hub | TypeScript **API server** in front of Postgres (not raw PG access); Deno then, Bun now |
+| Hub | **API server** in front of Postgres (not raw PG access); Deno, then Bun, now Rust (`crates/trame-hub`) |
 | Language | **TypeScript** — share `db/schema.sql`, row types, and the LWW module between client and hub |
 | Sync | **Changeset-based** `POST /sync` (mutations up, changes down) — see [Sync protocol](#sync-protocol) |
 | Pull cursor | **Server-issued opaque monotonic revision**, *not* client `updated_at` (client clocks are unsafe with multiple writers) |

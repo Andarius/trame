@@ -1,5 +1,5 @@
 // DESCRIPTION: Generate the Rust wire registry from the shared hub/frontend protocol.
-// USAGE: bun scripts/rust-protocol.ts [--check]
+// USAGE: node scripts/rust-protocol.ts [--check]
 import { readFile, writeFile } from "node:fs/promises";
 import { ENTITIES, PROTOCOL_VERSION } from "../protocol/entities.ts";
 const path = new URL("../protocol/rust-entities.json", import.meta.url);

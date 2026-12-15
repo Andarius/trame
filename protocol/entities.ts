@@ -1,5 +1,5 @@
 // The synced entities and their wire columns — the single source of truth shared by
-// the laptop app (app/sync.ts) and the hub API (hub/api). Order matters: referenced
+// the desktop backend and the hub (crates/trame-hub, through rust-entities.json). Order matters: referenced
 // tables come before their referrers (no FKs, but pulls apply in this order).
 // v3: dropped the frozen `clients` entity and the `objective_id` columns.
 // v4: sessions specs text column replaced by specs_page_id (specs are pages).

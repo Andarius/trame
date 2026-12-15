@@ -709,7 +709,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Compare Bun and Rust hub HTTPS APIs on isolated PostgreSQL databases.",
     )
-    parser.add_argument("--baseline", default="bun --no-env-file hub/api/main.ts", help="Bun server command")
+    parser.add_argument("--baseline", required=True, help="Bun server command, from a checkout that still has hub/api")
     parser.add_argument("--candidate", default="./target/debug/trame-hub", help="candidate server command")
     parser.add_argument(
         "--candidate-mint", help="candidate token mint command (defaults to appending 'token mint' to --candidate)",

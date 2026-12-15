@@ -1496,7 +1496,7 @@ mod tests {
 
     #[test]
     fn hub_usage_rows_parse() {
-        // `GET /usage` as hub/api/usage.ts answers it
+        // `GET /usage` as the hub answers it
         let body = r#"[{"node_id":"laptop","d":"2026-10-22","p":null,"r":"globex","a":"codex","m":"gpt-6-sol","prompts":0,"tokens":50000}]"#;
         let rows: Vec<DeviceUsage> = serde_json::from_str(body).unwrap();
         assert_eq!(

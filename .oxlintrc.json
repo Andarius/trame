@@ -35,7 +35,6 @@
   },
   "ignorePatterns": [
     "**/dist/**",
-    "**/dist-link/**",
-    "hub/api/link-embed.ts"
+    "**/dist-link/**"
   ]
 }

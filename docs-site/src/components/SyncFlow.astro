@@ -9,7 +9,7 @@ const steps = [
 	},
 	{
 		title: 'Push',
-		text: 'When online, the laptop pushes rows changed since its push watermark with POST /sync — Hono middleware checks the opaque session token.',
+		text: 'When online, the laptop pushes rows changed since its push watermark with POST /sync — the hub checks the opaque device token.',
 	},
 	{
 		title: 'Apply',
@@ -61,7 +61,7 @@ const steps = [
 		<g class="node" data-steps="2 3 4 5">
 			<rect x="356" y="94" width="208" height="64" rx="10" />
 			<text x="460" y="120">Hub API</text>
-			<text x="460" y="142" class="sub">Bun · Hono</text>
+			<text x="460" y="142" class="sub">Rust · axum</text>
 		</g>
 		<g class="node" data-steps="3">
 			<path d="M 356 216 a 104 10 0 0 1 208 0 v 44 a 104 10 0 0 1 -208 0 z" class="db" />

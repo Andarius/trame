@@ -5,7 +5,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "lint": "oxlint app/web/src core protocol hub/api scripts",
+    "lint": "oxlint app/web/src core protocol scripts",
     "typecheck": "tsc --noEmit -p .",
     "test": "node --test scripts/*_test.ts"
   },

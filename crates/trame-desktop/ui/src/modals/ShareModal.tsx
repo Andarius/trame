@@ -104,7 +104,7 @@ export function ShareModal({ pageId, onClose }: { pageId: string; onClose: () =>
       ) : !loading && !shares.length && !error && (
         <div className="flex flex-col gap-1 text-xs text-ink-muted">
           <span>No guests yet — invite one on the hub:</span>
-          <span className="rounded bg-black/20 px-1.5 py-1 font-mono text-[10.5px]">docker exec trame-api bun /srv/hub/api/main.ts invite "Name" their-node-id</span>
+          <span className="rounded bg-black/20 px-1.5 py-1 font-mono text-[10.5px]">docker exec trame-hub trame-hub invite "Name" their-node-id</span>
         </div>
       )}
       <div className="flex flex-col gap-2 border-t border-line pt-3">
