@@ -14,7 +14,7 @@ import { openInBrowser, resolveBoardView, type ClaudeSession, type Group } from 
 import { TerminalConfirmation } from "../term/controls";
 import { projectFolders } from "../term/NewTerminalDialog";
 import { TermCards } from "../term/TermCards";
-import { BotsColumn } from "../agents/Bots";
+import { BotsBoard, BotsColumn } from "../agents/Bots";
 import { BotsPane, useRunBot } from "../agents/BotsView";
 import { BOTS_WINDOW, BotsWindow } from "../agents/BotsWindow";
 import { TermToolsRow, useTermTools } from "../term/AgentTools";
@@ -334,6 +334,7 @@ function Workspace() {
   const title = settings ? "Settings" : screenTitle(view, board, pages, dbs, plugins);
   return (
     <LiveTodos.Provider value={liveTodos}>
+    <BotsBoard.Provider value={board ?? null}>
     <div
       systemTheme={theme === "system"}
       uiScale={scale}
@@ -616,6 +617,7 @@ function Workspace() {
       <WhatsNew status={status} fresh={board ? !board.sessions.length : null} />
       {status?.debug && <ReloadPill />}
     </div>
+    </BotsBoard.Provider>
     </LiveTodos.Provider>
   );
 }

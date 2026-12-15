@@ -20,7 +20,7 @@ use crate::db::Db;
 const MAX_LIVE: usize = 4;
 const MAX_BOTS: i64 = 64;
 const COLUMNS: &str =
-    "id, name, provider, cwd, mode, model, effort, slack, hook, role, face, hue, sandbox,
+    "id, name, provider, cwd, mode, model, effort, slack, hook, role, face, hue, sandbox, project_id,
     exists (select 1 from agent_bot_images i where i.bot_id = agent_bots.id) as has_image,
     (select json_build_object('botUser', s.bot_user_id, 'botName', s.bot_user_name,
                               'teamName', s.team_name)
@@ -51,6 +51,8 @@ pub(crate) struct Bot {
     pub role: Option<String>,
     pub face: Option<String>,
     pub hue: Option<i64>,
+    /// the project page it works for
+    pub project: Option<String>,
     pub has_image: bool,
     /// its own Slack app, `{botUser, teamName}`, when it has one
     pub slack_app: Option<Value>,
@@ -75,7 +77,7 @@ impl Bot {
             "sandboxProblem":super::sandbox::ready(self.provider).err(),
             "live":load.live,"working":load.working,"waiting":load.waiting,
             "role":self.role,"face":self.face,"hue":self.hue.unwrap_or_else(|| name_hue(&self.name)),
-            "hasImage":self.has_image,
+            "project":self.project,"hasImage":self.has_image,
             "slackApp":self.slack_app.as_ref().map(|a| json!({
                 "connected":true,"botUser":a["botUser"],"botName":a["botName"],"teamName":a["teamName"],
             })),
@@ -100,6 +102,7 @@ impl Bot {
             role: text("role"),
             face: text("face"),
             hue: r["hue"].as_i64(),
+            project: text("project_id"),
             has_image: r["has_image"] == true,
             slack_app: Some(r["slack_app"].clone()).filter(Value::is_object),
         })
@@ -276,6 +279,22 @@ pub(crate) fn upsert(
                 .ok_or_else(|| invalid("a hue is a whole number from 0 to 359"))?,
         ),
     };
+    let project = match body.get("project") {
+        None => current.as_ref().and_then(|b| b.project.clone()),
+        Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) if valid_id(s) => {
+            let found = db.query(
+                "select 1 from pages where id = $1::uuid and kind = 'project' and not deleted",
+                &[json!(s)],
+            )?;
+            if found.is_empty() {
+                return Err(invalid("no such project"));
+            }
+            Some(s.clone())
+        }
+        Some(_) => return Err(invalid("a project is a project page id")),
+    };
     let taken = db.query(
         "select 1 from agent_bots where name = $1 and id::text is distinct from $2",
         &[json!(name), json!(current.as_ref().map(|b| &b.id))],
@@ -295,13 +314,15 @@ pub(crate) fn upsert(
         json!(face),
         json!(hue),
         json!(sandbox),
+        json!(project),
     ];
     let rows = if let Some(bot) = &current {
         db.query(
             &format!(
                 "update agent_bots set name = $1, provider = $2, cwd = $3, mode = $4, model = $5,
-                        effort = $6, slack = $7, role = $8, face = $9, hue = $10::int, sandbox = $11
-                  where id = $12::uuid returning {COLUMNS}"
+                        effort = $6, slack = $7, role = $8, face = $9, hue = $10::int, sandbox = $11,
+                        project_id = $12::uuid
+                  where id = $13::uuid returning {COLUMNS}"
             ),
             &[values.as_slice(), &[json!(bot.id)]].concat(),
         )?
@@ -317,8 +338,9 @@ pub(crate) fn upsert(
         }
         db.query(
             &format!(
-                "insert into agent_bots (name, provider, cwd, mode, model, effort, slack, role, face, hue, sandbox, hook)
-                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::int, $11, $12) returning {COLUMNS}"
+                "insert into agent_bots (name, provider, cwd, mode, model, effort, slack, role, face, hue, sandbox,
+                                         project_id, hook)
+                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::int, $11, $12::uuid, $13) returning {COLUMNS}"
             ),
             &[values.as_slice(), &[json!(new_secret())]].concat(),
         )?

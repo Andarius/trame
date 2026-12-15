@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 // Adapted from Trame app/web/src/agents/Bots.tsx at v0.38.0 (licenses/trame-MIT.txt).
+import { createContext, useContext } from "react";
+import type { BoardData } from "../api";
 import { NewChip } from "../app/Sidebar";
+import { clientColor } from "../components/client-color";
 import { PresenceDot } from "../term/controls";
 import { BotIcon, ChartIcon } from "../ui/icons";
 import { daysSince, shortAge } from "../sessions/board-model";
 import { type Bot, useBots } from "./bot-api.ts";
 import { BotAvatar, type BotState, botState, Glyph } from "./bot-faces.tsx";
+import { groupBots } from "./bot-groups.ts";
 import { botFolder } from "./bot-stats.ts";
 import { SECTION_LABEL } from "./bot-ui.tsx";
 
@@ -16,10 +20,16 @@ const RANK: Record<BotState, number> = { "needs you": 0, working: 1, idle: 2 };
 const byState = (a: Bot, b: Bot) => RANK[botState(a)] - RANK[botState(b)];
 const ROW = "flex w-full flex-row items-center gap-2 rounded-md px-2 py-1 text-left text-[12.5px]";
 
+// the board the bot views place bots in projects with
+export const BotsBoard = createContext<BoardData | null>(null);
+export const useBotsBoard = () => useContext(BotsBoard);
+
 // The Bots view's column: All bots, then every bot with what it is doing.
 // `selected` is the main pane's: null for All bots, "new" for a draft, else a bot id.
 export function BotsColumn({ selected, onSelect }: { selected: string | null; onSelect: (sel: string | null) => void }) {
   const { bots, loaded } = useBots(true);
+  const board = useBotsBoard();
+  const groups = groupBots(board, [...bots].sort(byState));
   const working = bots.filter((b) => botState(b) === "working").length;
   const asking = bots.filter((b) => botState(b) === "needs you").length;
   return (
@@ -66,7 +76,14 @@ export function BotsColumn({ selected, onSelect }: { selected: string | null; on
           </button>
         </div>
         {loaded && bots.length === 0 && <NewChip label="New bot" indent={8} onClick={() => onSelect("new")} />}
-        {[...bots].sort(byState).map((b) => {
+        {groups.map(({ project, bots: grouped }) => [
+          groups.length > 1 && (
+            <div key={`project-${project?.id ?? "none"}`} className="flex flex-row items-center gap-1.5 px-2 pb-0.5 pt-2 text-[11px] text-ink-faint">
+              {project && <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: clientColor(project.name, project.color) }} />}
+              <span className="truncate">{project ? `${project.icon ? `${project.icon} ` : ""}${project.name}` : "No project"}</span>
+            </div>
+          ),
+          ...grouped.map((b) => {
           const state = botState(b);
           return (
             <button
@@ -104,7 +121,8 @@ export function BotsColumn({ selected, onSelect }: { selected: string | null; on
               </span>
             </button>
           );
-        })}
+          }),
+        ])}
       </div>
     </div>
   );

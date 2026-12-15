@@ -3,6 +3,8 @@
 
 // Adapted from Trame app/web/src/agents/BotPage.tsx (licenses/trame-MIT.txt).
 import { type ReactNode, useMemo, useRef, useState } from "react";
+import { Select } from "../modals/modal-ui";
+import { projectFor } from "../term/project-for";
 import { appConfirm } from "../term/controls";
 import type { HostRef } from "../reconciler";
 import { pickTermFolder } from "../term/term-api";
@@ -48,6 +50,7 @@ import {
   startOptions,
 } from "./bot-stats.ts";
 import { Button, Chevron, Dropdown, EmptyState, ErrorNote, Field, HueSlider, MenuRow, SegToggle, TextArea, TextInput, timeAgo } from "./bot-ui.tsx";
+import { useBotsBoard } from "./Bots.tsx";
 import { BotSlackSetup } from "./BotSlack.tsx";
 import { BotWiring } from "./BotWiring.tsx";
 
@@ -1089,6 +1092,13 @@ function Settings(
   const [role, setRole] = useState(bot.role ?? "");
   const [face, setFace] = useState<Face>(bot.face ?? "f1");
   const [hue, setHue] = useState(bot.hue);
+  const [project, setProject] = useState(bot.project ?? "");
+  const board = useBotsBoard();
+  const folderProject = projectFor(board, cwd || null);
+  const projectOptions = [
+    { value: "", label: folderProject ? `its folder's: ${folderProject.name}` : "none" },
+    ...(board?.projects ?? []).map((p) => ({ value: p.id, label: p.name, icon: p.icon ?? undefined })),
+  ];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1096,7 +1106,7 @@ function Settings(
   const valid = BOT_NAME.test(name) && (!cwd || cwd.startsWith("/"));
   const onError = fail((e) => (setNotice(null), setError(e)));
   const dirty = name !== bot.name || cwd !== (bot.cwd ?? "") || provider !== bot.provider
-    || role.trim() !== (bot.role ?? "") || face !== (bot.face ?? "f1") || hue !== bot.hue
+    || role.trim() !== (bot.role ?? "") || project !== (bot.project ?? "") || face !== (bot.face ?? "f1") || hue !== bot.hue
     || (provider === "claude" && mode !== (modeOf(bot.mode ?? "auto")?.mode ?? "auto"));
 
   const choose = async () => {
@@ -1117,6 +1127,7 @@ function Settings(
       provider,
       mode: provider === "claude" ? mode : null,
       role: role.trim(),
+      project: project || null,
       face,
       ...(hue !== bot.hue ? { hue } : {}),
     };
@@ -1166,6 +1177,9 @@ function Settings(
               onChange={(e) => setRole(e.target.value)}
               onKeyDown={enter}
             />
+          </Field>
+          <Field label="PROJECT" hint="groups it with the project's bots">
+            <Select id="bot-settings-project" value={project} options={projectOptions} onChange={setProject} />
           </Field>
           <Field label="DEFAULT AGENT" group>
             <div className="flex flex-row flex-wrap gap-1">

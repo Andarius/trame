@@ -266,6 +266,7 @@ fn bot(name: &str, cwd: &Path) -> bots::Bot {
         role: None,
         face: None,
         hue: None,
+        project: None,
         has_image: false,
         slack_app: None,
     }
