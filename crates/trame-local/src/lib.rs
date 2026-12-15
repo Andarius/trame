@@ -323,7 +323,8 @@ pub async fn run(
     let seeder = config
         .demo
         .then(|| tokio::spawn(demo::seed(native.clone())));
-    let updater = (config.desktop && !offline).then(|| tokio::spawn(update::background()));
+    let updater = (config.desktop && !offline)
+        .then(|| tokio::spawn(update::background(settings_file(&config.root))));
     // isolated (dev/test) runs must never touch the user's agent settings
     if config.desktop && !isolated_mode() && !config.demo {
         drop(tokio::task::spawn_blocking(startup::install_agent_hooks));
