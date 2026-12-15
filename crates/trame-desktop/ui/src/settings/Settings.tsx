@@ -23,6 +23,7 @@ import {
   Card, type Find, Row, SETTINGS_FIND, SETTINGS_SAVED, SettingsPage, Toggle, track, useSave, useSaved,
 } from "./settings-ui";
 import { TerminalCards } from "./TerminalPreferences";
+import { openWhatsNew } from "../screens/WhatsNew";
 
 // Settings' pages; a plugin's own page is `plugin:<id>`, listed under Plugins
 type Page = "appearance" | "terminals" | "agents" | "keymap" | "hub" | "explore" | "embeds" | "plugins" | "about";
@@ -675,6 +676,7 @@ function AboutPage({ status, onOpenDiagnostics }: { status?: AppStatus | null; o
               : "Checking for updates…"
           }
         >
+          <button id="settings-whats-new" type="button" className={link} onClick={openWhatsNew}>what's new</button>
           {update?.available && <button type="button" className={link} onClick={() => void openInBrowser(update.releaseUrl)}>release notes</button>}
           {update && !update.available && !update.applied && !update.off && (
             <button id="settings-update-check" type="button" disabled={checking} onClick={checkNow} className={link}>{checking ? "checking…" : "check now"}</button>

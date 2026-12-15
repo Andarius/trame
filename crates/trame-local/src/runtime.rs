@@ -54,16 +54,18 @@ pub fn owns(method: &str, path: &str) -> bool {
     if method == "POST" && artifact_link(path).is_some() {
         return true;
     }
-    matches!(path, "/api/status" | "/api/update" | "/api/plugin-updates")
-        || (method == "POST"
-            && matches!(
-                path,
-                "/api/sync"
-                    | "/api/hub/test"
-                    | "/api/pr-state"
-                    | "/api/pr-branch"
-                    | "/api/update/restart"
-            ))
+    matches!(
+        path,
+        "/api/status" | "/api/update" | "/api/plugin-updates" | "/api/whats-new"
+    ) || (method == "POST"
+        && matches!(
+            path,
+            "/api/sync"
+                | "/api/hub/test"
+                | "/api/pr-state"
+                | "/api/pr-branch"
+                | "/api/update/restart"
+        ))
 }
 
 pub async fn serve(state: Native, req: Request<Body>) -> Response {
@@ -87,6 +89,15 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
         )
         .await;
         return json_response(status, value);
+    }
+    if path == "/api/whats-new" {
+        let since = req
+            .uri()
+            .query()
+            .unwrap_or("")
+            .split('&')
+            .find_map(|q| q.strip_prefix("since="));
+        return json_response(200, crate::whats_new::serve(since));
     }
     if path == "/api/plugin-updates" {
         return json_response(

@@ -96,7 +96,7 @@ fn sibling(bundle: &Path, suffix: &str) -> PathBuf {
 }
 
 // up to four integer parts (`0.23.0`, a composed build's `0.23.0-2`); anything else is None
-fn parts(version: &str) -> Option<[u64; 4]> {
+pub(crate) fn parts(version: &str) -> Option<[u64; 4]> {
     let mut out = [0; 4];
     let mut it = version.split(['.', '-']);
     for (slot, part) in out.iter_mut().zip(&mut it) {

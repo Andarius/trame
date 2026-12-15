@@ -49,6 +49,7 @@ pub mod token;
 pub mod udb;
 pub mod update;
 pub mod web;
+pub mod whats_new;
 
 use anyhow::{Context, Result, bail};
 use std::{

@@ -5,7 +5,8 @@
     reason = "pixel, cell and index values are small and in range"
 )]
 use std::{
-    collections::BTreeMap,
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
     fmt::Write as _,
     fs::File,
     hash::{Hash, Hasher},
@@ -13,7 +14,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::PathBuf,
     sync::{Arc, LazyLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Result, anyhow};
@@ -21,11 +22,12 @@ use data_url::DataUrl;
 use gpui::{
     AnyElement, App, Asset, Bounds, ContentMask, DefiniteLength, Element, ElementId,
     GlobalElementId, Hsla, ImageCacheError, ImageId, InspectorElementId, LayoutId, Length,
-    ObjectFit, Pixels, RenderImage, Rgba, Size, Style, StyleRefinement, Styled, Window, div,
-    http_client::Url, prelude::*, px,
+    ObjectFit, Pixels, RenderImage, Rgba, Size, Style, StyleRefinement, Styled, Window, WindowId,
+    div, http_client::Url, prelude::*, px,
 };
 use image::{
-    Frame, ImageReader, RgbaImage,
+    AnimationDecoder, Delay, Frame, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
+    codecs::gif::GifDecoder,
     imageops::{self, FilterType},
 };
 use resvg::{tiny_skia, usvg};
@@ -36,6 +38,17 @@ use zed_reqwest::{blocking::Client, redirect::Policy};
 const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_ICON_SIDE: f32 = 512.0;
+// decoded frames one GIF may hold; past it, frames are dropped evenly
+const MAX_ANIMATION_BYTES: u64 = 48 * 1024 * 1024;
+// an animation not painted for this long is freed
+const ANIMATION_IDLE: Duration = Duration::from_secs(2);
+
+type Painted = HashMap<Source, (Arc<RenderImage>, Instant)>;
+
+thread_local! {
+    // each window's animations and their last paint
+    static ANIMATIONS: RefCell<HashMap<WindowId, Painted>> = RefCell::default();
+}
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 enum Source {
@@ -181,6 +194,11 @@ async fn load_media(source: Source) -> Result<Arc<RenderImage>, ImageCacheError>
 
 fn decode(bytes: &[u8]) -> Result<Arc<RenderImage>> {
     let reader = || ImageReader::new(Cursor::new(bytes)).with_guessed_format();
+    if reader()?.format() == Some(ImageFormat::Gif)
+        && let Some(animation) = decode_gif(bytes, MAX_ANIMATION_BYTES)?
+    {
+        return Ok(animation);
+    }
     let mut rgba = if reader()?.format().is_some() {
         let (width, height) = reader()?.into_dimensions()?;
         if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
@@ -194,6 +212,121 @@ fn decode(bytes: &[u8]) -> Result<Arc<RenderImage>> {
         pixel.0.swap(0, 2);
     }
     Ok(Arc::new(RenderImage::new([Frame::new(rgba)])))
+}
+
+/// An animated GIF's frames, None for a still one. Over the budget, every other frame goes and the kept one shows for both.
+fn decode_gif(bytes: &[u8], max_bytes: u64) -> Result<Option<Arc<RenderImage>>> {
+    let decoder = GifDecoder::new(Cursor::new(bytes))?;
+    let (width, height) = decoder.dimensions();
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_IMAGE_PIXELS {
+        return Err(anyhow!("image exceeds the pixel limit"));
+    }
+    let budget = (max_bytes / (pixels * 4).max(1)).max(1) as usize;
+    let mut kept: Vec<(RgbaImage, u32)> = Vec::new();
+    let mut stride = 1;
+    for (index, frame) in decoder.into_frames().enumerate() {
+        let frame = frame?;
+        let (numer, denom) = frame.delay().numer_denom_ms();
+        // browsers play a GIF's 0 or 10 ms delays at 100 ms
+        let ms = match numer / denom.max(1) {
+            0..=10 => 100,
+            ms => ms,
+        };
+        match kept.last_mut() {
+            Some(last) if index % stride != 0 => last.1 += ms,
+            _ => kept.push((frame.into_buffer(), ms)),
+        }
+        if kept.len() > budget {
+            kept = halve_frames(kept);
+            stride *= 2;
+        }
+    }
+    if kept.len() < 2 {
+        return Ok(None);
+    }
+    let frames: Vec<Frame> = kept
+        .into_iter()
+        .map(|(mut rgba, ms)| {
+            for pixel in rgba.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            Frame::from_parts(rgba, 0, 0, Delay::from_numer_denom_ms(ms, 1))
+        })
+        .collect();
+    Ok(Some(Arc::new(RenderImage::new(frames))))
+}
+
+/// Every other frame, each kept one showing for the dropped one's time too.
+fn halve_frames(frames: Vec<(RgbaImage, u32)>) -> Vec<(RgbaImage, u32)> {
+    let mut out: Vec<(RgbaImage, u32)> = Vec::with_capacity(frames.len().div_ceil(2));
+    for (index, (rgba, ms)) in frames.into_iter().enumerate() {
+        match out.last_mut() {
+            Some(last) if index % 2 == 1 => last.1 += ms,
+            _ => out.push((rgba, ms)),
+        }
+    }
+    out
+}
+
+/// The frame an animation shows now, all of them looping on the shared clock.
+fn current_frame(image: &RenderImage) -> usize {
+    let delay = |i| Duration::from(image.delay(i)).as_millis().max(1);
+    let total: u128 = (0..image.frame_count()).map(delay).sum();
+    let mut t = super::tick::elapsed().as_millis() % total.max(1);
+    for index in 0..image.frame_count() {
+        if t < delay(index) {
+            return index;
+        }
+        t -= delay(index);
+    }
+    0
+}
+
+/// Notes an animation's paint; GPUI keeps loaded assets for good, so one left unpainted is freed.
+fn keep_animation(source: &Source, image: &Arc<RenderImage>, window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let first = ANIMATIONS.with_borrow_mut(|all| {
+        let painted = all.entry(id).or_default();
+        let first = painted.is_empty();
+        painted.insert(source.clone(), (image.clone(), Instant::now()));
+        first
+    });
+    if !first {
+        return;
+    }
+    window
+        .spawn(cx, async move |cx| {
+            loop {
+                cx.background_executor().timer(ANIMATION_IDLE).await;
+                let (stale, done) = ANIMATIONS.with_borrow_mut(|all| {
+                    let painted = all.entry(id).or_default();
+                    let stale: Vec<_> = painted
+                        .extract_if(|_, (_, at)| at.elapsed() >= ANIMATION_IDLE)
+                        .map(|(source, (image, _))| (source, image))
+                        .collect();
+                    let done = painted.is_empty();
+                    if done {
+                        all.remove(&id);
+                    }
+                    (stale, done)
+                });
+                let freed = cx.update(|window, cx| {
+                    for (source, image) in stale {
+                        let _ = window.drop_image(image);
+                        cx.remove_asset::<MediaAsset>(&source);
+                    }
+                });
+                if freed.is_err() {
+                    ANIMATIONS.with_borrow_mut(|all| all.remove(&id));
+                    break;
+                }
+                if done {
+                    break;
+                }
+            }
+        })
+        .detach();
 }
 
 /// `original` halved `level` times, for painting it much smaller than its pixels.
@@ -441,6 +574,10 @@ impl Element for Media {
         let (Some(id), MediaLayout::Image(original)) = (id, layout) else {
             return None;
         };
+        // mips and crops hold the first frame only
+        if original.frame_count() > 1 {
+            return None;
+        }
         let size = original.size(0);
         let cover = matches!(self.fit, ObjectFit::Cover);
         let painted = if cover {
@@ -515,24 +652,36 @@ impl Element for Media {
         window.with_content_mask(Some(ContentMask { bounds }), |window| match layout {
             MediaLayout::Image(original) => {
                 let image = cropped.as_ref().unwrap_or(original);
-                // GPUI rounds the image's bounds, so use the box for the cropped image.
-                let image_bounds = if matches!(self.fit, ObjectFit::Cover) {
+                let cover = matches!(self.fit, ObjectFit::Cover);
+                let animated = image.frame_count() > 1;
+                // a still cover image is cropped already; an animation overflows the box instead
+                let image_bounds = if cover && !animated {
                     bounds
                 } else {
                     // a mip is smaller than the image it stands for
                     self.fit.get_bounds(bounds, original.size(0))
                 };
+                let clip = if cover { bounds } else { image_bounds };
                 let radii = Style::default()
                     .refined(self.style.clone())
                     .corner_radii
                     .to_pixels(window.rem_size())
-                    .clamp_radii_for_quad_size(image_bounds.size);
+                    .clamp_radii_for_quad_size(clip.size);
+                let frame = if animated {
+                    super::tick::request(window, cx);
+                    if let Some(source) = &self.source {
+                        keep_animation(source, image, window, cx);
+                    }
+                    current_frame(image)
+                } else {
+                    0
+                };
                 if let Err(error) = window.paint_image(
-                    image_bounds,
+                    clip,
                     image_bounds,
                     radii,
                     image.clone(),
-                    0,
+                    frame,
                     self.grayscale,
                 ) {
                     eprintln!("trame-desktop: could not paint image: {error}");
@@ -694,6 +843,43 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn gif(delays_ms: &[u32]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+        for (i, ms) in delays_ms.iter().enumerate() {
+            let rgba = RgbaImage::from_pixel(2, 2, image::Rgba([i as u8 * 40, 0, 0, 255]));
+            encoder
+                .encode_frame(Frame::from_parts(
+                    rgba,
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(*ms, 1),
+                ))
+                .unwrap();
+        }
+        drop(encoder);
+        bytes
+    }
+
+    #[test]
+    fn gif_frames_fit_their_budget() {
+        // 2x2 frames are 16 bytes each
+        for (delays, max_bytes, want) in [
+            (vec![50], 1024, None),
+            (vec![50, 0, 70], 1024, Some(vec![50, 100, 70])),
+            (vec![50, 60, 70, 80, 90], 48, Some(vec![110, 150, 90])),
+            (vec![50, 60, 70, 80, 90], 32, Some(vec![260, 90])),
+        ] {
+            let image = decode_gif(&gif(&delays), max_bytes).unwrap();
+            let got = image.map(|image| {
+                (0..image.frame_count())
+                    .map(|i| Duration::from(image.delay(i)).as_millis() as u32)
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(got, want, "{delays:?} in {max_bytes} bytes");
+        }
+    }
 
     #[test]
     fn sources_are_local_paths_loopback_or_remote_network_images() {
