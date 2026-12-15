@@ -3,10 +3,10 @@
 
 // Adapted from Trame app/web/src/agents/Bots.tsx at v0.38.0 (licenses/trame-MIT.txt).
 import { createContext, useContext } from "react";
-import type { BoardData } from "../api";
+import type { BoardData, Project } from "../api";
 import { NewChip } from "../app/Sidebar";
 import { clientColor } from "../components/client-color";
-import { PresenceDot } from "../term/controls";
+import { EntityIcon, PresenceDot } from "../term/controls";
 import { BotIcon, ChartIcon } from "../ui/icons";
 import { daysSince, shortAge } from "../sessions/board-model";
 import { type Bot, useBots } from "./bot-api.ts";
@@ -23,6 +23,18 @@ const ROW = "flex w-full flex-row items-center gap-2 rounded-md px-2 py-1 text-l
 // the board the bot views place bots in projects with
 export const BotsBoard = createContext<BoardData | null>(null);
 export const useBotsBoard = () => useContext(BotsBoard);
+
+// a project's heading over its bots: its icon, else its color dot
+export function ProjectHeading({ project, className }: { project: Project | null; className: string }) {
+  return (
+    <div className={`flex flex-row items-center gap-1.5 ${className}`}>
+      {project && (project.icon
+        ? <EntityIcon icon={project.icon} size={12} />
+        : <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: clientColor(project.name, project.color) }} />)}
+      <span className="truncate">{project?.name ?? "No project"}</span>
+    </div>
+  );
+}
 
 // The Bots view's column: All bots, then every bot with what it is doing.
 // `selected` is the main pane's: null for All bots, "new" for a draft, else a bot id.
@@ -78,10 +90,7 @@ export function BotsColumn({ selected, onSelect }: { selected: string | null; on
         {loaded && bots.length === 0 && <NewChip label="New bot" indent={8} onClick={() => onSelect("new")} />}
         {groups.map(({ project, bots: grouped }) => [
           groups.length > 1 && (
-            <div key={`project-${project?.id ?? "none"}`} className="flex flex-row items-center gap-1.5 px-2 pb-0.5 pt-2 text-[11px] text-ink-faint">
-              {project && <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: clientColor(project.name, project.color) }} />}
-              <span className="truncate">{project ? `${project.icon ? `${project.icon} ` : ""}${project.name}` : "No project"}</span>
-            </div>
+            <ProjectHeading key={`project-${project?.id ?? "none"}`} project={project} className="px-2 pb-0.5 pt-2 text-[11px] text-ink-faint" />
           ),
           ...grouped.map((b) => {
           const state = botState(b);

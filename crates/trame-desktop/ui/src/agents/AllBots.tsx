@@ -4,14 +4,13 @@
 // Adapted from Trame app/web/src/agents/AllBots.tsx (licenses/trame-MIT.txt).
 import { type ReactNode, useState } from "react";
 import type { CanvasShape, Point } from "../reconciler/canvas";
-import { clientColor } from "../components/client-color";
 import { type Bot, botRuns, botsActivity, type BotRun, useBots, usePoll } from "./bot-api.ts";
 import { BotAvatar, botState, Glyph } from "./bot-faces.tsx";
 import { groupBots } from "./bot-groups.ts";
 import { heatLevel, mondayMark, pct, sumSources } from "./bot-stats.ts";
 import { Button, EmptyState, ErrorNote, timeAgo } from "./bot-ui.tsx";
 import { CARD, SOURCE } from "./BotPage.tsx";
-import { useBotsBoard } from "./Bots.tsx";
+import { ProjectHeading, useBotsBoard } from "./Bots.tsx";
 
 const DAYS = 28;
 const LEVEL = ["", "0.35", "0.6", "0.95"];
@@ -70,10 +69,7 @@ export function AllBots({ onOpenBot, onOpenRun, onNew }: {
         </div>
         {groups.map(({ project, bots: grouped }) => [
           groups.length > 1 && (
-            <div key={`project-${project?.id ?? "none"}`} className="flex flex-row items-center gap-1.5 pt-2 text-[11px] font-medium text-ink-muted">
-              {project && <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: clientColor(project.name, project.color) }} />}
-              {project ? `${project.icon ? `${project.icon} ` : ""}${project.name}` : "No project"}
-            </div>
+            <ProjectHeading key={`project-${project?.id ?? "none"}`} project={project} className="pt-2 text-[11px] font-medium text-ink-muted" />
           ),
           ...grouped.map((b) => {
           const a = byBot.get(b.id);

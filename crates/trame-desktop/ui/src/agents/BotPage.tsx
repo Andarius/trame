@@ -3,7 +3,8 @@
 
 // Adapted from Trame app/web/src/agents/BotPage.tsx (licenses/trame-MIT.txt).
 import { type ReactNode, useMemo, useRef, useState } from "react";
-import { Select } from "../modals/modal-ui";
+import { clientColor } from "../components/client-color";
+import { Select } from "../plugins/web-api-overlays";
 import { projectFor } from "../term/project-for";
 import { appConfirm } from "../term/controls";
 import type { HostRef } from "../reconciler";
@@ -679,7 +680,7 @@ function BotView(
           onSettings={() => setTab("settings")}
         />
       )}
-      {tab === "settings" && <Settings key={[bot.name, bot.role, bot.provider, bot.mode, bot.cwd].join("|")} bot={bot} onSaved={reload} onDeleted={onDeleted} reload={reload} width={width} />}
+      {tab === "settings" && <Settings key={[bot.name, bot.role, bot.provider, bot.mode, bot.cwd, bot.project].join("|")} bot={bot} onSaved={reload} onDeleted={onDeleted} reload={reload} width={width} />}
     </div>
   );
 }
@@ -1097,7 +1098,7 @@ function Settings(
   const folderProject = projectFor(board, cwd || null);
   const projectOptions = [
     { value: "", label: folderProject ? `its folder's: ${folderProject.name}` : "none" },
-    ...(board?.projects ?? []).map((p) => ({ value: p.id, label: p.name, icon: p.icon ?? undefined })),
+    ...(board?.projects ?? []).map((p) => ({ value: p.id, label: p.name, dot: clientColor(p.name, p.color), icon: p.icon })),
   ];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1179,7 +1180,9 @@ function Settings(
             />
           </Field>
           <Field label="PROJECT" hint="groups it with the project's bots">
-            <Select id="bot-settings-project" value={project} options={projectOptions} onChange={setProject} />
+            <div id="bot-settings-project" className="flex flex-col">
+              <Select value={project} options={projectOptions} onChange={setProject} />
+            </div>
           </Field>
           <Field label="DEFAULT AGENT" group>
             <div className="flex flex-row flex-wrap gap-1">
