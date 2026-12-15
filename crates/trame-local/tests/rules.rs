@@ -187,3 +187,40 @@ fn rules_are_validated_saved_synced_and_deleted() {
     let (_, report) = t.request("GET", "/api/rules", json!(null));
     assert_eq!(report["rules"], json!([]));
 }
+
+#[test]
+fn an_agent_joining_a_card_is_checked_against_the_rules() {
+    let mut t =
+        with_rules(&json!([{"name":"WIP Soren","count":"project:soren status:active","limit":1}]));
+    track(&mut t, "busy", "Soren", "active");
+    let (id, _) = track(&mut t, "waiting", "Soren", "todo");
+    let agent = uuid::Uuid::new_v4().to_string();
+    t.db.query(
+        "update sessions set claude_id=$2 where id=$1",
+        &[json!(id), json!(agent)],
+    )
+    .unwrap();
+    let route = format!("/api/sessions/{agent}/presence");
+    let (code, joined) = t.request(
+        "POST",
+        &route,
+        json!({"state":"working","harness":"claude-code","name":"w"}),
+    );
+    assert_eq!(code, 200, "{joined}");
+    assert_eq!(
+        rule_notes(&joined),
+        vec!["Rule \"WIP Soren\": 2 cards match `project:soren status:active` (limit 1)."]
+    );
+    assert_eq!(
+        t.db.query("select status from sessions where id=$1", &[json!(id)])
+            .unwrap()[0]["status"],
+        "active"
+    );
+    // still joined: no second move, no second warning
+    let (_, again) = t.request(
+        "POST",
+        &route,
+        json!({"state":"waiting","harness":"claude-code","name":"w"}),
+    );
+    assert_eq!(rule_notes(&again), Vec::<String>::new());
+}

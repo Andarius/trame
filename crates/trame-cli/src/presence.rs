@@ -158,7 +158,8 @@ fn step_of(event: &Value) -> Option<String> {
             .unwrap_or_default()
     ))
 }
-async fn post(mut push: Value) -> Result<()> {
+/// Posts presence; returns the server's answer (its `note` carries status-rule warnings).
+async fn post(mut push: Value) -> Result<Value> {
     let id = push["session_id"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -170,8 +171,7 @@ async fn post(mut push: Value) -> Result<()> {
     let target = resolve_target().await?;
     target
         .post(&format!("/api/sessions/{id}/presence"), &push)
-        .await?;
-    Ok(())
+        .await
 }
 async fn from_hook(harness: &str, event: &Value) -> Result<()> {
     let Some(id) = event["session_id"].as_str() else {
@@ -259,7 +259,16 @@ async fn from_hook(harness: &str, event: &Value) -> Result<()> {
     if ending {
         push["ended"] = json!(true);
     }
-    post(push).await
+    let answer = post(push).await?;
+    // UserPromptSubmit stdout reaches the agent's context, so it can tell the user
+    if name == "UserPromptSubmit" {
+        for line in answer["note"].as_str().unwrap_or("").lines() {
+            if line.starts_with("Rule \"") {
+                println!("Trame: {line}");
+            }
+        }
+    }
+    Ok(())
 }
 pub async fn main(args: &[String]) -> Result<()> {
     if args.iter().any(|a| a == "--install-hooks") {
@@ -279,5 +288,9 @@ pub async fn main(args: &[String]) -> Result<()> {
         let _ = from_hook(harness, &input).await;
         return Ok(());
     }
-    post(crate::cli::read_json_input(args).await?).await
+    let answer = post(crate::cli::read_json_input(args).await?).await?;
+    if let Some(note) = answer["note"].as_str() {
+        println!("note: {note}");
+    }
+    Ok(())
 }
