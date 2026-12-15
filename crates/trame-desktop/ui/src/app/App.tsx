@@ -582,7 +582,9 @@ function Workspace() {
         )}
       </div>
       <TerminalConfirmation />
-      <TermWindows board={board} presence={presence} onLink={openTerminalLink} />
+      <TermWindows board={board} presence={presence} onLink={openTerminalLink}
+        card={(c, close) => board && <Drawer key={c.id} id={c.id} board={board} presence={presence} onClose={close}
+          onRoute={navigate} onOpenTerminals={openTerminals} refresh={refresh} docked />} />
       {botsWindow && <BotsWindow onClose={() => setBotsWindow(false)} onTerminal={showTerm} />}
       {board && open && (
         <Drawer

@@ -3,8 +3,8 @@
 
 // Adapted from Trame app/web/src/term/TermGroupPopout.tsx (licenses/trame-MIT.txt).
 
-import { useEffect, useState } from "react";
-import type { BoardData } from "../api";
+import { type ReactNode, useEffect, useState } from "react";
+import type { BoardData, Session } from "../api";
 import type { AgentPresence } from "../agents/presence";
 import { HostWindow } from "../reconciler";
 import { useScale, useTheme } from "../settings/preferences";
@@ -12,6 +12,7 @@ import { DockIcon } from "../ui/icons";
 import { IconButton } from "../ui/ui";
 import { EntityIcon, TerminalConfirmation } from "./controls";
 import { shellProject } from "./project-for";
+import { TermToolsRow, useTermTools } from "./AgentTools";
 import { TermCards } from "./TermCards";
 import TerminalDock from "./TerminalDock";
 import { TermPopout } from "./TermPopout";
@@ -23,7 +24,13 @@ import {
 const POLL_MS = 3000;
 const none = () => {};
 
-type Props = { board: BoardData | null; presence: AgentPresence; onLink: (url: string) => void };
+// `card`: the right stripe's card details, drawn as in the main window
+type Props = {
+  board: BoardData | null;
+  presence: AgentPresence;
+  onLink: (url: string) => void;
+  card: (c: Session, close: () => void) => ReactNode;
+};
 
 // the windows of their own the dock opened, one per project (or every agent) or shell; closing one brings its shells back
 export function TermWindows(props: Props) {
@@ -43,7 +50,7 @@ export function TermWindows(props: Props) {
 
 // a project's agents in a window of their own (`g-<project>`), or every agent (`g-all`): their list, and their shells
 // in a dock of this window's own (tabs, splits), laid out as it was left
-export function TermGroupPopout({ project, board, presence, onLink }: { project: string } & Props) {
+export function TermGroupPopout({ project, board, presence, onLink, card }: { project: string } & Props) {
   const all = project === ALL_AGENTS;
   const [terms, setTerms] = useState<Record<string, TermInfo>>({});
   const sessions = useTermSessions();
@@ -70,6 +77,8 @@ export function TermGroupPopout({ project, board, presence, onLink }: { project:
     adoptTerminals(self, memberKey.split(",").filter(Boolean).map((id) => terms[id]).filter(Boolean));
   }, [memberKey, self, terms]);
   const current = dock.tabs.find((t) => t.id === dock.active)?.focus ?? null;
+  // the right stripe's tool windows for the agent shown, as beside the main window's dock
+  const tools = useTermTools({ board, presence, term: current, card: null, visible: true });
 
   useRepoNames(Object.values(terms).map((t) => t.cwd));
   const p = board?.projects.find((x) => x.id === project);
@@ -118,10 +127,11 @@ export function TermGroupPopout({ project, board, presence, onLink }: { project:
           />
         </div>
       </div>
-      <div className="flex min-w-0 flex-1 flex-col">
+      <TermToolsRow t={tools} card={card}>
         <TerminalDock board={board} presence={presence} onLink={onLink}
-          scope={{ all: true, term: null, card: null, project: all ? null : project, cwd: null }} />
-      </div>
+          scope={{ all: true, term: null, card: null, project: all ? null : project, cwd: null }}
+          details={tools.tools.length ? !!tools.shown : null} onToggleDetails={tools.toggle} />
+      </TermToolsRow>
       <TerminalConfirmation />
     </div>
   );
