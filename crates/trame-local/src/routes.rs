@@ -158,7 +158,7 @@ fn handle_inner(
     {
         return result;
     }
-    if let Some(result) = crate::fleet::handle(db, method, path, body) {
+    if let Some(result) = crate::fleet::handle(db, method, path) {
         return result;
     }
     if let Some(result) = crate::udb::handle(db, method, path, query, body) {

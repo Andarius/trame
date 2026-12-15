@@ -1084,6 +1084,11 @@ fn bot_live(id: &str) -> usize {
         .count()
 }
 
+/// This device's Agent View runs, for the other devices.
+pub(crate) fn fleet_snapshot() -> Vec<Value> {
+    runs().lock().unwrap().values().map(|r| r.fleet()).collect()
+}
+
 pub(crate) fn exists(id: &str) -> bool {
     get(id).is_some()
 }

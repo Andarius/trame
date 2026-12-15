@@ -314,7 +314,7 @@ impl Sync {
         }
     }
 
-    /// Every 5 s: push this device's running agents to the hub, keep its list of the other devices'.
+    /// Every 5 s: push this device's running agents and Agent View runs to the hub, keep its list of the other devices'.
     pub async fn fleet(self) {
         if self.offline {
             return;
@@ -323,8 +323,9 @@ impl Sync {
         let kind = crate::fleet::device_kind();
         let Ok(client) = self.client() else { return };
         loop {
-            let body =
-                json!({"label":label,"kind":kind,"agents":crate::pty::fleet_snapshot().await});
+            let mut agents = crate::pty::fleet_snapshot().await;
+            agents.extend(crate::agent::fleet_snapshot());
+            let body = json!({"label":label,"kind":kind,"agents":agents});
             let pass = self.hub_post(&client, "/api/fleet", &body).await;
             // no hub, or none answering /api/fleet: nobody else is shown
             let remote = match pass {

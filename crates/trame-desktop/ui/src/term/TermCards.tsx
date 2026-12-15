@@ -689,7 +689,9 @@ export function TermCards(
           <>
             <span className="flex w-full flex-row items-center gap-2">
               {dot(waiting, !waiting && !!a.busy, !waiting && !a.busy && !!a.done)}
+              {a.agent && <AgentIcon a={{ harness: a.agent, icon: null }} />}
               <span className="min-w-0 flex-1 truncate">{a.name ?? (card && cardOf.get(card)?.title) ?? a.title}</span>
+              {a.kind === "run" && <span className="shrink-0 text-[10.5px] text-ink-faint">agent view</span>}
             </span>
             <span className={`truncate pl-[15px] text-[11px] ${waiting ? "text-wait" : "text-ink-faint"}`} title={a.waiting}>
               {waiting ? a.waiting : a.asleep ? "not resumed" : a.busy ? "working" : "idle"}
@@ -1229,6 +1231,8 @@ const runInfo = (r: RunSummary): TermInfo => ({ id: `${RUN}${r.id}`, title: r.cw
 const FLEET_POLL_MS = 5_000;
 type RemoteAgent = {
   id: string;
+  // "run": an Agent View run; absent: an agent in a shell
+  kind?: "run";
   agent?: string;
   name?: string;
   title?: string;

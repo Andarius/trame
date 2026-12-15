@@ -197,6 +197,13 @@ fn dispatch(db: &mut Db, token: &str, request: &Parts, body: Payload) -> Result<
     if let Some(reply) = trame_local::artifact_links::api(db, method, path, &member, &body)? {
         return Ok(reply);
     }
+    // the fleet is per user: a device only ever sees its own user's other devices
+    if path == "/api/fleet" {
+        return Ok(match method {
+            "POST" => (200, trame_local::fleet::push(&db.origin, &member, &body)),
+            _ => error(405, "method not allowed"),
+        });
+    }
     routes::hub_handle(db, method, path, request.uri.query().unwrap_or(""), &body)
 }
 
@@ -579,6 +586,47 @@ async fn artifact_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{MEMBER, TestPg, auth as headers, refs};
+
+    #[test]
+    fn the_fleet_shows_a_device_only_its_users_other_devices() {
+        let t = TestPg::new();
+        let mut client = t.client();
+        let (api, _) = t.routers();
+        let other_user: String = client
+            .query_one("insert into users (name, role, origin) values ('Other', 'member', 't') returning id::text", &[])
+            .unwrap()
+            .get(0);
+        let mac = crate::auth::mint(&mut client, "fleet-mac", Some(MEMBER)).unwrap();
+        let laptop = crate::auth::mint(&mut client, "fleet-laptop", Some(MEMBER)).unwrap();
+        let stranger = crate::auth::mint(&mut client, "fleet-stranger", Some(&other_user)).unwrap();
+        let (_, guest) = crate::auth::invite(&mut client, "Guest", "fleet-guest").unwrap();
+        let push = |token: &str| {
+            let h = headers(token);
+            let body = json!({"label":"x","agents":[{"id":"r1","kind":"run","agent":"claude","title":"trame","cwd":"/home/x"}]});
+            let (status, reply, _) = t.call(&api, "POST", "/api/fleet", &refs(&h), Some(&body));
+            (status, reply)
+        };
+        assert_eq!(push(&stranger), (200, json!([])));
+        assert_eq!(push(&mac).0, 200);
+        let (status, seen) = push(&laptop);
+        assert_eq!(status, 200);
+        let devices: Vec<_> = seen
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["device"].clone())
+            .collect();
+        assert_eq!(
+            devices,
+            [json!("fleet-mac")],
+            "the other user's device leaked"
+        );
+        // a run keeps its kind and folder name; its path never leaves the hub
+        assert_eq!(seen[0]["agents"][0]["kind"], "run");
+        assert!(seen[0]["agents"][0].get("cwd").is_none());
+        assert_eq!(push(&guest).0, 403);
+    }
 
     #[test]
     fn private_artifact_links_ask_the_passcode_then_remember_it() {
