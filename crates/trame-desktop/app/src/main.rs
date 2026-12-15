@@ -7,6 +7,9 @@
 mod backend;
 
 fn main() -> anyhow::Result<()> {
+    if let Some(result) = trame_local::pty::helper_args() {
+        return result;
+    }
     trame_local::tune_allocator();
     if let Some(result) = trame_local::pg::supervisor_args() {
         return result;
