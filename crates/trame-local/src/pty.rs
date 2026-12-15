@@ -3,6 +3,7 @@
     reason = "Unix process identity, permissions and PTY job control"
 )]
 
+mod idle;
 mod osc7577;
 mod resume;
 
@@ -30,7 +31,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -86,6 +87,8 @@ pub struct Term {
     resume: Mutex<ResumeState>,
     /// Opened to run a command or resume an agent: once that ends, the shell is a leftover.
     task: AtomicBool,
+    /// Epoch seconds of its last output or keystroke.
+    active: AtomicU64,
 }
 
 #[derive(Default)]
@@ -118,6 +121,7 @@ struct Attach {
 
 impl Term {
     fn push(&self, chunk: &[u8]) {
+        self.active.store(idle::now(), Ordering::Relaxed);
         let mut buf = self.buf.lock().unwrap();
         let offset = buf.end;
         buf.data.extend(chunk);
@@ -200,7 +204,13 @@ impl Term {
 
     /// Queue input for the pty in order; never blocks the caller, even on a large paste.
     fn write(&self, data: &[u8]) {
+        self.active.store(idle::now(), Ordering::Relaxed);
         let _ = self.input.send(data.to_vec());
+    }
+
+    /// How long since its last output or keystroke.
+    fn quiet_for(&self) -> Duration {
+        Duration::from_secs(idle::now().saturating_sub(self.active.load(Ordering::Relaxed)))
     }
 
     /// Signal the shell's group and the tty's foreground group (a job may run in its own).
@@ -417,6 +427,7 @@ pub fn spawn(
         kick: Mutex::new(None),
         resume: Mutex::new(ResumeState::default()),
         task: AtomicBool::new(command.is_some()),
+        active: AtomicU64::new(idle::now()),
     });
     let (drained_tx, drained) = mpsc::channel::<()>();
     registry()
@@ -948,7 +959,7 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             let Some(term) = get(id) else {
                 return json_response(404, json!({"error":"not found"}));
             };
-            match crate::blocking::spawn(move || suspend(&term, None)).await {
+            match crate::blocking::spawn(move || suspend(&term, None, None)).await {
                 Ok(Ok(())) => json_response(200, json!({"ok":true})),
                 Ok(Err(e)) => json_response(409, json!({"error":e})),
                 Err(_) => json_response(500, json!({"error":"suspend failed"})),
@@ -966,7 +977,7 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
                 return json_response(400, json!({"error":"expected {sandbox, skipPermissions}"}));
             };
             let stopping = term.clone();
-            match crate::blocking::spawn(move || suspend(&stopping, Some(flags))).await {
+            match crate::blocking::spawn(move || suspend(&stopping, Some(flags), None)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => return json_response(409, json!({"error":e})),
                 Err(_) => return json_response(500, json!({"error":"restart failed"})),
@@ -999,16 +1010,22 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
     }
 }
 
-/// Stops the idle agent in `term` and leaves the tab asleep on its session; `restart`: Gemini, in any state, to wake with these flags.
-fn suspend(term: &Term, restart: Option<AgyFlags>) -> Result<(), &'static str> {
+/// Stops the idle agent in `term` and leaves the tab asleep on its session; `restart`: Gemini, in any state, to wake with these
+/// flags; `idle`: only after that long without activity, and with nothing it started still running.
+fn suspend(
+    term: &Term,
+    restart: Option<AgyFlags>,
+    idle: Option<Duration>,
+) -> Result<(), &'static str> {
     let shell = term
         .pid
         .and_then(|pid| u32::try_from(pid).ok())
         .ok_or("the shell has exited")?;
     let dirs = crate::claude_accounts::dirs();
     let agy = agy_dir();
+    let all = crate::diagnostics::processes();
     let running = running_agents(
-        &crate::diagnostics::processes(),
+        &all,
         &[(term.id.clone(), shell)],
         |pid| claude_session(&dirs, pid),
         |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
@@ -1027,6 +1044,16 @@ fn suspend(term: &Term, restart: Option<AgyFlags>) -> Result<(), &'static str> {
         agent.agy = Some(flags);
     } else if known.is_some_and(|r| r.session.busy || r.session.waiting.is_some()) {
         return Err("the agent is working or waiting on you");
+    }
+    if let Some(after) = idle {
+        // Claude's last status change counts as activity too
+        let changed = known.and_then(|r| r.session.updated_at).map(|ms| ms / 1000);
+        let quiet = term.quiet_for().min(Duration::from_secs(
+            idle::now().saturating_sub(changed.unwrap_or(0)),
+        ));
+        if quiet < after || idle::left_running(&all, pid) {
+            return Err("the agent is not idle");
+        }
     }
     state.suspending = true;
     drop(state);
@@ -2683,6 +2710,7 @@ pub async fn keep_saved(root: PathBuf) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     STOPPED.store(false, Ordering::SeqCst);
     let mut last_save = Instant::now();
+    let mut last_idle = Instant::now();
     loop {
         let changed = tokio::select! {
             () = RECORD_CHANGED.notified() => true,
@@ -2710,6 +2738,11 @@ pub async fn keep_saved(root: PathBuf) {
         .unwrap_or(false)
         {
             last_save = Instant::now();
+        }
+        if last_idle.elapsed() >= idle::EVERY {
+            last_idle = Instant::now();
+            let root = root.clone();
+            let _ = crate::blocking::spawn(move || idle::suspend_idle(&root)).await;
         }
     }
 }

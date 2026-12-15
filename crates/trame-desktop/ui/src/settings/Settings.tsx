@@ -54,6 +54,7 @@ const S = {
   scale: { page: "appearance", label: "Interface scale", help: "Text and controls everywhere in Trame.", words: "zoom size" },
   name: { page: "appearance", label: "Your name", help: "The author of comments you write. Empty falls back to this machine's node id.", words: "author" },
   avatar: { page: "appearance", label: "Avatar", help: "Shown next to your comments.", words: "picture image photo" },
+  autoSuspend: { page: "terminals", label: "Suspend idle agents", help: "After this long with no output or typing, to free memory. Skips agents that are working, wait on you, or left a shell or monitor running.", words: "auto suspend sleep idle memory timeout" },
   termLimit: { page: "terminals", label: "Awake shells at most", help: "Suspended tabs don't count. One more awake shell is refused; each keeps up to 1 MB of scrollback. 8–256.", words: "terminal limit maximum suspended" },
   preview: { page: "terminals", label: "Image preview", help: "Hover an image path in a shell; click for full size." },
   clickLinks: {
