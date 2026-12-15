@@ -18,8 +18,8 @@ fn artifact_link(path: &str) -> Option<(&str, &str)> {
     (crate::routes::valid_uuid(id) && matches!(action, "link" | "unlink")).then_some((id, action))
 }
 
-/// Mints (`link`) or revokes every (`unlink`) public read-only link of an artifact on the hub.
-async fn share_artifact(state: &Native, id: &str, action: &str) -> Response {
+/// Mints (`link`, `body` its options) or revokes every (`unlink`) read-only link of an artifact on the hub.
+async fn share_artifact(state: &Native, id: &str, action: &str, body: Value) -> Response {
     if state.sync.offline {
         return json_response(503, json!({"error":"unavailable in offline mode"}));
     }
@@ -32,7 +32,7 @@ async fn share_artifact(state: &Native, id: &str, action: &str) -> Response {
         return json_response(500, json!({"error":"no http client"}));
     };
     let path = format!("/api/artifacts/{id}/{action}");
-    match state.sync.hub_post(&client, &path, &json!({})).await {
+    match state.sync.hub_post(&client, &path, &body).await {
         Ok((200, mut value)) => {
             if let (Some(base), Some(link)) = (
                 settings::link_base(&state.settings),
@@ -77,7 +77,11 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
         .split('&')
         .any(|q| q.split('=').next() == Some("force"));
     if let Some((id, action)) = artifact_link(&path) {
-        return share_artifact(&state, id, action).await;
+        let Ok(bytes) = axum::body::to_bytes(req.into_body(), 64 * 1024).await else {
+            return json_response(413, json!({"error":"request body too large"}));
+        };
+        let body = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+        return share_artifact(&state, id, action, body).await;
     }
     if path == "/api/update" {
         let (status, value) = crate::update::serve(
