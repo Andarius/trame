@@ -165,7 +165,7 @@ export default function TerminalDock(
   const moveHere = async () => {
     setMoveError(null);
     try {
-      await moveIn({ session: outside!.claude_id!, card: outside!.id, title: `Claude · ${outside!.title}` });
+      await moveIn({ session: outside!.claude_id!, card: outside!.id, title: `Claude · ${outside!.title}` }, view);
     } catch (e) {
       setMoveError(e instanceof Error ? e.message : String(e));
     }
