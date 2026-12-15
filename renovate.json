@@ -13,6 +13,12 @@
       "description": "vendored GPUI forks are updated by hand (crates/trame-desktop/NOTICE)",
       "matchFileNames": ["crates/trame-desktop/compat/**"],
       "enabled": false
+    },
+    {
+      "description": "gpui crates match the vendored copies, and gpui_platform_web pins unicode-properties =0.1.3",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["gpui", "gpui_platform", "unicode-properties"],
+      "enabled": false
     }
   ]
 }
