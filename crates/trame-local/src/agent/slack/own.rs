@@ -212,6 +212,18 @@ fn color(hue: i64) -> String {
     )
 }
 
+/// A bot app's scopes: mentions, posts, profiles, and the history its mentions follow.
+const SCOPES: [&str; 8] = [
+    "app_mentions:read",
+    "assistant:write",
+    "channels:history",
+    "chat:write",
+    "groups:history",
+    "im:history",
+    "mpim:history",
+    "users:read",
+];
+
 /// The manifest as JSON, for `apps.manifest.create`; the same app as [`manifest`].
 pub(in crate::agent) fn manifest_value(bot: &Bot) -> Value {
     let hue = bot.hue.unwrap_or_else(|| bots::name_hue(&bot.name));
@@ -219,7 +231,7 @@ pub(in crate::agent) fn manifest_value(bot: &Bot) -> Value {
     json!({
         "display_information": {"name": bot.name, "description": role, "background_color": color(hue)},
         "features": {"bot_user": {"display_name": bot.name, "always_online": true}},
-        "oauth_config": {"scopes": {"bot": ["app_mentions:read", "assistant:write", "chat:write", "users:read"]}},
+        "oauth_config": {"scopes": {"bot": SCOPES}},
         "settings": {
             "socket_mode_enabled": true,
             "interactivity": {"is_enabled": true},
@@ -246,11 +258,7 @@ features:
 oauth_config:
   scopes:
     bot:
-      - app_mentions:read
-      - assistant:write
-      - chat:write
-      - users:read
-settings:
+{scopes}settings:
   socket_mode_enabled: true
   interactivity:
     is_enabled: true
@@ -261,6 +269,10 @@ settings:
         name = quote(&bot.name),
         role = quote(role),
         color = color(hue),
+        scopes = SCOPES.iter().fold(String::new(), |mut lines, scope| {
+            let _ = writeln!(lines, "      - {scope}");
+            lines
+        }),
     )
 }
 
@@ -616,7 +628,7 @@ mod tests {
             "  description: \"Reviews \\\"PRs\\\": fast\"\n",
             "  background_color: \"#9e2e2e\"\n",
             "    display_name: \"ada\"\n",
-            "      - app_mentions:read\n      - assistant:write\n      - chat:write\n      - users:read\nsettings:",
+            "      - app_mentions:read\n      - assistant:write\n      - channels:history\n      - chat:write\n      - groups:history\n      - im:history\n      - mpim:history\n      - users:read\nsettings:",
             "  socket_mode_enabled: true\n",
             "    bot_events:\n      - app_mention\n",
         ] {
