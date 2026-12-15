@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use reqwest::{Client, Response, Url};
@@ -9,7 +9,7 @@ use tokio::{
 };
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
-use super::{Config, Input, parse_event, slack_id};
+use super::{Config, Input, Mention, parse_event, slack_id};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -124,21 +124,78 @@ impl Api {
         self.send("chat.delete", &body, true).await.is_some()
     }
 
-    /// `user`'s profile picture, when the app may read profiles (`users:read`).
-    pub(in crate::agent) async fn avatar(&self, user: &str) -> Option<String> {
+    /// A read-only method; these take no JSON body.
+    async fn read(&self, method: &str, query: &str) -> Result<Value, Failure> {
+        let request = self
+            .client
+            .get(format!("{}{method}?{query}", self.endpoint))
+            .bearer_auth(&self.config.bot_token);
+        Self::answer(request).await
+    }
+
+    /// `user`'s profile, when the app may read profiles (`users:read`).
+    async fn user(&self, user: &str) -> Option<Value> {
         if !slack_id(user, "UW") {
             return None;
         }
-        // users.info takes no JSON body
-        let request = self
-            .client
-            .get(format!("{}users.info?user={user}", self.endpoint))
-            .bearer_auth(&self.config.bot_token);
-        let body = Self::answer(request).await.ok()?;
-        body["user"]["profile"]["image_48"]
+        let mut body = self
+            .read("users.info", &format!("user={user}"))
+            .await
+            .ok()?;
+        Some(body["user"].take())
+    }
+
+    /// `user`'s profile picture, when the app may read profiles (`users:read`).
+    pub(in crate::agent) async fn avatar(&self, user: &str) -> Option<String> {
+        self.user(user).await?["profile"]["image_48"]
             .as_str()
             .filter(|url| url.starts_with("https://") && url.len() <= 1024)
             .map(str::to_owned)
+    }
+
+    /// The conversation `mention` follows, quoted for its agent; none without the history scopes.
+    pub(in crate::agent) async fn context(&self, mention: &Mention) -> Option<String> {
+        let (method, query) = if mention.threaded() {
+            let query = format!(
+                "channel={}&ts={}&limit=200",
+                mention.channel, mention.thread
+            );
+            ("conversations.replies", query)
+        } else {
+            let query = format!("channel={}&latest={}&limit=15", mention.channel, mention.ts);
+            ("conversations.history", query)
+        };
+        let Ok(body) = self.read(method, &query).await else {
+            eprintln!("Slack {method} failed; the app may lack its history scopes");
+            return None;
+        };
+        let messages = body["messages"].as_array()?;
+        let mut ids: Vec<&str> = messages
+            .iter()
+            .filter_map(|m| m["user"].as_str())
+            .filter(|u| slack_id(u, "UW"))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.truncate(20);
+        let profiles = futures_util::future::join_all(ids.iter().map(|id| self.user(id))).await;
+        let names: HashMap<String, String> = ids
+            .iter()
+            .zip(profiles)
+            .filter_map(|(id, user)| {
+                let user = user?;
+                let name = [
+                    &user["profile"]["display_name"],
+                    &user["real_name"],
+                    &user["name"],
+                ]
+                .into_iter()
+                .filter_map(Value::as_str)
+                .find(|n| !n.trim().is_empty())?;
+                Some(((*id).to_owned(), name.trim().to_owned()))
+            })
+            .collect();
+        super::context(mention, messages, &names)
     }
 
     /// Post `body` to `method` one message at a time; `retry` also retries a temporary failure.
