@@ -28,7 +28,7 @@ export function projectFolders(board: BoardData | null, project: string): string
 }
 
 const short = (path: string) => path.split("/").slice(-2).join("/");
-const FOLDERS_CODEC = {
+const RECORD_CODEC = {
   parse: (raw: string): Record<string, string> => {
     try {
       const v: unknown = JSON.parse(raw);
@@ -60,7 +60,10 @@ export function NewTerminalDialog(
 ) {
   const [agents, setAgents] = useState<TermAgent[] | null>(null);
   const [last, setLast] = useLocalStorage<string>("trame:termAgent", SHELL, STRING_CODEC);
-  const [run, setRun] = useState(preset ?? last);
+  // the run last opened per project ("" = none), preselected when that project is chosen
+  const [lastAgents, setLastAgents] = useLocalStorage<Record<string, string>>("trame:termAgents", {}, RECORD_CODEC);
+  // undefined until a run chip is clicked: then it stays across project changes
+  const [pickedRun, setRun] = useState<string | undefined>(preset);
   const hereProject = here?.card
     ? board?.sessions.find((s) => s.id === here.card)?.client_id ?? null
     : here?.project ?? null;
@@ -69,11 +72,12 @@ export function NewTerminalDialog(
   // undefined until a chip is clicked: the default resolves again once the board has loaded
   const [picked, setProject] = useState<string | null | undefined>(undefined);
   const project = picked !== undefined ? picked : known(presetProject) ?? known(lastProject) ?? known(hereProject);
+  const run = pickedRun ?? lastAgents[project ?? ""] ?? last;
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const [picking, setPicking] = useState(false);
   // the folder last opened per project ("" = none), preselected the next time
-  const [lastFolders, setLastFolders] = useLocalStorage<Record<string, string>>("trame:termFolders", {}, FOLDERS_CODEC);
+  const [lastFolders, setLastFolders] = useLocalStorage<Record<string, string>>("trame:termFolders", {}, RECORD_CODEC);
   const lastFolder = presetFolder ?? lastFolders[project ?? ""] ?? null;
   // a listed repo's checkout shows the repo's name
   const repoNames = new Map(
@@ -112,10 +116,11 @@ export function NewTerminalDialog(
   const provider = chosen?.agentProvider !== undefined ? chosen.agentProvider : isProvider(source) ? source : null;
   const [dest] = useAgentDest(provider ?? "claude");
   const viaAgent = !!onAgent && !!provider && (dest === "agent" || !!chosen?.agentOnly);
-  // the next dialog starts on these picks; the folder is remembered for `owner`, the project it opened for
+  // the next dialog starts on these picks; the run and folder are remembered for `owner`, the project it opened for
   const remember = (command: string, cwd: string | null, owner = project) => {
     setLast(command);
     setLastProject(project ?? "");
+    setLastAgents({ ...lastAgents, [owner ?? ""]: command });
     if (cwd) setLastFolders({ ...lastFolders, [owner ?? ""]: cwd });
   };
   // the agent view runs the agent itself in that folder, fresh or resuming `resume`
@@ -341,7 +346,9 @@ export function NewTerminalDialog(
             <div className="flex flex-col">
               {resumable.map((x) => (
                 <button key={x.claudeId} type="button" disabled={opening || picking} className={choice} title={x.repoPath ?? undefined} onClick={() => void resume(x)}>
-                  <span className="w-3.5 text-center text-ink-muted">↻</span>
+                  {chosen && (
+                    <AccountDot dir={chosen.account}><AgentIcon a={{ harness: chosen.agentProvider ?? chosen.command, icon: null }} /></AccountDot>
+                  )}
                   <span className="min-w-0 flex-1 truncate">{x.title}</span>
                   {x.branch && <span className="max-w-[30%] truncate text-[11px] text-ink-faint">{x.branch}</span>}
                   <span className="shrink-0 text-[11px] text-ink-faint">{timeAgo(x.lastActive)}</span>
