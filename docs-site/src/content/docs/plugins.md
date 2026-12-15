@@ -57,6 +57,12 @@ the official build does.
 Plugin code runs during the build with a read-only token; only the final job, which uploads
 the release, can write to your repository.
 
+A build with a private plugin must live in a private repository, since its releases carry the
+plugin. The installed app then needs a GitHub token to see and download them: a fine-grained
+token with read access to that repository's contents. Put it in `~/.local/share/trame/settings.json`
+as `"updateToken": "<YOUR_TOKEN>"`, or set `TRAME_UPDATE_TOKEN`. The app sends it only to the
+GitHub API, and Settings never returns it.
+
 ## Local build
 
 ```bash
