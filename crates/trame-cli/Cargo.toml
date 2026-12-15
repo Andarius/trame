@@ -24,7 +24,7 @@ rmcp = { version = "3.13.0", features = ["server", "transport-io", "macros"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha2 = "0.11.2"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "process", "fs", "io-util", "net"] }
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "time", "process", "fs", "io-util", "net"] }
 trame-core = { path = "../trame-core" }
 uuid = { version = "1.29.3", features = ["v4"] }
 
