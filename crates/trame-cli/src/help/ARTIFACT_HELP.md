@@ -13,7 +13,8 @@ Pipe ONE JSON object on stdin (or pass it as the single argument):
   tramecli artifact list                     every artifact, newest change first
   tramecli artifact state <id> [--key <k> | --prefix <p>]
                                              what the artifact saved, as one JSON object
-  tramecli artifact share <id>               a public read-only link (anyone with it can view)
+  tramecli artifact share <id> [--version <n> | --latest] [--private]
+                                             a read-only link (anyone with it can view)
   tramecli artifact unshare <id>             revoke every link of the artifact
 
 The HTML is one self-contained document (inline CSS and JS, up to 512 KB). It runs
@@ -39,9 +40,18 @@ Prints `ok: artifact <id> v<n> — trame://artifact/<id>`; report that link (it 
 the desktop app on the artifact). Needs the running Trame app.
 
 `share` syncs the artifact, then the hub mints a link and prints
-`ok: artifact <id> shared read-only — <linkBase>/l/a/<token>` (just `/l/a/<token>`
-when no `linkBase` is set). Anyone with it sees the latest version and its saved state
-as of each visit; it stays live until `unshare`. On a shared link `trame.storage` only
-reads (set and remove reject), `trame.fetch` rejects, and `trame.readOnly` is true.
+`ok: artifact <id> shared read-only (v<n>) — <linkBase>/l/a/<token>` (just `/l/a/<token>`
+when no `linkBase` is set). Anyone with it sees that version and the saved state as of
+each visit; it stays live until `unshare`.
+
+  (no option)    the current version, kept after new ones are published
+  --version <n>  version n; 404 when the hub has no such version
+  --latest       follows new versions; prints `(the latest version)`
+  --private      also prints `passcode: xxxx-xxxx-xxxx`; the link asks for it once
+                 per browser, then remembers it for 30 days
+
+On a shared link `trame.storage` only reads (set and remove reject), `trame.readOnly` is
+true, and `trame.fetch` is the browser's own `fetch`: it reaches only APIs that allow any
+origin (the page's origin is `null`), with no host list and no 30 s or 5 MB limit.
 Fails offline, and with 404 when the artifact has not reached the hub. Share only when
-the user asked to.
+the user asked to; give them the passcode with the link.

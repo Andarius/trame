@@ -9,7 +9,7 @@ use anyhow::Result;
 use axum::{
     Json, Router,
     body::{Body, Bytes, to_bytes},
-    extract::{FromRequestParts as _, Path, Query, State, ws::WebSocketUpgrade},
+    extract::{Form, FromRequestParts as _, Path, Query, State, ws::WebSocketUpgrade},
     http::{HeaderMap, Method, Request, StatusCode, request::Parts},
     response::{IntoResponse, Response},
     routing::{any, get, post},
@@ -60,7 +60,7 @@ type Reply = (u16, Value);
 /// The member API, and the public link listener's router (`/l/*`).
 pub(crate) fn routers(hub: &Arc<Hub>) -> (Router, Router) {
     let links = Router::new()
-        .route("/l/a/{token}", get(shared_artifact))
+        .route("/l/a/{token}", get(shared_artifact).post(unlock_artifact))
         .route("/l/assets/{*path}", get(asset))
         .route("/l/c/{*rest}", any(comment_link))
         .route("/l/{token}", get(link_page))
@@ -194,7 +194,7 @@ fn dispatch(db: &mut Db, token: &str, request: &Parts, body: Payload) -> Result<
         "SELECT set_config('trame.source','api',true), set_config('trame.actor',$1,true)",
         &[&member],
     )?;
-    if let Some(reply) = trame_local::artifact_links::api(db, method, path, &member)? {
+    if let Some(reply) = trame_local::artifact_links::api(db, method, path, &member, &body)? {
         return Ok(reply);
     }
     routes::hub_handle(db, method, path, request.uri.query().unwrap_or(""), &body)
@@ -242,6 +242,13 @@ async fn api(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Response {
             .await
             .map(|b| json_or_null(&b));
         Payload::Link(route, body)
+    } else if trame_local::artifact_links::is_route(method, path) {
+        // older apps post no body: the defaults
+        Payload::Core(
+            read_body(body, API_BODY_LIMIT)
+                .await
+                .map(|b| json_or_null(&b)),
+        )
     } else if routes::hub_parses_json(method, path) {
         let body = match read_body(body, API_BODY_LIMIT).await {
             Ok(bytes) => routes::parse_hub_body(method, path, &bytes),
@@ -482,36 +489,185 @@ async fn comment_link(
 }
 
 // public: the token is the capability; any miss is the same 404
-async fn shared_artifact(State(hub): State<Arc<Hub>>, Path(token): Path<String>) -> Response {
-    let page = with_db(hub, move |db| trame_local::artifact_links::page(db, &token)).await;
-    let (status, body) = match page {
-        Ok(Some(html)) => (StatusCode::OK, html),
-        Ok(None) => (StatusCode::NOT_FOUND, GONE.to_owned()),
+async fn shared_artifact(
+    State(hub): State<Arc<Hub>>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let cookie = view_cookie(&headers);
+    artifact_page(hub, token, cookie, None).await
+}
+
+/// The passcode form posts here; a right passcode sets the cookie and shows the page.
+async fn unlock_artifact(
+    State(hub): State<Arc<Hub>>,
+    Path(token): Path<String>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let typed = form.get("passcode").cloned().unwrap_or_default();
+    artifact_page(hub, token, None, Some(typed)).await
+}
+
+const VIEW_COOKIE: &str = "trame_view";
+
+fn view_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all("cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|c| c.trim().strip_prefix(VIEW_COOKIE)?.strip_prefix('='))
+        .map(str::to_owned)
+}
+
+async fn artifact_page(
+    hub: Arc<Hub>,
+    token: String,
+    cookie: Option<String>,
+    passcode: Option<String>,
+) -> Response {
+    use trame_local::artifact_links::{LOCK_CSP, Page, lock_page, page};
+    let path = format!("/l/a/{token}");
+    let found = with_db(hub, move |db| {
+        page(db, &token, cookie.as_deref(), passcode.as_deref())
+    })
+    .await;
+    let (status, csp, body, set) = match found {
+        Ok(Page::Open { html, cookie }) => (StatusCode::OK, artifacts::CSP, html, cookie),
+        Ok(Page::Locked { wrong }) => {
+            let status = if wrong {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::UNAUTHORIZED
+            };
+            (status, LOCK_CSP, lock_page(wrong), None)
+        }
+        Ok(Page::Gone) => (StatusCode::NOT_FOUND, artifacts::CSP, GONE.to_owned(), None),
         Err(e) => {
             failed(&e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
+                artifacts::CSP,
                 "<!doctype html><p>Something went wrong.</p>".to_owned(),
+                None,
             )
         }
     };
-    (
+    let mut response = (
         status,
         [
             ("content-type", "text/html; charset=utf-8"),
-            ("content-security-policy", artifacts::CSP),
+            ("content-security-policy", csp),
             ("cache-control", "no-store"),
             ("referrer-policy", "no-referrer"),
             ("x-robots-tag", "noindex"),
         ],
         body,
     )
-        .into_response()
+        .into_response();
+    let cookie = set.map(|value| {
+        format!(
+            "{VIEW_COOKIE}={value}; Path={path}; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax"
+        )
+    });
+    if let Some(Ok(value)) = cookie.map(|c| c.parse()) {
+        response.headers_mut().insert("set-cookie", value);
+    }
+    response
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_artifact_links_ask_the_passcode_then_remember_it() {
+        use crate::{
+            auth,
+            testing::{MEMBER, TestPg, auth as headers},
+        };
+        const ARTIFACT: &str = "00000000-0000-4000-8000-0000000000a1";
+        let t = TestPg::new();
+        let mut client = t.client();
+        client
+            .batch_execute(&format!(
+                "insert into artifacts (id, title) values ('{ARTIFACT}', 'Picker');
+                 insert into artifact_versions (artifact_id, version, html) values ('{ARTIFACT}', 1, '<p>pick</p>')"
+            ))
+            .unwrap();
+        let member = auth::mint(&mut client, "member-dev", Some(MEMBER)).unwrap();
+        let headers = headers(&member);
+        let headers: Vec<_> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let (api, public) = t.routers();
+        let link = format!("/api/artifacts/{ARTIFACT}/link");
+
+        // an older app posts no body: a public link pinned to the current version
+        let (status, open, _) = t.call(&api, "POST", &link, &headers, None);
+        assert_eq!(
+            (status, &open["version"], &open["passcode"]),
+            (200, &json!(1), &Value::Null),
+            "{open}"
+        );
+        let (status, _, _) = t.call(&public, "GET", open["path"].as_str().unwrap(), &[], None);
+        assert_eq!(status, 200);
+
+        let (_, private, _) = t.call(
+            &api,
+            "POST",
+            &link,
+            &headers,
+            Some(&json!({"private": true})),
+        );
+        let path = private["path"].as_str().unwrap();
+        let passcode = private["passcode"].as_str().unwrap();
+        let form = [("content-type", "application/x-www-form-urlencoded")];
+        let (status, body, sent) = t.call(&public, "GET", path, &[], None);
+        assert_eq!(status, 401);
+        assert!(
+            body.as_str().unwrap().contains(r#"name="passcode""#),
+            "{body}"
+        );
+        assert_eq!(
+            sent["content-security-policy"],
+            trame_local::artifact_links::LOCK_CSP
+        );
+        let (status, _, sent) = t.call(
+            &public,
+            "POST",
+            path,
+            &form,
+            Some(&json!("passcode=aaaa-aaaa-aaaa")),
+        );
+        assert_eq!(status, 403);
+        assert!(sent.get("set-cookie").is_none());
+
+        let (status, body, sent) = t.call(
+            &public,
+            "POST",
+            path,
+            &form,
+            Some(&json!(format!("passcode={passcode}"))),
+        );
+        assert_eq!(status, 200);
+        assert!(body.as_str().unwrap().contains("<p>pick</p>"));
+        assert_eq!(sent["content-security-policy"], artifacts::CSP);
+        let set = sent["set-cookie"].to_str().unwrap();
+        assert!(
+            set.contains(&format!("Path={path};"))
+                && set.contains("HttpOnly")
+                && set.contains("Secure"),
+            "{set}"
+        );
+        let cookie = set.split(';').next().unwrap();
+        let (status, _, _) = t.call(
+            &public,
+            "GET",
+            path,
+            &[("cookie", &format!("theme=dark; {cookie}"))],
+            None,
+        );
+        assert_eq!(status, 200);
+    }
 
     #[test]
     fn bearer_requires_scheme_and_nonempty_token() {

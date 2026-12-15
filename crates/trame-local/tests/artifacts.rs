@@ -440,14 +440,14 @@ fn artifacts_call_allowed_hosts_through_trame() {
 }
 
 #[test]
-fn public_links_serve_a_read_only_copy_until_revoked() {
-    use trame_local::artifact_links::{api, ensure_schema, page};
+fn shared_links_serve_a_read_only_copy_until_revoked() {
+    use trame_local::artifact_links::{Page, api, ensure_schema, page};
     let mut t = TestDb::new();
     ensure_schema(&mut t.db.client).unwrap();
     let member = "00000000-0000-4000-8000-0000000000bb";
     let id = create(
         &mut t,
-        json!({"title":"Picker","html":"<head></head><p>pick</p>"}),
+        json!({"title":"Picker","html":"<head></head><p>pick v1</p>"}),
     );
     let saved = json!({"</script><b>x":{"size":"M"}});
     let (status, _) = t.request(
@@ -456,36 +456,63 @@ fn public_links_serve_a_read_only_copy_until_revoked() {
         json!({"key":"</script><b>x","value":{"size":"M"}}),
     );
     assert_eq!(status, 200);
-    let mint = |t: &mut TestDb, artifact: &str| {
+    let mint = |t: &mut TestDb, artifact: &str, body: Value| {
         api(
             &mut t.db,
             "POST",
             &format!("/api/artifacts/{artifact}/link"),
             member,
+            &body,
         )
         .unwrap()
+        .unwrap()
+    };
+    let open = |t: &mut TestDb, token: &str| match page(&mut t.db, token, None, None).unwrap() {
+        Page::Open { html, .. } => Some(html),
+        Page::Gone => None,
+        locked @ Page::Locked { .. } => panic!("{locked:?}"),
     };
 
-    let (status, link) = mint(&mut t, &id).unwrap();
+    let (status, link) = mint(&mut t, &id, json!({}));
     assert_eq!(status, 200);
-    let token = link["token"].as_str().unwrap().to_owned();
-    assert_eq!(link["path"], json!(format!("/l/a/{token}")));
-    let (status, _) = mint(&mut t, "00000000-0000-4000-8000-000000000000").unwrap();
-    assert_eq!(status, 404);
+    let pinned = link["token"].as_str().unwrap().to_owned();
+    assert_eq!(link["path"], json!(format!("/l/a/{pinned}")));
+    assert_eq!(
+        (link["version"].clone(), link["passcode"].clone()),
+        (json!(1), Value::Null)
+    );
+    let latest = mint(&mut t, &id, json!({"version":"latest"})).1["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (body, expected) in [
+        (json!({}), 404),
+        (json!({"version":2}), 404),
+        (json!({"version":0}), 400),
+        (json!({"version":"v1"}), 400),
+    ] {
+        let artifact = if body == json!({}) {
+            "00000000-0000-4000-8000-000000000000"
+        } else {
+            &id
+        };
+        assert_eq!(mint(&mut t, artifact, body.clone()).0, expected, "{body}");
+    }
     assert!(
         api(
             &mut t.db,
             "GET",
             &format!("/api/artifacts/{id}/link"),
-            member
+            member,
+            &json!({})
         )
         .unwrap()
         .is_none()
     );
 
-    let html = page(&mut t.db, &token).unwrap().unwrap();
+    let html = open(&mut t, &pinned).unwrap();
     assert!(
-        html.contains("<p>pick</p>") && html.contains("readOnly:true"),
+        html.contains("<p>pick v1</p>") && html.contains("readOnly:true"),
         "{html}"
     );
     assert!(
@@ -502,32 +529,90 @@ fn public_links_serve_a_read_only_copy_until_revoked() {
         .unwrap();
     assert_eq!(serde_json::from_str::<Value>(state).unwrap(), saved);
     assert!(!state.contains('<'));
-    assert!(page(&mut t.db, "not-a-token").unwrap().is_none());
+    assert!(open(&mut t, "not-a-token").is_none());
 
-    let second = mint(&mut t, &id).unwrap().1["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let (status, _) = t.request(
+        "POST",
+        &format!("/api/artifacts/{id}"),
+        json!({"html":"<p>pick v2</p>"}),
+    );
+    assert_eq!(status, 200);
+    assert!(open(&mut t, &pinned).unwrap().contains("pick v1"));
+    assert!(open(&mut t, &latest).unwrap().contains("pick v2"));
+    let v2 = mint(&mut t, &id, json!({"version":2})).1;
+    assert_eq!(v2["version"], 2);
+
+    // a private link: the passcode, typed any way, opens it and sets the cookie that reopens it
+    let private = mint(&mut t, &id, json!({"private":true})).1;
+    let token = private["token"].as_str().unwrap();
+    let passcode = private["passcode"].as_str().unwrap();
+    assert_eq!(
+        (passcode.len(), &passcode[4..5], &passcode[9..10]),
+        (14, "-", "-")
+    );
+    let typed = passcode.replace('-', " ").to_uppercase();
+    assert_eq!(
+        page(&mut t.db, token, None, None).unwrap(),
+        Page::Locked { wrong: false }
+    );
+    assert_eq!(
+        page(&mut t.db, token, None, Some("aaaa-aaaa-aaaa")).unwrap(),
+        Page::Locked { wrong: true }
+    );
+    let Page::Open {
+        html,
+        cookie: Some(cookie),
+    } = page(&mut t.db, token, None, Some(&typed)).unwrap()
+    else {
+        panic!("the right passcode opens the link and sets a cookie");
+    };
+    assert!(html.contains("pick v2"));
+    assert!(matches!(
+        page(&mut t.db, token, Some(&cookie), None).unwrap(),
+        Page::Open { cookie: None, .. }
+    ));
+    assert_eq!(
+        page(&mut t.db, token, Some("forged"), None).unwrap(),
+        Page::Locked { wrong: false }
+    );
+    // another link's cookie doesn't open this one
+    let other = mint(&mut t, &id, json!({"private":true})).1;
+    assert_eq!(
+        page(
+            &mut t.db,
+            other["token"].as_str().unwrap(),
+            Some(&cookie),
+            None
+        )
+        .unwrap(),
+        Page::Locked { wrong: false }
+    );
+
     let (_, revoked) = api(
         &mut t.db,
         "POST",
         &format!("/api/artifacts/{id}/unlink"),
         member,
+        &json!({}),
     )
     .unwrap()
     .unwrap();
-    assert_eq!(revoked["revoked"], 2);
-    for gone in [&token, &second] {
-        assert!(page(&mut t.db, gone).unwrap().is_none());
+    assert_eq!(revoked["revoked"], 5);
+    assert_eq!(
+        page(&mut t.db, token, Some(&cookie), None).unwrap(),
+        Page::Gone
+    );
+    for gone in [&pinned, &latest] {
+        assert!(open(&mut t, gone).is_none());
     }
 
-    let third = mint(&mut t, &id).unwrap().1["token"]
+    let third = mint(&mut t, &id, json!({"version":"latest"})).1["token"]
         .as_str()
         .unwrap()
         .to_owned();
     t.request("POST", &format!("/api/artifacts/{id}/delete"), json!({}));
     assert!(
-        page(&mut t.db, &third).unwrap().is_none(),
+        open(&mut t, &third).is_none(),
         "a deleted artifact stays private"
     );
 }
