@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # DESCRIPTION: Build Trame packages for amd64 Ubuntu 24.04 with bundled PostgreSQL 18.
-# USAGE: scripts/package.sh [prepare|deb|appimage] [--no-webview]
+#   deb and appimage also ship what TRAME_PACKAGE_EXTRA holds (scripts/rust-package.sh stages it): tramecli,
+#   agent-relay, trame-sandbox-relay, the licence notices and the web app (web/).
+# USAGE: [TRAME_PACKAGE_EXTRA=DIR] scripts/package.sh [prepare|deb|appimage] [--no-webview]
 # EXAMPLES: scripts/package.sh prepare
 #           scripts/package.sh deb --no-webview
 #           scripts/package.sh appimage
@@ -121,15 +123,15 @@ PACKAGES
 build_deb() {
   local libraries installed
   mkdir -p "$stage/debian" "$root/DEBIAN"
-  printf 'Source: trame-desktop\n\nPackage: trame-desktop\nArchitecture: amd64\n' > "$stage/debian/control"
-  printf 'libpq 5 trame-desktop\n' > "$root/DEBIAN/shlibs"
-  libraries=$(cd "$stage" && dpkg-shlibdeps -O --warnings=0 -xtrame-desktop \
-    "$root/usr/lib/trame-desktop/trame-desktop" "$resources/$pg_lib"/bin/* \
+  printf 'Source: trame\n\nPackage: trame\nArchitecture: amd64\n' > "$stage/debian/control"
+  printf 'libpq 5 trame\n' > "$root/DEBIAN/shlibs"
+  libraries=$(cd "$stage" && dpkg-shlibdeps -O --warnings=0 -xtrame \
+    "$lib/trame-desktop" "$resources/$pg_lib"/bin/* \
     "$resources/$pg_lib"/lib/*.so "$resources/$pg_lib/lib/libpq.so.5")
   rm "$root/DEBIAN/shlibs"
   installed=$(du -sk "$root" | cut -f1)
   cat > "$root/DEBIAN/control" <<CONTROL
-Package: trame-desktop
+Package: trame
 Version: $version
 Section: devel
 Priority: optional
@@ -144,7 +146,7 @@ CONTROL
   printf 'Description: Local-first session tracker for coding work\n Trame tracks coding sessions, pages and comments in a local PostgreSQL database.\n' \
     >> "$root/DEBIAN/control"
   (cd "$root" && find usr -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum > DEBIAN/md5sums)
-  local output="trame-desktop_${version}_amd64${suffix}.deb"
+  local output="trame_${version}_amd64${suffix}.deb"
   dpkg-deb --root-owner-group --build "$root" "$stage/$output"
   mv "$stage/$output" "$dist/$output"
   printf '%s\n' "$dist/$output"
@@ -160,9 +162,9 @@ build_appimage() {
   fetch "$runtime" 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d \
     'https://github.com/AppImage/type2-runtime/releases/download/20251108'
   chmod +x "$downloads/$linuxdeploy" "$downloads/$appimagetool"
-  # Keep Readline with the host for psql, as the Tauri bundle does.
+  # Keep Readline with the host for psql (GPL-3).
   "$downloads/$linuxdeploy" --appimage-extract-and-run --appdir "$root" \
-    --deploy-deps-only "$root/usr/lib/trame-desktop/trame-desktop" \
+    --deploy-deps-only "$lib/trame-desktop" \
     --deploy-deps-only "$resources/$pg_lib/bin" --deploy-deps-only "$resources/$pg_lib/lib" \
     --exclude-library 'libreadline.so*' --desktop-file "$assets/trame-desktop.desktop" \
     --icon-file "$assets/trame-desktop.png" --custom-apprun "$assets/AppRun"
@@ -181,7 +183,7 @@ if [[ "$mode" == prepare ]]; then
   exit 0
 fi
 
-version=$(awk -F '"' '/^version[[:space:]]*=/ { print $2; exit }' Cargo.toml)
+version=$(awk -F '"' '/^version[[:space:]]*=/ { print $2; exit }' ../trame-local/Cargo.toml)
 target=${CARGO_TARGET_DIR:-../../target}
 features=()
 suffix=''
@@ -193,24 +195,35 @@ scripts/build-hermes.sh
 if [[ ! -x ui/node_modules/.bin/esbuild ]]; then
   npm ci --prefix ui --no-audit --no-fund
 fi
-TRAME_UPDATE_REPO=none /usr/bin/time -f 'Package profile build: %e s wall, %M KiB peak RSS' \
+/usr/bin/time -f 'Package profile build: %e s wall, %M KiB peak RSS' \
   cargo build --locked --release -p trame-desktop --target-dir "$target" "${features[@]}"
 
 root="$stage/Trame.AppDir"
 if [[ "$mode" == deb ]]; then
-  root="$stage/debian/trame-desktop"
+  root="$stage/debian/trame"
 fi
-resources="$root/usr/lib/trame-desktop/postgres"
-doc="$root/usr/share/doc/trame-desktop"
+lib="$root/usr/lib/trame"
+resources="$lib/postgres"
+doc="$root/usr/share/doc/trame"
 mkdir -p "$resources/$(dirname "$pg_lib")" "$resources/$(dirname "$pg_share")" "$doc/licenses"
 cp -a "$pg/usr/$pg_lib" "$resources/$pg_lib"
 cp -a "$pg/usr/$pg_share" "$resources/$pg_share"
 cp -a "$pg/usr/share/doc" "$resources/share/doc"
 cp NOTICE "$doc/"
 cp licenses/* "$doc/licenses/"
-install -Dm755 "$target/release/trame-desktop" "$root/usr/lib/trame-desktop/trame-desktop"
+install -Dm755 "$target/release/trame-desktop" "$lib/trame-desktop"
 mkdir -p "$root/usr/bin"
-ln -s ../lib/trame-desktop/trame-desktop "$root/usr/bin/trame-desktop"
+ln -s ../lib/trame/trame-desktop "$root/usr/bin/trame"
+if [[ -n "${TRAME_PACKAGE_EXTRA:-}" ]]; then
+  # the backend runs them from next to its binary; tramecli is on PATH too
+  for helper in tramecli agent-relay trame-sandbox-relay; do
+    install -m755 "$TRAME_PACKAGE_EXTRA/$helper" "$lib/$helper"
+  done
+  ln -s ../lib/trame/tramecli "$root/usr/bin/tramecli"
+  cp "$TRAME_PACKAGE_EXTRA"/licenses/* "$doc/licenses/"
+  # served at / by the backend (config.web_dir = <exe dir>/web)
+  cp -a "$TRAME_PACKAGE_EXTRA/web" "$lib/web"
+fi
 install -Dm644 "$assets/trame-desktop.desktop" "$root/usr/share/applications/trame-desktop.desktop"
 install -Dm644 "$assets/trame-desktop.png" "$root/usr/share/icons/hicolor/512x512/apps/trame-desktop.png"
 # the desktop entry's Agents and Bots window actions

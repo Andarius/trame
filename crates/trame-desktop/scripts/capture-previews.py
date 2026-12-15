@@ -158,7 +158,7 @@ def run_wayland(binary: Path, local: Path, log: Path, suffix: str) -> None:
             os.chdir(opener.parent)
             try:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as link:
-                    link.sendto(f"trame-desktop://page/{seeded['page']}".encode(), opener.name)
+                    link.sendto(f"trame://page/{seeded['page']}".encode(), opener.name)
             finally:
                 os.chdir(cwd)
             wait_for(app, "page previews", lambda: True if trace.loads(mark) else None)

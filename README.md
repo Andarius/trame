@@ -245,12 +245,12 @@ export TRACKER_CLIENTS="Acme,Globex"
 
 ### 5. Build from source
 
-Source builds (Linux x86_64) use **Rust**, the Tauri/WebKitGTK build libraries, **Node/npm** for the Vite frontend,
+Source builds (Linux x86_64, macOS arm64) use **Rust**, CMake and Ninja (Hermes), the GPUI and WebKitGTK build libraries on Linux, **Node/npm** for the UI bundles,
 and **Bun 1.3+** for the hub API, plugin host, tooling and tests.
 
 ```bash
 just web-build
-just dev                # isolated offline desktop; .scratch/dev data
+just dev                # the desktop app on an isolated demo workspace
 just serve              # isolated offline backend; .scratch/dev/port.json
 just web-dev            # Vite HMR on an isolated backend (starts one unless just serve runs)
 just web-live           # Vite HMR on the running Trame app: real data, real writes
@@ -270,12 +270,11 @@ hub/deploy.sh              deploy the hub over ssh (~/Apps/trame) — `just db-d
 hub/gen-certs.sh           private CA + server certs, runs on the hub (called by deploy)
 hub/fetch-ca.sh            fetch the hub's ca.crt so this laptop trusts the API's TLS — `just hub-ca`
 hub/pg_hba.conf            Postgres auth rules: local + docker network only, anything else rejected
-crates/trame-desktop-old/   Tauri 2 shell, splash/readiness, window state, native packaging
 crates/trame-local/         axum API, supervised PostgreSQL, sync, plugins, files and migration
 crates/trame-core/          shared markdown/merge/todo logic, also compiled to Wasm
 crates/trame-cli/           native tramecli writers, setup, watcher and MCP stdio server
-crates/trame-desktop/       Trame's desktop app on GPUI + Hermes, Linux only; releases ship the Tauri shell — `just desktop-check`
-app/web/                   existing React app (Vite)
+crates/trame-desktop/       the desktop app: GPUI + Hermes, Linux and macOS packaging — `just desktop-check`
+app/web/                   the browser UI (React + Vite), served by the backend; also the public link viewer and plugin web build
 scripts/rust-db-migrate.ts  legacy PGlite export helper (dev/CI only; no longer bundled in packages)
 bin/quickstart.sh          curl-able laptop setup: clone + packaged app + agent integrations
 skills/trame-{track,page,watch,plugin}/ the agent skills (Claude Code, Codex & friends) — embedded in tramecli, installed by `tramecli setup`
@@ -285,14 +284,14 @@ See [native runtime and migration](crates/trame-local/README.md) for isolated de
 
 ## How it's built
 
-Stack: **Tauri 2 + Rust** app → **bundled PostgreSQL 18** (offline read+write) →
+Stack: **GPUI + Rust** app → **bundled PostgreSQL 18** (offline read+write) →
 custom **changeset LWW sync over HTTPS** → a small **Bun API in front of Postgres** on a home
 server (the hub), with **WebSocket nudges** so edits propagate between machines in seconds.
 No PowerSync, no Electric. Everything is Postgres, so the SQL is identical on the laptop and
 the hub. (Design + migration story: `docs-site/src/content/docs/hub-api.md`.)
 
 ```
- laptop A (Tauri app)                          laptop B (Tauri app)
+ laptop A (Trame app)                          laptop B (Trame app)
    ├─ local PG18    ◀── read/write offline ──▶  local PG18
    └─ sync ─┐  POST /sync (mutations ⇅ changes)  ┌─ sync
             ├──────────▶  Bun API @ hub   ◀──────┤   (auth boundary; Docker, home LAN)
@@ -327,7 +326,7 @@ until upgraded. Session tags require protocol 6.
 ```mermaid
 flowchart LR
     subgraph laptop [Laptop — each machine]
-        app[Tauri 2 desktop / Rust axum] --> pgl[(local Postgres 18<br/>offline read/write)]
+        app[GPUI desktop / Rust axum] --> pgl[(local Postgres 18<br/>offline read/write)]
         pgl <--> sync[Rust changeset push/pull]
         rt[Rust WSS client]
     end
@@ -343,8 +342,8 @@ flowchart LR
 
 ## Packaging & releases
 
-Linux x64 packages contain the Tauri 2 desktop, native Rust backend and CLI, PostgreSQL 18,
-and React assets; startup needs no JavaScript runtime or TypeScript sidecar. Packages no longer
+Linux x64 and macOS arm64 packages contain the GPUI desktop app, native Rust backend and CLI, PostgreSQL 18,
+and the browser UI's assets; startup needs no JavaScript runtime or TypeScript sidecar. Packages no longer
 bundle the legacy PGlite migration helper: run v0.19.x once to convert `pglite/` data, then upgrade.
 
 `just bundle` builds the deb, `snapcraft --destructive-mode` builds the classic snap, and

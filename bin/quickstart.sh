@@ -136,7 +136,8 @@ build_source() { # dir
     command -v npm >/dev/null || { echo "npm is required for a source build" >&2; return 1; }
     command -v cargo >/dev/null || { echo "Rust is required for a source build" >&2; return 1; }
     sudo apt-get update
-    sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+    sudo apt-get install -y cmake ninja-build libssl-dev libicu-dev libfontconfig-dev libfreetype-dev libvulkan-dev \
+        libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwebkit2gtk-4.1-dev
     (cd "$1" && TRAME_FULL_RELEASE=1 bash scripts/rust-package.sh deb)
     sudo apt install -y "$1/dist/linux/trame.deb"
     RUN_HINT="trame"
