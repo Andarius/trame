@@ -6,7 +6,7 @@ use std::{
     process::Command,
 };
 
-// Environment inherited from a Trame terminal can point at the running Tauri workspace.
+// Environment inherited from a Trame terminal can point at another workspace.
 pub(super) fn clean_environment() -> Result<()> {
     let inherited = env::vars_os().map(|(key, _)| key).filter(|key| {
         key.as_encoded_bytes().starts_with(b"TRACKER_")
@@ -34,20 +34,12 @@ pub(super) fn clean_environment() -> Result<()> {
     Ok(())
 }
 
-/// Set by the `trame-desktop-trame` launcher: open Trame's own data instead of this build's.
-const TRAME_DATA: &str = "TRAME_DESKTOP_TRAME_DATA";
-
-fn data_root(home: &Path, data: &Path, shared: bool) -> Result<PathBuf> {
+fn data_root(home: &Path, data: &Path) -> Result<PathBuf> {
     ensure!(
         home.is_absolute() && data.is_absolute(),
         "absolute HOME and XDG_DATA_HOME required"
     );
-    let live = home.join(".local/share/trame");
-    let root = data.join(if shared { "trame" } else { "trame-desktop" });
-    ensure!(
-        shared || !root.starts_with(&live),
-        "refusing the Trame data directory"
-    );
+    let root = data.join("trame");
     let mut checked = PathBuf::new();
     for part in root.components() {
         ensure!(
@@ -103,10 +95,7 @@ pub(super) fn configure(config: &mut trame_local::Config) -> Result<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".local/share"));
-    // the macOS app is Trame itself, so it opens Trame's data like the app it replaces
-    let shared = env::var_os(TRAME_DATA).is_some_and(|v| !v.is_empty())
-        || app_contents(&env::current_exe()?).is_some();
-    let main = data_root(&home, &data, shared)?;
+    let main = data_root(&home, &data)?;
     config.root = if config.demo {
         trame_local::demo::root(&main)
     } else {
@@ -120,37 +109,21 @@ pub(super) fn configure(config: &mut trame_local::Config) -> Result<PathBuf> {
 mod tests {
     use super::*;
     #[test]
-    fn separates_the_package_root_and_refuses_aliases_before_creating_files() {
+    fn opens_trame_data_fresh_or_existing_and_refuses_aliases() {
         let temp = tempfile::tempdir().unwrap();
         // macOS temp dirs sit under the /var symlink
         let home = &temp.path().canonicalize().unwrap();
         let share = home.join(".local/share");
         let live = share.join("trame");
-        assert!(data_root(home, &live.join("another"), false).is_err());
-        assert!(!live.exists());
-        assert_eq!(
-            data_root(home, &share, false).unwrap(),
-            share.join("trame-desktop")
-        );
         let alias = home.join("alias");
-        std::os::unix::fs::symlink(&live, &alias).unwrap();
-        assert!(data_root(home, &alias, false).is_err());
-        assert!(data_root(home, &share.join("../share"), false).is_err());
+        std::os::unix::fs::symlink(&share, &alias).unwrap();
+        assert!(data_root(home, &alias).is_err());
+        assert!(data_root(home, &share.join("../share")).is_err());
         assert!(!live.exists());
-    }
-
-    #[test]
-    fn shares_trame_data_fresh_or_existing() {
-        let temp = tempfile::tempdir().unwrap();
-        // macOS temp dirs sit under the /var symlink
-        let home = &temp.path().canonicalize().unwrap();
-        let share = home.join(".local/share");
-        let live = share.join("trame");
-        assert_eq!(data_root(home, &share, true).unwrap(), live);
-        assert!(live.is_dir());
+        assert_eq!(data_root(home, &share).unwrap(), live);
         fs::create_dir_all(live.join("postgres")).unwrap();
         fs::write(live.join("postgres/PG_VERSION"), "18\n").unwrap();
-        assert_eq!(data_root(home, &share, true).unwrap(), live);
+        assert_eq!(data_root(home, &share).unwrap(), live);
     }
 
     #[test]

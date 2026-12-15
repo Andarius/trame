@@ -632,8 +632,8 @@ export async function linkTermCard(id: string, card: string | null) {
   set({ terms: { ...state.terms, [id]: info } });
 }
 
-// Popouts: a shell in a window of its own. The windows and the dock talk over a BroadcastChannel; the desktop
-// app (trame-desktop-old main.rs) opens `/?popout=<id>` as a window and posts `close` when one is shut.
+// Popouts: a shell in a window of its own. The windows and the dock talk over a BroadcastChannel; a desktop
+// shell opens `/?popout=<id>` as a window and posts `close` when one is shut.
 export type PopoutMsg = { open: string; group?: string } | { close: string } | { exit: string } | { ping: true };
 export const POPOUT_CHANNEL = "trame:term-popout";
 export const popoutUrl = (id: string) => `/?popout=${encodeURIComponent(id)}`;

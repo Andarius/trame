@@ -22,7 +22,7 @@ def send_link(url: str) -> None:
     os.chdir(target.parent)  # the absolute socket path overflows sockaddr_un
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
-            sock.sendto(f"trame-desktop://{url}".encode(), target.name)
+            sock.sendto(f"trame://{url}".encode(), target.name)
     finally:
         os.chdir(cwd)
 

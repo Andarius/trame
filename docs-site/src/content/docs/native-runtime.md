@@ -1,9 +1,9 @@
 ---
 title: Native desktop runtime
-description: Tauri 2, Rust and local PostgreSQL startup and migration.
+description: The GPUI desktop app, Rust and local PostgreSQL startup and migration.
 ---
 
-Trame uses a Tauri 2 shell with the existing React UI, an in-process Rust axum server,
+Trame runs a GPUI desktop app with its React UI on Hermes, an in-process Rust axum server,
 and a supervised PostgreSQL 18 child. The native `tramecli` discovers the local server
 through its port file. The hub protocol and database schema stay compatible.
 
@@ -85,11 +85,11 @@ that needs more (subprocesses, WebSockets, a long-lived connection) stays native
 Its `plugin.js` is not sandboxed: it runs in the app page with the app's privileges, like a native
 plugin's frontend, so install only packages you trust. `crates/trame-local/tests/fixtures/wasm-hello`
 is a minimal one to copy. Builds without the default `wasm-plugins` feature
-(`--no-default-features` on `trame-local` or `trame-desktop-old`) leave the runtime out.
+(`--no-default-features` on `trame-local` or `trame-desktop`) leave the runtime out.
 
 ## Isolated development
 
-`just dev` and `just serve` use `.scratch/dev`, offline mode and a random loopback port.
+`just dev` runs the desktop app on an isolated demo workspace; `just serve` uses `.scratch/dev`, offline mode and a random loopback port.
 Debug builds always confine data, imports, settings and assets to this worktree's `.scratch/`.
 `TRAME_ISOLATED=1` applies that confinement to release builds for package testing;
 `TRAME_OFFLINE=1` disables network activity and alone does not imply confinement in release builds.

@@ -2,20 +2,20 @@
 Type=Application
 Name=Trame
 Comment=Local-first session tracker for coding work
-Exec=trame-desktop %u
+Exec=trame %u
 Icon=trame-desktop
 StartupWMClass=trame-desktop
 Terminal=false
 Categories=Development;
-MimeType=x-scheme-handler/trame-desktop;
+MimeType=x-scheme-handler/trame;
 Actions=agents;bots;
 
 [Desktop Action agents]
 Name=Agents window
 Icon=trame-desktop-agents-symbolic
-Exec=trame-desktop trame://window/agents
+Exec=trame trame://window/agents
 
 [Desktop Action bots]
 Name=Bots window
 Icon=trame-desktop-bots-symbolic
-Exec=trame-desktop trame://window/bots
+Exec=trame trame://window/bots

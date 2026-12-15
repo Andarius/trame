@@ -3,7 +3,6 @@
 #   (~/.local/lib/trame-desktop-trame, launcher ~/.local/bin/trame-desktop-trame, app-menu entry), the
 #   trame:// handler, the build's web app, so its http://127.0.0.1:<port> links open in a browser, and the
 #   update script its "Update now" runs (packaging/linux/trame-desktop-update).
-#   A Tauri AppImage still installed gets its menu entry renamed "Trame (old)".
 # USAGE: [TRAME_WEB_DIST=DIR] crates/trame-desktop/scripts/install-trame-data.sh BINARY
 #   BINARY, BINARY.web and BINARY.helpers come from compose-plugins.sh --backend <release tag> --out BINARY; TRAME_WEB_DIST
 #   overrides the web app. Only release backends open Trame's data, since a development one can carry
@@ -66,10 +65,6 @@ done
 mkdir -p "$share/applications"
 sed "s#@LAUNCHER@#$launcher#" packaging/linux/trame-desktop-trame.desktop > "$share/applications/trame-desktop-trame.desktop"
 sed "s#@LAUNCHER@#$launcher#" packaging/linux/trame-desktop-link.desktop > "$share/applications/trame-desktop-link.desktop"
-# while the Tauri app stays installed, its entry is named apart (it rewrites it only once it goes stale)
-if [[ -f $share/applications/trame.desktop ]]; then
-  sed -i 's/^Name=Trame$/Name=Trame (old)/' "$share/applications/trame.desktop"
-fi
 update-desktop-database "$share/applications" 2>/dev/null || true
 # trame:// links go to whichever app holds the data; undo: xdg-mime default trame.desktop x-scheme-handler/trame
 xdg-mime default trame-desktop-link.desktop x-scheme-handler/trame

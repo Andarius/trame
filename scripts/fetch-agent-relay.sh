@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# DESCRIPTION: Stage the pinned agent relay binary for a Tauri desktop package.
+# DESCRIPTION: Stage the pinned agent relay binary for a desktop package.
 # USAGE: bash scripts/fetch-agent-relay.sh PACKAGE_DIR RUST_TARGET
 # EXAMPLES: bash scripts/fetch-agent-relay.sh .scratch/package x86_64-unknown-linux-gnu
 set -euo pipefail

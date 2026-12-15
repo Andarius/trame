@@ -120,6 +120,16 @@ jobs:
           name: compose
           path: .scratch/compose
       - uses: ./.github/actions/native-setup
+      - name: GPUI and Hermes build libraries
+        run: |
+          sudo apt-get install -y cmake ninja-build libicu-dev libfontconfig-dev libfreetype-dev \
+            libvulkan-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwebkit2gtk-4.1-dev
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build/hermes
+            .build/hermes-src
+          key: hermes-${{ runner.os }}-${{ hashFiles('crates/trame-desktop/scripts/build-hermes.sh') }}
       - name: Compose
         run: |
           gh auth setup-git
@@ -165,6 +175,14 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.5"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build/hermes
+            .build/hermes-src
+          key: hermes-${{ runner.os }}-${{ hashFiles('crates/trame-desktop/scripts/build-hermes.sh') }}
+      - name: Hermes build tools
+        run: brew install ninja
       - name: Compose
         run: |
           gh auth setup-git

@@ -5,8 +5,8 @@ description: Start, reload and stop the Trame desktop app built from the current
 
 # Test app
 
-`just dev` builds the web bundle, then runs the Tauri desktop app from this checkout. The logo is tinted blue (debug build).
-It uses isolated data in `.scratch/dev` (its own Postgres, offline, random port), never the user's real Trame on `~/.local/share/trame`.
+`just dev` builds Hermes and the UI bundle, then runs the GPUI desktop app from this checkout (`crates/trame-desktop/scripts/dev.sh`).
+It uses an isolated demo workspace under `crates/trame-local/.scratch/gpui-<worktree>/demo` (its own Postgres, random port), never the user's real Trame on `~/.local/share/trame`. The script prints the root on start.
 
 ## Start
 
@@ -16,12 +16,11 @@ Run it in the background; the first build takes a few minutes:
 just dev > .scratch/test-app.log 2>&1
 ```
 
-It is ready when the log prints `Tauri window navigated after backend bind`; wait for that line with a bounded loop, not repeated sleeps.
-The backend port is in `.scratch/dev/port.json` (`jq -r .port .scratch/dev/port.json`).
+It is ready when `port.json` appears in the printed root (`Isolated Trame root: … (port file: …)`); wait for it with a bounded loop, not repeated sleeps.
 
 ## After a change
 
-- Frontend only (`app/web/src`): `npm run build` in `app/web`, then ⌘R in the window. No restart needed.
+- UI (`crates/trame-desktop/ui/src`): rebuild the bundle the dev build loads from disk (`node ui/build.mjs .scratch/ui/gallery.js` in `crates/trame-desktop`), then Ctrl+R or F5 in the window.
 - Rust (`crates/`): quit the window and run `just dev` again.
 
 ## Stop

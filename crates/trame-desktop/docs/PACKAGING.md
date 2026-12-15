@@ -18,6 +18,9 @@ scripts/package.sh appimage
 ls -lh .scratch/package/dist/linux/
 ```
 
+The release builds them through `scripts/rust-package.sh deb|appimage` at the repository root,
+which also stages the helpers, licences and browser UI (`TRAME_PACKAGE_EXTRA`).
+
 `prepare` stages the PostgreSQL 18 runtime and its licenses in `.scratch/package/pg`.
 Both package commands also prepare missing resources. They compile the native executable in
 the `dist` Cargo profile with thin LTO and one codegen unit. The binary embeds the Hermes
@@ -32,21 +35,21 @@ a separate web build. Add `--no-webview` after `deb` or `appimage` to omit the h
 
 ## Choose the data directory
 
-The packaged application starts in `${XDG_DATA_HOME:-$HOME/.local/share}/trame-desktop`.
-It uses its own port file, workspace lock, preferences and PostgreSQL cluster. It discards
-inherited `TRACKER_*` settings and Trame's path overrides when starting normally.
-Development runs with `scripts/dev-data.sh` keep the pinned backend's scratch confinement.
+The packaged application opens Trame's data in `${XDG_DATA_HOME:-$HOME/.local/share}/trame`,
+the directory the Tauri app used, so an upgrade keeps its workspace. It discards inherited
+`TRACKER_*` settings and Trame's path overrides when starting normally. Development runs with
+`scripts/dev-data.sh` keep the pinned backend's scratch confinement.
 
-Choosing another data home is a user decision. Set an absolute `XDG_DATA_HOME` to a private
-directory before launching the package. Trame appends `trame-desktop` to it. Keep live
-Trame and GPUI workspaces separate. The launcher rejects symlinks in the package data path.
-Use a short path so PostgreSQL's Unix socket name fits the Linux limit of 107 bytes.
+Set an absolute `XDG_DATA_HOME` to a private directory to test a package on throwaway data.
+The launcher rejects symlinks in the data path (on macOS `/tmp` is one). Use a short path so
+PostgreSQL's Unix socket name fits the limit (107 bytes on Linux, 103 on macOS).
 
-The deb installs `trame-desktop.desktop` with the `trame-desktop://` scheme.
-For example, `trame-desktop://page/<PAGE_UUID>` opens a page in the selected workspace.
-A second invocation sends the link to that workspace's private socket. For a standalone
-AppImage, desktop integration must point the entry's `Exec` at the AppImage's permanent
-location and pass `%u`. Its embedded desktop entry supplies the icon and MIME type.
+The deb is the `trame` package: it replaces the Tauri one, installs the app in `/usr/lib/trame`
+with `tramecli`, `agent-relay`, `trame-sandbox-relay` and the browser UI beside it, links `trame`
+and `tramecli` into `/usr/bin`, and registers `trame-desktop.desktop` as the `trame://` handler.
+For example, `trame://page/<PAGE_UUID>` opens a page. A second invocation sends the link to the
+running app's private socket. For a standalone AppImage, desktop integration must point the
+entry's `Exec` at the AppImage's permanent location and pass `%u`.
 
 The desktop entry has two actions, listed in a task manager's or launcher's menu: **Agents window** sends
 `trame://window/agents` and **Bots window** sends `trame://window/bots`. The running app opens or raises that
@@ -61,7 +64,7 @@ It creates and removes a fresh home and database for each launch.
 
 ```sh
 out=.scratch/package/dist/linux
-deb=$(find "$out" -name '*_amd64.deb' -print -quit)
+deb=$(find "$out" -name 'trame_*_amd64.deb' -print -quit)
 image=$(find "$out" -name '*-x86_64.AppImage' ! -name '*no-webview*' -print -quit)
 dpkg-deb --info "$deb"
 dpkg-deb -c "$deb"
