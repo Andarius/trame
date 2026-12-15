@@ -194,6 +194,28 @@ protocol bump:
 Both are members only. The hub-only `usage_days` table holds counts, never transcript text, and is keyed by
 device, day, project (`p`), repo (`r`), agent (`a`) and model (`m`).
 
+## Agents on other devices
+
+The sidebar's **ON** *device* sections list the agents running on the user's other machines: agents in a
+Trame shell, and Agent View runs (tagged "agent view"). Like usage, this runs outside the sync protocol and
+is never stored in a table:
+
+- Every 5 s each app sends `POST /api/fleet` `{label, kind, agents:[…]}` and gets back the same user's other
+  devices, `[{device, label, kind, at, agents}]`. The app's own `GET /api/fleet` serves that last answer.
+- The hub keeps each device's last push in memory and drops a device 30 s after its last push, so a
+  closed or asleep machine disappears from the others within 30 s. A hub restart empties the list until
+  the next pushes.
+- An agent keeps only these fields, each cut to a fixed length: `id`, `kind` (`run` for an Agent View run),
+  `term`, `agent`, `name`, `title`, `waiting`, `card`, `project`, `busy`, `done`, `asleep`, `updated_at`.
+  Anything else, a folder path included, is dropped. An Agent View run sends its folder's name as `title`.
+  At most 50 agents per device are kept.
+- `kind` is `laptop` (the machine has a battery), `server` (Linux with no display) or `desktop`.
+
+Members only: the device's user comes from its token, and a device never sees another user's devices.
+
+Limitations: the list is read-only. Watching, prompting, starting or stopping a remote run happens on the
+machine that runs it.
+
 ## Realtime (WSS)
 
 WSS chosen over SSE (explicit call): a general duplex foundation for later presence/typing/cursors,
