@@ -485,9 +485,11 @@ impl Views {
             .app_worker
             .as_ref()
             .filter(|_| scope.is_some())
-            .map(|worker| AppInput::new(worker.sender(), token, self.trace));
+            .map_or_else(AppInput::detached, |worker| {
+                AppInput::new(worker.sender(), token, self.trace)
+            });
         #[cfg(not(all(target_os = "linux", feature = "webview")))]
-        let input: Option<AppInput> = None;
+        let input = AppInput::detached();
         #[cfg(all(target_os = "linux", feature = "webview"))]
         if let (Some(worker), Some(scope)) = (&self.app_worker, &scope) {
             worker.send(Command::App {
@@ -516,7 +518,7 @@ impl Views {
                 height,
                 image: None,
                 first_paint: Rc::new(std::cell::Cell::new(Some(Instant::now()))),
-                app: Some(input.unwrap_or_else(AppInput::detached)),
+                app: Some(input),
                 waiting: false,
             },
         );
@@ -555,7 +557,7 @@ impl Views {
             });
         }
         #[cfg(not(all(target_os = "linux", feature = "webview")))]
-        let _ = (id, x, y);
+        let _ = (self, id, x, y);
     }
 
     pub(crate) fn key(&self, id: Id, key: &str, shift: bool) -> bool {
@@ -585,7 +587,7 @@ impl Views {
             }
         }
         #[cfg(not(all(target_os = "linux", feature = "webview")))]
-        let _ = (id, key, shift);
+        let _ = (self, id, key, shift);
         false
     }
 

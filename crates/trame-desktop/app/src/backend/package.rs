@@ -111,7 +111,8 @@ mod tests {
     #[test]
     fn opens_trame_data_fresh_or_existing_and_refuses_aliases() {
         let temp = tempfile::tempdir().unwrap();
-        let home = temp.path();
+        // macOS temp dirs sit under the /var symlink
+        let home = &temp.path().canonicalize().unwrap();
         let share = home.join(".local/share");
         let live = share.join("trame");
         let alias = home.join("alias");

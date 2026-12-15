@@ -685,9 +685,10 @@ export function adoptTerminals(win: string, list: TermInfo[]) {
   const fresh = list.filter((t) => !t.exited && !elsewhere.has(t.id));
   if (!fresh.length || !(win in state.wins)) return;
   state = { ...state, terms: { ...state.terms, ...Object.fromEntries(fresh.filter((t) => !state.terms[t.id]).map((t) => [t.id, t])) } };
-  for (const t of fresh) if (state.tabs.some((x) => leaves(x.root).includes(t.id))) set(unplace(t.id));
   const ids = fresh.map((t) => t.id);
+  // read before the moves below: each saves this window's layout, still empty on reopening
   const own = state.tabs.some((t) => t.win === win) ? ids.map((id) => tab(group([id]), undefined, win)) : savedTabs(ids, win);
+  for (const t of fresh) if (state.tabs.some((x) => leaves(x.root).includes(t.id))) set(unplace(t.id));
   set({ tabs: [...state.tabs, ...own], ...withActive(win, activeIn(win) ?? own[0]?.id ?? null) });
 }
 
@@ -695,8 +696,8 @@ export function adoptTerminals(win: string, list: TermInfo[]) {
 export function popOutGroup(project: string, ids: string[]) {
   const win = `${GROUP_POPOUT}${project}`;
   if (!(win in state.wins)) set({ wins: { ...state.wins, [win]: null } });
-  // in id order, as the window's own adoption takes them
-  adoptTerminals(win, [...ids].sort().map((id) => state.terms[id]).filter(Boolean));
+  // in id order, as the window's own adoption takes them, with the other shells its saved layout holds
+  adoptTerminals(win, [...new Set([...ids, ...savedShells(win)])].sort().map((id) => state.terms[id]).filter(Boolean));
   activateWindow(win);
 }
 export const showGroupPopout = (project: string) => activateWindow(`${GROUP_POPOUT}${project}`);

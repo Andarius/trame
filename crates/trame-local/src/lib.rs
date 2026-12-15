@@ -36,6 +36,7 @@ pub mod proxy;
 pub mod pty;
 pub mod repos;
 pub mod routes;
+pub mod rules;
 pub mod runtime;
 pub mod sessions;
 pub mod settings;
@@ -48,6 +49,7 @@ pub mod token;
 pub mod udb;
 pub mod update;
 pub mod web;
+pub mod whats_new;
 
 use anyhow::{Context, Result, bail};
 use std::{

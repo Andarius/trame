@@ -10,7 +10,9 @@ session id, repo_path + any of the card's branches) and attaches the session UUI
 card gets a working Resume button (Codex: CODEX_THREAD_ID; Claude Code:
 CLAUDE_CODE_SESSION_ID, else the UserPromptSubmit hook sidecar).
 --json prints the server response ({id, specs_page_id, note, story_note}; {queued: true}
-when the app is closed) instead of the human lines.
+when the app is closed) instead of the human lines. A `note` line starting with `Rule "`
+is a warning from the user's status rules (a WIP limit, no reopening): the write went
+through; tell the user rather than retrying.
 
 Compose every field from the conversation — do not ask the user.
 

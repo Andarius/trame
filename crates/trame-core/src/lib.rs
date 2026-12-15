@@ -2,6 +2,7 @@ pub mod board_link;
 pub mod due;
 pub mod page_markdown;
 pub mod page_merge;
+pub mod query;
 pub mod todo_marks;
 
 use serde_json::Value;
