@@ -288,7 +288,7 @@ export function TermCards(
   const plain = everyShell.filter((t) => !agentTerms.has(t.id)).sort((a, b) => Number(a.exited) - Number(b.exited));
 
   const closeShell = async (term: string) => {
-    if (!(await appConfirm("Close this shell? The agent running in it stops.", "Close"))) return;
+    if (!(await appConfirm("Close this shell? The agent running in it stops.", "Close", win))) return;
     await closeTerminal(term);
   };
   const STAY = "Claude conversations stay in Recent, to resume.";
@@ -321,7 +321,7 @@ export function TermCards(
   );
   // asks first, listing the shells it will close
   const closeShells = async (ids: string[], msg = `Close these ${agentsN(ids.length)}? ${STAY}`) => {
-    if (!(await appConfirm(msg, "Close all", null, shellList(ids)))) return;
+    if (!(await appConfirm(msg, "Close all", win, shellList(ids)))) return;
     await Promise.all(ids.map((id) => (isRun(id) ? deleteRun(id.slice(RUN.length)) : closeTerminal(id))));
   };
   // a header's right-click menu: close the sleeping agents under it, or all of them
