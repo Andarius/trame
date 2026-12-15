@@ -35,31 +35,15 @@ matching the existing local API.
 cargo test --workspace --locked
 bash scripts/rust-e2e.sh
 python3 scripts/rust-db-lifecycle-test.py
-bun test ./scripts
+npm test
 ```
 
-## Legacy data migration
+## Legacy data
 
-An existing PG18 PGlite directory is fingerprinted and copied before it is opened.
-Only a disposable copy is opened by PGlite. Rust imports the export, compares
-all rows, column metadata and sequences, reapplies the shared schema, and
-atomically installs PostgreSQL. The original and an untouched backup survive.
-An open source, overlapping paths, unsupported major version or unrelated
-existing target is refused. Repeating a completed migration is a no-op.
-
-```sh
-TRAME_LOCAL_DIR="$PWD/.scratch/migrated-app" TRAME_ISOLATED=1 TRAME_OFFLINE=1 \
-  target/debug/trame-local migrate "$PWD/.scratch/stage0/pglite-copy"
-```
-
-Packaged startup migrates an existing `pglite` subdirectory when no PostgreSQL
-cluster exists yet; once migrated, the legacy source is ignored. Interrupted
-private staging blocks startup for deliberate recovery.
-Packages after v0.19.x no longer bundle the `trame-migrate-pglite` helper (a
-Deno-compiled PGlite exporter, ~140 MB): unmigrated `pglite/` data needs v0.19.x
-once. Debug builds fall back to `bun scripts/rust-db-migrate.ts`, and
-`TRAME_MIGRATION_HELPER` points at a compiled helper. Normal app operation, CLI
-and MCP are Rust.
+Trame no longer migrates PGlite data. When a `pglite/` directory holds data and no
+PostgreSQL cluster exists yet, startup refuses with
+`legacy PGlite data at <dir> needs migrating: run Trame v0.19.x once, then upgrade`.
+Interrupted `.migrate-*` staging also blocks startup until it is inspected.
 
 ## Installed resources
 
@@ -72,7 +56,7 @@ existing environment overrides. Node identity defaults to the hostname.
 
 The schema remains `db/schema.sql`, embedded into Rust and reapplied at startup.
 `protocol/rust-entities.json` is generated from the shared TypeScript wire registry;
-run `bun scripts/rust-protocol.ts --check` to check drift.
+run `node scripts/rust-protocol.ts --check` to check drift.
 
 ```sh
 bash scripts/rust-package.sh deb

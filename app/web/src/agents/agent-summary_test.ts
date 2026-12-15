@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { fmtDuration, summarizeAgents } from "./agent-summary.ts";
 
 const at = (min: number) => new Date(Date.UTC(2026, 9, 6, 14, min)).toISOString();

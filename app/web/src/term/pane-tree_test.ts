@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { activate, addTerms, type PaneNode, prune, splitAt } from "./pane-tree.ts";
 
 // group ids are random: compare shapes without them

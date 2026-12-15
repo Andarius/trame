@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { applyEvent, modeFor, modelOf, modesFor, type RunState } from "./agent-run-state";
 
 const empty: RunState = {

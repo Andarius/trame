@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { isPageStatus, PAGE_STATUSES } from "../core/page-status.ts";
+import { expect, test } from "vitest";
+import { isPageStatus, PAGE_STATUSES } from "../../../../core/page-status.ts";
 
 test("isPageStatus accepts every status the editor offers", () => {
   for (const s of PAGE_STATUSES) expect(isPageStatus(s.value)).toStrictEqual(true);

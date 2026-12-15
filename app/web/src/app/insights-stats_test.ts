@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { burn, costOf, costParts, costSum, heatLevels, hourGrid, modelMix, priceOf, topModels, weekOf } from "./insights-stats.ts";
 
 describe("priceOf", () => {

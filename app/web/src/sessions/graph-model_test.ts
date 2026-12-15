@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import type { BoardData, Session } from "../api.ts";
 import { buildGraph } from "./graph-model.ts";
 

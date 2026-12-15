@@ -245,8 +245,7 @@ export TRACKER_CLIENTS="Acme,Globex"
 
 ### 5. Build from source
 
-Source builds (Linux x86_64, macOS arm64) use **Rust**, CMake and Ninja (Hermes), the GPUI and WebKitGTK build libraries on Linux, **Node/npm** for the UI bundles,
-and **Bun 1.3+** for the hub API, plugin host, tooling and tests.
+Source builds (Linux x86_64, macOS arm64) use **Rust**, CMake and Ninja (Hermes), the GPUI and WebKitGTK build libraries on Linux, and **Node.js 22.18+/npm** for the UI bundles, scripts and tests.
 
 ```bash
 just web-build

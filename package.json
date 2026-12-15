@@ -5,14 +5,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "lint": "oxlint app core protocol hub/api scripts"
-  },
-  "dependencies": {
-    "@electric-sql/pglite": "0.5.17",
-    "postgres": "3.4.11"
+    "lint": "oxlint app/web/src core protocol hub/api scripts",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --test scripts/*_test.ts"
   },
   "devDependencies": {
-    "@types/bun": "1.4.5",
+    "@types/node": "22.20.8",
     "oxlint": "1.97.0",
     "typescript": "7.0.2"
   }

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { imageLinks } from "./image-links.ts";
 
 test("image paths in a terminal line", () => {

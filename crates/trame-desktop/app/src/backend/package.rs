@@ -18,7 +18,6 @@ pub(super) fn clean_environment() -> Result<()> {
                         | "TRAME_WEB_DIR"
                         | "TRAME_PLUGINS_FILE"
                         | "TRAME_WORKSPACE_DIR"
-                        | "TRAME_MIGRATION_HELPER"
                 )
             )
     });

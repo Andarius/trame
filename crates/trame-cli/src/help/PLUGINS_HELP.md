@@ -13,7 +13,7 @@ tramecli plugins — build Trame with native plugins from their GitHub repos
 Plugins compile into Trame, so this builds the app from source: it clones Trame at this
 binary's release into ~/.cache/trame/build, fetches each plugin at its tag (no tag = its
 latest release) and runs the release build. The list lives in ~/.local/share/trame/plugins.json.
-The first build takes about ten minutes and needs git, bun, npm and a Rust toolchain; on
+The first build takes about ten minutes and needs git, Node.js 22.18+, npm and a Rust toolchain; on
 Linux also the WebKitGTK build libraries listed in the docs ("Plugins" page).
 
 The AppImage updates itself by rebuilding: when Trame or an unpinned plugin has a new release,

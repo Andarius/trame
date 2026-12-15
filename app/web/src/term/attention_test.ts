@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { keptOnClose, needsYou, nextUnseen, type TermSession } from "./attention.ts";
 
 const s = (term: string, busy: boolean, waiting: string | null = null): TermSession => ({

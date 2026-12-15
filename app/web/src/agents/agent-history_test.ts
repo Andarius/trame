@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import type { HistoryItem } from "../api";
 import { fileChanges, finalReply, type Keyed, runSentence, type Tool, toolDiffs, toTurns, turnSpan } from "./agent-history";
 

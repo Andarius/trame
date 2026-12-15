@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { trameHttpTarget, trameScheme } from "./trame-links.ts";
 
 const ID = "9bf1c19c-1c78-4925-94b5-0187b6724d54";

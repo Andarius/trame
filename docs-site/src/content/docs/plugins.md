@@ -10,7 +10,7 @@ plugin of a plugins repo such as `Andarius/trame-plugins`.
 
 | | Your own build (GitHub) | Local build (`tramecli plugins`) |
 |---|---|---|
-| You need | a GitHub account | git, bun, npm, Rust and the native build libraries |
+| You need | a GitHub account | git, Node.js 22.18+, npm, Rust and the native build libraries |
 | Updates | automatic, from your repo's releases | "Update now" rebuilds it (AppImage) |
 | Platforms | Linux AppImage and `.deb`, macOS dmg | the machine you build on |
 

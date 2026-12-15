@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { fmtSeconds, heatLevel, memberIds, runExtras, runLabel, startOptions } from "./bot-stats.ts";
 
 describe("runLabel", () => {

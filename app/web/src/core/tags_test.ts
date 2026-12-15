@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { splitTagLabel, TAG_COLORS, tagColor } from "../core/tags.ts";
+import { describe, expect, test } from "vitest";
+import { splitTagLabel, TAG_COLORS, tagColor } from "../../../../core/tags.ts";
 
 describe("splitTagLabel only splits a real namespace", () => {
   const cases: [string, string, { ns: string | null; value: string }][] = [
