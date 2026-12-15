@@ -150,7 +150,7 @@ impl AppInput {
             seq: self.next_seq(),
         });
         #[cfg(not(webview_helper))]
-        let _ = text;
+        let _ = (self, text);
     }
 
     fn button(&self, press: bool, button: u8, at: Point<Pixels>, modifiers: Modifiers) {
@@ -183,7 +183,7 @@ impl AppInput {
             mods: keys::modifiers(modifiers),
         });
         #[cfg(not(webview_helper))]
-        let _ = (at, modifiers);
+        let _ = (self, at, modifiers);
     }
 
     fn leave(&self, at: Point<Pixels>) {
@@ -194,7 +194,7 @@ impl AppInput {
             y: at.y.into(),
         });
         #[cfg(not(webview_helper))]
-        let _ = at;
+        let _ = (self, at);
     }
 
     fn scroll(&self, at: Point<Pixels>, delta: ScrollDelta, modifiers: Modifiers) {
@@ -217,7 +217,7 @@ impl AppInput {
             seq: self.next_seq(),
         });
         #[cfg(not(webview_helper))]
-        let _ = (at, dx, dy, modifiers);
+        let _ = (self, at, dx, dy, modifiers);
     }
 
     fn set_focused(&self, focused: bool) {

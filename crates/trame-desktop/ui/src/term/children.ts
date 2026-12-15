@@ -60,19 +60,22 @@ export function usePolledRuns(claude: string[]): Polled {
   return useSyncExternalStore(subscribe, () => polled);
 }
 
-export type Runs = { forks: Fork[]; advices: Advice[]; subs: Subagent[] };
+// a fork attached in a shell carries that shell (`term`)
+export type ForkRun = Fork & { term?: string };
+export type Runs = { forks: ForkRun[]; advices: Advice[]; subs: Subagent[] };
 const sinceMs = (iso: string | null) => (iso ? Date.now() - Date.parse(iso) : Infinity);
 export const forkRank = (f: Fork) => (f.state === "blocked" ? 0 : f.state === "done" ? 2 : 1);
 
 // the runs of each agent session, by its id: forks waiting on you first, running subagents first, latest /advices first;
-// stopped forks, forks attached in a shell (`sessions`) and those done for long are left out
+// stopped forks and those done for long are left out; one attached in a shell (`sessions`) carries it
 export function runsBySession({ forks, advices, subs }: Polled, sessions: TermSession[]): Map<string, Runs> {
   const out = new Map<string, Runs>();
   const of = (id: string) => out.get(id) ?? (out.set(id, { forks: [], advices: [], subs: [] }), out.get(id)!);
-  const inShell = new Set(sessions.map((x) => x.id));
+  const shellOf = new Map(sessions.map((x) => [x.id, x.term]));
   for (const f of forks) {
-    if (f.state === "stopped" || inShell.has(f.id) || (f.state === "done" && sinceMs(f.updated_at) > FORK_DONE_MS)) continue;
-    of(f.parent).forks.push(f);
+    const term = shellOf.get(f.id);
+    if (term) of(f.parent).forks.push({ ...f, term });
+    else if (f.state !== "stopped" && !(f.state === "done" && sinceMs(f.updated_at) > FORK_DONE_MS)) of(f.parent).forks.push(f);
   }
   for (const a of [...advices].sort((a, b) => (b.asked_at ?? 0) - (a.asked_at ?? 0))) of(a.session).advices.push(a);
   for (const a of [...subs].sort((a, b) => Number(a.done) - Number(b.done) || (b.updated_at ?? 0) - (a.updated_at ?? 0))) of(a.session).subs.push(a);

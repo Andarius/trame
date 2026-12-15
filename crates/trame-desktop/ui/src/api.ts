@@ -760,6 +760,11 @@ export const restartApp = () =>
     r.json() as Promise<{ ok: boolean; error?: string }>
   );
 
+export type WhatsNew = { current: string; releases: { version: string; title: string | null; body: string }[] };
+// the release notes after `since` (newest first, at most 5); only the running version's without it
+export const getWhatsNew = (since?: string) =>
+  fetch(since ? `/api/whats-new?since=${encodeURIComponent(since)}` : "/api/whats-new").then((r) => r.json() as Promise<WhatsNew>);
+
 // pages — the nestable tree: project | story | page
 
 export type PageKind = "page" | "story" | "project";

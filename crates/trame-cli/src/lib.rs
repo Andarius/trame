@@ -26,6 +26,7 @@ pub mod plugins;
 pub mod presence;
 pub mod query;
 pub mod refs;
+pub mod rules;
 pub mod setup;
 pub mod target;
 pub mod track;

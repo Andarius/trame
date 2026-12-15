@@ -45,3 +45,5 @@ For tracking actions:
    `next_step` you wrote, and the card's desktop link `trame://card/<id>` (not the
    `http://127.0.0.1` URL, which opens a browser). When the user asks to see the card,
    open it in the desktop app with `tramecli open <card id or URL>` (see its `--help`).
+   Relay any `Rule "…"` line of the output verbatim: it is a warning from the user's
+   status rules (WIP limit, no reopening); the card was still saved.

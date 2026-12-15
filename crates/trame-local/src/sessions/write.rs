@@ -296,10 +296,16 @@ pub fn default_tags_for(path: &str, map: &Value) -> Vec<String> {
 
 pub fn upsert(db: &mut Db, raw: &Value, note: Option<&mut String>) -> Result<Value> {
     let mut raw = raw.clone();
-    upsert_mut(db, &mut raw, note)
+    upsert_mut(db, &mut raw, note, None)
 }
 
-fn upsert_mut(db: &mut Db, raw: &mut Value, note: Option<&mut String>) -> Result<Value> {
+/// `before`, when given, receives the card as it was before this write (`Null` for a new card).
+fn upsert_mut(
+    db: &mut Db,
+    raw: &mut Value,
+    note: Option<&mut String>,
+    before: Option<&mut Value>,
+) -> Result<Value> {
     let mut s = raw.as_object().cloned().unwrap_or_default();
     let explicit = s.get("id").is_some_and(trame_core::truthy);
     if let Some(tags) = s.get("tags") {
@@ -460,6 +466,9 @@ fn upsert_mut(db: &mut Db, raw: &mut Value, note: Option<&mut String>) -> Result
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if let Some(before) = before {
+        *before = crate::rules::snapshot(db, &id)?;
+    }
     let cur = if trame_core::truthy(&get(&s, "id")) {
         first(
             db,
@@ -590,7 +599,14 @@ pub(super) fn create_route(db: &mut Db, body: &Value) -> Result<(u16, Value)> {
         body.as_object_mut().unwrap().remove("card");
     }
     let mut story_note = String::new();
-    let id = match upsert_mut(db, &mut body, Some(&mut story_note)) {
+    let mut before = Value::Null;
+    let rules = crate::rules::active(db);
+    let id = match upsert_mut(
+        db,
+        &mut body,
+        Some(&mut story_note),
+        rules.then_some(&mut before),
+    ) {
         Ok(id) => id,
         Err(e) if e.to_string() == "tags must be an array of non-empty tag keys" => {
             return Ok((400, json!({"error":e.to_string()})));
@@ -669,6 +685,9 @@ pub(super) fn create_route(db: &mut Db, body: &Value) -> Result<(u16, Value)> {
         ));
     } else if let Some(note) = board::open_todos_note(db, id)? {
         result["note"] = json!(note);
+    }
+    if rules {
+        crate::rules::warn(db, id, &before, &mut result);
     }
     if !story_note.is_empty() {
         result["story_note"] = json!(story_note);

@@ -63,6 +63,7 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 
 /// `html` with every fetched script inline; None while one is still loading. A failed one keeps its tag,
 /// so the page's own fallback shows, as in a browser without the network.
+#[cfg(webview_helper)]
 pub(super) fn inline(html: &str) -> Option<String> {
     let scripts = external(html);
     let mut out = String::with_capacity(html.len());

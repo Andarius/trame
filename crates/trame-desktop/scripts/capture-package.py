@@ -75,6 +75,12 @@ def probe(driver: editing.EditorDriver, box: Rect) -> Callable[[], Image.Image]:
     return driver.region_reader(round(x + driver.origin[0]), round(y + driver.origin[1]), round(w), round(h))
 
 
+def changed(before: Image.Image, after: Image.Image, width: int, pixels: int) -> bool:
+    delta = ImageChops.difference(before, after).convert("L").point(lambda v: 255 if v > 24 else 0)
+    box = delta.getbbox()
+    return bool(box and box[2] - box[0] >= width and delta.histogram()[255] >= pixels)
+
+
 def visible_change(
     read: Callable[[], Image.Image], inject: Callable[[], None], width: int = 3, pixels: int = 4
 ) -> float:
@@ -82,9 +88,7 @@ def visible_change(
     started = time.monotonic()
     inject()
     while time.monotonic() - started < 4:
-        delta = ImageChops.difference(before, read()).convert("L").point(lambda v: 255 if v > 24 else 0)
-        box = delta.getbbox()
-        if box and box[2] - box[0] >= width and delta.histogram()[255] >= pixels:
+        if changed(before, read(), width, pixels):
             return 1000 * (time.monotonic() - started)
         time.sleep(0.001)
     raise RuntimeError("No visible response in the measured region")
@@ -195,13 +199,16 @@ def measure(
         idle_pids=list(after),
     )
     read = probe(driver, pilot.drawer)
+    closed = read()
     samples = []
     for _ in range(5):
         driver.move(*pilot.card_point)
-        # Let the pointer hover and the previous dismissal finish before the next click.
-        time.sleep(0.3)
+        # Past GPUI's 400 ms double-click window: a second click opens the card in full.
+        time.sleep(0.5)
         samples.append(visible_change(read, lambda: click(driver, pilot.card_point), width=30, pixels=500))
         driver.key("Escape")
+        # The open drawer reflows the board: click again only once it has closed.
+        wait_for(app, "drawer closed", lambda: None if changed(closed, read(), 30, 500) else True)
     measurements["drawer"] = summary(samples)
     page_id = new_page(api)
     open_page(binary, page_id)

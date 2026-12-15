@@ -8,6 +8,7 @@ export const commands = [
   ["due", "Due todos"],
   ["settings", "Settings"],
   ["diagnostics", "Diagnostics"],
+  ["whats-new", "What's new"],
   ["New session", "New session"],
   ["New database", "New database"],
 ] as const;

@@ -22,6 +22,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("PLUGINS_HELP", include_str!("help/PLUGINS_HELP.md")),
     ("PRESENCE_HELP", include_str!("help/PRESENCE_HELP.md")),
     ("QUERY_SYNTAX", include_str!("help/QUERY_SYNTAX.md")),
+    ("RULES_HELP", include_str!("help/RULES_HELP.md")),
     ("SETUP_HELP", include_str!("help/SETUP_HELP.md")),
     ("SHOW_HELP", include_str!("help/SHOW_HELP.md")),
     ("SPECS_WHEN", include_str!("help/SPECS_WHEN.md")),

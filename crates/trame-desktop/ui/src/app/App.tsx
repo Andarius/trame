@@ -36,6 +36,7 @@ import { resetExploreCache } from "../screens/Explore";
 import { Screens, screenTitle } from "./Screens";
 import { DemoBanner, onWorkspaceRestart, WelcomeCard } from "./Demo";
 import { UpdateBanner } from "../screens/UpdateBanner";
+import { WhatsNew, openWhatsNew } from "../screens/WhatsNew";
 import { DueList } from "../screens/DueList";
 import { useExploreSidebar } from "../screens/explore-sidebar";
 import { ringBlock } from "../page/ring-block";
@@ -147,6 +148,10 @@ function Workspace() {
     (target: string) => {
       if (dialogs.includes(target)) {
         setDialog(target);
+        return;
+      }
+      if (target === "whats-new") {
+        openWhatsNew();
         return;
       }
       if (target === "due") {
@@ -606,6 +611,7 @@ function Workspace() {
         />
       )}
       <UpdateBanner />
+      <WhatsNew status={status} fresh={board ? !board.sessions.length : null} />
       {status?.debug && <ReloadPill />}
     </div>
     </LiveTodos.Provider>

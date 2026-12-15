@@ -122,7 +122,8 @@ mod tests {
     #[test]
     fn separates_the_package_root_and_refuses_aliases_before_creating_files() {
         let temp = tempfile::tempdir().unwrap();
-        let home = temp.path();
+        // macOS temp dirs sit under the /var symlink
+        let home = &temp.path().canonicalize().unwrap();
         let share = home.join(".local/share");
         let live = share.join("trame");
         assert!(data_root(home, &live.join("another"), false).is_err());
@@ -141,7 +142,8 @@ mod tests {
     #[test]
     fn shares_trame_data_fresh_or_existing() {
         let temp = tempfile::tempdir().unwrap();
-        let home = temp.path();
+        // macOS temp dirs sit under the /var symlink
+        let home = &temp.path().canonicalize().unwrap();
         let share = home.join(".local/share");
         let live = share.join("trame");
         assert_eq!(data_root(home, &share, true).unwrap(), live);
