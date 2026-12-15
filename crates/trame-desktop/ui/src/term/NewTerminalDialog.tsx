@@ -325,7 +325,8 @@ export function NewTerminalDialog(
                 {key === "other" && i > 0 && <div className="my-1 h-px bg-line" />}
                 <button id={key === "term-open-here" ? key : undefined} type="button" title={folder}
                   ref={(el) => { buttons.current[i] = el; if (i === cursor) cursorRef.current = el; }} disabled={opening || picking}
-                  className={`${choice} ${i === cursor ? "bg-copper/10 text-ink ring-1 ring-inset ring-copper/40" : ""}`} onClick={act}
+                  className={`${choice} ${i === cursor ? "bg-copper/10 text-ink ring-1 ring-inset ring-copper/40"
+                    : !query.trim() && folder === lastFolder ? "bg-active/10 text-ink ring-1 ring-inset ring-active/40" : ""}`} onClick={act}
                   onKeyDown={(e) => {
                     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
                     e.preventDefault();
