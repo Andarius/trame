@@ -47,6 +47,7 @@ pub(crate) async fn serve(router: &Router) -> Result<()> {
             {
                 let _ = http1::Builder::new()
                     .serve_connection(TokioIo::new(stream), service)
+                    .with_upgrades()
                     .await;
             }
         });

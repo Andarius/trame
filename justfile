@@ -25,9 +25,9 @@ link-build:
     cd app/web && npm install && npm run build:link
     node scripts/gen-link-embed.ts
 
-# Deploy the Postgres hub over ssh (~/Apps/trame) and start it — host via TRACKER_HUB_HOST in .env
+# Deploy the hub over ssh (~/Apps/trame); builds the link viewer itself — host via TRACKER_HUB_HOST in .env
 [group('infra')]
-db-deploy host=env_var_or_default('TRACKER_HUB_HOST', 'hub'): link-build
+db-deploy host=env_var_or_default('TRACKER_HUB_HOST', 'hub'):
     hub/deploy.sh {{ host }}
 
 # Fetch the hub's ca.crt so this laptop trusts the hub API's TLS

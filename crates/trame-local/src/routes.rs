@@ -56,7 +56,9 @@ fn hub_owns(method: &str, path: &str) -> bool {
     };
     let parts: Vec<_> = path.split('/').collect();
     match (method, parts.as_slice()) {
-        ("GET", ["board" | "search" | "due" | "agent-presence"] | ["stories", "similar"])
+        // the shared read handlers answer any method, like the Bun hub
+        (_, ["board" | "search" | "due" | "agent-presence"])
+        | ("GET", ["stories", "similar"])
         | ("GET" | "POST", ["presence" | "tags" | "pages" | "comments" | "udb" | "fleet"])
         | ("POST", ["sessions" | "stories" | "statuses"]) => true,
         ("GET", ["sessions", id])
@@ -489,6 +491,8 @@ mod tests {
         let id = "aaf9a808-4376-4bd3-b90b-645bb0fd634d";
         for (method, path) in [
             ("GET", "/api/board".into()),
+            ("POST", "/api/board".into()),
+            ("DELETE", "/api/search".into()),
             ("GET", "/api/stories/similar".into()),
             ("POST", "/api/sessions".into()),
             ("GET", format!("/api/sessions/{id}")),
@@ -546,7 +550,6 @@ mod tests {
             ("POST", "/api/udb/icons".into()),
             ("POST", "/api/udb/props/rows".into()),
             ("GET", "/api/udb/links".into()),
-            ("DELETE", "/api/board".into()),
             ("POST", "/api/stories/similar".into()),
             ("GET", format!("/api/sessions/{id}/unknown")),
             ("GET", format!("/api/sessions/{id}/events/")),

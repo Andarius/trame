@@ -1,13 +1,14 @@
 # DESCRIPTION: Compare the Bun and Rust hub APIs and their PostgreSQL effects.
 # USAGE: TRAME_PG_BIN=/path/to/pg/bin python3 hub/parity.py [--candidate ./target/debug/trame-hub]
 import argparse
+import base64
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from difflib import unified_diff
 from hashlib import sha256
-from http.client import HTTPSConnection
+from http.client import HTTPConnection, HTTPSConnection
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,12 @@ TABLES = (
     "udb_databases", "udb_properties",
 )
 CLOCK_FIELDS = {"at", "created_at", "updated_at", "last_touched", "done_at"}
+# per-run secrets and ids no change_log row ties together
+MASKED_FIELDS = {"token", "expires_at"}
+VISITOR_TAG = re.compile(r'"visitor_tag":"[0-9a-f]{8}"')
+LINK_TOKEN = "parity-page-link-token"
+SITE = "https://parity.sites.example"
+VISITOR = "visitor-parity-aaaaaaaa"
 UUID_TEXT = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.IGNORECASE)
 
 type Json = dict[str, Json] | list[Json] | str | int | float | bool | None
@@ -65,6 +72,7 @@ class Observation:
     body: Json
     state: Snapshot
     errors: list[str]
+    known: str | None = None
 
 
 def get_protocol() -> str:
@@ -171,6 +179,7 @@ def certificate(work: Path) -> CertificatePaths:
 @dataclass(frozen=True)
 class Hub:
     port: int
+    public_port: int
     psql: Path
     url: str
     tls: ssl.SSLContext
@@ -183,14 +192,18 @@ class Hub:
 
     def request(
         self, path: str, method: str = "GET", body: Json | bytes = None, token: str | None = "member",
-        protocol: str | None = "current",
+        protocol: str | None = "current", *, public: bool = False, headers: dict[str, str] | None = None,
     ) -> tuple[int, Json]:
-        headers = {"content-type": "application/json"}
+        headers = {"content-type": "application/json", **(headers or {})}
         if token is not None:
             headers["authorization"] = f"Bearer {self.tokens.get(token, token)}"
         if protocol is not None:
             headers["x-trame-protocol"] = self.protocol if protocol == "current" else protocol
-        connection = HTTPSConnection(HOST, self.port, timeout=5, context=self.tls)
+        # the public link listener is plain HTTP behind the front proxy
+        connection = (
+            HTTPConnection(HOST, self.public_port, timeout=5) if public
+            else HTTPSConnection(HOST, self.port, timeout=5, context=self.tls)
+        )
         try:
             payload = body if isinstance(body, bytes) or body is None else json.dumps(body)
             connection.request(method, path, payload, headers)
@@ -202,6 +215,61 @@ class Hub:
                 return response.status, {"non-json response": data.decode(errors="replace")}
         finally:
             connection.close()
+
+    def websocket(self, query: str, sends: Sequence[Json], replies: int, during: str | None = None) -> tuple[int, Json]:
+        """Opens /ws, sends `sends`, runs `during` SQL, then reads `replies` text messages (or the refused handshake)."""
+        raw = socket.create_connection((HOST, self.port), timeout=5)
+        with self.tls.wrap_socket(raw, server_hostname=HOST) as sock:
+            key = base64.b64encode(secrets.token_bytes(16)).decode()
+            sock.sendall((
+                f"GET /ws{query} HTTP/1.1\r\nHost: {HOST}:{self.port}\r\nUpgrade: websocket\r\n"
+                f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            ).encode())
+            data = b""
+            while b"\r\n\r\n" not in data:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            head, _, rest = data.partition(b"\r\n\r\n")
+            status = int(head.split(b" ", 2)[1])
+            if status != 101:
+                length = re.search(rb"(?i)content-length: *(\d+)", head)
+                while length and len(rest) < int(length[1]):
+                    rest += sock.recv(4096)
+                return status, cast(Json, json.loads(rest)) if rest else None
+            for message in sends:
+                payload = json.dumps(message).encode()
+                mask = secrets.token_bytes(4)
+                sock.sendall(bytes([0x81, 0x80 | len(payload)]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+            if during is not None:
+                self.query(during)
+            buffer = rest
+            received: list[Json] = []
+
+            def take(n: int) -> bytes:
+                nonlocal buffer
+                while len(buffer) < n:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        raise ConnectionError("websocket closed")
+                    buffer += chunk
+                out, buffer = buffer[:n], buffer[n:]
+                return out
+
+            while len(received) < replies:
+                first, second = take(2)
+                length = second & 0x7F
+                if length == 126:
+                    length = int.from_bytes(take(2))
+                elif length == 127:
+                    length = int.from_bytes(take(8))
+                payload = take(length)
+                if first & 0x0F == 0x1:
+                    received.append(cast(Json, json.loads(payload)))
+                elif first & 0x0F == 0x8:
+                    break
+            return 101, received
 
     def snapshot(self, after_rev: int) -> Snapshot:
         tables = ",".join(
@@ -219,15 +287,19 @@ class Hub:
 
 def boot_hub(
     stack: ExitStack, work: Path, base_url: str, psql: Path, label: str, command: list[str],
-    mint_command: list[str], paths: CertificatePaths, protocol: str,
+    mint_command: list[str], invite_command: list[str], paths: CertificatePaths, protocol: str,
 ) -> tuple[Hub, int]:
     run([
         psql, "-XqAt", "-v", "ON_ERROR_STOP=1", "-d", f"{base_url}/postgres",
         "-c", f"create database {label} template template0",
     ])
     tokens: dict[str, str] = {}
+    port = available_port()
+    public_port = available_port()
+    while public_port == port:
+        public_port = available_port()
     hub = Hub(
-        available_port(), psql, f"{base_url}/{label}", ssl.create_default_context(cafile=str(paths.ca)),
+        port, public_port, psql, f"{base_url}/{label}", ssl.create_default_context(cafile=str(paths.ca)),
         protocol, tokens, datetime.now(timezone.utc),
     )
     run([psql, "-XqAt", "-v", "ON_ERROR_STOP=1", "-d", hub.url, "-f", ROOT / "db/schema.sql"])
@@ -245,15 +317,15 @@ def boot_hub(
     after_rev = int(hub.query("select last_value from change_log_rev_seq;"))
 
     log = work / f"{label}.log"
-    public_port = available_port()
-    while public_port == hub.port:
-        public_port = available_port()
     env = {
         **os.environ,
         "DATABASE_URL": hub.url,
         "PORT": str(hub.port),
         "TRACKER_API_HOST": HOST,
         "TRACKER_API_PUBLIC_PORT": str(public_port),
+        "TRACKER_LINK_PORT": str(public_port),
+        "TRACKER_LINK_TLS": "0",
+        "TRACKER_LINK_WEB_DIR": str(ROOT / "app/web/dist-link"),
         "TRACKER_API_CERT": str(paths.cert),
         "TRACKER_API_KEY": str(paths.key),
         "TRACKER_FORMULA_PASSWORD": "",
@@ -278,6 +350,9 @@ def boot_hub(
         if hub.query(f"select user_id from devices where node_id='{node}' and not deleted;") != expected_user:
             raise RuntimeError(f"{label} token mint did not bind {node} to the expected user")
         tokens[node] = token
+    tokens["invited"] = run([*invite_command, "Invited", "invited"], env=env)
+    if hub.query("select u.role from devices d join users u on u.id = d.user_id where d.node_id = 'invited'") != "guest":
+        raise RuntimeError(f"{label} invite did not bind a new guest to its device")
     for index, (token_name, node) in enumerate((("unbound", "unbound"), ("revoked", "member"))):
         token = secrets.token_urlsafe(32)
         tokens[token_name] = token
@@ -309,29 +384,44 @@ def exercise(hub: Hub, after_rev: int) -> tuple[list[Observation], datetime, dat
     def case(
         name: str, path: str, expected: int, method: str = "GET", body: Json | bytes = None,
         token: str | None = "member", protocol: str | None = "current", *, entity: str | None = None,
-        rollback: bool = False, expected_error: str | None = None,
+        rollback: bool = False, expected_error: str | None = None, writes: tuple[str | None, str | None] | None = None,
+        public: bool = False, headers: dict[str, str] | None = None, mask: Sequence[str] = (),
+        known: str | None = None, send: Callable[[], tuple[int, Json]] | None = None,
     ) -> Json:
+        """One request; `writes` (actor, source) allows a write without a response id, `known` names a justified difference."""
         nonlocal previous
-        status, payload = hub.request(path, method, body, token, protocol)
+        if send is None:
+            status, payload = hub.request(path, method, body, token, protocol, public=public, headers=headers)
+        else:
+            status, payload = send()
         state = hub.snapshot(after_rev)
         errors = []
         if expected_error is not None and payload != {"error": expected_error}:
             errors.append(f"expected error {expected_error!r}, received {payload!r}")
+        changes = state["changes"][len(previous["changes"]):]
         if entity is not None:
-            changes = state["changes"][len(previous["changes"]):]
             if not changes or any(change["actor"] != MEMBER or change["source"] != "api" for change in changes):
                 errors.append("successful write must log the authenticated actor and api source")
             if not any(change["entity"] == entity and change["row_id"] == response_id(payload) for change in changes):
                 errors.append(f"successful write must return the {entity} UUID recorded in change_log")
+        elif writes is not None:
+            if not changes or any((change["actor"], change["source"]) != writes for change in changes):
+                errors.append(f"write must log actor and source {writes}")
         else:
             if state["rows"] != previous["rows"] or state["changes"] != previous["changes"]:
                 errors.append("request changed persisted rows or change_log")
             expected_revision = previous["revision"] + int(rollback)
             if state["revision"] != expected_revision:
                 errors.append(f"change_log identity sequence is {state['revision']}, expected {expected_revision}")
-        observations.append(Observation(name, expected, status, payload, state, errors))
+        shown = {k: "<masked>" if k in mask else v for k, v in payload.items()} if isinstance(payload, dict) else payload
+        observations.append(Observation(name, expected, status, shown, state, errors, known))
         previous = state
         return payload
+
+    def setup(sql: str) -> None:
+        nonlocal previous
+        hub.query(sql)
+        previous = hub.snapshot(after_rev)
 
     case("open health", "/health", 200, token=None, protocol=None)
     case("missing token", "/api/board", 401, token=None)
@@ -349,7 +439,10 @@ def exercise(hub: Hub, after_rev: int) -> tuple[list[Observation], datetime, dat
     case("POST to a read-only board", "/api/board", 200, "POST", {})
     case("minted device with implicit member binding", "/api/board", 200, token="mint-member")
     case("minted device with explicit guest binding", "/api/board", 403, token="mint-guest")
-    case("malformed page JSON", "/api/pages", 400, "POST", b'{"title":')
+    case(
+        "malformed page JSON", "/api/pages", 400, "POST", b'{"title":',
+        known="the parse error text: Bun's JSON parser, Rust's V8-style wording",
+    )
 
     # Resolving the missing home project allocates a change_log revision before content validation fails.
     case("write followed by 400", "/api/pages", 400, "POST", {
@@ -381,15 +474,160 @@ def exercise(hub: Hub, after_rev: int) -> tuple[list[Observation], datetime, dat
     case("formula disabled by default", properties_path, 400, "POST", {
         "name": "triple", "type": "formula", "config": {"expr": "n * 3"},
     }, expected_error="invalid formula: formulas are not evaluated on this hub")
+    sync_cases(case, hub, after_rev)
+    usage_cases(case)
+    comment_link_cases(case, page_id)
+    page_link_cases(case, setup, page_id)
+    websocket_cases(case, hub)
     return observations, hub.started_at, datetime.now(timezone.utc)
+
+
+type Case = Callable[..., Json]
+SYNC_PAGE = "00000000-0000-4000-8000-000000000401"
+
+
+def sync_page(title: str, updated_at: str, owner: str = MEMBER, page: str = SYNC_PAGE) -> Json:
+    return {
+        "mutationId": f"parity:pages:{title}", "entity": "pages", "id": page, "op": "upsert", "value": {
+            "id": page, "parent_id": None, "kind": "page", "title": title, "icon": None, "brief": "", "tags": [],
+            "client_id": None, "status": "open", "content": [], "color": None, "sort_key": "a0", "owner_id": owner,
+            "origin": "parity", "updated_at": updated_at, "deleted": False,
+        },
+    }
+
+
+def sync_cases(case: Case, hub: Hub, after_rev: int) -> None:
+    empty = {"cursor": None, "mutations": []}
+    case("sync without token", "/sync", 401, "POST", empty, token=None)
+    case("sync at an old protocol", "/sync", 400, "POST", empty, protocol=str(int(hub.protocol) - 1))
+    case("sync malformed body", "/sync", 400, "POST", b'{"cursor":')
+    case("sync without cursor", "/sync", 400, "POST", {"mutations": []})
+    case("sync without LWW envelope", "/sync", 400, "POST", {"cursor": 0, "mutations": [{
+        "mutationId": "m", "entity": "pages", "id": SYNC_PAGE, "op": "upsert", "value": {"id": SYNC_PAGE},
+    }]})
+    case("sync over the page limit", "/sync", 400, "POST", {"cursor": 0, "mutations": [], "limit": 5000})
+    case("sync member snapshot", "/sync", 200, "POST", empty)
+    bad = {
+        "mutationId": "parity:bad", "entity": "session_events", "id": "00000000-0000-4000-8000-000000000402",
+        "op": "upsert", "value": {
+            "id": "00000000-0000-4000-8000-000000000402", "session_id": "00000000-0000-4000-8000-0000000004ff",
+            "at": SEED_TIME, "summary": "x", "kind": "log", "origin": "parity", "updated_at": SEED_TIME, "deleted": False,
+        },
+    }
+    case(
+        "sync push of a bad mutation", "/sync", 200, "POST", {"cursor": None, "mutations": [bad]},
+        known="Bun answers 500: its raw savepoints don't survive a failed query under postgres.js;"
+        " Rust rejects the mutation alone and acks the rest, as the protocol says",
+    )
+    case("sync push, then a page of the log", "/sync", 200, "POST", {"cursor": after_rev, "mutations": [
+        sync_page("synced", "2026-07-16T10:00:00.000Z"),
+    ], "limit": 3}, writes=(MEMBER, "api"))
+    case("sync stale push still acks", "/sync", 200, "POST", {"cursor": None, "mutations": [
+        sync_page("stale", "2026-07-16T09:00:00.000Z"),
+    ]})
+    case("sync soft delete", "/sync", 200, "POST", {"cursor": after_rev, "mutations": [{
+        "mutationId": "parity:delete", "entity": "pages", "id": SYNC_PAGE, "op": "delete",
+        "value": {"updated_at": "2026-07-16T11:00:00.000Z"},
+    }], "limit": 2000}, writes=(MEMBER, "api"))
+    case("sync guest snapshot", "/sync", 200, "POST", empty, token="guest")
+    case("sync unbound snapshot", "/sync", 200, "POST", empty, token="unbound")
+    case("sync guest write refused", "/sync", 200, "POST", {"cursor": None, "mutations": [
+        sync_page("guest", "2026-07-16T12:00:00.000Z", MEMBER, "00000000-0000-4000-8000-000000000403"),
+    ]}, token="guest")
+    case(
+        "sync deleted guest snapshot", "/sync", 200, "POST", empty, token="deleted-guest",
+        known="Bun treats a deleted user as a member here; Rust gives it a guest's empty grants",
+    )
+
+
+def usage_cases(case: Case) -> None:
+    rows = [
+        {"d": "2026-10-01", "p": None, "r": "acme", "a": "claude", "m": None, "prompts": 5, "tokens": 0},
+        {"d": "2026-10-02", "p": None, "r": "acme", "a": "claude", "m": "gpt", "prompts": 2, "tokens": 900},
+        {"d": "2026-10-02", "p": None, "r": "acme", "a": "claude", "m": "gpt", "prompts": 3, "tokens": 100},
+    ]
+    case("usage without token", "/usage?since=2026-01-01", 401, token=None, protocol=None)
+    case("usage for a guest", "/usage?since=2026-01-01", 403, token="guest", protocol=None)
+    case("usage with a bad day", "/usage?since=2026-1-01", 400, protocol=None)
+    case("usage with a negative count", "/usage", 400, "PUT", {"from": "2026-10-01", "rows": [rows[0] | {"prompts": -1}]},
+         protocol=None)
+    case("usage store", "/usage", 200, "PUT", {"from": "2026-10-01", "rows": rows}, token="mint-member", protocol=None)
+    case("usage from the user's other devices", "/usage?since=2026-09-01", 200, protocol=None)
+
+
+def comment_link_cases(case: Case, page_id: str) -> None:
+    mint = {"page_id": page_id, "origins": [SITE]}
+    link = case("comment link mint", "/api/comment-links", 200, "POST", mint, protocol=None, mask=("id",))
+    case("comment link mint by a guest", "/api/comment-links", 403, "POST", mint, token="guest", protocol=None)
+    case("comment link with a path origin", "/api/comment-links", 400, "POST", mint | {"origins": [f"{SITE}/x"]},
+         protocol=None)
+    case("comment link with a zero ttl", "/api/comment-links", 400, "POST", mint | {"ttl_days": 0}, protocol=None)
+    token = cast(dict[str, str], link)["token"]
+
+    def public(name: str, path: str, expected: int, method: str = "GET", body: Json = None, **headers: str) -> Json:
+        return case(name, path, expected, method, body, None, None, public=True, headers={
+            "origin": SITE, "x-hc-link": token, "x-hc-visitor": VISITOR, **headers,
+        }, writes=(None, "link") if expected == 200 and method == "POST" else None)
+
+    public("comment link preflight", "/l/c/threads", 204, "OPTIONS")
+    public("comment link preflight from a foreign origin", "/l/c/threads", 403, "OPTIONS", origin="https://evil.example")
+    public("comment link unknown token", "/l/c/threads", 401, **{"x-hc-link": "nope"})
+    public("comment link foreign origin", "/l/c/threads", 403, origin="https://evil.example")
+    comment = {
+        "block_id": "html:abc123def456", "anchor": "§ Model", "body": "from a visitor", "name": "Carlo",
+        "meta": {"html": {"quote": "price_lines", "heading": "Model"}},
+    }
+    public("comment link without visitor", "/l/c/comments", 400, "POST", comment, **{"x-hc-visitor": "short"})
+    public("comment link post", "/l/c/comments", 200, "POST", comment)
+    public("comment link threads", "/l/c/threads", 200)
+    public("comment link resolve", "/l/c/threads/resolve", 200, "POST", {"block_id": "html:abc123def456", "resolved": True})
+    case("comment link revoke", f"/api/comment-links/{cast(dict[str, str], link)['id']}", 200, "DELETE",
+         protocol=None, mask=("revoked",))
+    public("comment link after revoke", "/l/c/threads", 401)
+
+
+def page_link_cases(case: Case, setup: Callable[[str], None], page_id: str) -> None:
+    token_hash = sha256(LINK_TOKEN.encode()).hexdigest()
+    setup(f"insert into page_links (page_id, token_hash, origin) values ('{page_id}', '{token_hash}', 'parity')")
+    entry = re.search(r'src="/l/assets/([^"]+\.js)"', (ROOT / "app/web/dist-link/link.html").read_text())
+    if entry is None:
+        raise RuntimeError("app/web/dist-link/link.html names no entry script: run just link-build")
+    case("page link", f"/l/{LINK_TOKEN}", 200, token=None, protocol=None, public=True)
+    case("page link outside its subtree", f"/l/{LINK_TOKEN}/p/{MISSING}", 404, token=None, protocol=None, public=True)
+    case("page link unknown token", "/l/parity-unknown", 404, token=None, protocol=None, public=True)
+    case("page link viewer entry", f"/l/assets/{entry[1]}", 200, token=None, protocol=None, public=True)
+    case("page link missing asset", "/l/assets/nope.js", 404, token=None, protocol=None, public=True)
+
+
+def websocket_cases(case: Case, hub: Hub) -> None:
+    def ws(query: str, sends: Sequence[Json], replies: int, during: str | None = None) -> Callable[[], tuple[int, Json]]:
+        return lambda: hub.websocket(query, sends, replies, during)
+
+    head = int(hub.query("select coalesce(max(rev), 0) from change_log"))
+    member = f"?token={hub.tokens['member']}"
+    case("websocket without upgrade", "/ws", 426, token=None, protocol=None)
+    case("websocket with a bad token", "/ws", 401, send=ws("?token=nope", [], 0))
+    case("websocket stale hello", "/ws", 101, send=ws(member, [{"type": "hello", "cursor": 0}], 1))
+    case("websocket current hello, then ping", "/ws", 101,
+         send=ws(member, [{"type": "hello", "cursor": head}, {"type": "ping"}], 1))
+    case("websocket nudge after a write", "/ws", 101, writes=(None, None), send=ws(
+        f"?token={hub.tokens['guest']}", [{"type": "ping"}], 2,
+        "insert into pages (id, title, origin) values ('00000000-0000-4000-8000-000000000404', 'ws', 'parity')",
+    ))
 
 
 def normalize(value: Json, aliases: dict[str, str], start_time: datetime, end_time: datetime, key: str = "") -> Json:
     if isinstance(value, dict):
-        return {aliases.get(k, k): normalize(v, aliases, start_time, end_time, k) for k, v in value.items()}
+        return {
+            aliases.get(k, k): "<masked>" if k == "visitor_tag" else normalize(v, aliases, start_time, end_time, k)
+            for k, v in value.items()
+        }
     if isinstance(value, list):
         return [normalize(item, aliases, start_time, end_time, key) for item in value]
     if isinstance(value, str):
+        if key in MASKED_FIELDS:
+            return "<masked>"
+        value = VISITOR_TAG.sub('"visitor_tag":"<masked>"', value)
         if key in CLOCK_FIELDS:
             try:
                 stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -433,7 +671,7 @@ type Trace = tuple[list[Observation], datetime, datetime]
 def compare(bun: Trace, candidate: Trace) -> bool:
     bun_cases, bun_start, bun_end = bun
     candidate_cases, candidate_start, candidate_end = candidate
-    failed = 0
+    failed = known = 0
     for reference, actual in zip(bun_cases, candidate_cases, strict=True):
         expected_json = dump(canonical(reference, bun_start, bun_end))
         actual_json = dump(canonical(actual, candidate_start, candidate_end))
@@ -445,15 +683,25 @@ def compare(bun: Trace, candidate: Trace) -> bool:
         if expected_json == actual_json and not errors:
             print(f"PASS {reference.name}")
             continue
-        failed += 1
-        print(f"FAIL {reference.name}")
+        # a documented difference, explained in hub/PARITY.md
+        if reference.known is not None:
+            known += 1
+            print(f"KNOWN {reference.name}: {reference.known}")
+        else:
+            failed += 1
+            print(f"FAIL {reference.name}")
         for error in errors:
             print(f"  {error}")
-        for line in unified_diff(
+        diff = list(unified_diff(
             expected_json.splitlines(), actual_json.splitlines(), "Bun", "candidate", n=2, lineterm="",
-        ):
+        ))
+        # a known difference shows its first lines only
+        shown = diff[:12] if reference.known is not None else diff
+        for line in shown:
             print(line)
-    print(f"{len(bun_cases) - failed}/{len(bun_cases)} cases passed")
+        if len(shown) < len(diff):
+            print(f"  ... {len(diff) - len(shown)} more diff lines")
+    print(f"{len(bun_cases) - failed - known}/{len(bun_cases)} cases passed, {known} known differences")
     return failed == 0
 
 
@@ -479,10 +727,12 @@ def main() -> int:
         paths = certificate(work)
         psql = pg_bin / "psql"
         bun = boot_hub(
-            stack, work, base_url, psql, "bun", baseline_command, [*baseline_command, "mint"], paths, protocol,
+            stack, work, base_url, psql, "bun", baseline_command, [*baseline_command, "mint"],
+            [*baseline_command, "invite"], paths, protocol,
         )
         candidate = boot_hub(
-            stack, work, base_url, psql, "candidate", candidate_command, candidate_mint, paths, protocol,
+            stack, work, base_url, psql, "candidate", candidate_command, candidate_mint,
+            [*candidate_command, "invite"], paths, protocol,
         )
         return 0 if compare(exercise(*bun), exercise(*candidate)) else 1
 

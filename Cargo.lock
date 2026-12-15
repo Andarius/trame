@@ -6668,6 +6668,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "chrono",
+ "futures-util",
  "hyper",
  "hyper-util",
  "postgres",
@@ -6676,6 +6678,9 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "tower",
+ "trame-core",
  "trame-local",
  "trame-protocol",
 ]

@@ -1,51 +1,84 @@
-use crate::auth;
+use crate::{
+    auth::{self, Caller},
+    comment_links::{self, Gate, Limiter},
+    links::Bundle,
+    realtime::{self, Realtime},
+    sync, usage,
+};
 use anyhow::Result;
 use axum::{
     Json, Router,
-    body::{Body, to_bytes},
-    extract::{Path, State},
-    http::{HeaderMap, Request, StatusCode},
+    body::{Body, Bytes, to_bytes},
+    extract::{FromRequestParts as _, Path, Query, State, ws::WebSocketUpgrade},
+    http::{HeaderMap, Method, Request, StatusCode, request::Parts},
     response::{IntoResponse, Response},
-    routing::{any, get},
+    routing::{any, get, post},
 };
 use postgres::{Client, Config, NoTls};
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::sync::Semaphore;
 use trame_local::{artifacts, db::Db, routes, udb::formula::Executor};
 
-struct Hub {
+pub(crate) struct Hub {
     database: Config,
     idle: Mutex<Vec<Client>>,
     slots: Arc<Semaphore>,
     formula: Executor,
+    pub(crate) realtime: Realtime,
+    links: Option<Bundle>,
+    limiter: Limiter,
+}
+
+impl Hub {
+    /// A hub on one connection pool; `links` is the built link viewer, if any.
+    pub(crate) fn new(
+        database: Config,
+        client: Client,
+        formula: Executor,
+        links: Option<Bundle>,
+        limits: &[(usize, Duration)],
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            database,
+            idle: Mutex::new(vec![client]),
+            slots: Arc::new(Semaphore::new(4)),
+            formula,
+            realtime: Realtime::new(),
+            links,
+            limiter: Limiter::new(limits),
+        })
+    }
 }
 
 type Reply = (u16, Value);
 
-/// The member API, and the public link listener's router (`/l/a/<token>` only), on one connection pool.
-pub(crate) fn routers(database: Config, client: Client, formula: Executor) -> (Router, Router) {
-    let hub = Arc::new(Hub {
-        database,
-        idle: Mutex::new(vec![client]),
-        slots: Arc::new(Semaphore::new(4)),
-        formula,
-    });
+/// The member API, and the public link listener's router (`/l/*`).
+pub(crate) fn routers(hub: &Arc<Hub>) -> (Router, Router) {
     let links = Router::new()
         .route("/l/a/{token}", get(shared_artifact))
-        .with_state(Arc::clone(&hub));
+        .route("/l/assets/{*path}", get(asset))
+        .route("/l/c/{*rest}", any(comment_link))
+        .route("/l/{token}", get(link_page))
+        .route("/l/{token}/p/{page}", get(link_page))
+        .fallback(async || (StatusCode::NOT_FOUND, "not found"))
+        .with_state(Arc::clone(hub));
     let api = Router::new()
         .route(
             "/health",
             get(async || Json(json!({"ok":true,"protocol":trame_protocol::registry().version}))),
         )
+        .route("/sync", post(sync_route))
+        .route("/usage", get(usage_route).put(usage_route))
+        .route("/ws", get(ws))
         .route("/api/{*path}", any(api))
         .route("/api", any(api))
         .route("/api/", any(api))
-        .with_state(hub);
+        .with_state(Arc::clone(hub));
     (api, links)
 }
 
@@ -58,49 +91,105 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
+fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
 fn error(status: u16, message: &str) -> Reply {
     (status, json!({"error":message}))
 }
 
-async fn parse_body(method: &str, path: &str, body: Body) -> Result<Value, Reply> {
-    if !routes::hub_parses_json(method, path) {
-        return Ok(Value::Null);
-    }
-    let bytes = tokio::time::timeout(Duration::from_secs(30), to_bytes(body, 128 * 1024 * 1024))
-        .await
-        .map_err(|_| error(408, "request body timed out"))?
-        .map_err(|_| error(413, "request body unavailable or too large"))?;
-    routes::parse_hub_body(method, path, &bytes)
+fn respond((status, body): Reply) -> Response {
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(body)).into_response()
 }
 
-fn dispatch(db: &mut Db, token: &str, req: Request<Body>) -> Result<Reply> {
-    let (request, body) = req.into_parts();
+fn respond_with(reply: Reply, headers: &[(&'static str, String)]) -> Response {
+    let mut response = respond(reply);
+    for (name, value) in headers {
+        if let Ok(value) = value.parse() {
+            response.headers_mut().insert(*name, value);
+        }
+    }
+    response
+}
+
+#[expect(clippy::print_stderr, reason = "stderr is the container log")]
+fn failed(e: &anyhow::Error) -> Reply {
+    eprintln!("hub: {e:#}");
+    error(500, &e.to_string())
+}
+
+/// A 500 for anonymous callers: the detail goes to the log only.
+#[expect(clippy::print_stderr, reason = "stderr is the container log")]
+fn failed_public(e: &anyhow::Error) -> Reply {
+    eprintln!("hub: {e:#}");
+    error(500, "internal error")
+}
+
+const API_BODY_LIMIT: usize = 128 * 1024 * 1024;
+const PUBLIC_BODY_LIMIT: usize = 64 * 1024;
+
+/// Reads a request body of at most `limit` bytes before any database slot is taken.
+async fn read_body(body: Body, limit: usize) -> Result<Bytes, Reply> {
+    tokio::time::timeout(Duration::from_secs(30), to_bytes(body, limit))
+        .await
+        .map_err(|_| error(408, "request body timed out"))?
+        .map_err(|_| error(413, "request body unavailable or too large"))
+}
+
+/// A body read like Hono's `c.req.json().catch(() => null)`.
+fn json_or_null(bytes: &[u8]) -> Value {
+    serde_json::from_slice(bytes).unwrap_or(Value::Null)
+}
+
+fn protocol_mismatch(headers: &HeaderMap) -> Option<Reply> {
+    let version = trame_protocol::registry().version;
+    let protocol = header(headers, "x-trame-protocol").unwrap_or("none");
+    (protocol != version.to_string()).then(|| {
+        error(
+            400,
+            &format!("protocol mismatch: server speaks {version}, client sent {protocol}"),
+        )
+    })
+}
+
+/// An /api body parsed before the slot was taken; its error answers only once the caller is known.
+enum Payload {
+    Core(Result<Value, Reply>),
+    Link(comment_links::Route, Result<Value, Reply>),
+}
+
+fn dispatch(db: &mut Db, token: &str, request: &Parts, body: Payload) -> Result<Reply> {
     let Some(caller) = auth::lookup(&mut db.client, token)? else {
         return Ok(error(401, "invalid or missing token"));
     };
-    let version = trame_protocol::registry().version;
-    let protocol = request
-        .headers
-        .get("x-trame-protocol")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("none");
-    if protocol != version.to_string() {
-        return Ok(error(
-            400,
-            &format!("protocol mismatch: server speaks {version}, client sent {protocol}"),
-        ));
+    let core_body = match body {
+        // comment links take any bound device, at any protocol version
+        Payload::Link(route, body) => {
+            return match body {
+                Ok(body) => comment_links::api(db, &caller, &route, &body),
+                Err(reply) => Ok(reply),
+            };
+        }
+        Payload::Core(body) => body,
+    };
+    if let Some(reply) = protocol_mismatch(&request.headers) {
+        return Ok(reply);
     }
     let Some(member) = caller.member else {
         return Ok(error(403, "the hub /api is for members only"));
     };
-    let path = request.uri.path();
-    let method = request.method.as_str();
-    let body = match tokio::runtime::Handle::current().block_on(parse_body(method, path, body)) {
+    let body = match core_body {
         Ok(body) => body,
         Err(reply) => return Ok(reply),
     };
-
+    let path = request.uri.path();
+    let method = request.method.as_str();
     db.origin = caller.node;
+    if !matches!(method, "GET" | "HEAD") {
+        crate::sync::serialize_writes(db)?;
+    }
     db.client.query_one(
         "SELECT set_config('trame.source','api',true), set_config('trame.actor',$1,true)",
         &[&member],
@@ -112,14 +201,18 @@ fn dispatch(db: &mut Db, token: &str, req: Request<Body>) -> Result<Reply> {
 }
 
 /// Runs `work` on a pooled connection, off the async runtime.
-async fn with_db<T: Send + 'static>(
+pub(crate) async fn with_db<T: Send + 'static>(
     hub: Arc<Hub>,
     work: impl FnOnce(&mut Db) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let slot = Arc::clone(&hub.slots).acquire_owned().await?;
     tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        let idle = hub.idle.lock().unwrap().pop();
+        let idle = hub
+            .idle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop();
         let client = match idle {
             Some(client) if !client.is_closed() => client,
             _ => hub.database.connect(NoTls)?,
@@ -127,38 +220,275 @@ async fn with_db<T: Send + 'static>(
         let mut db = Db::for_hub(client, String::new(), hub.formula.clone());
         let out = work(&mut db);
         if out.is_ok() {
-            hub.idle.lock().unwrap().push(db.client);
+            hub.idle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(db.client);
         }
         out
     })
     .await?
 }
 
-async fn request(hub: Arc<Hub>, request: Request<Body>) -> Result<Reply> {
-    let Some(token) = bearer(request.headers()).map(str::to_owned) else {
-        return Ok(error(401, "invalid or missing token"));
+async fn api(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Response {
+    let (parts, body) = req.into_parts();
+    let Some(token) = bearer(&parts.headers).map(str::to_owned) else {
+        return respond(error(401, "invalid or missing token"));
     };
-    with_db(hub, move |db| {
+    let (method, path) = (parts.method.as_str(), parts.uri.path());
+    // the body is read and parsed before a slot is taken; its errors answer after auth
+    let body = if let Some(route) = comment_links::route(method, path) {
+        let body = read_body(body, API_BODY_LIMIT)
+            .await
+            .map(|b| json_or_null(&b));
+        Payload::Link(route, body)
+    } else if routes::hub_parses_json(method, path) {
+        let body = match read_body(body, API_BODY_LIMIT).await {
+            Ok(bytes) => routes::parse_hub_body(method, path, &bytes),
+            Err(reply) => Err(reply),
+        };
+        Payload::Core(body)
+    } else {
+        Payload::Core(Ok(Value::Null))
+    };
+    let reply = with_db(hub, move |db| {
         db.transaction_if(
-            |db| dispatch(db, &token, request),
+            |db| dispatch(db, &token, &parts, body),
             |(status, _)| *status < 400,
         )
     })
-    .await
+    .await;
+    respond(reply.unwrap_or_else(|e| failed(&e)))
+}
+
+fn authed(db: &mut Db, token: &str) -> Result<Result<Caller, Reply>> {
+    Ok(auth::lookup(&mut db.client, token)?.ok_or_else(|| error(401, "invalid or missing token")))
+}
+
+async fn sync_route(State(hub): State<Arc<Hub>>, headers: HeaderMap, body: Body) -> Response {
+    let Some(token) = bearer(&headers).map(str::to_owned) else {
+        return respond(error(401, "invalid or missing token"));
+    };
+    let body = read_body(body, API_BODY_LIMIT).await;
+    let reply = with_db(hub, move |db| {
+        let caller = match authed(db, &token)? {
+            Ok(caller) => caller,
+            Err(reply) => return Ok(reply),
+        };
+        if let Some(reply) = protocol_mismatch(&headers) {
+            return Ok(reply);
+        }
+        let body = match body {
+            Ok(bytes) => json_or_null(&bytes),
+            Err(reply) => return Ok(reply),
+        };
+        match sync::parse(&body) {
+            Ok(request) => Ok((200, sync::handle(db, &caller, &request)?)),
+            Err(issue) => Ok(error(400, &format!("invalid sync request: {issue}"))),
+        }
+    })
+    .await;
+    respond(reply.unwrap_or_else(|e| failed(&e)))
+}
+
+async fn usage_route(
+    State(hub): State<Arc<Hub>>,
+    method: Method,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let Some(token) = bearer(&headers).map(str::to_owned) else {
+        return respond(error(401, "invalid or missing token"));
+    };
+    let put = method == Method::PUT;
+    let body = if put {
+        read_body(body, API_BODY_LIMIT)
+            .await
+            .map(|b| json_or_null(&b))
+    } else {
+        Ok(Value::Null)
+    };
+    let reply = with_db(hub, move |db| {
+        let caller = match authed(db, &token)? {
+            Ok(caller) => caller,
+            Err(reply) => return Ok(reply),
+        };
+        let (Some(user), node) = (caller.member, caller.node) else {
+            return Ok(error(403, "usage is for members only"));
+        };
+        if !put {
+            let since = query.get("since").map_or("", String::as_str);
+            if !crate::validate::is_day(since) {
+                return Ok(error(400, "since must be YYYY-MM-DD"));
+            }
+            return Ok((200, usage::get(db, &node, &user, since)?));
+        }
+        let body = match body {
+            Ok(body) => body,
+            Err(reply) => return Ok(reply),
+        };
+        match usage::parse(&body) {
+            Ok(rows) => Ok((200, json!({"stored": usage::put(db, &node, &user, &rows)?}))),
+            Err(issue) => Ok(error(400, &format!("invalid usage: {issue}"))),
+        }
+    })
+    .await;
+    respond(reply.unwrap_or_else(|e| failed(&e)))
+}
+
+// Browsers can't set headers on a WebSocket: the token rides the query, checked before the upgrade.
+async fn ws(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Response {
+    let (mut parts, _) = req.into_parts();
+    let upgrade = header(&parts.headers, "upgrade").map(str::to_ascii_lowercase);
+    if upgrade.as_deref() != Some("websocket") {
+        return respond(error(426, "websocket endpoint"));
+    }
+    let token = Query::<HashMap<String, String>>::try_from_uri(&parts.uri)
+        .ok()
+        .and_then(|q| q.0.get("token").cloned())
+        .unwrap_or_default();
+    let caller = with_db(Arc::clone(&hub), move |db| {
+        auth::lookup(&mut db.client, &token)
+    })
+    .await;
+    let node = match caller {
+        Ok(Some(caller)) => caller.node,
+        Ok(None) => return respond(error(401, "invalid or missing token")),
+        Err(e) => return respond(failed_public(&e)),
+    };
+    match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+        Ok(upgrade) => upgrade.on_upgrade(move |socket| realtime::run(hub, socket, node)),
+        Err(_) => respond(error(400, "websocket upgrade failed")),
+    }
+}
+
+fn html(status: StatusCode, body: String) -> Response {
+    (status, [("content-type", "text/html; charset=UTF-8")], body).into_response()
+}
+
+const GONE: &str = "<!doctype html><p>This link doesn't exist or was revoked.</p>";
+
+async fn link_page(
+    State(hub): State<Arc<Hub>>,
+    Path(params): Path<HashMap<String, String>>,
+) -> Response {
+    let Some(token) = params.get("token").cloned() else {
+        return html(StatusCode::NOT_FOUND, GONE.into());
+    };
+    let page = params.get("page").cloned();
+    let shell = with_db(Arc::clone(&hub), move |db| {
+        let Some(bundle) = hub.links.as_ref() else {
+            anyhow::bail!("link viewer bundle not installed");
+        };
+        crate::links::page(db, bundle, &token, page.as_deref())
+    })
+    .await;
+    match shell {
+        Ok(Some(shell)) => html(StatusCode::OK, shell),
+        Ok(None) => html(StatusCode::NOT_FOUND, GONE.into()),
+        Err(e) => {
+            failed(&e);
+            html(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "<!doctype html><p>Something went wrong.</p>".into(),
+            )
+        }
+    }
+}
+
+// hashed filenames: safe to cache forever
+async fn asset(State(hub): State<Arc<Hub>>, Path(path): Path<String>) -> Response {
+    let found = hub.links.as_ref().and_then(|b| b.asset(&path));
+    match found {
+        Some((kind, bytes)) => (
+            [
+                ("content-type", kind),
+                ("cache-control", "public, max-age=31536000, immutable"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+/// Public html-comments routes under /l/c: CORS-gated per link origins, the token in `x-hc-link`.
+async fn comment_link(
+    State(hub): State<Arc<Hub>>,
+    Path(rest): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let origin = header(&headers, "origin").unwrap_or("").to_owned();
+    if method == Method::OPTIONS {
+        let probe = origin.clone();
+        return match with_db(hub, move |db| comment_links::origin_known(db, &probe)).await {
+            Ok(true) => {
+                let mut response = StatusCode::NO_CONTENT.into_response();
+                for (name, value) in comment_links::cors(&origin) {
+                    if let Ok(value) = value.parse() {
+                        response.headers_mut().insert(name, value);
+                    }
+                }
+                response
+            }
+            Ok(false) => StatusCode::FORBIDDEN.into_response(),
+            Err(e) => respond(failed_public(&e)),
+        };
+    }
+    let action = match (method.as_str(), rest.as_str()) {
+        ("GET", "threads") => "threads",
+        ("POST", "comments") => "comments",
+        ("POST", "threads/resolve") => "resolve",
+        _ => return (StatusCode::NOT_FOUND, "not found").into_response(),
+    };
+    let body = if action == "threads" {
+        Value::Null
+    } else {
+        match read_body(body, PUBLIC_BODY_LIMIT).await {
+            Ok(bytes) => json_or_null(&bytes),
+            Err(reply) => return respond(reply),
+        }
+    };
+    let token = header(&headers, "x-hc-link").map(str::to_owned);
+    let visitor = header(&headers, "x-hc-visitor").unwrap_or("").to_owned();
+    let cors = comment_links::cors(&origin);
+    let outcome = with_db(Arc::clone(&hub), move |db| {
+        let link = match comment_links::gate(db, token.as_deref(), &origin)? {
+            Gate::Open(link) => link,
+            Gate::Closed(reply) => return Ok((reply, false)),
+        };
+        if method == Method::POST && !hub.limiter.allow(&link.id) {
+            return Ok((
+                error(429, "too many comments on this page, slow down"),
+                true,
+            ));
+        }
+        let reply = match action {
+            "threads" => comment_links::threads(db, &link)?,
+            "comments" => comment_links::comment(db, &link, &visitor, &body)?,
+            _ => comment_links::resolve(db, &link, &body)?,
+        };
+        Ok((reply, true))
+    })
+    .await;
+    match outcome {
+        Ok((reply, true)) => respond_with(reply, &cors),
+        Ok((reply, false)) => respond(reply),
+        Err(e) => respond(failed_public(&e)),
+    }
 }
 
 // public: the token is the capability; any miss is the same 404
-#[expect(clippy::print_stderr, reason = "stderr is the container log")]
 async fn shared_artifact(State(hub): State<Arc<Hub>>, Path(token): Path<String>) -> Response {
     let page = with_db(hub, move |db| trame_local::artifact_links::page(db, &token)).await;
     let (status, body) = match page {
         Ok(Some(html)) => (StatusCode::OK, html),
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            "<!doctype html><p>This link doesn't exist or was revoked.</p>".to_owned(),
-        ),
-        Err(error) => {
-            eprintln!("link: {error:#}");
+        Ok(None) => (StatusCode::NOT_FOUND, GONE.to_owned()),
+        Err(e) => {
+            failed(&e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "<!doctype html><p>Something went wrong.</p>".to_owned(),
@@ -177,13 +507,6 @@ async fn shared_artifact(State(hub): State<Arc<Hub>>, Path(token): Path<String>)
         body,
     )
         .into_response()
-}
-
-async fn api(State(hub): State<Arc<Hub>>, req: Request<Body>) -> (StatusCode, Json<Value>) {
-    let (status, body) = request(hub, req)
-        .await
-        .unwrap_or_else(|e| error(500, &e.to_string()));
-    (StatusCode::from_u16(status).unwrap(), Json(body))
 }
 
 #[cfg(test)]
