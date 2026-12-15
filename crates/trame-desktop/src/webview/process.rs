@@ -40,7 +40,12 @@ impl Worker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
-        drop(dir);
+        // AppKit faults if its executable goes before launch: the macOS helper removes its own copy
+        if cfg!(target_os = "macos") {
+            let _ = dir.keep();
+        } else {
+            drop(dir);
+        }
         let stdout = child.stdout.take().context("missing worker stdout")?;
         let stdin = child.stdin.take().context("missing worker stdin")?;
         let (tx, rx) = mpsc::channel();
@@ -66,7 +71,7 @@ impl Worker {
             let status = child.wait();
             eprintln!("WebKit helper stopped: {status:?}");
             let _ = events.send_blocking(Event::Closed(
-                "WebKitGTK could not keep the preview open".into(),
+                "WebKit could not keep the preview open".into(),
                 app,
             ));
         });

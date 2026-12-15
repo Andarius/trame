@@ -113,8 +113,7 @@ if [[ "$platform" == Darwin/arm64 ]]; then
     bash crates/trame-desktop/scripts/build-hermes.sh
     npm ci --prefix crates/trame-desktop/ui --no-audit --no-fund
     plugins_bundle
-    # rich previews still need a WKWebView port: the app offers source and Open in browser
-    cargo build -p trame-desktop --release --locked --no-default-features --features wasm-plugins
+    cargo build -p trame-desktop --release --locked
     bash scripts/macos-app.sh "$package" "$(awk -F '"' '/^version[[:space:]]*=/ { print $2; exit }' crates/trame-local/Cargo.toml)"
     mkdir -p dist/macos
     cp target/release/tramecli dist/macos/tramecli

@@ -275,8 +275,8 @@ jobs:
       - name: Hermes static libraries
         run: brew install ninja && JOBS=4 bash crates/trame-desktop/scripts/build-hermes.sh
 
-      - name: Desktop app clippy and tests (no webview on macOS yet)
+      - name: Desktop app clippy and tests
         run: |
           npm ci --prefix crates/trame-desktop/ui --no-audit --no-fund
-          cargo clippy -p trame-desktop -p trame-desktop-shell --no-default-features --features wasm-plugins --all-targets --locked -- -D warnings
-          cargo test -p trame-desktop -p trame-desktop-shell --no-default-features --features wasm-plugins --locked
+          cargo clippy -p trame-desktop -p trame-desktop-shell --all-targets --locked -- -D warnings
+          cargo test -p trame-desktop -p trame-desktop-shell --locked

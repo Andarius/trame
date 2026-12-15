@@ -56,9 +56,9 @@ struct Answer {
 }
 
 struct State {
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     tx: Option<std::sync::mpsc::Sender<super::Command>>,
-    #[cfg_attr(not(all(target_os = "linux", feature = "webview")), allow(dead_code))]
+    #[cfg_attr(not(webview_helper), allow(dead_code))]
     token: u64,
     focused: Cell<bool>,
     hovered: Cell<bool>,
@@ -84,7 +84,7 @@ fn mask(button: u8) -> u8 {
 }
 
 impl AppInput {
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     pub(super) fn new(
         tx: std::sync::mpsc::Sender<super::Command>,
         token: u64,
@@ -95,20 +95,20 @@ impl AppInput {
 
     /// A page without a helper: input goes nowhere.
     pub(super) fn detached() -> Self {
-        #[cfg(all(target_os = "linux", feature = "webview"))]
+        #[cfg(webview_helper)]
         return Self::with(None, 0, false);
-        #[cfg(not(all(target_os = "linux", feature = "webview")))]
+        #[cfg(not(webview_helper))]
         Self(Rc::new(State::new(0, false)))
     }
 
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     fn with(tx: Option<std::sync::mpsc::Sender<super::Command>>, token: u64, trace: bool) -> Self {
         let mut state = State::new(token, trace);
         state.tx = tx;
         Self(Rc::new(state))
     }
 
-    #[cfg(all(target_os = "linux", feature = "webview"))]
+    #[cfg(webview_helper)]
     fn send(&self, command: super::Command) {
         if let Some(tx) = &self.0.tx {
             let _ = tx.send(command);
@@ -131,25 +131,25 @@ impl AppInput {
         let Some(key) = keys::key(keystroke) else {
             return;
         };
-        #[cfg(all(target_os = "linux", feature = "webview"))]
+        #[cfg(webview_helper)]
         self.send(super::Command::Keystroke {
             id: self.0.token,
             key,
             paste,
             seq: self.next_seq(),
         });
-        #[cfg(not(all(target_os = "linux", feature = "webview")))]
+        #[cfg(not(webview_helper))]
         let _ = (key, paste, self.next_seq());
     }
 
     fn text(&self, text: &str) {
-        #[cfg(all(target_os = "linux", feature = "webview"))]
+        #[cfg(webview_helper)]
         self.send(super::Command::Text {
             id: self.0.token,
             text: text.into(),
             seq: self.next_seq(),
         });
-        #[cfg(not(all(target_os = "linux", feature = "webview")))]
+        #[cfg(not(webview_helper))]
         let _ = (self, text);
     }
 
@@ -160,7 +160,7 @@ impl AppInput {
         } else {
             buttons & !mask(button)
         });
-        #[cfg(all(target_os = "linux", feature = "webview"))]
+        #[cfg(webview_helper)]
         self.send(super::Command::Button {
             id: self.0.token,
             press,
@@ -170,30 +170,30 @@ impl AppInput {
             mods: keys::modifiers(modifiers),
             seq: self.next_seq(),
         });
-        #[cfg(not(all(target_os = "linux", feature = "webview")))]
+        #[cfg(not(webview_helper))]
         let _ = (at, modifiers);
     }
 
     fn motion(&self, at: Point<Pixels>, modifiers: Modifiers) {
-        #[cfg(all(target_os = "linux", feature = "webview"))]
+        #[cfg(webview_helper)]
         self.send(super::Command::Motion {
             id: self.0.token,
             x: at.x.into(),
             y: at.y.into(),
             mods: keys::modifiers(modifiers),
         });
-        #[cfg(not(all(target_os = "linux", feature = "webview")))]
+        #[cfg(not(webview_helper))]
         let _ = (self, at, modifiers);
     }
 
     fn leave(&self, at: Point<Pixels>) {
-        #[cfg(all(target_os = "linux", feature = "webview"))]
+        #[cfg(webview_helper)]
         self.send(super::Command::Leave {
             id: self.0.token,
             x: at.x.into(),
             y: at.y.into(),
         });
-        #[cfg(not(all(target_os = "linux", feature = "webview")))]
+        #[cfg(not(webview_helper))]
         let _ = (self, at);
     }
 
@@ -206,7 +206,7 @@ impl AppInput {
                 -f32::from(p.y) / PIXELS_PER_STEP,
             ),
         };
-        #[cfg(all(target_os = "linux", feature = "webview"))]
+        #[cfg(webview_helper)]
         self.send(super::Command::Scroll {
             id: self.0.token,
             x: at.x.into(),
@@ -216,13 +216,13 @@ impl AppInput {
             mods: keys::modifiers(modifiers),
             seq: self.next_seq(),
         });
-        #[cfg(not(all(target_os = "linux", feature = "webview")))]
+        #[cfg(not(webview_helper))]
         let _ = (self, at, dx, dy, modifiers);
     }
 
     fn set_focused(&self, focused: bool) {
         if self.0.focused.replace(focused) != focused {
-            #[cfg(all(target_os = "linux", feature = "webview"))]
+            #[cfg(webview_helper)]
             self.send(super::Command::Focus {
                 id: self.0.token,
                 focused,
@@ -231,7 +231,7 @@ impl AppInput {
     }
 
     /// Maps the CSS cursor the page reports.
-    #[cfg_attr(not(all(target_os = "linux", feature = "webview")), allow(dead_code))]
+    #[cfg_attr(not(webview_helper), allow(dead_code))]
     pub(super) fn set_cursor(&self, css: &str) {
         let keyword = css.rsplit(',').next().unwrap_or(css).trim();
         self.0.cursor.set(match keyword {
@@ -253,7 +253,7 @@ impl AppInput {
     }
 
     /// The helper's frame for input `seq` arrived; traced when it is painted.
-    #[cfg_attr(not(all(target_os = "linux", feature = "webview")), allow(dead_code))]
+    #[cfg_attr(not(webview_helper), allow(dead_code))]
     pub(super) fn answered(&self, seq: u64, helper_ms: f64, read: Instant) {
         let sent = self.0.sent.borrow();
         if let Some(&(_, sent)) = sent.iter().find(|(s, _)| *s == seq) {
@@ -366,7 +366,7 @@ impl AppInput {
 impl State {
     fn new(token: u64, trace: bool) -> Self {
         Self {
-            #[cfg(all(target_os = "linux", feature = "webview"))]
+            #[cfg(webview_helper)]
             tx: None,
             token,
             focused: Cell::new(false),
