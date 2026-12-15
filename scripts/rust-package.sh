@@ -175,12 +175,14 @@ cp -a app/web/dist "$extra/web"
 plugins_bundle
 TRAME_PACKAGE_EXTRA="$extra" bash crates/trame-desktop/scripts/package.sh "$mode"
 mkdir -p dist/linux
-rm -f dist/linux/trame.deb dist/linux/Trame.AppImage
 if [[ "$mode" == deb ]]; then
+    rm -f dist/linux/trame.deb
     find crates/trame-desktop/.scratch/package/dist/linux -maxdepth 1 -name 'trame_*_amd64.deb' -newer "$extra" -exec cp '{}' dist/linux/trame.deb \;
     [[ -f dist/linux/trame.deb ]]
     [[ "$(dpkg-deb -c dist/linux/trame.deb)" == *" ./usr/lib/trame/agent-relay"* ]]
 else
+    # keep the deb an earlier `deb` run left for the release upload
+    rm -f dist/linux/Trame.AppImage
     find crates/trame-desktop/.scratch/package/dist/linux -maxdepth 1 -name 'Trame-*-x86_64.AppImage' ! -name '*no-webview*' -newer "$extra" -exec cp '{}' dist/linux/Trame.AppImage \;
     [[ -f dist/linux/Trame.AppImage ]]
 fi
