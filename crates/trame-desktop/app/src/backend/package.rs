@@ -65,14 +65,6 @@ fn data_root(home: &Path, data: &Path, shared: bool) -> Result<PathBuf> {
         !root.join("PG_VERSION").exists(),
         "expected an app directory"
     );
-    if shared {
-        ensure!(
-            root.join("postgres/PG_VERSION").is_file(),
-            "no Trame data in {}",
-            root.display()
-        );
-        return Ok(root);
-    }
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -80,8 +72,19 @@ fn data_root(home: &Path, data: &Path, shared: bool) -> Result<PathBuf> {
     Ok(root)
 }
 
+/// The `Contents` dir when running from a macOS `.app` bundle.
+fn app_contents(exe: &Path) -> Option<&Path> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    (macos.file_name()? == "MacOS" && contents.file_name()? == "Contents").then_some(contents)
+}
+
 pub(super) fn resources() -> Result<PathBuf> {
-    Ok(env::current_exe()?
+    let exe = env::current_exe()?;
+    if let Some(contents) = app_contents(&exe) {
+        return Ok(contents.join("Resources"));
+    }
+    Ok(exe
         .parent()
         .context("missing executable directory")?
         .to_owned())
@@ -100,7 +103,9 @@ pub(super) fn configure(config: &mut trame_local::Config) -> Result<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".local/share"));
-    let shared = env::var_os(TRAME_DATA).is_some_and(|v| !v.is_empty());
+    // the macOS app is Trame itself, so it opens Trame's data like the app it replaces
+    let shared = env::var_os(TRAME_DATA).is_some_and(|v| !v.is_empty())
+        || app_contents(&env::current_exe()?).is_some();
     let main = data_root(&home, &data, shared)?;
     config.root = if config.demo {
         trame_local::demo::root(&main)
@@ -117,7 +122,8 @@ mod tests {
     #[test]
     fn separates_the_package_root_and_refuses_aliases_before_creating_files() {
         let temp = tempfile::tempdir().unwrap();
-        let home = temp.path();
+        // macOS temp dirs sit under the /var symlink
+        let home = &temp.path().canonicalize().unwrap();
         let share = home.join(".local/share");
         let live = share.join("trame");
         assert!(data_root(home, &live.join("another"), false).is_err());
@@ -134,15 +140,34 @@ mod tests {
     }
 
     #[test]
-    fn shares_only_existing_trame_data() {
+    fn shares_trame_data_fresh_or_existing() {
         let temp = tempfile::tempdir().unwrap();
-        let home = temp.path();
+        // macOS temp dirs sit under the /var symlink
+        let home = &temp.path().canonicalize().unwrap();
         let share = home.join(".local/share");
         let live = share.join("trame");
-        assert!(data_root(home, &share, true).is_err());
-        assert!(!live.exists());
+        assert_eq!(data_root(home, &share, true).unwrap(), live);
+        assert!(live.is_dir());
         fs::create_dir_all(live.join("postgres")).unwrap();
         fs::write(live.join("postgres/PG_VERSION"), "18\n").unwrap();
         assert_eq!(data_root(home, &share, true).unwrap(), live);
+    }
+
+    #[test]
+    fn finds_the_bundle_contents() {
+        for (exe, contents) in [
+            (
+                "/Applications/Trame.app/Contents/MacOS/trame",
+                Some("/Applications/Trame.app/Contents"),
+            ),
+            ("/usr/lib/trame-desktop/trame-desktop", None),
+            ("/x/MacOS/trame", None),
+        ] {
+            assert_eq!(
+                app_contents(Path::new(exe)),
+                contents.map(Path::new),
+                "{exe}"
+            );
+        }
     }
 }

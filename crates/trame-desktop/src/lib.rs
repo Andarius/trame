@@ -53,7 +53,8 @@ pub fn run(
     termination: tokio::task::JoinHandle<()>,
 ) -> anyhow::Result<()> {
     remote::init(backend.runtime.handle().clone());
-    let links = activation::Activation::listen(backend.main, backend.runtime, initial, opened)?;
+    let (send_link, links) =
+        activation::Activation::listen(backend.main, backend.runtime, initial, opened)?;
     let (connection, events) = data_host::DataHost::attach(
         backend.runtime.handle(),
         backend.base,
@@ -62,7 +63,16 @@ pub fn run(
     )
     .map_err(anyhow::Error::msg)?;
     let engine = Engine::open(false).map_err(anyhow::Error::msg)?;
-    gpui_platform::application().run(move |cx: &mut App| {
+    let application = gpui_platform::application();
+    // macOS delivers trame:// links as Apple Events, not argv
+    application.on_open_urls(move |urls| {
+        for url in urls {
+            if link(&url).is_ok() {
+                let _ = send_link.try_send(url);
+            }
+        }
+    });
+    application.run(move |cx: &mut App| {
         // keeps the grayscale text of GPUI 0.2 (0.3 defaults to subpixel on Linux)
         cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
         fonts::register(cx.text_system()).expect("register bundled fonts");
@@ -127,7 +137,7 @@ pub fn run(
             .detach();
         // The Linux platform exits its event loop when the last window drops.
         #[cfg(not(target_os = "linux"))]
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }

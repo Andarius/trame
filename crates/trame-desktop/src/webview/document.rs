@@ -1,4 +1,5 @@
 use data_url::DataUrl;
+#[cfg(all(target_os = "linux", feature = "webview"))]
 use std::fmt::Write as _;
 
 const MAX_SOURCE: usize = 10 * 1024 * 1024;
