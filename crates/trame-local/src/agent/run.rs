@@ -1262,6 +1262,22 @@ impl Run {
         true
     }
 
+    /// This run in the fleet's agent shape: its folder's name only, never the path.
+    pub fn fleet(&self) -> Value {
+        let inner = self.inner.lock().unwrap();
+        let folder = self.cwd.file_name().unwrap_or_default().to_string_lossy();
+        let status = inner.state.status;
+        json!({
+            "id": self.id,
+            "kind": "run",
+            "agent": self.provider.name(),
+            "title": folder,
+            "busy": matches!(status, "busy" | "starting"),
+            "asleep": status == "stopped",
+            "waiting": (!inner.pending.is_empty()).then_some("waiting on you"),
+        })
+    }
+
     pub fn summary(&self) -> Value {
         let inner = self.inner.lock().unwrap();
         json!({"id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"epoch":inner.epoch,"status":inner.state.status,"sessionId":inner.state.session,"bot":inner.bot,"account":inner.state.account})
