@@ -4,7 +4,7 @@ import { AgentRunCard, ClaudeAccountsCard, RelayCard } from "../agents/AgentView
 import { notifyPresenceSettings } from "../agents/presence";
 import {
   type AppStatus, applyUpdate, completePath, getPlugins, getSettings, getUpdate, openInBrowser, type PluginManifest, restartApp,
-  type Settings as Config, syncNow, testHub, type UpdateInfo, updateLabel,
+  type RemoteControl, type Settings as Config, syncNow, testHub, type UpdateInfo, updateLabel,
 } from "../api";
 import { DemoLauncher, useDemoAvailable } from "../app/Demo";
 import { ACTIONS } from "../app/keymap";
@@ -69,6 +69,11 @@ const S = {
   activity: { page: "agents", label: "Activity line", help: "Under the todo: what the agent is doing.", words: "presence" },
   rowStyle: { page: "agents", label: "Row", help: "How the todo's row moves while an agent works.", words: "presence tint timer animation" },
   liveStale: { page: "agents", label: "Live, then stale", help: "Minutes since an agent was last seen before it shows as live, then as stale.", words: "presence" },
+  remoteControl: {
+    page: "agents",
+    label: "Your other machines",
+    help: "What your other machines on this hub may do with this machine's agent view runs. Watch shows their conversation and pending approvals there.",
+  },
   agySandbox: {
     page: "agents",
     label: "Gemini sandbox + skip permissions",
@@ -414,6 +419,14 @@ function AgentsPage({ data, saver, local }: PageProps) {
       {data && <PresenceCard value={data.agentPresence} status={saver.status}
         onSave={(id, agentPresence) => void saver.save(id, { agentPresence }).then((ok) => ok && notifyPresenceSettings(agentPresence))} />}
       {data && (
+        <Card title="REMOTE">
+          <Row id="remoteControl" label={S.remoteControl.label} help={S.remoteControl.help} scope="machine" status={saver.status("remoteControl")}>
+            <RemoteControlChoice value={data.remoteControl ?? "off"}
+              onChange={(remoteControl) => void saver.save("remoteControl", { remoteControl })} />
+          </Row>
+        </Card>
+      )}
+      {data && (
         <Card title="GEMINI">
           <Row id="agySandbox" label={S.agySandbox.label} help={S.agySandbox.help} scope="machine" status={saver.status("agySandbox")}>
             <AgySandboxToggle on={!!data.agySandboxSkipPermissions}
@@ -442,6 +455,20 @@ function AgentsPage({ data, saver, local }: PageProps) {
 }
 
 // shown at once, then saved; the saved settings come back on the next load
+const REMOTE_CONTROL: [RemoteControl, string][] = [["off", "Nothing"], ["observe", "Watch"]];
+
+function RemoteControlChoice({ value, onChange }: { value: RemoteControl; onChange: (v: RemoteControl) => void }) {
+  const [current, setCurrent] = useState(value);
+  return (
+    <div className={track}>
+      {REMOTE_CONTROL.map(([v, name]) => (
+        <button key={v} id={`settings-remote-control-${v}`} type="button" aria-pressed={v === current} className={seg(v === current)}
+          onClick={() => (setCurrent(v), onChange(v))}>{name}</button>
+      ))}
+    </div>
+  );
+}
+
 function AgySandboxToggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
   const [value, setValue] = useState(on);
   return <Toggle id="settings-agy-sandbox" on={value} onChange={(v) => (setValue(v), onChange(v))} />;

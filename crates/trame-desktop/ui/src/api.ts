@@ -236,6 +236,7 @@ export type Settings = {
   terminalLimit: number; // the most awake shells at once (suspended tabs don't count); the server clamps it to 8–256
   autoSuspendMinutes?: number; // idle minutes before an agent is suspended; 0: never
   agySandboxSkipPermissions?: boolean; // Gemini starts with --sandbox --dangerously-skip-permissions
+  remoteControl?: RemoteControl; // what this user's other machines may do with this machine's runs
   boardViews: BoardView[]; // saved session queries, this machine only
 };
 // mirrors app/files.ts — the server fills defaults and clamps
@@ -333,6 +334,7 @@ export const patchSettings = (
     terminalLimit?: number;
     autoSuspendMinutes?: number;
     agySandboxSkipPermissions?: boolean;
+    remoteControl?: RemoteControl;
     boardViews?: BoardView[];
   },
 ) =>
@@ -341,6 +343,7 @@ export const patchSettings = (
     headers: { "content-type": "application/json" },
     body: JSON.stringify(patch),
   }).then((r) => r.json() as Promise<Settings>);
+export type RemoteControl = "off" | "observe" | "control";
 export const saveSettings = (reportPaths: string[], ignorePaths: string[]) =>
   patchSettings({ reportPaths, ignorePaths });
 export const getReportFiles = (force = false) =>

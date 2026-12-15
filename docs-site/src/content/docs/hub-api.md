@@ -197,7 +197,8 @@ device, day, project (`p`), repo (`r`), agent (`a`) and model (`m`).
 ## Realtime (WSS)
 
 WSS chosen over SSE (explicit call): a general duplex foundation for later presence/typing/cursors,
-so we don't swap transports when those land. It carries **invalidation nudges only**.
+so we don't swap transports when those land. It carries **invalidation nudges** for sync, and the
+**run streams** that let a member watch an Agent View run on another of their machines (below).
 
 ```text
 S→C  { type: "changed", minRevision }     // "pull to catch up"
@@ -216,6 +217,28 @@ Because WSS bypasses the HTTP middleware chain, we own four things:
 
 Nudge-only means correctness never depends on the socket; it only depends on `/sync`. The 15 s poll
 stays as the fallback when the socket is down.
+
+### Run streams
+
+A window opens `/api/remote/<machine>/runs/<run>/ws` on its own app, with the same frames as a local
+run's socket, as a viewer. The app relays it over its hub socket:
+
+```text
+viewer→S→target  { type: "stream.open", streamId, to, runId, epoch?, afterSeq? }   // S adds "from"
+target→S→viewer  { type: "stream.frame", streamId, frame }                         // attached, snapshot, event
+either→S→other   { type: "stream.close", streamId, reason }
+```
+
+- Only a member's machines join; the hub routes a stream only between machines of the same user, and
+  answers `machine offline` for any other target.
+- The target decides: its `remoteControl` setting is `off` unless set (Settings › Agents › Remote), and
+  `off` closes the stream with `remote control is off on that machine`. `observe` lets it be watched.
+- Watching only: the viewer's app answers every `command` with `accepted: false`, `watching only`.
+- A remote snapshot keeps the latest 100 items; the rest count in `droppedItems`.
+- Each socket has a 256-message queue. A viewer that falls behind loses its stream (`too slow`) and
+  reattaches from a snapshot. A viewer holds at most 16 streams, a target serves at most 16.
+- A machine that disconnects closes its streams on the other side (`machine offline`); nothing is queued
+  for a machine that is away.
 
 ## Identity & auth
 

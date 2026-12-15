@@ -24,6 +24,7 @@ import {
   runToTerminal,
   type RunState,
   type RunStatus,
+  remoteRun,
   useAgentRun,
 } from "./agent-run";
 import { Diffs, HistoryRail, jumpTo, type Pin, pinOnScroll, resultsOf, ToolInput, type TurnRefs, TurnView } from "./AgentHistory";
@@ -46,6 +47,7 @@ export const AgentView = memo(function AgentView(
   { runId, active = true, onClosed, onTerminal }: { runId: string; active?: boolean; onClosed: (id: string) => void; onTerminal: (term: string) => void },
 ) {
   const run = useAgentRun(runId);
+  const remote = useMemo(() => remoteRun(runId), [runId]);
   const { state, writer, send: sendCommand } = run;
   const [notice, setNotice] = useState<string | null>(null);
   const items = useMemo<Keyed[]>(
@@ -63,8 +65,9 @@ export const AgentView = memo(function AgentView(
   }, [items, state?.partial, state?.interactions]);
 
   useEffect(() => {
-    if (run.gone) onClosed(runId);
-  }, [run.gone, onClosed, runId]);
+    // a remote run says why it was refused instead of closing
+    if (run.gone && !remote) onClosed(runId);
+  }, [run.gone, onClosed, runId, remote]);
   // the composer keeps stable callbacks, so streaming renders never reach it
   const latest = useRef({
     interrupt: () => {},
@@ -93,7 +96,9 @@ export const AgentView = memo(function AgentView(
   if (run.gone) {
     return (
       <div className="flex flex-col items-start gap-2 px-8 py-7 text-[12.5px] text-ink-muted">
-        This agent run has ended and Trame no longer holds it.
+        {remote
+          ? `${remote.node} can't show this run: ${run.goneReason ?? "it ended"}.`
+          : "This agent run has ended and Trame no longer holds it."}
         <button type="button" className={btn} onClick={() => onClosed(runId)}>Close</button>
       </div>
     );
@@ -125,7 +130,7 @@ export const AgentView = memo(function AgentView(
       writer={writer}
       connected={run.connected}
       send={send}
-      actions={[
+      actions={remote ? [] : [
         ...(ended && canResume ? [{ key: "resume", label: "Resume", hint: "start the agent again on this conversation", run: resume }] : []),
         ...(canHandoff && state.sessionId && !busy && state.interactions.length === 0
           ? [{ key: "terminal", label: "Continue in terminal", hint: "stop this run and resume it in a Trame shell", run: toTerminal }]
@@ -145,6 +150,7 @@ export const AgentView = memo(function AgentView(
   // Shift+Tab steps through the modes, as in the CLI
   latest.current = {
     prompt: async (text) => {
+      if (remote) return { accepted: false, reason: "watching only" };
       if (!ended) return send("prompt", { text });
       queued.current = text;
       try {
@@ -171,7 +177,12 @@ export const AgentView = memo(function AgentView(
           {state.error ?? "the agent stopped unexpectedly"}
         </div>
       )}
-      {!writer && run.connected && (
+      {remote && run.connected && (
+        <div id="agent-remote-banner" className="flex shrink-0 flex-row items-center gap-3 border-b border-line bg-wait/10 px-6 py-1.5 text-[12px] text-ink-soft">
+          Watching this run on {remote.node}. Prompts and approvals are made on that machine.
+        </div>
+      )}
+      {!remote && !writer && run.connected && (
         <div className="flex shrink-0 flex-row items-center gap-3 border-b border-line bg-wait/10 px-6 py-1.5 text-[12px] text-ink-soft">
           Another window is driving this run; this one is watching.
           <button type="button" id="agent-take-over" className="text-copper hover:text-ink" onClick={run.takeOver}>Take over</button>
