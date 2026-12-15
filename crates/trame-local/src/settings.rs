@@ -125,6 +125,12 @@ pub fn terminal_limit(raw: &Value) -> usize {
         .map_or(32, |n| n.clamp(8, 256))
 }
 
+/// Minutes an agent idles before Trame suspends it: settings' `autoSuspendMinutes`, 0 (off) when unset, else 15..=10080.
+pub fn auto_suspend_minutes(raw: &Value) -> u64 {
+    raw.as_u64()
+        .map_or(0, |n| if n == 0 { 0 } else { n.clamp(15, 10_080) })
+}
+
 pub fn expand(value: &str) -> PathBuf {
     let value = trim(value);
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
@@ -203,7 +209,7 @@ pub fn explore(path: &Path) -> Result<Value> {
             .collect()
     };
     Ok(
-        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"agySandboxSkipPermissions":s["agySandboxSkipPermissions"].as_bool() == Some(true),"boardViews":normalize_board_views(&s["boardViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>(),"artifactHosts":strings(&s["artifactHosts"])?.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
+        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"autoSuspendMinutes":auto_suspend_minutes(&s["autoSuspendMinutes"]),"agySandboxSkipPermissions":s["agySandboxSkipPermissions"].as_bool() == Some(true),"boardViews":normalize_board_views(&s["boardViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>(),"artifactHosts":strings(&s["artifactHosts"])?.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
     )
 }
 
@@ -245,6 +251,9 @@ pub fn save_explore(path: &Path, patch: &Value) -> Result<()> {
         }
         if patch["terminalLimit"].is_number() {
             s["terminalLimit"] = json!(terminal_limit(&patch["terminalLimit"]));
+        }
+        if patch["autoSuspendMinutes"].is_number() {
+            s["autoSuspendMinutes"] = json!(auto_suspend_minutes(&patch["autoSuspendMinutes"]));
         }
         if let Some(v) = patch["agySandboxSkipPermissions"].as_bool() {
             s["agySandboxSkipPermissions"] = json!(v);
@@ -421,6 +430,20 @@ mod tests {
             (json!(100_000), 256),
         ] {
             assert_eq!(terminal_limit(&raw), limit, "{raw}");
+        }
+    }
+
+    #[test]
+    fn auto_suspend_minutes_off_by_default_and_clamped() {
+        for (raw, minutes) in [
+            (Value::Null, 0),
+            (json!(0), 0),
+            (json!(-5), 0),
+            (json!(1), 15),
+            (json!(60), 60),
+            (json!(1_000_000), 10_080),
+        ] {
+            assert_eq!(auto_suspend_minutes(&raw), minutes, "{raw}");
         }
     }
 

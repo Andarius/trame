@@ -43,6 +43,8 @@ function combo(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "shiftK
 
 // mirrors settings::terminal_limit
 const TERM_LIMIT = { min: 8, max: 256 };
+// minutes an idle agent stays awake; 0: never suspended (settings::auto_suspend_minutes)
+const AUTO_SUSPEND: [number, string][] = [[0, "Off"], [30, "30 min"], [60, "1 h"], [240, "4 h"], [1440, "1 day"]];
 type Saver = ReturnType<typeof useSave>;
 type Local = ReturnType<typeof useSaved>;
 
@@ -56,8 +58,13 @@ export function TerminalCards({ data, saver, local, onSection }: { data: Config 
   const [clickLinks, setClickLinks] = useClickLinks();
   const [step, setStep] = useLocalStorage("trame:termFontStep", 0, FONT_STEP_CODEC);
   const [limit, setLimit] = useState<number | null>(null);
+  const [autoSuspend, setAutoSuspend] = useState<number | null>(null);
   const [baseSize, setBaseSize] = useState(13);
-  useEffect(() => { if (data) setLimit(data.terminalLimit); }, [data]);
+  useEffect(() => {
+    if (!data) return;
+    setLimit(data.terminalLimit);
+    setAutoSuspend(data.autoSuspendMinutes ?? 0);
+  }, [data]);
   useEffect(() => { void termTheme().then((theme) => setBaseSize(theme?.fontSize ?? 13)); }, []);
   const fontSize = Math.min(32, Math.max(8, baseSize + step));
   const nudge = (by: number) => setStep((previous) => Math.min(FONT_STEPS.max, Math.max(FONT_STEPS.min, previous + by)));
@@ -72,6 +79,17 @@ export function TerminalCards({ data, saver, local, onSection }: { data: Config 
           {limit !== null && (
             <Stepper id="settings-terminal-limit" value={limit} min={TERM_LIMIT.min} max={TERM_LIMIT.max} label="open shells at most"
               onCommit={(n) => { setLimit(n); void saver.save("termLimit", { terminalLimit: n }); }} />
+          )}
+        </Row>
+        <Row id="autoSuspend" label="Suspend idle agents" help="After this long with no output or typing, to free memory. Skips agents that are working, wait on you, or left a shell or monitor running; the conversation resumes on a key press." scope="machine" status={saver.status("autoSuspend")}>
+          {autoSuspend !== null && (
+            <div className={track}>
+              {AUTO_SUSPEND.map(([value, name]) => (
+                <button key={value} id={`settings-terminal-auto-suspend-${value}`} type="button"
+                  aria-pressed={autoSuspend === value} className={seg(autoSuspend === value)}
+                  onClick={() => { setAutoSuspend(value); void saver.save("autoSuspend", { autoSuspendMinutes: value }); }}>{name}</button>
+              ))}
+            </div>
           )}
         </Row>
         <Row id="preview" label="Image preview" help="Hover an image path in a shell; click for full size." scope="browser" status={local.status("preview")}>
