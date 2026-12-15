@@ -34,12 +34,16 @@ export const segTrack = "flex flex-row self-start items-center gap-0.5 rounded-m
 export const seg = (on: boolean) =>
   `whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium ${on ? "bg-tab-active text-ink" : "text-ink-muted hover:bg-hover"}`;
 
-export function Modal({ width = 560, id, onClose, onSubmit, busy, children }: {
+/** `header` and `footer` stay in view while the body scrolls; `onKey` handles other keys, true when it did. */
+export function Modal({ width = 560, id, onClose, onSubmit, onKey, busy, header, footer, children }: {
   width?: number;
   id?: string;
   onClose: () => void;
   onSubmit?: () => void;
+  onKey?: (event: KeyboardEvent) => boolean;
   busy?: boolean;
+  header?: ReactNode;
+  footer?: ReactNode;
   children: ReactNode;
 }) {
   const scale = useScale();
@@ -48,16 +52,18 @@ export function Modal({ width = 560, id, onClose, onSubmit, busy, children }: {
       if (!busy) onClose();
     } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       if (!busy) onSubmit?.();
-    } else return;
+    } else if (!onKey?.(event)) return;
     event.preventDefault();
   });
   return createPortal(
     <div className="absolute inset-0 flex items-start justify-center pt-[150px]">
       <div className="absolute inset-0 bg-black/45" onClick={busy ? undefined : onClose} />
       <div id={id} role="dialog" className="relative flex max-h-[76%] max-w-[95%] flex-col rounded-xl border border-overlay-border bg-panel-modal shadow-lg" style={{ width: width * scale }}>
+        {header && <div className="flex shrink-0 flex-row items-center gap-2 border-b border-line px-5 py-3">{header}</div>}
         <div className="min-h-0 overflow-y-auto">
           <div className="flex flex-col gap-3 p-5">{children}</div>
         </div>
+        {footer && <div className="flex shrink-0 flex-row items-center gap-3 border-t border-line px-5 py-3">{footer}</div>}
       </div>
     </div>,
   );

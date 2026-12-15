@@ -611,7 +611,7 @@ function Workspace() {
         />
       )}
       <UpdateBanner />
-      <WhatsNew status={status} />
+      <WhatsNew status={status} fresh={board ? !board.sessions.length : null} />
       {status?.debug && <ReloadPill />}
     </div>
     </LiveTodos.Provider>
