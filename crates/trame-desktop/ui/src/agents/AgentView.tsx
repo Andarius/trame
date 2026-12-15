@@ -236,6 +236,7 @@ export const AgentView = memo(function AgentView(
             onSend={prompt}
             onInterrupt={interrupt}
             onCycleMode={cycleMode}
+            watching={!!remote}
           />
         </div>
         <HistoryRail
@@ -258,8 +259,10 @@ const PAD = 8;
 
 // The textarea keeps its own state so streaming renders never touch what is being typed.
 const Composer = memo(function Composer(
-  { bar, who, commands, ready, active, stopped, canResume, busy, onSend, onInterrupt, onCycleMode }: {
+  { bar, who, commands, ready, active, stopped, canResume, busy, onSend, onInterrupt, onCycleMode, watching }: {
     bar: ReactNode;
+    // a run on another machine: its status line only, nothing to type or stop
+    watching?: boolean;
     commands?: CommandChoice[];
     stopped: boolean;
     canResume: boolean;
@@ -289,6 +292,7 @@ const Composer = memo(function Composer(
     if (r.accepted) setText("");
   };
   const rows = Math.min(8, Math.max(1, text.split("\n").length));
+  if (watching) return <div className="flex shrink-0 flex-row items-center gap-0.5 px-5 pb-3 pt-2">{bar}</div>;
   return (
     <div className="flex shrink-0 flex-col px-4 pb-3 pt-2">
       {!!matches?.length && (
