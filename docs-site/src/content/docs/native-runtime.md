@@ -28,13 +28,17 @@ back to todo). They live in the synced `status_rules` table, so every machine sh
 `tramecli rules --help` gives their format; `tramecli rules` lists, saves and deletes them.
 
 A rule only warns. The desktop app checks the rules on status moves, `tramecli track`,
-page-to-card conversion and restore. A write that breaks one still saves, and the response's
-`note` gets a `Rule "<name>": …` line.
+page-to-card conversion, restore, and when an agent joins a card (which moves it to active).
+A write that breaks one still saves, and the response's `note` gets a `Rule "<name>": …`
+line. On an agent join, the presence hook prints that line on the prompt-submitted event, so
+it reaches the agent's context.
 
 ### Limitations
 
-- Sync, imports, outbox replay, plugins, agent presence and column deletion change statuses
-  without a check, and the hub never evaluates rules.
+- Sync, imports, outbox replay, plugins and column deletion change statuses without a
+  check, and the hub never evaluates rules.
+- An agent join first seen on a tool-use event warns nobody: that hook's output does not
+  reach the agent.
 - The web UI does not show the `note` of a status move; the CLI, MCP tools and the desktop
   board do.
 

@@ -23,7 +23,10 @@ Notification, Stop); stdin is the hook event, model/tokens come from its transcr
 
   tramecli presence --hook claude     (or --hook codex)
 
-It never fails the agent: no tracked card, no app, bad input — it exits 0 silently.
+It never fails the agent: no tracked card, no app, bad input — it exits 0 silently. When
+the push joins a card to a full status rule, the UserPromptSubmit hook prints the
+`Trame: Rule "<name>": …` warning, which Claude Code adds to the agent's context; outside
+hook mode, the answer's note is printed as `note: …`.
 
   tramecli presence --install-hooks
 

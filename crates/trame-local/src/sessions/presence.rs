@@ -191,7 +191,8 @@ pub fn list_agent_presence(db: &mut Db) -> Result<Value> {
     clippy::cast_precision_loss,
     reason = "values fit by construction (timestamps, ids, pids, JS-number parity); JS-number (f64) semantics must be preserved"
 )]
-fn journal(db: &mut Db, id: &str, p: &Value, ended: bool) -> Result<()> {
+/// Logs joins and leaves; returns the card as it was when a join moved it to active.
+fn journal(db: &mut Db, id: &str, p: &Value, ended: bool) -> Result<Option<Value>> {
     let last = first(
         db,
         "select summary,at from session_events where session_id=$1 and kind='presence' and agent_name is not distinct from $2 and not deleted order by at desc,id desc limit 1",
@@ -209,8 +210,10 @@ fn journal(db: &mut Db, id: &str, p: &Value, ended: bool) -> Result<()> {
             &[json!(id)],
         )?;
         if !card.is_null() && card["terminal"] == false && card["status"] != "active" {
+            let before = crate::rules::snapshot(db, id)?;
             let from = origin(db);
             db.query("update sessions set status='active',origin=$2,updated_at=clock_timestamp() where id=$1",&[json!(id),from])?;
+            return Ok(Some(before));
         }
     } else if ended && open {
         let then = chrono::DateTime::parse_from_rfc3339(last["at"].as_str().unwrap_or(""))
@@ -235,7 +238,7 @@ fn journal(db: &mut Db, id: &str, p: &Value, ended: bool) -> Result<()> {
             &usage,
         )?;
     }
-    Ok(())
+    Ok(None)
 }
 
 pub(super) fn presence_route(db: &mut Db, id: &str, body: &Value) -> Result<(u16, Value)> {
@@ -292,11 +295,13 @@ pub(super) fn presence_route(db: &mut Db, id: &str, body: &Value) -> Result<(u16
     // the harness's own session id, so a shell running it can be matched to the card
     let mut body = body.clone();
     body["agent_id"] = json!(raw);
-    let p = match touch_agent_presence(id, &body, now()) {
+    let mut p = match touch_agent_presence(id, &body, now()) {
         Ok(p) => p,
         Err(e) => return Ok((400, json!({"error":e.to_string()}))),
     };
-    journal(db, id, &p, body["ended"] == true)?;
+    if let Some(before) = journal(db, id, &p, body["ended"] == true)? {
+        crate::rules::warn(db, id, &before, &mut p);
+    }
     if let Some(block) = body["block_id"].as_str() {
         let page = body["page_id"].as_str().unwrap_or("");
         board::ensure_link(db, id, page, block, body["anchor"].as_str().unwrap_or(""))?;
