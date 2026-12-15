@@ -272,7 +272,11 @@ impl GridElement {
                 && !window.default_prevented()
             {
                 entity.update(cx, |terminal, cx| {
-                    terminal.focus.focus(window, cx);
+                    if !terminal.focus.is_focused(window) {
+                        terminal.focus.focus(window, cx);
+                        // a repaint registers its text input; a click the program takes paints nothing
+                        cx.notify();
+                    }
                     let (point, side) =
                         geometry.mouse_cell(terminal, target.bounds, event.position);
                     terminal.mouse_down(event, point, side, cx);
