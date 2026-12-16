@@ -718,7 +718,7 @@ export const NEW_TERMINAL = "trame:term-new";
 // a window's dock takes in `list`, but the shells another window holds: in the layout it saved, later ones in tabs
 export function adoptTerminals(win: string, list: TermInfo[]) {
   const elsewhere = new Set(state.tabs.filter((t) => t.win).flatMap((t) => leaves(t.root)));
-  const fresh = list.filter((t) => !t.exited && !elsewhere.has(t.id));
+  const fresh = list.filter((t) => !t.exited && !elsewhere.has(t.id) && left.get(t.id) !== win);
   if (!fresh.length || !(win in state.wins)) return;
   state = { ...state, terms: { ...state.terms, ...Object.fromEntries(fresh.filter((t) => !state.terms[t.id]).map((t) => [t.id, t])) } };
   const ids = fresh.map((t) => t.id);
@@ -731,6 +731,7 @@ export function adoptTerminals(win: string, list: TermInfo[]) {
 // a project's agents (`ids`) move to a window of their own, opened or raised
 export function popOutGroup(project: string, ids: string[]) {
   const win = `${GROUP_POPOUT}${project}`;
+  for (const id of ids) if (left.get(id) === win) left.delete(id);
   if (!(win in state.wins)) set({ wins: { ...state.wins, [win]: null } });
   // in id order, as the window's own adoption takes them, with the other shells its saved layout holds
   adoptTerminals(win, [...new Set([...ids, ...savedShells(win)])].sort().map((id) => state.terms[id]).filter(Boolean));
@@ -749,6 +750,53 @@ export function closeWindow(win: string) {
   if (!ids.length) return set({ tabs, wins });
   const own = tab(group(ids));
   set({ wins, tabs: [...tabs, own], active: own.id, open: true });
+}
+
+// A shell dragged out of its window goes to the Trame window the pointer enters next: a drag never sees past its own
+// window (Wayland hides where windows are), but once the button is up the window under the pointer gets it.
+// `fallback`: what the drag does when no window takes it in time.
+const HANDOFF_MS = 1500;
+// shells dragged out of a window of agents, by that window
+const left = new Map<string, string>();
+let handoff: { id: string; from: string | null; timer: ReturnType<typeof setTimeout> } | null = null;
+export function handOff(id: string, from: string | null, fallback?: () => void) {
+  if (handoff) clearTimeout(handoff.timer);
+  const timer = setTimeout(() => {
+    handoff = null;
+    fallback?.();
+  }, HANDOFF_MS);
+  handoff = { id, from, timer };
+}
+// the pointer handler of a window's root: it takes a shell handed off from another window
+export function useHandoffTarget() {
+  const win = useView();
+  return () => {
+    if (!handoff || handoff.from === win) return;
+    const { id, timer } = handoff;
+    handoff = null;
+    clearTimeout(timer);
+    if (state.terms[id]) moveToWindow(id, win ?? undefined);
+  };
+}
+// a shell leaves its pane for a tab of its own in `win`'s dock (undefined: the main one); a window of its own closes
+function moveToWindow(id: string, win?: string) {
+  const placed = state.tabs.find((t) => leaves(t.root).includes(id));
+  if (placed && placed.win === win) return;
+  const from = placed?.win;
+  // a window of its agents would take it back from the main dock
+  if (from?.startsWith(GROUP_POPOUT)) left.set(id, from);
+  if (win && left.get(id) === win) left.delete(id);
+  unpark(id);
+  set(unplace(id));
+  const own = tab(group([id]), id, win);
+  let wins = state.wins;
+  if (from?.startsWith(TERM_POPOUT)) {
+    const { [from]: _, ...rest } = wins;
+    wins = rest;
+  }
+  if (win) wins = { ...wins, [win]: own.id };
+  set({ wins, tabs: [...state.tabs, own], ...(win ? {} : { active: own.id, open: true }) });
+  if (win) activateWindow(win);
 }
 
 // One shell in a window of its own (`t-<id>`, TermPopout): it leaves its tab; closing the window brings it back.
