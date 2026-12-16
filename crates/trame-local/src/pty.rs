@@ -89,6 +89,14 @@ pub struct Term {
     task: AtomicBool,
     /// Epoch seconds of its last output or keystroke.
     active: AtomicU64,
+    /// Temp marker created while Trame stops an agent, so a clean-exit SIGTERM handler keeps the shell open.
+    keep_shell: PathBuf,
+}
+
+impl Drop for Term {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.keep_shell);
+    }
 }
 
 #[derive(Default)]
@@ -97,6 +105,7 @@ struct ResumeState {
     live: Option<LiveRecord>,
     handoff: Option<resume::Handoff>,
     suspending: bool,
+    agy: Option<AgyFlags>,
 }
 
 struct LiveRecord {
@@ -134,9 +143,33 @@ impl Term {
     }
 
     fn finish(&self, code: Option<u32>) {
+        self.release_keep_shell();
         let mut buf = self.buf.lock().unwrap();
         buf.exit = Some(Exited { code });
         let _ = self.tx.send(Event::Exit(Exited { code }));
+    }
+
+    fn keep_shell_open(&self) -> bool {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&self.keep_shell)
+        {
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                std::fs::symlink_metadata(&self.keep_shell).is_ok_and(|m| m.file_type().is_file())
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn release_keep_shell(&self) {
+        let _ = std::fs::remove_file(&self.keep_shell);
+    }
+
+    fn keep_shell_arg(&self) -> String {
+        crate::terminal::shq(&self.keep_shell.to_string_lossy())
     }
 
     fn exited(&self) -> bool {
@@ -277,6 +310,9 @@ impl Term {
     }
 
     fn wake_blocking(&self) -> bool {
+        if self.exited() {
+            return false;
+        }
         let mut state = self.resume.lock().unwrap();
         let Some(agent) = state.asleep.take() else {
             return false;
@@ -306,13 +342,19 @@ impl Term {
                 _ => cmd,
             })
         };
+        if let Some(flags) = agent.agy {
+            state.agy = Some(flags);
+        }
         drop(state);
         if agent.osc.is_some() {
             save_now(false);
         }
         if let Some(command) = command {
+            let keep = self.keep_shell_arg();
             self.task.store(true, Ordering::SeqCst);
-            self.write(format!(" {command} && exit\r").as_bytes());
+            self.write(
+                format!(" rm -f {keep}; {command} && test ! -e {keep} && exit\r").as_bytes(),
+            );
         }
         true
     }
@@ -359,13 +401,22 @@ pub fn spawn(
         pixel_width: 0,
         pixel_height: 0,
     })?;
+    let mut random = [0; 40];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    let token = crate::assets::hex(&random[..24]);
+    let keep_shell =
+        std::env::temp_dir().join(format!("trame-keep-{}", crate::assets::hex(&random[24..])));
     // $SHELL, else the password database: a Finder-launched app may not have $SHELL
     let shell = CommandBuilder::new_default_prog().get_shell();
     let mut cmd = CommandBuilder::new(&shell);
     cmd.args(["-l", "-i"]);
     if let Some(command) = command {
         cmd.arg("-c");
-        cmd.arg(shell_script(command, &crate::terminal::shq(&shell)));
+        cmd.arg(shell_script(
+            command,
+            &crate::terminal::shq(&shell),
+            &crate::terminal::shq(&keep_shell.to_string_lossy()),
+        ));
     }
     cmd.cwd(cwd);
     // launched from an agent session, Trame inherits its env: an agent started here would
@@ -387,9 +438,6 @@ pub fn spawn(
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "trame");
-    let mut random = [0; 24];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
-    let token = crate::assets::hex(&random);
     cmd.env_remove("OSC7577_TOKEN");
     cmd.env("OSC7577_TOKEN", &token);
     let mut child = pair.slave.spawn_command(cmd)?;
@@ -428,6 +476,7 @@ pub fn spawn(
         resume: Mutex::new(ResumeState::default()),
         task: AtomicBool::new(command.is_some()),
         active: AtomicU64::new(idle::now()),
+        keep_shell,
     });
     let (drained_tx, drained) = mpsc::channel::<()>();
     registry()
@@ -983,10 +1032,12 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
                 Err(_) => return json_response(500, json!({"error":"restart failed"})),
             }
             if !term.wake().await {
-                return json_response(
-                    409,
-                    json!({"error":"stopped, but another job is in the foreground: choose Resume"}),
-                );
+                let error = if term.exited() {
+                    "the shell exited before Gemini could restart"
+                } else {
+                    "stopped, but another job is in the foreground: choose Resume"
+                };
+                return json_response(409, json!({"error":error}));
             }
             json_response(200, json!({"ok":true}))
         }
@@ -1040,7 +1091,7 @@ fn suspend(
     }
     let osc = term.foreground_record(&state);
     let (pid, mut agent, known) =
-        active_agent(term, osc, &running).ok_or("no agent to suspend in this shell")?;
+        active_agent(term, osc, state.agy, &running).ok_or("no agent to suspend in this shell")?;
     if let Some(flags) = restart {
         if agent.kind != "agy" || agent.osc.is_some() {
             return Err("only Gemini restarts with other flags");
@@ -1059,13 +1110,21 @@ fn suspend(
             return Err("the agent is not idle");
         }
     }
+    if !term.keep_shell_open() {
+        return Err("could not keep the shell open");
+    }
     state.suspending = true;
     drop(state);
     let stopped = stop_process(pid);
     let mut state = term.resume.lock().unwrap();
     state.suspending = false;
     if !stopped {
+        term.release_keep_shell();
         return Err("the agent did not stop");
+    }
+    if term.exited() {
+        term.release_keep_shell();
+        return Err("the shell has exited");
     }
     if let Some(osc) = &mut agent.osc {
         let latest = state
@@ -1073,6 +1132,9 @@ fn suspend(
             .take_if(|l| l.record.pid == osc.record.pid)
             .ok_or("the program withdrew its resume record")?;
         osc.record = latest.record;
+    }
+    if let Some(flags) = restart {
+        state.agy = Some(flags);
     }
     agent.suspended = restart.is_none();
     state.asleep = Some(agent);
@@ -2138,10 +2200,13 @@ pub(crate) async fn agent_in_shell(term: &str) -> Option<ShellAgent> {
 }
 
 /// A shell's `-c` script for `command`, then an interactive shell; an agent's clean exit (`/exit`) ends the
-/// shell and so its tab instead, while its crash or stop (suspend, restart) keeps the shell.
-fn shell_script(command: &str, shell: &str) -> String {
-    let then = if runs_agent(command) { "||" } else { ";" };
-    format!("{command} {then} exec {shell} -l -i")
+/// shell and so its tab instead, while its crash or Trame stopping it (suspend, restart) keeps the shell.
+fn shell_script(command: &str, shell: &str, keep: &str) -> String {
+    if runs_agent(command) {
+        format!("{command} && test ! -e {keep} || exec {shell} -l -i")
+    } else {
+        format!("{command} ; exec {shell} -l -i")
+    }
 }
 
 /// Whether `command`'s last step starts an agent CLI, after any `VAR=value` prefixes.
@@ -2233,7 +2298,7 @@ async fn running_in_shells() -> Vec<Running> {
                 item
             } else if state.live.is_some() {
                 let Some((pid, agent, None)) =
-                    active_agent(&term, term.foreground_record(&state), &running)
+                    active_agent(&term, term.foreground_record(&state), state.agy, &running)
                 else {
                     continue;
                 };
@@ -2726,6 +2791,7 @@ impl AgyFlags {
 fn active_agent<'a>(
     term: &Term,
     osc: Option<&Record>,
+    agy: Option<AgyFlags>,
     running: &'a [Running],
 ) -> Option<(u32, SavedAgent, Option<&'a Running>)> {
     let group = osc.map(|record| unsafe { libc::getpgid(record.pid) });
@@ -2747,7 +2813,7 @@ fn active_agent<'a>(
         named: known.is_some_and(|r| r.session.named),
         suspended: false,
         osc: osc.map(ResumeRecord::capture),
-        agy: None,
+        agy: (kind == "agy").then_some(agy).flatten(),
     };
     if saved.osc.is_none() && resume_command(&saved).is_none() {
         return None;
@@ -2790,7 +2856,7 @@ fn snapshot() -> Vec<Saved> {
                 .as_ref()
                 .filter(|l| state.suspending || l.alive())
                 .map(|l| &l.record);
-            let active = active_agent(t, osc, &running);
+            let active = active_agent(t, osc, state.agy, &running);
             let agent = state
                 .asleep
                 .clone()
@@ -2992,7 +3058,9 @@ pub fn restore(root: &Path) -> usize {
         .into_iter()
         .filter_map(|(id, cwd, agent, title, card, project)| {
             let t = spawn(id, &cwd, None, &title, card, project).ok()?;
-            t.resume.lock().unwrap().asleep = agent;
+            let mut state = t.resume.lock().unwrap();
+            state.agy = agent.as_ref().and_then(|a| a.agy);
+            state.asleep = agent;
             Some(())
         })
         .count()
@@ -4502,6 +4570,122 @@ mod tests {
                 skip_permissions: false
             })
         );
+    }
+
+    #[test]
+    fn a_clean_sigterm_agent_keeps_its_shell_and_restarts() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "trame-agy-restart-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("agy");
+        let pid_file = dir.join("agy.pid");
+        let runs_file = dir.join("agy.runs");
+        let exit_flag = dir.join("agy.exit");
+        // agy catches SIGTERM and exits 0; Trame's stop must still keep the shell open
+        fs::write(
+            &fake,
+            "#!/bin/sh\n\
+             child=\n\
+             trap '[ -n \"$child\" ] && kill \"$child\" 2>/dev/null; exit 0' TERM\n\
+             echo \"$*\" >> \"$0.runs\"\n\
+             echo $$ > \"$0.pid\"\n\
+             [ -f \"$0.exit\" ] && exit 0\n\
+             sleep 30 & child=$!\n\
+             wait \"$child\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        let id = "6f0a2c1e-0000-4000-8000-0000000000aa";
+        let within = |ok: &dyn Fn() -> bool| {
+            (0..100).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                ok()
+            })
+        };
+        let read_pid = || {
+            fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+        };
+
+        let term = super::spawn(
+            None,
+            &cwd,
+            Some(&format!("cd {cwd} && {cwd}/agy --resume {id}")),
+            "agy",
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(within(&|| read_pid().is_some()));
+        let pid1 = read_pid().unwrap();
+        let _ = fs::remove_file(&pid_file);
+
+        // 1st stop (from spawn's -c script): SIGTERM -> exit 0 must keep the shell alive
+        assert!(term.keep_shell_open());
+        assert!(super::stop_process(pid1));
+        assert!(within(&|| term.task_done()));
+        assert!(!term.exited());
+
+        // shadow real agy on PATH in this interactive shell, then wake with picked flags
+        term.write(format!("PATH={cwd}:$PATH\r").as_bytes());
+        let flags = AgyFlags {
+            sandbox: true,
+            skip_permissions: false,
+        };
+        term.resume.lock().unwrap().asleep = Some(SavedAgent {
+            kind: "agy".into(),
+            session: id.into(),
+            name: None,
+            named: false,
+            suspended: false,
+            osc: None,
+            agy: Some(flags),
+        });
+        assert!(term.wake_blocking());
+        assert_eq!(term.resume.lock().unwrap().agy, Some(flags));
+        assert!(within(&|| read_pid().is_some()));
+        let pid2 = read_pid().unwrap();
+        assert_ne!(pid2, pid1);
+        assert!(!term.keep_shell.exists());
+        let _ = fs::remove_file(&pid_file);
+
+        // 2nd stop (from wake_blocking's command): SIGTERM -> exit 0 must still keep the shell alive
+        assert!(term.keep_shell_open());
+        assert!(super::stop_process(pid2));
+        assert!(within(&|| term.task_done()));
+        assert!(!term.exited());
+
+        // clean exit without keep_shell_open (user /exit) still closes the shell
+        fs::write(&exit_flag, b"").unwrap();
+        term.resume.lock().unwrap().asleep = Some(SavedAgent {
+            kind: "agy".into(),
+            session: id.into(),
+            name: None,
+            named: false,
+            suspended: false,
+            osc: None,
+            agy: Some(flags),
+        });
+        assert!(term.wake_blocking());
+        assert!(within(&|| term.exited()));
+        assert!(!term.wake_blocking());
+
+        let runs = fs::read_to_string(&runs_file).unwrap();
+        let lines: Vec<&str> = runs.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                format!("--resume {id}"),
+                format!("--sandbox --resume {id}"),
+                format!("--sandbox --resume {id}"),
+            ]
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
