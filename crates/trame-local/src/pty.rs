@@ -3,6 +3,7 @@
     reason = "Unix process identity, permissions and PTY job control"
 )]
 
+mod brief;
 mod idle;
 mod osc7577;
 mod resume;
@@ -1041,6 +1042,11 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             }
             json_response(200, json!({"ok":true}))
         }
+        // have the idle agent write a handoff document, and wait for it: what another agent starts from
+        (Method::POST, ["", "api", "term", id, "handoff"]) => match brief::write(id).await {
+            Ok(handoff) => json_response(200, handoff),
+            Err(error) => json_response(409, json!({"error":error})),
+        },
         (Method::POST, ["", "api", "term", id, "resume"]) => {
             let Some(term) = get(id) else {
                 return json_response(404, json!({"error":"not found"}));

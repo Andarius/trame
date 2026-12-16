@@ -1,0 +1,139 @@
+use super::{AGENTS, get, running_in_shells};
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    time::{Duration, Instant, SystemTime},
+};
+
+/// How long the agent has to write its handoff, a permission prompt included.
+const WAIT: Duration = Duration::from_secs(600);
+/// A document last written this long ago is taken as finished.
+const SETTLED: Duration = Duration::from_secs(2);
+/// An agent idle this long with no document has given up (a refusal, a usage limit).
+const GAVE_UP: Duration = Duration::from_secs(20);
+
+/// The name people know agent `kind` by.
+fn label(kind: &str) -> &str {
+    AGENTS
+        .iter()
+        .copied()
+        .chain(
+            crate::agent::run::ACP_PRESETS
+                .iter()
+                .map(|p| (p.name, p.label)),
+        )
+        .find(|(name, _)| *name == kind)
+        .map_or(kind, |(_, label)| label)
+}
+
+/// What Trame types to an agent so it writes its handoff at `path`: one line, as a newline would send it early.
+fn request(path: &str) -> String {
+    format!(
+        "Another agent with no access to this conversation is taking over this work. Write a handoff document to {path} \
+         so it can resume without asking questions: assume zero shared context, name files by absolute path and spell out commands. \
+         Use these sections and drop any that would be empty: Goal (my request, verbatim if short), \
+         State (done, half-done, untouched; be blunt about what is unverified or broken), \
+         Changes so far (absolute paths, one line each, uncommitted ones marked), \
+         Next steps (ordered and concrete, the first is what to do now), Constraints & decisions (approaches ruled out and why, my preferences), \
+         Gotchas, Commands (build, test, run, with their directory). Keep it dense, then reply with the path and a 2-3 line recap only."
+    )
+}
+
+/// The first prompt of the agent taking over from `from`.
+fn resume(from: &str, path: &str) -> String {
+    format!(
+        "Resume the work {from} handed off in {path}. Read the whole file before acting, then compare it with the live repository: \
+         the repository and command output win where the handoff is stale or incomplete. Continue from the existing state without \
+         redoing finished work, and ask me only when a missing decision would change the result."
+    )
+}
+
+/// Whether the document at `path` is written and no longer changing.
+fn settled(path: &Path, now: SystemTime) -> bool {
+    path.metadata().is_ok_and(|m| {
+        m.len() > 0
+            && m.modified()
+                .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age >= SETTLED))
+    })
+}
+
+/// Asks the idle agent in shell `id` for a handoff document and waits for it: its path and the prompt another agent resumes from.
+pub(super) async fn write(id: &str) -> Result<Value, String> {
+    let agent = || async {
+        running_in_shells()
+            .await
+            .into_iter()
+            .find(|r| r.term == id && !r.asleep)
+    };
+    let term = get(id).ok_or("that shell is gone")?;
+    let source = agent().await.ok_or("no agent runs in that shell")?;
+    if source.session.busy || source.session.waiting.is_some() {
+        return Err("the agent is busy: let it finish first".into());
+    }
+    let from = label(source.agent);
+    let path = std::env::temp_dir().join(format!("trame-handoff-{}.md", uuid::Uuid::new_v4()));
+    let file = path.to_str().ok_or("invalid temp folder")?.to_owned();
+    // pasted, then Enter on its own: a TUI takes text and Enter in one burst as a paste with a newline
+    term.write(format!("\x1b[200~{}\x1b[201~", request(&file)).as_bytes());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    term.write(b"\r");
+    let start = Instant::now();
+    let mut idle_since = None;
+    while start.elapsed() < WAIT {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if settled(&path, SystemTime::now()) {
+            return Ok(json!({"file": file, "prompt": resume(from, &file)}));
+        }
+        let Some(now) = agent().await else {
+            return Err(format!("{from} left before writing the handoff"));
+        };
+        // only Claude and Gemini report a turn in progress
+        let idle = matches!(now.agent, "claude" | "agy")
+            && !now.session.busy
+            && now.session.waiting.is_none();
+        idle_since = idle.then(|| idle_since.unwrap_or_else(Instant::now));
+        if idle_since.is_some_and(|since: Instant| since.elapsed() >= GAVE_UP) {
+            return Err(format!("{from} stopped without writing the handoff"));
+        }
+    }
+    Err(format!(
+        "{from} wrote no handoff in {} minutes",
+        WAIT.as_secs() / 60
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SETTLED, label, request, resume, settled};
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn prompts_name_the_document_on_one_line() {
+        let path = "/tmp/trame-handoff-1.md";
+        for prompt in [request(path), resume(label("agy"), path)] {
+            assert!(prompt.contains(path), "{prompt}");
+            assert!(!prompt.chars().any(char::is_control), "{prompt}");
+        }
+        assert!(resume(label("agy"), path).starts_with("Resume the work Gemini handed off"));
+        assert_eq!(label("unknown"), "unknown");
+    }
+
+    #[test]
+    fn a_document_settles_once_written_and_left_alone() {
+        let path = std::env::temp_dir().join(format!(
+            "trame-handoff-test-{}.md",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let now = SystemTime::now();
+        assert!(!settled(&path, now + SETTLED), "missing");
+        std::fs::write(&path, "").unwrap();
+        assert!(
+            !settled(&path, now + SETTLED + Duration::from_secs(5)),
+            "empty"
+        );
+        std::fs::write(&path, "# Handoff").unwrap();
+        assert!(!settled(&path, SystemTime::now()), "still being written");
+        assert!(settled(&path, SystemTime::now() + SETTLED), "left alone");
+        std::fs::remove_file(&path).unwrap();
+    }
+}

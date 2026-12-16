@@ -5,7 +5,7 @@
 
 import { useSyncExternalStore } from "react";
 import { readStore, writeStore } from "./preferences";
-import { claudeFork, shellWord } from "./shell-quote";
+import { claudeFork, withPrompt } from "./shell-quote";
 import { openTerminal, type TermSession } from "./term-api";
 
 // a follow-up and the agent started on it, if any: "started" is idle without having finished
@@ -55,7 +55,7 @@ export async function startFollowUp(x: TermSession, item: string, from: { cwd?: 
     card: from.card ?? null,
     project: from.project ?? null,
     title: item,
-    command: x.agent === "claude" ? claudeFork(x.id, x.account, item) : `${x.agent} ${shellWord(item)}`,
+    command: x.agent === "claude" ? claudeFork(x.id, x.account, item) : withPrompt(x.agent, item),
   });
   started = { ...started, [`${x.id}\n${item}`]: info.id };
   writeStore(KEY, JSON.stringify(started));

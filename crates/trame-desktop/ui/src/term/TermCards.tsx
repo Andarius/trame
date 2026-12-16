@@ -16,7 +16,7 @@ import { type AgentPresence, type Live } from "../agents/presence";
 import { GroupMenu } from "./GroupMenu";
 import { Elapsed } from "../app/WorkingNow";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
-import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TerminalIcon } from "../ui/icons";
+import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, HandoffIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TerminalIcon } from "../ui/icons";
 import { fmtMem } from "../ui/ui";
 import Icon from "../components/lucide";
 import { AgentIcon, appConfirm, EntityIcon, MenuRow, Popover, PresenceDot, SECTION_LABEL } from "./controls";
@@ -29,6 +29,7 @@ import { ownWorkers } from "./attention";
 import { type ForkRun, runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
 import { FollowBar } from "./FollowBar";
+import { dismissHandoff, type Handoff, HandoffTo, handOff, useHandoffs } from "./handoff";
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
 import { claudeEnv, claudeFork } from "./shell-quote";
@@ -145,6 +146,8 @@ export function TermCards(
   const [linkFor, setLinkFor] = useState<string | null>(null); // the shell to link to a card
   const [menu, setMenu] = useState<string | null>(null); // the agent row right-clicked
   const [restartFor, setRestartFor] = useState<string | null>(null); // the Gemini row whose menu shows Restart with…
+  const [handoffFor, setHandoffFor] = useState<string | null>(null); // the row whose menu shows Hand off to…
+  const handoffs = useHandoffs();
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | undefined>(); // where it was right-clicked
   const leftOverButton = useRef<HostRef>(null);
   const { live } = presence;
@@ -389,6 +392,23 @@ export function TermCards(
       : !waiting && !working && open
       ? <span className="h-[7px] w-[7px] shrink-0 rounded-full border-[1.5px] border-copper" title={`Turn finished · ${open} follow-up${open > 1 ? "s" : ""} waiting for your go`} />
       : <PresenceDot size="md" state={waiting ? "waiting" : working ? "working" : "off"} className="shrink-0" />;
+  // under an agent: who takes its work over once its handoff is written, or why that failed (a click dismisses it)
+  const handoffRow = (term: string, h: Handoff) => (
+    <button
+      key={`handoff:${term}`}
+      type="button"
+      disabled={!h.error}
+      onClick={() => dismissHandoff(term)}
+      title={h.error ? `${h.error}; click to dismiss` : `writing a handoff document; ${h.to.label} then starts on it in a new shell`}
+      className="ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft disabled:hover:bg-transparent disabled:hover:text-ink-muted"
+    >
+      <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
+      <ForkState state={h.error ? "failed" : "running"} />
+      <AccountDot dir={h.to.account}><AgentIcon a={{ harness: h.to.agentProvider ?? h.to.command, icon: null }} /></AccountDot>
+      <span className={`min-w-0 flex-1 truncate ${h.error ? "text-blocked" : ""}`}>{h.error ?? `Handing off to ${h.to.label}`}</span>
+      <span className="shrink-0 text-[10.5px] text-ink-faint">{h.error ? "✕" : "handoff"}</span>
+    </button>
+  );
   // one agent running in a Trame shell
   const agentRow = (x: TermSession, flat = false) => {
     if (isRun(x.term)) return runRow(x, flat);
@@ -408,7 +428,7 @@ export function TermCards(
           if (droppedOutside(e)) handOff(x.term, win);
         }}
         className={`group/row relative ${waiting ? "rounded-md bg-wait/[0.14]" : working ? TINT_BG[tint] : ""}`}
-        title="right-click: pin, fork, stop, link to a card, close"
+        title="right-click: pin, fork, hand off, stop, link to a card, close"
         onContextMenu={(e) => {
           e.preventDefault();
           setMenuAt({ x: e.clientX, y: e.clientY });
@@ -420,7 +440,18 @@ export function TermCards(
             <RestartAgy term={x.term} done={() => (setMenu(null), setRestartFor(null))} />
           </Popover>
         )}
-        {menu === key && restartFor !== key && (
+        {menu === key && handoffFor === key && (
+          <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => (setMenu(null), setHandoffFor(null))} className="w-60 p-1">
+            <HandoffTo
+              done={() => (setMenu(null), setHandoffFor(null))}
+              onPick={(to) => {
+                const t = terms[x.term];
+                void handOff(x.term, to, { cwd: t?.cwd, card: t?.card ?? null, project: t?.project ?? null, title: `${sessionLabel(x)} (handoff)` }, launch);
+              }}
+            />
+          </Popover>
+        )}
+        {menu === key && restartFor !== key && handoffFor !== key && (
           <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
             <AgentMenu
               x={x}
@@ -442,6 +473,7 @@ export function TermCards(
                   });
                 }
                 : undefined}
+              onHandoff={handoffs[x.term] && !handoffs[x.term].error ? undefined : () => (setMenu(key), setHandoffFor(key))}
               onAgentView={!popout && x.agent === "claude"
                 ? () => terminalToRun(x.term).then((r) => onSelectAgent(r.id), (e: Error) => setLaunchError(e.message))
                 : undefined}
@@ -467,6 +499,7 @@ export function TermCards(
             <AgentLine l={l} x={x} fu={fu} repo={flat || grouping === "project" || grouping === "story" || grouping === "storytree" || grouping === "none" ? repoOf(x) : null} />
           </>
         ))}
+        {handoffs[x.term] && handoffRow(x.term, handoffs[x.term])}
         {(runs.get(x.id)?.forks ?? []).map((f) => forkRow(f, x))}
         {ownWorkers(x, runs.get(x.id)?.advices).map((w) => workerRow(w, x))}
         {(runs.get(x.id)?.subs ?? []).map((a) => subRow(a, x))}
@@ -1345,7 +1378,7 @@ const STATE_LABEL: Record<MenuState, string> = { idle: "Idle", working: "Working
 const STATE_DOT: Record<MenuState, string> = { idle: "bg-ink-faint", working: "bg-live", waiting: "bg-wait", suspended: "border border-dashed border-ink-faint", asleep: "border border-dashed border-ink-faint" };
 
 // an agent row's right-click menu: its state and memory, then workspace, conversation and process actions
-export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onAgentView, onStop, onSuspend, onResume, onRestart, onClose, keys }: {
+export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onHandoff, onAgentView, onStop, onSuspend, onResume, onRestart, onClose, keys }: {
   x: Pick<TermSession, "rss">;
   state: MenuState;
   since: string | null;
@@ -1354,6 +1387,7 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
   onPin: (kind: "top" | "section") => void;
   onLink: () => void;
   onFork?: () => void;
+  onHandoff?: () => void; // pick the agent that takes this work over
   onAgentView?: () => void;
   onStop: () => void;
   onSuspend: () => void;
@@ -1372,6 +1406,20 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
     { id: "link", label: "Link to card…", icon: <LinkIcon />, combo: { key: "l", label: "L" }, run: onLink, group: 0 },
     ...(onFork
       ? [{ id: "fork", label: "Fork", icon: <ForkIcon />, combo: { key: "f", shift: true, label: "⇧F" }, run: onFork, group: 1, title: "a new agent in a new shell that starts from this conversation" }]
+      : []),
+    ...(onHandoff && !asleep
+      ? [{
+        id: "handoff",
+        label: "Hand off to…",
+        icon: <HandoffIcon />,
+        combo: { key: "h", label: "H" },
+        run: state === "idle" ? onHandoff : undefined,
+        pill: state === "working" ? { text: "Working", tone: "live" as const } : state === "waiting" ? { text: "Needs you", tone: "wait" as const } : undefined,
+        group: 1,
+        title: state === "idle"
+          ? "it writes a handoff document, then another agent (Codex, Gemini, Pi…) starts on it in a new shell"
+          : "let it finish first",
+      }]
       : []),
     ...(onAgentView && !asleep
       ? [{
