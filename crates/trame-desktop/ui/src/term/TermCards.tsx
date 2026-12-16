@@ -396,7 +396,7 @@ export function TermCards(
       ? <span className="h-[7px] w-[7px] shrink-0 rounded-full border-[1.5px] border-copper" title={`Turn finished · ${open} follow-up${open > 1 ? "s" : ""} waiting for your go`} />
       : <PresenceDot size="md" state={waiting ? "waiting" : working ? "working" : "off"} className="shrink-0" />;
   // under an agent: who takes its work over once its handoff is written, or why that failed (a click dismisses it)
-  // `x`'s work handed to `to`: its document written, the new shell started, then `x` suspended
+  // `x`'s work handed to `to`: its document written, the new shell started, then `x` exited
   const startHandoff = (x: TermSession, to: Handoff["to"]) => {
     const t = terms[x.term];
     const shell = { cwd: t?.cwd, card: t?.card ?? null, project: t?.project ?? null, title: handoffTitle(sessionLabel(x)) };
@@ -447,7 +447,7 @@ export function TermCards(
           ? `${h.to.label} took this work over${h.error ? `; ${h.error}` : ""}. Click to show it`
           : failed
           ? `${h.error}. Click to show this agent`
-          : `${h.to.label} starts on its handoff document in a new shell, then this agent is suspended. Click to watch it write`}
+          : `${h.to.label} starts on its handoff document in a new shell, then this agent exits. Click to watch it write`}
         className="group/handoff ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
       >
         <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
@@ -1476,7 +1476,7 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
         pill: state === "working" ? { text: "Working", tone: "live" as const } : state === "waiting" ? { text: "Needs you", tone: "wait" as const } : undefined,
         group: 1,
         title: state === "idle"
-          ? "it writes a handoff document, another agent (Codex, Gemini, Pi…) starts on it in a new shell, then this one is suspended; resume it any time"
+          ? "it writes a handoff document, another agent (Codex, Gemini, Pi…) starts on it in a new shell, then this one exits with its own /exit"
           : "let it finish first",
       }]
       : []),

@@ -11,6 +11,8 @@ const WAIT: Duration = Duration::from_secs(600);
 const SETTLED: Duration = Duration::from_secs(2);
 /// The same for an agent that does not report its turns: the document alone has to stay still.
 const QUIET: Duration = Duration::from_secs(8);
+/// How long an agent still finishing its turn may take before it exits.
+const EXIT_WAIT: Duration = Duration::from_secs(90);
 /// Long enough for a TUI to forget a single Ctrl+C, which some read as half of "press again to exit".
 const AFTER_CLEAR: Duration = Duration::from_secs(2);
 /// An agent idle this long with no document has given up (a refusal, a usage limit).
@@ -112,9 +114,59 @@ pub(super) async fn write(id: &str) -> Result<Value, String> {
     ))
 }
 
+/// The command that ends agent `kind`'s session from its prompt, the way the person would.
+fn exit_command(kind: &str) -> &'static str {
+    match kind {
+        "agy" | "pi" => "/quit",
+        _ => "/exit",
+    }
+}
+
+/// Ends the agent in shell `id` with its own exit command once it is idle again (it may still be writing its recap).
+pub(super) async fn exit(id: &str) -> Result<(), String> {
+    let agent = || async {
+        running_in_shells()
+            .await
+            .into_iter()
+            .find(|r| r.term == id && !r.asleep)
+    };
+    if agent().await.is_none() {
+        return Err("no agent runs in that shell".into());
+    }
+    let start = Instant::now();
+    let kind = loop {
+        let Some(now) = agent().await else {
+            return Ok(());
+        };
+        if !now.session.busy && now.session.waiting.is_none() {
+            break now.agent;
+        }
+        if start.elapsed() >= EXIT_WAIT {
+            return Err(format!("{} never went idle to exit", label(now.agent)));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    let term = get(id).ok_or("that shell is gone")?;
+    term.write(b"\x03");
+    tokio::time::sleep(AFTER_CLEAR).await;
+    // typed, not pasted, so the agent's command menu sees it; a second Enter when that menu took the first
+    term.write(exit_command(kind).as_bytes());
+    for _ in 0..2 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        term.write(b"\r");
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if agent().await.is_none() {
+                return Ok(());
+            }
+        }
+    }
+    Err(format!("{} did not exit", label(kind)))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{QUIET, SETTLED, label, request, resume, settled};
+    use super::{QUIET, SETTLED, exit_command, label, request, resume, settled};
     use std::time::{Duration, SystemTime};
 
     #[test]
@@ -157,5 +209,18 @@ mod tests {
             );
         }
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn each_agent_exits_with_its_own_command() {
+        for (kind, want) in [
+            ("claude", "/exit"),
+            ("codex", "/exit"),
+            ("vibe", "/exit"),
+            ("agy", "/quit"),
+            ("pi", "/quit"),
+        ] {
+            assert_eq!(exit_command(kind), want, "{kind}");
+        }
     }
 }

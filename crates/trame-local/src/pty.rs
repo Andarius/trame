@@ -1047,6 +1047,11 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             Ok(handoff) => json_response(200, handoff),
             Err(error) => json_response(409, json!({"error":error})),
         },
+        // end the agent with its own exit command, once idle: the one that handed its work off
+        (Method::POST, ["", "api", "term", id, "exit"]) => match brief::exit(id).await {
+            Ok(()) => json_response(200, json!({"ok":true})),
+            Err(error) => json_response(409, json!({"error":error})),
+        },
         (Method::POST, ["", "api", "term", id, "resume"]) => {
             let Some(term) = get(id) else {
                 return json_response(404, json!({"error":"not found"}));

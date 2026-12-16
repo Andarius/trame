@@ -7,7 +7,7 @@ import { ActionMenu } from "../ui/ActionMenu";
 import { AgentIcon } from "./controls";
 import { readStore, writeStore } from "./preferences";
 import { withPrompt } from "./shell-quote";
-import { handoffTerminal, suspendTerminal, type TermAgent, termAgents, type TermOpts } from "./term-api";
+import { exitAgent, handoffTerminal, type TermAgent, termAgents, type TermOpts } from "./term-api";
 
 // a handoff, by the shell of the agent handing off: writing its document, starting `to`, done (`target` took over), or failed
 // `prompt`: kept once the document is written, so a failed start is retried without writing it again
@@ -57,26 +57,12 @@ const remember = (target: string, f: From) => {
   notify();
 };
 
-// the agents Trame can suspend and resume on the same conversation
-const SUSPENDS = new Set(["claude", "codex", "agy"]);
 // a handoff's shell title: the work's name, marked once however many times it was handed on
 export const handoffTitle = (label: string) => `${label.replace(/( \(handoff\))+$/, "")} (handoff)`;
 
-// suspends the agent in `term` once it is idle again: it may still be writing its recap
-async function suspendWhenIdle(term: string) {
-  for (let i = 0; i < 30; i++) {
-    try {
-      return await suspendTerminal(term);
-    } catch {
-      await new Promise((r) => setTimeout(r, 2000));
-    }
-  }
-  throw new Error("handed off, but the agent never went idle to be suspended");
-}
-
 export type Source = { term: string; agent: string; label: string };
 
-// the agent in `src` writes its handoff (unless a failed start to `to` kept it), `to` starts on it in a new shell, then `src` is suspended
+// the agent in `src` writes its handoff (unless a failed start to `to` kept it), `to` starts on it in a new shell, then `src` exits
 export async function handOff(src: Source, to: TermAgent, shell: TermOpts, open: (opts: TermOpts) => Promise<{ id: string }>) {
   const was = handoffs[src.term];
   if (was?.state === "writing" || was?.state === "starting") return;
@@ -97,7 +83,7 @@ export async function handOff(src: Source, to: TermAgent, shell: TermOpts, open:
     started = true;
     remember(info.id, { agent: src.agent, label: src.label, term: src.term });
     if (mine()) set(src.term, { to, since, state: "done", prompt, target: info.id });
-    if (SUSPENDS.has(src.agent)) await suspendWhenIdle(src.term);
+    await exitAgent(src.term);
   } catch (error) {
     if (!mine()) return;
     const message = error instanceof Error ? error.message : String(error);
@@ -132,8 +118,8 @@ export function HandoffTo({ done, onPick }: { done: () => void; onPick: (to: Ter
         run: () => onPick(a),
         group: 0,
         title: a.command === last
-          ? "your last pick · it writes a handoff document, this agent starts on it in a new shell, then the first one is suspended"
-          : "it writes a handoff document, this agent starts on it in a new shell, then the first one is suspended when Trame can resume it",
+          ? "your last pick · it writes a handoff document, this agent starts on it in a new shell, then the first one exits"
+          : "it writes a handoff document, this agent starts on it in a new shell, then the first one exits",
       }))}
     />
   );
