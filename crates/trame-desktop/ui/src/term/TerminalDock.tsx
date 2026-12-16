@@ -22,6 +22,7 @@ import {
   closeTab,
   dismissTerminals,
   droppedOutside,
+  handOff,
   type DropSide,
   findTerminal,
   focusPane,
@@ -876,6 +877,7 @@ function PaneStrip(
 // one shell in a pane's strip: "folder : process" (live while shown), its agent and whether it waits on you;
 // drag it onto a pane to move it there
 function ShellTab({ id, tab, shown, focused }: { id: string; tab: string; shown: boolean; focused: boolean }) {
+  const view = useView();
   const { terms } = useTermDock();
   const [now, setNow] = useState<TermNow | null>(null);
   useEffect(() => {
@@ -910,7 +912,8 @@ function ShellTab({ id, tab, shown, focused }: { id: string; tab: string; shown:
       }}
       onDragEnd={(e) => {
         setTermDrag(null);
-        if (droppedOutside(e)) popOut(id);
+        // onto another Trame window, else a window of its own
+        if (droppedOutside(e)) handOff(id, view, () => popOut(id));
       }}
       onClick={() => focusPane(tab, id)}
       className={`group relative flex w-48 min-w-0 shrink-0 cursor-pointer flex-row items-center gap-1.5 border-r border-line pl-2.5 pr-1 text-[12px] ${

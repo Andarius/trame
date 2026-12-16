@@ -32,7 +32,7 @@ import { FollowBar } from "./FollowBar";
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
 import { claudeEnv, claudeFork } from "./shell-quote";
-import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, setTermDrag, showGroupPopout, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, ALL_AGENTS, closeTerminal, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, showGroupPopout, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), by story, by
 // project with a folder per story, or not at all
@@ -403,7 +403,10 @@ export function TermCards(
         draggable
         dragPreview={sessionLabel(x)}
         onDragStart={() => setTermDrag({ kind: "term", id: x.term })}
-        onDragEnd={() => setTermDrag(null)}
+        onDragEnd={(e) => {
+          setTermDrag(null);
+          if (droppedOutside(e)) handOff(x.term, win);
+        }}
         className={`group/row relative ${waiting ? "rounded-md bg-wait/[0.14]" : working ? TINT_BG[tint] : ""}`}
         title="right-click: pin, fork, stop, link to a card, close"
         onContextMenu={(e) => {
@@ -711,7 +714,10 @@ export function TermCards(
       draggable
       dragPreview={t.title}
       onDragStart={() => setTermDrag({ kind: "term", id: t.id })}
-      onDragEnd={() => setTermDrag(null)}
+      onDragEnd={(e) => {
+        setTermDrag(null);
+        if (droppedOutside(e)) handOff(t.id, win);
+      }}
       className={t.exited ? "opacity-50 hover:opacity-100" : ""}
       title="right-click: link to a card, close"
       onContextMenu={(e) => {
