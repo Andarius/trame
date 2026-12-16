@@ -21,7 +21,7 @@ import { TermToolsRow, useTermTools } from "../term/AgentTools";
 import TerminalDock from "../term/TerminalDock";
 import { TermWindows } from "../term/TermGroupPopout";
 import { UsageBar } from "../term/UsageBar";
-import { liveCards, onFindTerminal, openTerminal, popOutAgents, restoreTerminals, revealTerminal, useTermDock } from "../term/term-api";
+import { FORGET_CLOSED_MS, liveCards, onFindTerminal, openTerminal, popOutAgents, restoreTerminals, revealTerminal, useTermDock } from "../term/term-api";
 import { subscribeDesktopLinks, trameHttpTarget, trameScheme } from "../term/trame-links";
 import { useAgentPresence } from "../agents/presence";
 import { LiveTodos, usePresenceSettings } from "../agents/live";
@@ -42,7 +42,7 @@ import { useExploreSidebar } from "../screens/explore-sidebar";
 import { ringBlock } from "../page/ring-block";
 import { DEFAULT_SETTINGS_PAGE, SettingsNav } from "../settings/Settings";
 import { useTheme, useScale } from "../settings/preferences";
-import { BOOL_CODEC, useLocalStorage } from "../term/preferences";
+import { BOOL_CODEC, readStore, useLocalStorage, writeStore } from "../term/preferences";
 import { WorkspaceBar, useActiveWorkspaceName, useWorkspaceNavigation } from "../settings/WorkspaceBar";
 import { Rail } from "./Rail";
 import { LiveFooter, Sidebar } from "./Sidebar";
@@ -50,6 +50,9 @@ import { pressed } from "./keymap";
 import { buildClock, reloadWindow, takeReloadState } from "./reload";
 import { useWelcomeHidden } from "./stored";
 import { onOpenReport } from "./explore-link";
+
+// the Bots window, open at quit: reopened at launch
+const BOTS_OPEN = "trame:termBotsWindow";
 
 export function App() {
   const [epoch, setEpoch] = useState(0);
@@ -113,7 +116,13 @@ function Workspace() {
   // the Bots view's selection: null for All bots, "new", "run:<id>", else a bot id
   const [botSel, setBotSel] = useState<string | null>(null);
   // the Bots view in a window of its own (`trame://window/bots`)
-  const [botsWindow, setBotsWindow] = useState(false);
+  // reopened at launch; a close is forgotten after a moment, as a shutdown closes every window first
+  const [botsWindow, setBotsWindow] = useState(() => readStore(BOTS_OPEN) === "1");
+  useEffect(() => {
+    if (botsWindow) return void writeStore(BOTS_OPEN, "1");
+    const t = setTimeout(() => writeStore(BOTS_OPEN, "0"), FORGET_CLOSED_MS);
+    return () => clearTimeout(t);
+  }, [botsWindow]);
   const [termError, setTermError] = useState("");
   const dock = useTermDock();
   const shells = useMemo(() => Object.values(dock.terms), [dock.terms]);
