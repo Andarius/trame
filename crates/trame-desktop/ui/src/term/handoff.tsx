@@ -6,7 +6,7 @@ import { AccountDot, useClaudeAccounts } from "../agents/claude-accounts";
 import { ActionMenu } from "../ui/ActionMenu";
 import { AgentIcon } from "./controls";
 import { withPrompt } from "./shell-quote";
-import { handoffTerminal, type TermAgent, termAgents, type TermOpts } from "./term-api";
+import { handoffTerminal, suspendTerminal, type TermAgent, termAgents, type TermOpts } from "./term-api";
 
 // a handoff under way, by the shell of the agent writing it: who takes over, or why it failed
 export type Handoff = { to: TermAgent; error?: string };
@@ -24,13 +24,26 @@ const set = (term: string, h: Handoff | null) => {
 export const useHandoffs = () => useSyncExternalStore(subscribe, () => handoffs);
 export const dismissHandoff = (term: string) => set(term, null);
 
-// the agent in shell `term` writes its handoff, then `to` starts on it in a new shell `open` places beside it
-export async function handOff(term: string, to: TermAgent, shell: TermOpts, open: (opts: TermOpts) => Promise<unknown>) {
+// suspends the agent in `term` once it is idle again: it may still be writing its recap
+async function suspendWhenIdle(term: string) {
+  for (let i = 0; i < 30; i++) {
+    try {
+      return await suspendTerminal(term);
+    } catch {
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+  throw new Error("handed off, but the agent never went idle to be suspended");
+}
+
+// the agent in shell `term` writes its handoff, `to` starts on it in a new shell `open` places beside it, then the first one is suspended
+export async function handOff(term: string, to: TermAgent, shell: TermOpts, open: (opts: TermOpts) => Promise<{ id: string } | null>) {
   if (handoffs[term] && !handoffs[term].error) return;
   set(term, { to });
   try {
     const { prompt } = await handoffTerminal(term);
-    await open({ ...shell, command: withPrompt(to.command, prompt) });
+    if (!await open({ ...shell, command: withPrompt(to.command, prompt) })) throw new Error(`${to.label} did not start`);
+    await suspendWhenIdle(term);
     set(term, null);
   } catch (error) {
     set(term, { to, error: error instanceof Error ? error.message : String(error) });
@@ -57,7 +70,7 @@ export function HandoffTo({ done, onPick }: { done: () => void; onPick: (to: Ter
         icon: <AccountDot dir={a.account}><AgentIcon a={{ harness: a.agentProvider ?? a.command, icon: null }} /></AccountDot>,
         run: () => onPick(a),
         group: 0,
-        title: "it writes a handoff document here, then this agent starts on it in a new shell",
+        title: "it writes a handoff document, this agent starts on it in a new shell, then the first one is suspended",
       }))}
     />
   );

@@ -399,7 +399,7 @@ export function TermCards(
       type="button"
       disabled={!h.error}
       onClick={() => dismissHandoff(term)}
-      title={h.error ? `${h.error}; click to dismiss` : `writing a handoff document; ${h.to.label} then starts on it in a new shell`}
+      title={h.error ? `${h.error}; click to dismiss` : `writing a handoff document; ${h.to.label} then starts on it in a new shell and this agent is suspended`}
       className="ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft disabled:hover:bg-transparent disabled:hover:text-ink-muted"
     >
       <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
@@ -1417,7 +1417,7 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
         pill: state === "working" ? { text: "Working", tone: "live" as const } : state === "waiting" ? { text: "Needs you", tone: "wait" as const } : undefined,
         group: 1,
         title: state === "idle"
-          ? "it writes a handoff document, then another agent (Codex, Gemini, Pi…) starts on it in a new shell"
+          ? "it writes a handoff document, another agent (Codex, Gemini, Pi…) starts on it in a new shell, then this one is suspended; resume it any time"
           : "let it finish first",
       }]
       : []),
