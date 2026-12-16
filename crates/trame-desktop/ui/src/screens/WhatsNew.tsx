@@ -4,11 +4,17 @@ import { readStored, writeStored } from "../app/stored";
 import { Markdown } from "../md/md";
 import { openMarkdownLink } from "../md/md-inline";
 import { Modal, primary } from "../modals/modal-ui";
+import type { Rect } from "../reconciler/services";
+import { useScale } from "../settings/preferences";
 import { newer, parseNotes, type Highlight } from "./whats-new-notes";
 
 // the highest version whose notes were shown
 const SEEN = "trame:whatsNewSeen";
 const RELEASES = "https://github.com/Andarius/trame/releases/tag/v";
+// the dialog around a highlight's media: header, title, text, dots, changes, footer
+const CHROME = 300;
+const MEDIA_MIN = 300;
+const WIDTH_MAX = 1600;
 
 type Shown = { notes: Notes; seen: string | null };
 
@@ -62,17 +68,23 @@ export function WhatsNew({ status, fresh }: { status: AppStatus | null; fresh: b
   return current && <Pages key={current.notes.releases.map((r) => r.version).join()} {...current} />;
 }
 
-function Slide({ highlight, index, count, go }: { highlight: Highlight; index: number; count: number; go: (step: number) => void }) {
-  const arrow = "absolute top-[136px] flex h-7 w-7 items-center justify-center rounded-full border border-chipline bg-panel text-[14px] text-ink-soft hover:text-ink";
+function Slide({ highlight, index, count, go, height }: {
+  highlight: Highlight;
+  index: number;
+  count: number;
+  go: (step: number) => void;
+  height: number;
+}) {
+  const arrow = "absolute flex h-7 w-7 items-center justify-center rounded-full border border-chipline bg-panel text-[14px] text-ink-soft hover:text-ink";
   return (
     <div className="relative flex flex-col">
       <button type="button" title="Open full size" onClick={() => void openInBrowser(highlight.src)}>
-        <img src={highlight.src} alt={highlight.alt} className="h-[300px] w-full rounded-lg border border-line bg-well object-contain" />
+        <img src={highlight.src} alt={highlight.alt} className="w-full rounded-lg border border-line bg-well object-contain" style={{ height }} />
       </button>
       {count > 1 && (
         <>
-          <button id="whats-new-prev" type="button" className={`${arrow} left-2`} onClick={() => go(-1)}>‹</button>
-          <button id="whats-new-next" type="button" className={`${arrow} right-2`} onClick={() => go(1)}>›</button>
+          <button id="whats-new-prev" type="button" className={`${arrow} left-2`} style={{ top: height / 2 - 14 }} onClick={() => go(-1)}>‹</button>
+          <button id="whats-new-next" type="button" className={`${arrow} right-2`} style={{ top: height / 2 - 14 }} onClick={() => go(1)}>›</button>
         </>
       )}
       <span className="mt-3 text-[14px] font-semibold text-ink">{highlight.title}</span>
@@ -88,7 +100,13 @@ function Slide({ highlight, index, count, go }: { highlight: Highlight; index: n
   );
 }
 
-function Release({ version, body, slide, go }: { version: string; body: string; slide: number; go: (step: number) => void }) {
+function Release({ version, body, slide, go, height }: {
+  version: string;
+  body: string;
+  slide: number;
+  go: (step: number) => void;
+  height: number;
+}) {
   const notes = useMemo(() => parseNotes(body), [body]);
   const [open, setOpen] = useState(false);
   const highlight = notes.highlights[slide];
@@ -96,7 +114,7 @@ function Release({ version, body, slide, go }: { version: string; body: string; 
   if (!highlight) return list;
   return (
     <div className="flex flex-col gap-3">
-      <Slide highlight={highlight} index={slide} count={notes.highlights.length} go={go} />
+      <Slide highlight={highlight} index={slide} count={notes.highlights.length} go={go} height={height} />
       {notes.count > 0 && (
         <div className="flex flex-col gap-2 rounded-lg border border-line px-3 py-2">
           <button id="whats-new-changes" type="button" className="text-left text-[12px] text-ink-soft hover:text-ink" onClick={() => setOpen(!open)}>
@@ -140,6 +158,8 @@ function Rail({ releases, fresh, page, pick }: { releases: Notes["releases"]; fr
 function Pages({ notes, seen }: Shown) {
   const [page, setPage] = useState(0);
   const [slide, setSlide] = useState(0);
+  const [viewport, setViewport] = useState<Rect | null>(null);
+  const scale = useScale();
   const { releases } = notes;
   const release = releases[page];
   const slides = useMemo(() => parseNotes(release.body).highlights.length, [release.body]);
@@ -182,9 +202,12 @@ function Pages({ notes, seen }: Shown) {
       </button>
     </>
   );
-  const body = <Release key={release.version} version={release.version} body={release.body} slide={slide} go={go} />;
+  // as large as the window allows, so a full-window capture stays readable
+  const width = viewport ? Math.min(WIDTH_MAX, (viewport.width / scale) * 0.92) : several ? 860 : 680;
+  const height = viewport ? Math.max(MEDIA_MIN, (viewport.height / scale) * 0.94 - CHROME) : MEDIA_MIN;
+  const body = <Release key={release.version} version={release.version} body={release.body} slide={slide} go={go} height={height} />;
   return (
-    <Modal id="whats-new" width={several ? 860 : 680} onClose={close} onSubmit={close} onKey={onKey} header={header} footer={footer}>
+    <Modal id="whats-new" tall width={width} onViewport={(box) => setViewport((v) => (v?.width === box.width && v.height === box.height ? v : box))} onClose={close} onSubmit={close} onKey={onKey} header={header} footer={footer}>
       {several ? (
         <div className="flex flex-row gap-4">
           <Rail releases={releases} fresh={fresh} page={page} pick={pick} />
