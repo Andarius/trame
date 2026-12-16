@@ -1023,12 +1023,16 @@ fn suspend(
         .ok_or("the shell has exited")?;
     let dirs = crate::claude_accounts::dirs();
     let agy = agy_dir();
+    let codex = codex_sessions_dir();
+    let codex_names = codex_thread_names(codex.as_deref());
     let all = crate::diagnostics::processes();
     let running = running_agents(
         &all,
         &[(term.id.clone(), shell)],
         |pid| claude_session(&dirs, pid),
         |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
+        |p| codex_live_session(codex.as_deref(), p),
+        |id| codex_names.get(id).cloned(),
     );
     let mut state = term.resume.lock().unwrap();
     if state.suspending || state.asleep.is_some() {
@@ -2207,11 +2211,15 @@ async fn running_in_shells() -> Vec<Running> {
             .collect();
         let dirs = crate::claude_accounts::dirs();
         let agy = agy_dir();
+        let codex = codex_sessions_dir();
+        let codex_names = codex_thread_names(codex.as_deref());
         let mut running = running_agents(
             &crate::diagnostics::processes(),
             &shells,
             |pid| claude_session(&dirs, pid),
             |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
+            |p| codex_live_session(codex.as_deref(), p),
+            |id| codex_names.get(id).cloned(),
         );
         for term in terms {
             let state = term.resume.lock().unwrap();
@@ -2446,13 +2454,150 @@ fn agy_live_session(dir: Option<&Path>, pid: u32, arg_id: Option<&str>) -> Agent
     }
 }
 
-/// The Claude (by `session_of`), `codex resume`, and `agy` runs under each shell; not what an agent started
-/// itself (Claude runs a `/fork` in a daemon below it): those are listed as its forks.
+/// An interactive Codex run: resuming a session, or starting one.
+enum CodexRun<'a> {
+    Resume(&'a str),
+    New,
+}
+
+/// The interactive Codex run `p` is, if any; not Codex's other commands.
+fn codex_command(p: &crate::diagnostics::Process) -> Option<CodexRun<'_>> {
+    const OTHERS: [&str; 17] = [
+        "exec",
+        "e",
+        "review",
+        "login",
+        "logout",
+        "mcp",
+        "mcp-server",
+        "app-server",
+        "completion",
+        "sandbox",
+        "debug",
+        "apply",
+        "a",
+        "fork",
+        "cloud",
+        "features",
+        "help",
+    ];
+    let named = |a: &String| a.rsplit('/').next() == Some("codex");
+    let at =
+        if p.name.rsplit('/').next() == Some("codex") && p.args.first().is_none_or(|a| !named(a)) {
+            0
+        } else {
+            p.args.iter().position(named)? + 1
+        };
+    match p.args.get(at).map(String::as_str) {
+        Some("resume") => p.args.get(at + 1).map(|id| CodexRun::Resume(id)),
+        Some(sub) if OTHERS.contains(&sub) => None,
+        _ => Some(CodexRun::New),
+    }
+}
+
+/// The top-level Codex session a `codex` started in `cwd` within a minute after `started_at` (epoch ms), from
+/// the `rollout-<local time>-<id>.jsonl` files under `sessions`; the earliest, as a later one is another run's.
+fn codex_started_session(sessions: &Path, started_at: u64, cwd: &Path) -> Option<String> {
+    use chrono::{Local, NaiveDateTime, TimeZone};
+    let start = i64::try_from(started_at).ok()?;
+    let at = |ms: i64| Local.timestamp_millis_opt(ms).single();
+    let days: std::collections::BTreeSet<String> = [start - 5_000, start + 60_000]
+        .into_iter()
+        .filter_map(at)
+        .map(|t| t.format("%Y/%m/%d").to_string())
+        .collect();
+    let mut found: Vec<(i64, PathBuf)> = days
+        .iter()
+        .filter_map(|day| std::fs::read_dir(sessions.join(day)).ok())
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let name = path.file_name()?.to_str()?;
+            let stamp = name.strip_prefix("rollout-")?.get(..19)?;
+            let local = NaiveDateTime::parse_from_str(stamp, "%Y-%m-%dT%H-%M-%S").ok()?;
+            let ms = Local
+                .from_local_datetime(&local)
+                .single()?
+                .timestamp_millis();
+            // file names keep whole seconds
+            (start - 1_000..=start + 60_000)
+                .contains(&ms)
+                .then_some((ms, path))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().find_map(|(_, path)| {
+        let mut first = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(std::fs::File::open(&path).ok()?),
+            &mut first,
+        )
+        .ok()?;
+        let meta: Value = serde_json::from_str(&first).ok()?;
+        let payload = &meta["payload"];
+        // a sub-agent's or reviewer's session names its source as an object
+        (payload["source"].is_string() && payload["cwd"].as_str().map(Path::new) == Some(cwd))
+            .then(|| payload["id"].as_str().map(str::to_owned))
+            .flatten()
+    })
+}
+
+/// [`codex_started_session`] for a running `codex`, in the folder of the shell that started it; found ids are kept.
+fn codex_live_session(sessions: Option<&Path>, p: &crate::diagnostics::Process) -> Option<String> {
+    static FOUND: std::sync::LazyLock<Mutex<HashMap<(u32, u64), String>>> =
+        std::sync::LazyLock::new(Default::default);
+    let started = p.started_at?;
+    if let Some(id) = FOUND.lock().unwrap().get(&(p.pid, started)) {
+        return Some(id.clone());
+    }
+    // Codex makes itself unreadable, so its folder is the shell's it started in
+    let cwd = [p.pid, p.ppid]
+        .into_iter()
+        .find_map(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())?;
+    let id = codex_started_session(sessions?, started, &cwd)?;
+    let mut found = FOUND.lock().unwrap();
+    found.retain(|(pid, _), _| std::path::Path::new(&format!("/proc/{pid}")).exists());
+    found.insert((p.pid, started), id.clone());
+    Some(id)
+}
+
+/// Each Codex session's name (`/rename`), from `session_index.jsonl` beside `sessions`: its last line for an id wins.
+fn codex_thread_names(sessions: Option<&Path>) -> HashMap<String, String> {
+    let Some(index) = sessions
+        .and_then(Path::parent)
+        .map(|home| home.join("session_index.jsonl"))
+    else {
+        return HashMap::new();
+    };
+    std::fs::read_to_string(index)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let entry: Value = serde_json::from_str(line).ok()?;
+            let name = trame_core::trim(entry["thread_name"].as_str()?);
+            Some((entry["id"].as_str()?.to_owned(), name.to_owned()))
+        })
+        .filter(|(_, name)| !name.is_empty())
+        .collect()
+}
+
+/// Codex's session folder: `$CODEX_HOME/sessions`, else `~/.codex/sessions`.
+fn codex_sessions_dir() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".codex")))
+        .map(|home| home.join("sessions"))
+}
+
+/// The Claude (by `session_of`), Codex (`codex_of` for a new one) and `agy` runs under each shell; not what an
+/// agent started itself (Claude runs a `/fork` in a daemon below it): those are listed as its forks.
 fn running_agents(
     all: &[crate::diagnostics::Process],
     shells: &[(String, u32)],
     session_of: impl Fn(u32) -> Option<AgentSession>,
     agy_of: impl Fn(u32, Option<&str>) -> AgentSession,
+    codex_of: impl Fn(&crate::diagnostics::Process) -> Option<String>,
+    codex_name: impl Fn(&str) -> Option<String>,
 ) -> Vec<Running> {
     let mut out: Vec<Running> = Vec::new();
     for (term, pid) in shells {
@@ -2468,14 +2613,16 @@ fn running_agents(
                 continue;
             }
             let codex = || {
-                let at = p.args.iter().position(|a| a == "resume")?;
-                let exe = if at == 0 { &p.name } else { &p.args[at - 1] };
-                exe.rsplit('/').next().filter(|e| *e == "codex")?;
-                let id = p.args.get(at + 1)?.clone();
+                let id = match codex_command(&p)? {
+                    CodexRun::Resume(id) => id.to_owned(),
+                    // its session file names it; Codex hides its open files, so it is matched by start and folder
+                    CodexRun::New => codex_of(&p).unwrap_or_else(|| format!("codex-{}", p.pid)),
+                };
+                let name = codex_name(&id);
                 Some(AgentSession {
                     id,
-                    name: None,
-                    named: false,
+                    named: name.is_some(),
+                    name,
                     busy: false,
                     waiting: None,
                     started_at: None,
@@ -2624,11 +2771,15 @@ fn snapshot() -> Vec<Saved> {
         .collect();
     let dirs = crate::claude_accounts::dirs();
     let agy = agy_dir();
+    let codex = codex_sessions_dir();
+    let codex_names = codex_thread_names(codex.as_deref());
     let running = running_agents(
         &crate::diagnostics::processes(),
         &shells,
         |pid| claude_session(&dirs, pid),
         |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
+        |p| codex_live_session(codex.as_deref(), p),
+        |id| codex_names.get(id).cloned(),
     );
     terms
         .iter()
@@ -3610,6 +3761,46 @@ mod tests {
     }
 
     #[test]
+    fn a_new_codex_is_matched_to_the_session_it_started() {
+        use chrono::{Local, TimeZone};
+        let dir =
+            std::env::temp_dir().join(format!("trame-codex-{}", uuid::Uuid::new_v4().simple()));
+        let start = Local.with_ymd_and_hms(2026, 12, 16, 10, 54, 49).unwrap();
+        let day = dir.join(start.format("%Y/%m/%d").to_string());
+        fs::create_dir_all(&day).unwrap();
+        let cwd = Path::new("/w/sre-config");
+        let rollout = |secs: i64, id: &str, source: Value, cwd: &str| {
+            let at = start + chrono::Duration::seconds(secs);
+            let meta = json!({"type":"session_meta","payload":{"id":id,"cwd":cwd,"source":source}});
+            fs::write(
+                day.join(format!(
+                    "rollout-{}-{id}.jsonl",
+                    at.format("%Y-%m-%dT%H-%M-%S")
+                )),
+                format!("{meta}\n"),
+            )
+            .unwrap();
+        };
+        let started = u64::try_from(start.timestamp_millis()).unwrap();
+        rollout(-30, "before", json!("cli"), "/w/sre-config");
+        rollout(
+            1,
+            "reviewer",
+            json!({"subagent":{"other":"guardian"}}),
+            "/w/sre-config",
+        );
+        rollout(2, "elsewhere", json!("cli"), "/w/other");
+        assert_eq!(super::codex_started_session(&dir, started, cwd), None);
+        rollout(3, "mine", json!("cli"), "/w/sre-config");
+        rollout(9, "later", json!("cli"), "/w/sre-config");
+        assert_eq!(
+            super::codex_started_session(&dir, started, cwd).as_deref(),
+            Some("mine")
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn agents_running_in_shells_map_to_their_terminal() {
         let all = [
             proc(10, 1, "zsh", &[]),
@@ -3648,6 +3839,12 @@ mod tests {
             proc(61, 60, "agy", &["agy"]),
             proc(70, 1, "zsh", &[]),
             proc(71, 70, "agy", &["agy"]),
+            // a new Codex session, found by its session file, or not yet; its daemon is no agent
+            proc(80, 1, "zsh", &[]),
+            proc(81, 80, "codex", &[]),
+            proc(90, 1, "zsh", &[]),
+            proc(91, 90, "node", &["/usr/bin/codex", "-m", "gpt-6"]),
+            proc(92, 90, "codex", &["app-server", "daemon"]),
         ];
         let agy_id = "74a67752-48a8-4e2b-a787-19ad98d013a8";
         let agy_fresh = "3420149f-3b9f-48a4-9c71-8cba238b26bc";
@@ -3658,6 +3855,8 @@ mod tests {
             ("t4".into(), 50),
             ("t5".into(), 60),
             ("t6".into(), 70),
+            ("t7".into(), 80),
+            ("t8".into(), 90),
         ];
         let claude = |id: &str| AgentSession {
             id: id.into(),
@@ -3702,7 +3901,14 @@ mod tests {
             }
         };
         assert_eq!(
-            json!(running_agents(&all, &shells, session, agy)),
+            json!(running_agents(
+                &all,
+                &shells,
+                session,
+                agy,
+                |p| (p.pid == 81).then(|| "x-new".to_owned()),
+                |id| (id == "x-new").then(|| "compliance-review".to_owned())
+            )),
             json!([
                 {"term":"t1","agent":"claude","id":"c-1","name":"test","named":true,"busy":true,"waiting":null,"started_at":1,"updated_at":2,"done":false,"follow_ups":null,
                  // the agent and every process below it: its fork daemon, scripts and workers (pids 11 to 16)
@@ -3713,6 +3919,8 @@ mod tests {
                 {"term":"t4","agent":"agy","id":agy_id,"name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":51000},
                 {"term":"t5","agent":"agy","id":agy_fresh,"name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":61000},
                 {"term":"t6","agent":"agy","id":"agy-71","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":71000},
+                {"term":"t7","agent":"codex","id":"x-new","name":"compliance-review","named":true,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":81000},
+                {"term":"t8","agent":"codex","id":"codex-91","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":91000},
             ])
         );
         // agy_live_session still reports a fresh agy process before any conversation file exists
