@@ -1591,12 +1591,17 @@ fn a_bots_page_keeps_its_look_history_stats_and_image() {
         ".scratch/agent-bot-page-{}.log",
         uuid::Uuid::new_v4().simple()
     ));
-    let t = TestDb::with_env(&[
+    let mut t = TestDb::with_env(&[
         ("TRAME_CLAUDE_BIN", fake),
         ("FAKE_LOG", log.to_str().unwrap()),
     ]);
     let base = t.base_url();
     let cwd = t.root.to_str().unwrap().to_owned();
+    let mut page = |kind: &str| {
+        let page = t.request("POST", "/api/pages", json!({"title":"Acme","kind":kind}));
+        page.1["id"].as_str().unwrap().to_owned()
+    };
+    let (project, story) = (page("project"), page("story"));
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let http = reqwest::Client::new();
@@ -1631,8 +1636,14 @@ fn a_bots_page_keeps_its_look_history_stats_and_image() {
             (json!({"hue":"red"}), 400),
             (json!({"role":"two\nlines"}), 400),
             (json!({"role":"r".repeat(121)}), 400),
+            (json!({"project":story}), 400),
+            (json!({"project":uuid::Uuid::new_v4().to_string()}), 400),
+            (json!({"project":"acme"}), 400),
             (json!({"face":"b4"}), 200),
-            (json!({"role":"  Reviews CI  ","face":"f3","hue":200}), 200),
+            (
+                json!({"role":"  Reviews CI  ","face":"f3","hue":200,"project":project}),
+                200,
+            ),
         ] {
             let res = app(http.patch(format!("{bots}/{id}")).json(&body))
                 .await
@@ -1644,6 +1655,20 @@ fn a_bots_page_keeps_its_look_history_stats_and_image() {
             (&listed[0]["role"], &listed[0]["face"], &listed[0]["hue"]),
             (&json!("Reviews CI"), &json!("f3"), &json!(200))
         );
+        assert_eq!(listed[0]["project"], json!(project), "{listed}");
+        // a patch without it keeps it, an empty one clears it
+        for (body, want) in [
+            (json!({"hue":10}), json!(project)),
+            (json!({"project":""}), Value::Null),
+        ] {
+            let bot: Value = app(http.patch(format!("{bots}/{id}")).json(&body))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(bot["project"], want, "{body}");
+        }
         assert!(listed[0]["lastRunAt"].is_null(), "{listed}");
 
         // a hook-started run is recorded, then its first turn's outcome

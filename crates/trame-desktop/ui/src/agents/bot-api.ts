@@ -28,13 +28,14 @@ export type Bot = {
   role: string | null;
   face: Face | null; // a style letter and a variant; null: f1
   hue: number; // the backend derives one from the name when unset
+  project: string | null; // the project page it is assigned; null: its folder's, if any
   hasImage: boolean;
   slackApp: BotSlackApp | null; // its own Slack app, when it has one
 };
 // f: flat face on a tile, s: sprite, c: chip, b: blot
 export type Face = `${"f" | "s" | "c" | "b"}${1 | 2 | 3 | 4}`;
 export type BotInput =
-  & Partial<Pick<Bot, "name" | "provider" | "cwd" | "mode" | "model" | "effort" | "slack" | "sandbox" | "face">>
+  & Partial<Pick<Bot, "name" | "provider" | "cwd" | "mode" | "model" | "effort" | "slack" | "sandbox" | "face" | "project">>
   & { role?: string; hue?: number | null };
 export type BotHook = { url: string; token: string; header: string };
 

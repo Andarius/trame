@@ -615,6 +615,7 @@ mod tests {
             role: role.map(str::to_owned),
             face: None,
             hue,
+            project: None,
             has_image: false,
             slack_app: None,
         }

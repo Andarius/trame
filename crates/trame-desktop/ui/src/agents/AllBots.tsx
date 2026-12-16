@@ -6,9 +6,11 @@ import { type ReactNode, useState } from "react";
 import type { CanvasShape, Point } from "../reconciler/canvas";
 import { type Bot, botRuns, botsActivity, type BotRun, useBots, usePoll } from "./bot-api.ts";
 import { BotAvatar, botState, Glyph } from "./bot-faces.tsx";
+import { groupBots } from "./bot-groups.ts";
 import { heatLevel, mondayMark, pct, sumSources } from "./bot-stats.ts";
 import { Button, EmptyState, ErrorNote, timeAgo } from "./bot-ui.tsx";
 import { CARD, SOURCE } from "./BotPage.tsx";
+import { ProjectHeading, useBotsBoard } from "./Bots.tsx";
 
 const DAYS = 28;
 const LEVEL = ["", "0.35", "0.6", "0.95"];
@@ -22,6 +24,7 @@ export function AllBots({ onOpenBot, onOpenRun, onNew }: {
   onNew: () => void;
 }) {
   const { bots, loaded } = useBots(true);
+  const groups = groupBots(useBotsBoard(), bots);
   const [width, setWidth] = useState(0);
   const activity = usePoll(() => botsActivity(DAYS), 30_000, "activity");
   // only the bots with a run asking you something: which runs, for the Needs you list
@@ -64,7 +67,11 @@ export function AllBots({ onOpenBot, onOpenRun, onNew }: {
           ))}
           <div className="text-right text-[10px] text-ink-faint" style={{ width: OK_W }}>ok</div>
         </div>
-        {bots.map((b) => {
+        {groups.map(({ project, bots: grouped }) => [
+          groups.length > 1 && (
+            <ProjectHeading key={`project-${project?.id ?? "none"}`} project={project} className="pt-2 text-[11px] font-medium text-ink-muted" />
+          ),
+          ...grouped.map((b) => {
           const a = byBot.get(b.id);
           const ok = a ? pct(a.success, a.runs) : null;
           return (
@@ -90,7 +97,8 @@ export function AllBots({ onOpenBot, onOpenRun, onNew }: {
               <div className="text-right text-[12px] text-ink-soft" style={{ width: OK_W }}>{ok == null ? "—" : `${ok}%`}</div>
             </div>
           );
-        })}
+          }),
+        ])}
       </div>
       <div className={`mt-5 flex gap-3 ${stacked ? "flex-col" : "flex-row"}`}>
         <div className={`${CARD} min-w-0 p-3.5 ${stacked ? "" : "flex-1"}`}>
