@@ -209,7 +209,7 @@ pub fn explore(path: &Path) -> Result<Value> {
             .collect()
     };
     Ok(
-        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"autoSuspendMinutes":auto_suspend_minutes(&s["autoSuspendMinutes"]),"agySandboxSkipPermissions":s["agySandboxSkipPermissions"].as_bool() == Some(true),"boardViews":normalize_board_views(&s["boardViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>(),"artifactHosts":strings(&s["artifactHosts"])?.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
+        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"autoSuspendMinutes":auto_suspend_minutes(&s["autoSuspendMinutes"]),"agySandboxSkipPermissions":s["agySandboxSkipPermissions"].as_bool() == Some(true),"remoteControl":crate::remote::mode(&s["remoteControl"]),"boardViews":normalize_board_views(&s["boardViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>(),"artifactHosts":strings(&s["artifactHosts"])?.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
     )
 }
 
@@ -257,6 +257,9 @@ pub fn save_explore(path: &Path, patch: &Value) -> Result<()> {
         }
         if let Some(v) = patch["agySandboxSkipPermissions"].as_bool() {
             s["agySandboxSkipPermissions"] = json!(v);
+        }
+        if patch["remoteControl"].is_string() {
+            s["remoteControl"] = json!(crate::remote::mode(&patch["remoteControl"]));
         }
         if let Some(url) = patch["hubApi"].as_str() {
             let url = trim(url).strip_suffix('/').unwrap_or(trim(url));

@@ -50,7 +50,7 @@ fn runs() -> &'static Mutex<HashMap<String, Arc<Run>>> {
     RUNS.get_or_init(Mutex::default)
 }
 
-fn get(id: &str) -> Option<Arc<Run>> {
+pub(crate) fn get(id: &str) -> Option<Arc<Run>> {
     runs().lock().unwrap().get(id).cloned()
 }
 

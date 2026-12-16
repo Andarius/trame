@@ -366,13 +366,13 @@ async fn ws(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Response {
         auth::lookup(&mut db.client, &token)
     })
     .await;
-    let node = match caller {
-        Ok(Some(caller)) => caller.node,
+    let (node, member) = match caller {
+        Ok(Some(caller)) => (caller.node, caller.member),
         Ok(None) => return respond(error(401, "invalid or missing token")),
         Err(e) => return respond(failed_public(&e)),
     };
     match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
-        Ok(upgrade) => upgrade.on_upgrade(move |socket| realtime::run(hub, socket, node)),
+        Ok(upgrade) => upgrade.on_upgrade(move |socket| realtime::run(hub, socket, node, member)),
         Err(_) => respond(error(400, "websocket upgrade failed")),
     }
 }

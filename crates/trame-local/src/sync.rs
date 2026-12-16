@@ -420,15 +420,26 @@ impl Sync {
         .await?;
         let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
         heartbeat.tick().await;
+        // run streams to and from other machines share this socket while it lives
+        let (out, mut outbox) = tokio::sync::mpsc::channel::<String>(256);
+        let _streams = crate::remote::connected(out);
         loop {
             tokio::select! {
                 _=heartbeat.tick()=>ws.send(Message::Text("{\"type\":\"ping\"}".into())).await?,
+                Some(text)=outbox.recv()=>ws.send(Message::Text(text.into())).await?,
                 message=ws.next()=>{
                     if let Some(Ok(Message::Text(text))) = &message {
                         crate::diagnostics::TRAFFIC.ws(text.len() as u64);
                     }
                     match message {
-                    Some(Ok(Message::Text(text)))if serde_json::from_str::<Value>(&text).is_ok_and(|v|v["type"]=="changed")=> {self.nudge.notify_one();},
+                    Some(Ok(Message::Text(text)))=>{
+                        let v=serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+                        match v["type"].as_str(){
+                            Some("changed")=>self.nudge.notify_one(),
+                            Some(kind) if kind.starts_with("stream.")=>crate::remote::handle(&self.root,&v),
+                            _=>{},
+                        }
+                    },
                     Some(Ok(Message::Ping(bytes)))=>ws.send(Message::Pong(bytes)).await?,
                     Some(Ok(Message::Close(_)))|None=>return Ok(()),
                     Some(Err(_))=>bail!("websocket disconnected"),

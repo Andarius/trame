@@ -135,6 +135,13 @@ async fn route(state: &Proxy, req: Request<Body>) -> Response {
     if req.uri().path() == "/api/agent-relay" {
         return state.relay.serve(req).await;
     }
+    if let Some((node, id)) = crate::remote::ws_path(req.uri().path()) {
+        use axum::extract::{FromRequest as _, ws::WebSocketUpgrade};
+        return match WebSocketUpgrade::from_request(req, &()).await {
+            Ok(upgrade) => upgrade.on_upgrade(move |ws| crate::remote::watch(ws, node, id)),
+            Err(e) => e.into_response(),
+        };
+    }
     if crate::agent::owns(req.uri().path()) {
         return crate::agent::serve(native.clone(), req).await;
     }

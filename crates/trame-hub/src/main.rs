@@ -4,6 +4,7 @@ mod auth;
 mod comment_links;
 mod links;
 mod realtime;
+mod streams;
 mod sync;
 #[cfg(test)]
 mod testing;

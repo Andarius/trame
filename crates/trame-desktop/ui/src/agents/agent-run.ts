@@ -52,6 +52,8 @@ export type RunView = {
   connected: boolean;
   writer: boolean;
   gone: boolean;
+  // why the backend let go of it, e.g. "remote control is off on that machine"
+  goneReason?: string;
   send: (kind: string, payload?: P) => Promise<Reply>;
   takeOver: () => void;
 };
@@ -59,6 +61,12 @@ export type RunView = {
 // Hermes has no crypto.randomUUID; a command id only has to be unique per socket
 let commands = 0;
 const commandId = () => `${Date.now().toString(36)}-${(++commands).toString(36)}-${Math.random().toString(36).slice(2)}`;
+
+/** A run on another machine is `<machine>/<run id>`: watched through the hub, never driven from here. */
+export function remoteRun(id: string): { node: string; run: string } | null {
+  const at = id.indexOf("/");
+  return at > 0 ? { node: id.slice(0, at), run: id.slice(at + 1) } : null;
+}
 
 // Follow one run over its WebSocket: resume from the last event seen, take the writer lease, batch renders.
 export function useAgentRun(id: string): RunView {
@@ -96,11 +104,14 @@ export function useAgentRun(id: string): RunView {
       const token = await termToken(fresh).catch(() => null);
       if (!alive || !token) return;
       // the host resolves a path against the backend's origin
-      const sock = new WebSocket(`/api/agent/runs/${id}/ws`);
+      const remote = remoteRun(id);
+      const sock = new WebSocket(remote
+        ? `/api/remote/${encodeURIComponent(remote.node)}/runs/${encodeURIComponent(remote.run)}/ws`
+        : `/api/agent/runs/${id}/ws`);
       ws.current = sock;
       sock.onopen = () => {
         const c = cur.current;
-        sock.send(JSON.stringify({ type: "attach", token, role: "writer", epoch: c.epoch, afterSeq: c.epoch ? c.seq : undefined }));
+        sock.send(JSON.stringify({ type: "attach", token, role: remote ? "viewer" : "writer", epoch: c.epoch, afterSeq: c.epoch ? c.seq : undefined }));
         setView((v) => ({ ...v, connected: true }));
       };
       sock.onmessage = (m) => {
@@ -132,7 +143,7 @@ export function useAgentRun(id: string): RunView {
         for (const done of replies.current.values()) done({ accepted: false, reason: "disconnected" });
         replies.current.clear();
         if (!alive) return;
-        if (e.code === CLOSE_GONE) return setView((v) => ({ ...v, connected: false, gone: true }));
+        if (e.code === CLOSE_GONE) return setView((v) => ({ ...v, connected: false, gone: true, goneReason: e.reason || undefined }));
         setView((v) => ({ ...v, connected: false }));
         retry = setTimeout(() => void connect(e.code === CLOSE_AUTH), 1000);
       };

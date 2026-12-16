@@ -685,7 +685,9 @@ export function TermCards(
     const card = a.card && cardOf.has(a.card) ? a.card : null;
     return (
       <div key={`remote:${device}:${a.id}`} className={waiting ? "rounded-md bg-wait/[0.14]" : ""}>
-        {row(`remote:${device}:${a.id}`, !!card && selected === card, () => card && onSelect(card), (
+        {/* an agent view run opens its conversation, watched from here; a shell agent its card */}
+        {row(`remote:${device}:${a.id}`, a.kind === "run" ? agentRun === `${device}/${a.id}` : !!card && selected === card,
+          () => a.kind === "run" ? onSelectAgent(`${device}/${a.id}`) : card && onSelect(card), (
           <>
             <span className="flex w-full flex-row items-center gap-2">
               {dot(waiting, !waiting && !!a.busy, !waiting && !a.busy && !!a.done)}
