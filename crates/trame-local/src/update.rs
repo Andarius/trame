@@ -590,7 +590,7 @@ fn build_progress(log: &Path, since: Instant) -> Value {
 /// The command that rebuilds `target` with its plugins at Trame's latest release and installs it in place.
 fn rebuild_command(target: &Target) -> Result<tokio::process::Command, String> {
     let next_to_exe = |name: &str| {
-        std::env::current_exe()
+        crate::exe()
             .ok()
             .map(|exe| exe.with_file_name(name))
             .filter(|path| path.is_file())

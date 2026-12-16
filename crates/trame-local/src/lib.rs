@@ -61,6 +61,20 @@ use std::{
     time::Duration,
 };
 use tokio::sync::oneshot;
+static EXE: std::sync::LazyLock<Option<PathBuf>> =
+    std::sync::LazyLock::new(|| std::env::current_exe().ok());
+
+/// This binary's path as it was at launch: after an update swaps the install, it names the new build.
+pub fn exe() -> std::io::Result<PathBuf> {
+    EXE.clone()
+        .ok_or_else(|| std::io::Error::other("this binary's path is unknown"))
+}
+
+/// Record [`exe`] now, before an update can move the running file; call first thing in `main`.
+pub fn pin_exe() {
+    std::sync::LazyLock::force(&EXE);
+}
+
 /// Cap glibc malloc arenas so each blocking thread does not keep its own peak heap; call before spawning threads.
 /// Call before any thread is spawned.
 #[allow(unsafe_code, reason = "glibc mallopt")]

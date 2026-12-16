@@ -571,7 +571,7 @@ fn relay_bin() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("TRAME_SANDBOX_RELAY") {
         return Some(PathBuf::from(path)).filter(|p| p.is_file());
     }
-    let exe = std::env::current_exe().ok()?;
+    let exe = crate::exe().ok()?;
     exe.ancestors()
         .skip(1)
         .take(2)

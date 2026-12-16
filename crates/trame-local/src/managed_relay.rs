@@ -305,7 +305,7 @@ enum Action {
 
 impl Service {
     pub(crate) fn new(settings: PathBuf, root: &Path, demo: bool) -> Self {
-        let binary = std::env::current_exe()
+        let binary = crate::exe()
             .ok()
             .map(|p| p.with_file_name("agent-relay"))
             .filter(|p| p.is_file());

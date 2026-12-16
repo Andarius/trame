@@ -152,7 +152,7 @@ fn write_outbox(path: &Path, lines: &[String]) -> Result<()> {
 /// Keep Claude Code and Codex reporting agent presence: runs the CLI bundled next to the
 /// desktop binary, which only writes a settings file when a hook is missing.
 pub fn install_agent_hooks() {
-    let Some(cli) = std::env::current_exe()
+    let Some(cli) = crate::exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join("tramecli")))
         .filter(|cli| cli.is_file())

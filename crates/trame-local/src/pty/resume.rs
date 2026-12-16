@@ -44,7 +44,7 @@ impl Drop for Handoff {
 }
 
 pub(super) fn handoff(record: &ResumeRecord) -> Result<(Handoff, String)> {
-    let mut exe = std::env::current_exe()?;
+    let mut exe = crate::exe()?;
     if std::env::var_os("APPDIR").is_some_and(|dir| exe.starts_with(dir))
         && let Some(image) = std::env::var_os("APPIMAGE")
     {

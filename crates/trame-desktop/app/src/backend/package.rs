@@ -21,7 +21,7 @@ pub(super) fn clean_environment() -> Result<()> {
                 )
             )
     });
-    let mut command = Command::new(env::current_exe()?);
+    let mut command = Command::new(trame_local::exe()?);
     let mut dirty = false;
     for key in inherited {
         command.env_remove(key);
@@ -71,7 +71,7 @@ fn app_contents(exe: &Path) -> Option<&Path> {
 }
 
 pub(super) fn resources() -> Result<PathBuf> {
-    let exe = env::current_exe()?;
+    let exe = trame_local::exe()?;
     if let Some(contents) = app_contents(&exe) {
         return Ok(contents.join("Resources"));
     }
