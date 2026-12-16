@@ -134,6 +134,7 @@ const layoutKey = (win?: string) => (win ? `trame:termLayout:${win}` : "trame:te
 const set = (next: Partial<DockState>) => {
   if (next.tabs) next = { ...next, tabs: next.tabs.map((t) => ({ ...t, root: activate(t.root, t.focus) })) };
   state = { ...state, ...next };
+  if (next.wins) saveWins();
   if (next.tabs) {
     for (const win of [undefined, ...Object.keys(state.wins).filter((w) => w.startsWith(GROUP_POPOUT))]) {
       writeStore(layoutKey(win), JSON.stringify(state.tabs.filter((t) => t.win === win).map((t) => t.root)));
@@ -204,6 +205,8 @@ export async function restoreTerminals() {
     list = (await call("/api/term")) as TermInfo[];
   } catch {
     return; // not served here (link view, old backend)
+  } finally {
+    winsRestored = true;
   }
   // shells that exited while no window watched close now, as they would have live
   for (const t of list.filter((t) => t.exited)) void kill(t.id);
@@ -214,6 +217,39 @@ export async function restoreTerminals() {
   setParked(away);
   const tabs = savedTabs(list.filter((t) => !state.terms[t.id] && !away.includes(t.id)).map((t) => t.id));
   set({ terms: { ...terms, ...state.terms }, tabs: [...state.tabs, ...tabs], active: state.active ?? tabs[0]?.id ?? null });
+  reopenWins(savedWins(), terms);
+}
+
+// Windows of their own open at quit, reopened at launch. A system shutdown closes every window just before the app
+// ends, so a closed window is forgotten only after a moment.
+const WINS_KEY = "trame:termWins";
+export const FORGET_CLOSED_MS = 3000;
+let winsRestored = false;
+let forgetting: ReturnType<typeof setTimeout> | undefined;
+function savedWins(): string[] {
+  try {
+    const wins: unknown = JSON.parse(readStore(WINS_KEY) ?? "[]");
+    return Array.isArray(wins) ? wins.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function saveWins() {
+  if (!winsRestored) return; // the saved list is not reopened yet
+  clearTimeout(forgetting);
+  const write = () => writeStore(WINS_KEY, JSON.stringify(Object.keys(state.wins)));
+  if (savedWins().every((w) => w in state.wins)) write();
+  else forgetting = setTimeout(write, FORGET_CLOSED_MS);
+}
+function reopenWins(wins: string[], terms: Record<string, TermInfo>) {
+  for (const win of wins) {
+    if (win.startsWith(GROUP_POPOUT)) {
+      const ids = savedShells(win).filter((id) => terms[id]);
+      if (ids.length) popOutGroup(win.slice(GROUP_POPOUT.length), ids);
+    } else if (win.startsWith(TERM_POPOUT) && terms[win.slice(TERM_POPOUT.length)]) {
+      popOut(win.slice(TERM_POPOUT.length));
+    }
+  }
 }
 
 // shells whose tab was closed while an agent ran in them: alive without a tab, until revealed again
