@@ -87,6 +87,11 @@ impl Terminal {
             }
             return;
         }
+        // a right click copies the selection, as the bubble's Copy does
+        if event.button == MouseButton::Right {
+            self.act_on_selection(false, cx);
+            return;
+        }
         if event.button != MouseButton::Left {
             return;
         }
