@@ -29,7 +29,7 @@ import { ownWorkers } from "./attention";
 import { type ForkRun, runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
 import { FollowBar } from "./FollowBar";
-import { dismissHandoff, type Handoff, HandoffTo, handOff, handoffTitle, useHandoffs } from "./handoff";
+import { dismissHandoff, type Handoff, HandoffTo, handOff, handoffTitle, useHandoffFrom, useHandoffs } from "./handoff";
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
 import { claudeEnv, claudeFork } from "./shell-quote";
@@ -148,6 +148,7 @@ export function TermCards(
   const [restartFor, setRestartFor] = useState<string | null>(null); // the Gemini row whose menu shows Restart with…
   const [handoffFor, setHandoffFor] = useState<string | null>(null); // the row whose menu shows Hand off to…
   const handoffs = useHandoffs();
+  const handoffFrom = useHandoffFrom();
   const shownTerm = useRef(selectedTerm);
   shownTerm.current = selectedTerm;
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | undefined>(); // where it was right-clicked
@@ -395,22 +396,76 @@ export function TermCards(
       ? <span className="h-[7px] w-[7px] shrink-0 rounded-full border-[1.5px] border-copper" title={`Turn finished · ${open} follow-up${open > 1 ? "s" : ""} waiting for your go`} />
       : <PresenceDot size="md" state={waiting ? "waiting" : working ? "working" : "off"} className="shrink-0" />;
   // under an agent: who takes its work over once its handoff is written, or why that failed (a click dismisses it)
-  const handoffRow = (term: string, h: Handoff) => (
-    <button
-      key={`handoff:${term}`}
-      type="button"
-      disabled={!h.error}
-      onClick={() => dismissHandoff(term)}
-      title={h.error ? `${h.error}; click to dismiss` : `writing a handoff document; ${h.to.label} then starts on it in a new shell and this agent is suspended`}
-      className="ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft disabled:hover:bg-transparent disabled:hover:text-ink-muted"
-    >
-      <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
-      <ForkState state={h.error ? "failed" : "running"} />
-      <AccountDot dir={h.to.account}><AgentIcon a={{ harness: h.to.agentProvider ?? h.to.command, icon: null }} /></AccountDot>
-      <span className={`min-w-0 flex-1 truncate ${h.error ? "text-blocked" : ""}`}>{h.error ?? `Handing off to ${h.to.label}`}</span>
-      <span className="shrink-0 text-[10.5px] text-ink-faint">{h.error ? "✕" : "handoff"}</span>
-    </button>
-  );
+  // `x`'s work handed to `to`: its document written, the new shell started, then `x` suspended
+  const startHandoff = (x: TermSession, to: Handoff["to"]) => {
+    const t = terms[x.term];
+    const shell = { cwd: t?.cwd, card: t?.card ?? null, project: t?.project ?? null, title: handoffTitle(sessionLabel(x)) };
+    // shown only if you are still on the agent handing off, not wherever you went meanwhile
+    const open = (opts: Parameters<typeof openTerminal>[0]) =>
+      openTerminal(opts, null, win).then((info) => {
+        if (shownTerm.current === x.term) onSelectTerm(info.id, info.title);
+        return info;
+      });
+    void handOff({ term: x.term, agent: x.agent, label: sessionLabel(x) }, to, shell, open);
+  };
+  const reveal = (term: string, title: string) => {
+    onSelectTerm(term, title);
+    void revealTerminal(term, win).catch((e: Error) => setLaunchError(e.message));
+  };
+  // under an agent: its handoff writing (or waiting on you), starting, done (a click shows who took over), or failed
+  const handoffRow = (x: TermSession, h: Handoff, waiting: boolean) => {
+    const done = h.state === "done";
+    const failed = h.state === "failed";
+    const text = failed
+      ? h.error
+      : done
+      ? "Handed off"
+      : h.state === "starting"
+      ? "Starting…"
+      : waiting
+      ? "Needs you"
+      : "Writing…";
+    const act = (label: string, glyph: string, run: () => void) => (
+      <button
+        type="button"
+        title={label}
+        aria-label={label}
+        onClick={(e) => (e.stopPropagation(), run())}
+        className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10.5px] text-ink-faint hover:bg-hover hover:text-ink"
+      >
+        {glyph}
+      </button>
+    );
+    return (
+      <div
+        key={`handoff:${x.term}`}
+        id={`term-handoff-${x.term}`}
+        role="button"
+        tabIndex={0}
+        onClick={() => done && h.target ? reveal(h.target, handoffTitle(sessionLabel(x))) : reveal(x.term, sessionLabel(x))}
+        title={done
+          ? `${h.to.label} took this work over${h.error ? `; ${h.error}` : ""}. Click to show it`
+          : failed
+          ? `${h.error}. Click to show this agent`
+          : `${h.to.label} starts on its handoff document in a new shell, then this agent is suspended. Click to watch it write`}
+        className="group/handoff ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
+      >
+        <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
+        <ForkState state={failed ? "failed" : done ? "done" : waiting ? "waiting" : "running"} />
+        <AccountDot dir={h.to.account}><AgentIcon a={{ harness: h.to.agentProvider ?? h.to.command, icon: null }} /></AccountDot>
+        <span className={`min-w-0 flex-1 truncate ${failed ? "text-blocked" : waiting && !done ? "text-wait" : ""}`}>{text}</span>
+        {!done && !failed && (
+          <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">
+            <Elapsed since={h.since} state="working" />
+          </span>
+        )}
+        {failed && act(h.prompt ? `Start ${h.to.label} again on the document already written` : "Try again", "↻", () => startHandoff(x, h.to))}
+        <span className={`flex ${!done && !failed ? "opacity-0 group-hover/handoff:opacity-100" : ""}`}>
+          {act(done || failed ? "Dismiss" : "Stop waiting: nothing starts when the document is written", "✕", () => dismissHandoff(x.term))}
+        </span>
+      </div>
+    );
+  };
   // one agent running in a Trame shell
   const agentRow = (x: TermSession, flat = false) => {
     if (isRun(x.term)) return runRow(x, flat);
@@ -446,17 +501,7 @@ export function TermCards(
           <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => (setMenu(null), setHandoffFor(null))} className="w-60 p-1">
             <HandoffTo
               done={() => (setMenu(null), setHandoffFor(null))}
-              onPick={(to) => {
-                const t = terms[x.term];
-                const shell = { cwd: t?.cwd, card: t?.card ?? null, project: t?.project ?? null, title: handoffTitle(sessionLabel(x)) };
-                // shown only if you are still on the agent handing off, not wherever you went meanwhile
-                const open = (opts: Parameters<typeof openTerminal>[0]) =>
-                  openTerminal(opts, null, win).then((info) => {
-                    if (shownTerm.current === x.term) onSelectTerm(info.id, info.title);
-                    return info;
-                  });
-                void handOff(x.term, x.agent, to, shell, open);
-              }}
+              onPick={(to) => startHandoff(x, to)}
             />
           </Popover>
         )}
@@ -482,7 +527,7 @@ export function TermCards(
                   });
                 }
                 : undefined}
-              onHandoff={handoffs[x.term] && !handoffs[x.term].error ? undefined : () => (setMenu(key), setHandoffFor(key))}
+              onHandoff={["writing", "starting"].includes(handoffs[x.term]?.state ?? "") ? undefined : () => (setMenu(key), setHandoffFor(key))}
               onAgentView={!popout && x.agent === "claude"
                 ? () => terminalToRun(x.term).then((r) => onSelectAgent(r.id), (e: Error) => setLaunchError(e.message))
                 : undefined}
@@ -502,13 +547,18 @@ export function TermCards(
             <span className="flex w-full flex-row items-center gap-2" title={`${x.agent} · ${x.id}`}>
               {dot(waiting, working, !waiting && !working && x.done, openCount(fu))}
               <span className="min-w-0 flex-1 truncate">{sessionLabel(x)}</span>
+              {handoffFrom[x.term] && (
+                <span className="flex shrink-0 flex-row items-center gap-0.5 text-[10.5px] text-ink-faint" title={`handed off from ${handoffFrom[x.term].label}`}>
+                  from <AgentIcon a={{ harness: handoffFrom[x.term].agent, icon: null }} size={11} />
+                </span>
+              )}
               {/* room for the pin button */}
               <span className="w-4 shrink-0" />
             </span>
             <AgentLine l={l} x={x} fu={fu} repo={flat || grouping === "project" || grouping === "story" || grouping === "storytree" || grouping === "none" ? repoOf(x) : null} />
           </>
         ))}
-        {handoffs[x.term] && handoffRow(x.term, handoffs[x.term])}
+        {handoffs[x.term] && handoffRow(x, handoffs[x.term], waiting)}
         {(runs.get(x.id)?.forks ?? []).map((f) => forkRow(f, x))}
         {ownWorkers(x, runs.get(x.id)?.advices).map((w) => workerRow(w, x))}
         {(runs.get(x.id)?.subs ?? []).map((a) => subRow(a, x))}
