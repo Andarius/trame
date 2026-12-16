@@ -22,9 +22,9 @@ use alacritty_terminal::{
 use gpui::{
     App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, Font, FontStyle, FontWeight, GlobalElementId, GlyphRendering, Hitbox, HitboxBehavior,
-    Hsla, InspectorElementId, LayoutId, LineLayout, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollEvent, SharedString, Size, Style, TextRun, UnderlineStyle, WeakEntity,
-    Window, fill, font, point, px, relative, size,
+    Hsla, InspectorElementId, LayoutId, LineLayout, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Size, Style, TextRun, UnderlineStyle,
+    WeakEntity, Window, fill, font, point, px, relative, size,
 };
 
 use super::{GridSize, Terminal, fallback::Fallback};
@@ -280,6 +280,11 @@ impl GridElement {
                     let (point, side) =
                         geometry.mouse_cell(terminal, target.bounds, event.position);
                     terminal.mouse_down(event, point, side, cx);
+                    // a program that takes the mouse keeps its right clicks; Shift opens the pane's menu
+                    if event.button == MouseButton::Right && terminal.report_mouse(event.modifiers)
+                    {
+                        cx.stop_propagation();
+                    }
                 });
             }
         });

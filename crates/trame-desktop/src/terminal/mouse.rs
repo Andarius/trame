@@ -87,11 +87,6 @@ impl Terminal {
             }
             return;
         }
-        // a right click copies the selection, as the bubble's Copy does
-        if event.button == MouseButton::Right {
-            self.act_on_selection(false, cx);
-            return;
-        }
         if event.button != MouseButton::Left {
             return;
         }
@@ -286,7 +281,7 @@ impl Terminal {
         cx.notify();
     }
 
-    fn report_mouse(&self, modifiers: Modifiers) -> bool {
+    pub(super) fn report_mouse(&self, modifiers: Modifiers) -> bool {
         !modifiers.shift
             && self.model.grid().display_offset() == 0
             && self.model.mode().intersects(TermMode::MOUSE_MODE)
