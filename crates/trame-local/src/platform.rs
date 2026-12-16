@@ -712,7 +712,7 @@ fn watcher(db: &mut Db, body: &Value) -> Result<(u16, Value)> {
             json!({"error":"working directory unavailable; provide cwd or TRAME_WORKSPACE_DIR"}),
         ));
     };
-    let exe = std::env::current_exe()?.with_file_name("tramecli");
+    let exe = crate::exe()?.with_file_name("tramecli");
     let command = format!(
         "{} answer --agents {agent}{}{} --cwd {}",
         terminal::shq(exe.to_str().unwrap_or("tramecli")),
