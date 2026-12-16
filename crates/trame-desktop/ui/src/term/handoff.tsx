@@ -36,14 +36,19 @@ async function suspendWhenIdle(term: string) {
   throw new Error("handed off, but the agent never went idle to be suspended");
 }
 
-// the agent in shell `term` writes its handoff, `to` starts on it in a new shell `open` places beside it, then the first one is suspended
-export async function handOff(term: string, to: TermAgent, shell: TermOpts, open: (opts: TermOpts) => Promise<{ id: string } | null>) {
+// the agents Trame can suspend and resume on the same conversation
+const SUSPENDS = new Set(["claude", "codex", "agy"]);
+// a handoff's shell title: the work's name, marked once however many times it was handed on
+export const handoffTitle = (label: string) => `${label.replace(/( \(handoff\))+$/, "")} (handoff)`;
+
+// the agent `from` in shell `term` writes its handoff, `to` starts on it in a new shell `open` places beside it, then `from` is suspended
+export async function handOff(term: string, from: string, to: TermAgent, shell: TermOpts, open: (opts: TermOpts) => Promise<{ id: string } | null>) {
   if (handoffs[term] && !handoffs[term].error) return;
   set(term, { to });
   try {
     const { prompt } = await handoffTerminal(term);
     if (!await open({ ...shell, command: withPrompt(to.command, prompt) })) throw new Error(`${to.label} did not start`);
-    await suspendWhenIdle(term);
+    if (SUSPENDS.has(from)) await suspendWhenIdle(term);
     set(term, null);
   } catch (error) {
     set(term, { to, error: error instanceof Error ? error.message : String(error) });
@@ -70,7 +75,7 @@ export function HandoffTo({ done, onPick }: { done: () => void; onPick: (to: Ter
         icon: <AccountDot dir={a.account}><AgentIcon a={{ harness: a.agentProvider ?? a.command, icon: null }} /></AccountDot>,
         run: () => onPick(a),
         group: 0,
-        title: "it writes a handoff document, this agent starts on it in a new shell, then the first one is suspended",
+        title: "it writes a handoff document, this agent starts on it in a new shell, then the first one is suspended when Trame can resume it",
       }))}
     />
   );

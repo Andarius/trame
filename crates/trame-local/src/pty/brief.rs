@@ -7,8 +7,12 @@ use std::{
 
 /// How long the agent has to write its handoff, a permission prompt included.
 const WAIT: Duration = Duration::from_secs(600);
-/// A document last written this long ago is taken as finished.
+/// A document last written this long ago, by an agent back at its prompt, is taken as finished.
 const SETTLED: Duration = Duration::from_secs(2);
+/// The same for an agent that does not report its turns: the document alone has to stay still.
+const QUIET: Duration = Duration::from_secs(8);
+/// Long enough for a TUI to forget a single Ctrl+C, which some read as half of "press again to exit".
+const AFTER_CLEAR: Duration = Duration::from_secs(2);
 /// An agent idle this long with no document has given up (a refusal, a usage limit).
 const GAVE_UP: Duration = Duration::from_secs(20);
 
@@ -48,12 +52,12 @@ fn resume(from: &str, path: &str) -> String {
     )
 }
 
-/// Whether the document at `path` is written and no longer changing.
-fn settled(path: &Path, now: SystemTime) -> bool {
+/// Whether the document at `path` is written and has not changed for `quiet`.
+fn settled(path: &Path, now: SystemTime, quiet: Duration) -> bool {
     path.metadata().is_ok_and(|m| {
         m.len() > 0
             && m.modified()
-                .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age >= SETTLED))
+                .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age >= quiet))
     })
 }
 
@@ -73,6 +77,12 @@ pub(super) async fn write(id: &str) -> Result<Value, String> {
     let from = label(source.agent);
     let path = std::env::temp_dir().join(format!("trame-handoff-{}.md", uuid::Uuid::new_v4()));
     let file = path.to_str().ok_or("invalid temp folder")?.to_owned();
+    // a draft left in its prompt would be sent with the request: Ctrl+C clears it
+    term.write(b"\x03");
+    tokio::time::sleep(AFTER_CLEAR).await;
+    if agent().await.is_none() {
+        return Err(format!("{from} left when its prompt was cleared"));
+    }
     // pasted, then Enter on its own: a TUI takes text and Enter in one burst as a paste with a newline
     term.write(format!("\x1b[200~{}\x1b[201~", request(&file)).as_bytes());
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -81,16 +91,16 @@ pub(super) async fn write(id: &str) -> Result<Value, String> {
     let mut idle_since = None;
     while start.elapsed() < WAIT {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        if settled(&path, SystemTime::now()) {
-            return Ok(json!({"file": file, "prompt": resume(from, &file)}));
-        }
         let Some(now) = agent().await else {
             return Err(format!("{from} left before writing the handoff"));
         };
-        // only Claude and Gemini report a turn in progress
-        let idle = matches!(now.agent, "claude" | "agy")
-            && !now.session.busy
-            && now.session.waiting.is_none();
+        // only Claude and Gemini report a turn in progress: theirs ends once the document is written
+        let reports = matches!(now.agent, "claude" | "agy");
+        let idle = reports && !now.session.busy && now.session.waiting.is_none();
+        let quiet = if reports { SETTLED } else { QUIET };
+        if (idle || !reports) && settled(&path, SystemTime::now(), quiet) {
+            return Ok(json!({"file": file, "prompt": resume(from, &file)}));
+        }
         idle_since = idle.then(|| idle_since.unwrap_or_else(Instant::now));
         if idle_since.is_some_and(|since: Instant| since.elapsed() >= GAVE_UP) {
             return Err(format!("{from} stopped without writing the handoff"));
@@ -104,7 +114,7 @@ pub(super) async fn write(id: &str) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SETTLED, label, request, resume, settled};
+    use super::{QUIET, SETTLED, label, request, resume, settled};
     use std::time::{Duration, SystemTime};
 
     #[test]
@@ -124,16 +134,28 @@ mod tests {
             "trame-handoff-test-{}.md",
             uuid::Uuid::new_v4().simple()
         ));
-        let now = SystemTime::now();
-        assert!(!settled(&path, now + SETTLED), "missing");
-        std::fs::write(&path, "").unwrap();
-        assert!(
-            !settled(&path, now + SETTLED + Duration::from_secs(5)),
-            "empty"
-        );
-        std::fs::write(&path, "# Handoff").unwrap();
-        assert!(!settled(&path, SystemTime::now()), "still being written");
-        assert!(settled(&path, SystemTime::now() + SETTLED), "left alone");
+        for quiet in [SETTLED, QUIET] {
+            let late = SystemTime::now() + quiet + Duration::from_secs(5);
+            let _ = std::fs::remove_file(&path);
+            assert!(!settled(&path, late, quiet), "missing");
+            std::fs::write(&path, "").unwrap();
+            assert!(!settled(&path, late, quiet), "empty");
+            std::fs::write(&path, "# Handoff").unwrap();
+            assert!(
+                !settled(&path, SystemTime::now(), quiet),
+                "still being written"
+            );
+            // quiet for one window but not the longer one
+            assert_eq!(
+                settled(&path, SystemTime::now() + SETTLED, quiet),
+                quiet == SETTLED,
+                "{quiet:?}"
+            );
+            assert!(
+                settled(&path, SystemTime::now() + quiet, quiet),
+                "left alone"
+            );
+        }
         std::fs::remove_file(&path).unwrap();
     }
 }

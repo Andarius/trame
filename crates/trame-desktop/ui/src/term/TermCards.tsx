@@ -29,7 +29,7 @@ import { ownWorkers } from "./attention";
 import { type ForkRun, runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
 import { FollowBar } from "./FollowBar";
-import { dismissHandoff, type Handoff, HandoffTo, handOff, useHandoffs } from "./handoff";
+import { dismissHandoff, type Handoff, HandoffTo, handOff, handoffTitle, useHandoffs } from "./handoff";
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
 import { claudeEnv, claudeFork } from "./shell-quote";
@@ -148,6 +148,8 @@ export function TermCards(
   const [restartFor, setRestartFor] = useState<string | null>(null); // the Gemini row whose menu shows Restart with…
   const [handoffFor, setHandoffFor] = useState<string | null>(null); // the row whose menu shows Hand off to…
   const handoffs = useHandoffs();
+  const shownTerm = useRef(selectedTerm);
+  shownTerm.current = selectedTerm;
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | undefined>(); // where it was right-clicked
   const leftOverButton = useRef<HostRef>(null);
   const { live } = presence;
@@ -446,7 +448,14 @@ export function TermCards(
               done={() => (setMenu(null), setHandoffFor(null))}
               onPick={(to) => {
                 const t = terms[x.term];
-                void handOff(x.term, to, { cwd: t?.cwd, card: t?.card ?? null, project: t?.project ?? null, title: `${sessionLabel(x)} (handoff)` }, launch);
+                const shell = { cwd: t?.cwd, card: t?.card ?? null, project: t?.project ?? null, title: handoffTitle(sessionLabel(x)) };
+                // shown only if you are still on the agent handing off, not wherever you went meanwhile
+                const open = (opts: Parameters<typeof openTerminal>[0]) =>
+                  openTerminal(opts, null, win).then((info) => {
+                    if (shownTerm.current === x.term) onSelectTerm(info.id, info.title);
+                    return info;
+                  });
+                void handOff(x.term, x.agent, to, shell, open);
               }}
             />
           </Popover>
