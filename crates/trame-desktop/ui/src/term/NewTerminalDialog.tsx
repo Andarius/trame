@@ -72,7 +72,7 @@ export function NewTerminalDialog(
   // undefined until a chip is clicked: the default resolves again once the board has loaded
   const [picked, setProject] = useState<string | null | undefined>(undefined);
   const project = picked !== undefined ? picked : known(presetProject) ?? known(lastProject) ?? known(hereProject);
-  const run = pickedRun ?? lastAgents[project ?? ""] ?? last;
+  const wanted = pickedRun ?? lastAgents[project ?? ""] ?? last;
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -106,6 +106,9 @@ export function NewTerminalDialog(
   // a shell opened from a window of its own goes in that window's dock
   const view = useView();
   const availableAgents = agents?.filter((a) => onAgent || !a.agentOnly);
+  // a remembered agent that is gone falls back to the last pick, else a shell
+  const offered = (command: string) => command === SHELL || !availableAgents || availableAgents.some((a) => a.command === command);
+  const run = offered(wanted) ? wanted : offered(last) ? last : SHELL;
   const chosen = availableAgents?.find((a) => a.command === run) ?? null;
   // a terminal's title names a non-default Claude account
   const accounts = useClaudeAccounts();
@@ -119,16 +122,16 @@ export function NewTerminalDialog(
   // the next dialog starts on these picks; the run and folder are remembered for `owner`, the project it opened for
   const remember = (command: string, cwd: string | null, owner = project) => {
     setLast(command);
-    setLastProject(project ?? "");
+    setLastProject(owner ?? "");
     setLastAgents({ ...lastAgents, [owner ?? ""]: command });
     if (cwd) setLastFolders({ ...lastFolders, [owner ?? ""]: cwd });
   };
   // the agent view runs the agent itself in that folder, fresh or resuming `resume`
-  const openAgent = async (cwd: string, resume?: string) => {
+  const openAgent = async (cwd: string, resume?: string, forProject = project) => {
     if (!chosen || !provider || !onAgent) return;
     try {
       const r = await startRun({ cwd, resume, provider, account: chosen.account ?? undefined });
-      remember(chosen.command, resume ? null : cwd);
+      remember(chosen.command, resume ? null : cwd, forProject);
       onAgent(r.id);
       onClose();
     } catch (e) {
@@ -139,11 +142,12 @@ export function NewTerminalDialog(
 
   // `forProject`: a repo found by search opens for its own project
   const open = async (cwd: string | null, card: string | null = null, forProject = project) => {
-    if (opening) return;
+    // the agents are still loading: opening now would fall back to a shell
+    if (opening || (agents === null && run !== SHELL)) return;
     setOpening(true);
     setError(null);
     const owner = { cwd, card, project: card ? null : forProject };
-    if (viaAgent && cwd) return openAgent(cwd);
+    if (viaAgent && cwd) return openAgent(cwd, undefined, forProject);
     if (chosen?.agentOnly) {
       setOpening(false);
       return setError("Choose a folder for the agent.");
@@ -202,7 +206,7 @@ export function NewTerminalDialog(
   };
   // here is offered when it belongs to the chosen project (or no project is chosen)
   const showHere = here && (project === null || project === hereProject);
-  const choice = "flex w-full flex-row items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] text-ink-soft hover:bg-active-row focus-visible:bg-active-row";
+  const choice = "flex w-full flex-row items-center gap-2 rounded-md border px-2 text-left text-[12.5px] hover:bg-active-row focus-visible:bg-active-row";
   const mainOf = (f: string) =>
     [...repos.keys()].filter((r) => !worktrees.has(r) && f.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0];
   type Choice = { key: string; folder?: string; label: string; act: () => void; icon: ReactNode; metadata?: string; pill?: string };
@@ -224,8 +228,9 @@ export function NewTerminalDialog(
     if (showHere) choices.push(folder(here.cwd ?? "~", () => void open(here.cwd, here.card),
       `Here · ${here.cwd ? short(here.cwd) : "~"}`, "term-open-here"));
     choices.push(...folders.filter((f) => !(showHere && f === here.cwd)).map((f) => folder(f)));
-    if (lastFolder && !(showHere && lastFolder === here.cwd) && !projectRepos.includes(lastFolder))
-      choices.push(folder(lastFolder, undefined, `Last · ${short(lastFolder)}`));
+    if (lastFolder && !(showHere && lastFolder === here.cwd) && !folders.includes(lastFolder)
+      && !(showWorktrees && projectWorktrees.includes(lastFolder)))
+      choices.push(folder(lastFolder));
     if (projectWorktrees.length) choices.push({
       key: "worktrees", label: `Worktrees · ${projectWorktrees.length}`,
       act: () => setShowWorktrees((v) => !v), icon: <span>{showWorktrees ? "▾" : "›"}</span>,
@@ -233,12 +238,20 @@ export function NewTerminalDialog(
     if (showWorktrees) choices.push(...projectWorktrees.filter((f) => !(showHere && f === here.cwd)).map((f) => folder(f)));
   }
   choices.push({ key: "other", label: "Other folder…", act: () => void other(), icon: <span className="w-3.5 text-center text-ink-muted">…</span>, metadata: "file manager dialog" });
+  // the row Enter opens: the ↑↓ cursor, else the project's last folder, else the first
+  const lastAt = query.trim() ? -1 : choices.findIndex((c) => c.folder === lastFolder);
+  const enterAt = cursor ?? Math.max(lastAt, 0);
+  // the renderer orders conflicting classes itself: each state sets its own border, padding and ink
+  const rowState = (i: number) =>
+    i === cursor ? "border-copper/50 bg-copper/10 py-1.5 text-ink"
+    : i === lastAt ? "rounded-l-none border-y-0 border-r-0 border-l-2 border-ink-muted py-[7px] text-ink"
+    : "border-transparent py-1.5 text-ink-soft";
   const projectChip = (id: string | null, label: string, icon: React.ReactNode) => (
     <button
       key={id ?? "none"}
       type="button"
       aria-pressed={project === id}
-      onClick={() => setProject(id)}
+      onClick={() => (setProject(id), setCursor(null))}
       className={`flex flex-row items-center gap-1.5 rounded-md border px-2.5 py-1 text-[12px] ${
         project === id ? "border-copper/60 bg-copper/10 text-ink" : "border-line text-ink-muted hover:text-ink"
       }`}
@@ -307,8 +320,7 @@ export function NewTerminalDialog(
                 if (e.key === "Enter") {
                   e.preventDefault();
                   if (opening || picking) return;
-                  const preselected = query.trim() ? choices[0] : choices.find((choice) => choice.folder === lastFolder) ?? choices[0];
-                  (cursor !== null ? choices[cursor] : preselected)?.act();
+                  choices[enterAt]?.act();
                 } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                   e.preventDefault();
                   const step = e.key === "ArrowDown" ? 1 : -1;
@@ -325,8 +337,7 @@ export function NewTerminalDialog(
                 {key === "other" && i > 0 && <div className="my-1 h-px bg-line" />}
                 <button id={key === "term-open-here" ? key : undefined} type="button" title={folder}
                   ref={(el) => { buttons.current[i] = el; if (i === cursor) cursorRef.current = el; }} disabled={opening || picking}
-                  className={`${choice} ${i === cursor ? "bg-copper/10 text-ink ring-1 ring-inset ring-copper/40"
-                    : !query.trim() && folder === lastFolder ? "bg-active/10 text-ink ring-1 ring-inset ring-active/40" : ""}`} onClick={act}
+                  className={`${choice} ${rowState(i)}`} onClick={act}
                   onKeyDown={(e) => {
                     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
                     e.preventDefault();
@@ -335,7 +346,11 @@ export function NewTerminalDialog(
                   {icon}
                   <span className={metadata ? "min-w-0 truncate" : "min-w-0 flex-1 truncate"}>{label}</span>
                   {pill && <span className="shrink-0 rounded border border-copper/40 px-1 text-[10.5px] text-copper">{pill}</span>}
+                  {i === lastAt && <span className="shrink-0 rounded border border-chipline px-1 text-[10.5px] text-ink-muted">last</span>}
                   {metadata && <span className="ml-auto max-w-[45%] truncate text-[11px] text-ink-faint">{metadata}</span>}
+                  {i === enterAt && (
+                    <span className={`shrink-0 rounded border px-1 font-mono text-[10px] ${i === cursor ? "border-copper/40 text-copper" : "border-line bg-well text-ink-muted"}`}>↵</span>
+                  )}
                 </button>
               </Fragment>
             ))}
@@ -346,10 +361,8 @@ export function NewTerminalDialog(
             <div className={SECTION_LABEL}>RESUME</div>
             <div className="flex flex-col">
               {resumable.map((x) => (
-                <button key={x.claudeId} type="button" disabled={opening || picking} className={choice} title={x.repoPath ?? undefined} onClick={() => void resume(x)}>
-                  {chosen && (
-                    <AccountDot dir={chosen.account}><AgentIcon a={{ harness: chosen.agentProvider ?? chosen.command, icon: null }} /></AccountDot>
-                  )}
+                <button key={x.claudeId} type="button" disabled={opening || picking} className={`${choice} ${rowState(-1)}`} title={x.repoPath ?? undefined} onClick={() => void resume(x)}>
+                  <AccountDot dir={x.account}><AgentIcon a={{ harness: x.source, icon: null }} /></AccountDot>
                   <span className="min-w-0 flex-1 truncate">{x.title}</span>
                   {x.branch && <span className="max-w-[30%] truncate text-[11px] text-ink-faint">{x.branch}</span>}
                   <span className="shrink-0 text-[11px] text-ink-faint">{timeAgo(x.lastActive)}</span>
