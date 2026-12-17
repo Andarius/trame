@@ -458,6 +458,10 @@ export const branchPr = (cwd: string) =>
   post("/api/pr-branch", { cwd })
     .then((r) => r.json() as Promise<BranchPr | null>)
     .catch(() => null);
+export const sessionPrs = (session: string) =>
+  post("/api/pr-session", { session })
+    .then((r) => (r.ok ? r.json() as Promise<BranchPr[]> : []))
+    .catch(() => [] as BranchPr[]);
 export const completePath = (path: string) =>
   fetch(`/api/fs/complete?path=${encodeURIComponent(path)}`)
     .then((r) => r.json() as Promise<{ dirs: string[] }>)

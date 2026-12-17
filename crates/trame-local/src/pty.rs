@@ -2012,6 +2012,13 @@ fn account_at(dirs: &[PathBuf], at: usize) -> Option<String> {
 
 /// The text of the last assistant message in a Claude transcript, read from its tail.
 /// The last `bytes` of session `id`'s transcript.
+/// The last `bytes` of Claude session `id`'s transcript, in whichever account holds it.
+pub(crate) fn claude_transcript_tail(id: &str, bytes: u64) -> Option<String> {
+    crate::claude_accounts::dirs()
+        .iter()
+        .find_map(|dir| transcript_tail(dir, id, bytes))
+}
+
 fn transcript_tail(dir: &Path, id: &str, bytes: u64) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(transcript_path(dir, id)?).ok()?;
