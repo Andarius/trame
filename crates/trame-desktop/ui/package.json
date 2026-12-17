@@ -11,7 +11,7 @@
   "devDependencies": {
     "@excalidraw/excalidraw": "0.18.1",
     "@types/d3-force": "3.0.10",
-    "@types/react": "19.3.3",
+    "@types/react": "19.3.4",
     "@types/react-reconciler": "0.34.1",
     "esbuild": "0.28.2",
     "mermaid": "11.17.2",

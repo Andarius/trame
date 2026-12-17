@@ -48,7 +48,7 @@
     "@types/d3-force": "^3.0.10",
     "@types/d3-selection": "^3.0.14",
     "@types/d3-zoom": "^3.0.9",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.7.0",
     "lucide-static": "^1.91.0",
