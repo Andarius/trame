@@ -1088,7 +1088,7 @@ fn suspend(
     let codex = codex_sessions_dir();
     let codex_names = codex_thread_names(codex.as_deref());
     let all = crate::diagnostics::processes();
-    let running = running_agents(
+    let mut running = running_agents(
         &all,
         &[(term.id.clone(), shell)],
         |pid| claude_session(&dirs, pid),
@@ -1096,6 +1096,8 @@ fn suspend(
         |p, parent| codex_live_session(codex.as_deref(), p, parent),
         |id| codex_names.get(id).cloned(),
     );
+    // a working Codex refuses, as a working Claude does
+    codex_turns(&mut running, codex.as_deref());
     let mut state = term.resume.lock().unwrap();
     if state.suspending || state.asleep.is_some() {
         return Err("already suspended");
@@ -2349,13 +2351,7 @@ async fn running_in_shells() -> Vec<Running> {
             };
             running.push(item);
         }
-        if let Some(dir) = codex {
-            for item in running.iter_mut().filter(|r| r.agent == "codex") {
-                if let Some(tail) = codex_markers(&dir, &item.session.id) {
-                    codex_follow_ups(&tail, &mut item.session, item.asleep);
-                }
-            }
-        }
+        codex_turns(&mut running, codex.as_deref());
         running
     })
     .await
@@ -2651,6 +2647,16 @@ fn has_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
+/// Each Codex run's busy state and follow-ups, from its rollout.
+fn codex_turns(running: &mut [Running], sessions: Option<&Path>) {
+    let Some(sessions) = sessions else { return };
+    for item in running.iter_mut().filter(|r| r.agent == "codex") {
+        if let Some(tail) = codex_markers(sessions, &item.session.id) {
+            codex_follow_ups(&tail, &mut item.session, item.asleep);
+        }
+    }
+}
+
 /// Only finished turns contribute follow-ups, even while the next turn is running.
 fn codex_follow_ups(tail: &str, session: &mut AgentSession, asleep: bool) {
     let mut replies = tail
@@ -2759,9 +2765,12 @@ fn codex_started_session(
         let meta: Value = serde_json::from_str(&first).ok()?;
         let payload = &meta["payload"];
         // a sub-agent's or reviewer's session names its source as an object
+        // a fork is pinned by its parent and start; it may keep the parent's folder
         (payload["source"].is_string()
-            && payload["cwd"].as_str().map(Path::new) == Some(cwd)
-            && forked_from.is_none_or(|parent| payload["forked_from_id"] == parent))
+            && forked_from.map_or_else(
+                || payload["cwd"].as_str().map(Path::new) == Some(cwd),
+                |parent| payload["forked_from_id"] == parent,
+            ))
         .then(|| payload["id"].as_str().map(str::to_owned))
         .flatten()
     })
@@ -4027,7 +4036,8 @@ mod tests {
             super::codex_started_session(&dir, started, cwd, Some("mine")),
             None
         );
-        rollout(9, "later", json!("cli"), "/w/sre-config", Some("mine"));
+        // a fork matches by parent, even in another folder
+        rollout(9, "later", json!("cli"), "/w/sre-config-wt", Some("mine"));
         assert_eq!(
             super::codex_started_session(&dir, started, cwd, Some("mine")).as_deref(),
             Some("later")

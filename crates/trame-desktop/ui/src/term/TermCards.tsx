@@ -33,7 +33,7 @@ import { dismissHandoff, type Handoff, HandoffTo, handoffAgent, handoffTitle, us
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
 import { claudeEnv, forkCommand } from "./shell-quote";
-import { type Advice, ALL_AGENTS, closeTerminal, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, showGroupPopout, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, ALL_AGENTS, closeTerminal, liveCwd, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, showGroupPopout, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), by story, by
 // project with a folder per story, or not at all
@@ -519,13 +519,14 @@ export function TermCards(
               onFork={fork
                 ? () => {
                   const t = terms[x.term];
-                  void launch({
-                    cwd: t?.cwd,
+                  // in the folder the shell is in now: the agent may have been started after a cd
+                  void liveCwd(x.term).then((cwd) => launch({
+                    cwd: cwd ?? t?.cwd,
                     card: t?.card ?? null,
                     project: t?.project ?? null,
                     title: `${sessionLabel(x)} (fork)`,
                     command: fork,
-                  });
+                  }));
                 }
                 : undefined}
               onHandoff={["writing", "starting"].includes(handoffs[x.term]?.state ?? "") ? undefined : () => (setMenu(key), setHandoffFor(key))}

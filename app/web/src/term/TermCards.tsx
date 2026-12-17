@@ -17,7 +17,7 @@ import { FollowBar } from "./FollowBar";
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { projectFor } from "./project-for";
 import { claudeEnv, forkCommand } from "./shell-quote";
-import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, ALL_AGENTS, closeTerminal, liveCwd, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
 import { keyHint } from "../app/keymap";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), or not at all
@@ -280,13 +280,14 @@ export function TermCards(
               onFork={fork
                 ? () => {
                   const t = terms[x.term];
-                  void openTerminal({
-                    cwd: t?.cwd,
+                  // in the folder the shell is in now: the agent may have been started after a cd
+                  void liveCwd(x.term).then((cwd) => openTerminal({
+                    cwd: cwd ?? t?.cwd,
                     card: t?.card ?? null,
                     project: t?.project ?? null,
                     title: `${sessionLabel(x)} (fork)`,
                     command: fork,
-                  });
+                  }));
                 }
                 : undefined}
               onAgentView={x.agent === "claude" || x.agent === "agy"

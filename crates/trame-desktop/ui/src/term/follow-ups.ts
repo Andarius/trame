@@ -6,7 +6,7 @@
 import { useSyncExternalStore } from "react";
 import { readStore, writeStore } from "./preferences";
 import { forkCommand, withPrompt } from "./shell-quote";
-import { openTerminal, type TermSession } from "./term-api";
+import { liveCwd, openTerminal, type TermSession } from "./term-api";
 
 // a follow-up and the agent started on it, if any: "started" is idle without having finished
 export type FollowUp = { item: string; state: "todo" | "running" | "waiting" | "started" | "done"; term?: string };
@@ -51,7 +51,7 @@ export function followUpsOf(
 // Keep the conversation when the agent can fork it.
 export async function startFollowUp(x: TermSession, item: string, from: { cwd?: string; card?: string | null; project?: string | null }) {
   const info = await openTerminal({
-    cwd: from.cwd,
+    cwd: (await liveCwd(x.term)) ?? from.cwd,
     card: from.card ?? null,
     project: from.project ?? null,
     title: item,
