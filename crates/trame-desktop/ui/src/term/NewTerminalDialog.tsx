@@ -62,8 +62,8 @@ export function NewTerminalDialog(
   const [last, setLast] = useLocalStorage<string>("trame:termAgent", SHELL, STRING_CODEC);
   // the run last opened per project ("" = none), preselected when that project is chosen
   const [lastAgents, setLastAgents] = useLocalStorage<Record<string, string>>("trame:termAgents", {}, RECORD_CODEC);
-  // undefined until a run chip is clicked: then it stays across project changes
-  const [pickedRun, setRun] = useState<string | undefined>(preset);
+  // the caller's preset holds until a run or project chip is clicked
+  const [presetRun, setPresetRun] = useState<string | undefined>(preset);
   const hereProject = here?.card
     ? board?.sessions.find((s) => s.id === here.card)?.client_id ?? null
     : here?.project ?? null;
@@ -72,7 +72,12 @@ export function NewTerminalDialog(
   // undefined until a chip is clicked: the default resolves again once the board has loaded
   const [picked, setProject] = useState<string | null | undefined>(undefined);
   const project = picked !== undefined ? picked : known(presetProject) ?? known(lastProject) ?? known(hereProject);
-  const wanted = pickedRun ?? lastAgents[project ?? ""] ?? last;
+  const wanted = presetRun ?? lastAgents[project ?? ""] ?? last;
+  // a clicked run becomes the project's run at once: switching back to the project shows it
+  const setRun = (command: string) => {
+    setPresetRun(undefined);
+    setLastAgents({ ...lastAgents, [project ?? ""]: command });
+  };
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -251,7 +256,7 @@ export function NewTerminalDialog(
       key={id ?? "none"}
       type="button"
       aria-pressed={project === id}
-      onClick={() => (setProject(id), setCursor(null))}
+      onClick={() => (setProject(id), setPresetRun(undefined), setCursor(null))}
       className={`flex flex-row items-center gap-1.5 rounded-md border px-2.5 py-1 text-[12px] ${
         project === id ? "border-copper/60 bg-copper/10 text-ink" : "border-line text-ink-muted hover:text-ink"
       }`}
