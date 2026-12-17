@@ -13,6 +13,7 @@ import type { HostRef } from "../reconciler";
 import { pagesById, projectOf, sessionAnchor, sessionTagKeys, storyOf } from "../tree";
 import { boardStatuses, DAY, DEFAULT_SORT, lanesFor, sessionAge, sortSessions, type SessionAge, type Sort } from "./board-model";
 import { clientColor } from "../components/client-color";
+import { EntityIcon } from "../term/controls";
 import { resumeInTerminals } from "../term/resume-cards";
 import { useConfirmation } from "../screens/controls";
 import { List } from "./List";
@@ -59,7 +60,8 @@ type CardProps = {
   onDragEnd: () => void;
 };
 
-const chipHue = "shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium leading-none";
+// a project: its logo, else a dot of its colour, and its name on a neutral chip (a tint of its colour clashed with tinted cards)
+const chipHue = "flex shrink-0 flex-row items-center gap-1 whitespace-nowrap rounded bg-hover px-1.5 py-0.5 text-[10px] font-medium leading-none text-ink-soft hover:text-ink";
 
 function ProjectChip({ project, query, onFilter, hostRef }: {
   project: Project;
@@ -75,10 +77,10 @@ function ProjectChip({ project, query, onFilter, hostRef }: {
       aria-label={`Filter sessions by ${project.name}`}
       aria-pressed={hasTerm(query, term)}
       className={`${chipHue} focus-visible:ring-1 focus-visible:ring-copper ${hasTerm(query, term) ? "ring-1 ring-copper/70" : ""}`}
-      style={{ color: hue, backgroundColor: hue + "24" }}
       onClick={() => onFilter(term)}
       title={`Show only “${project.name}”`}
     >
+      {project.icon ? <EntityIcon icon={project.icon} size={11} /> : <span className="h-[6px] w-[6px] shrink-0 rounded-full" style={{ backgroundColor: hue }} />}
       {project.name}
     </button>
   );
