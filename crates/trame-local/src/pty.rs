@@ -2612,11 +2612,97 @@ struct CodexMarkers {
     read: u64,
     completed: std::collections::VecDeque<String>, // the last two `task_complete` lines
     latest: Option<String>,                        // the last turn marker of any kind
+    asked: Vec<CodexQuestion>,                     // questions not answered yet
 }
 
-/// Session `id`'s last turn marker after its last two completed turns, one JSON line each: a turn can write
-/// megabytes, so a fixed-size tail would lose them mid-turn.
-fn codex_markers(sessions: &Path, id: &str) -> Option<String> {
+/// A question Codex asked you; a sync one is answered by its call's output, an async one by a reply naming it.
+struct CodexQuestion {
+    call: String,
+    text: String,
+    sync: bool,
+}
+
+impl CodexMarkers {
+    /// Takes in one whole rollout line.
+    fn line(&mut self, line: &[u8]) {
+        self.questions(line);
+        let started = has_bytes(line, b"\"task_started\"");
+        let complete = has_bytes(line, b"\"task_complete\"");
+        if !started && !complete && !has_bytes(line, b"\"turn_aborted\"") {
+            return;
+        }
+        let text = String::from_utf8_lossy(line).trim_end().to_owned();
+        if !started {
+            // a question left unanswered ends with its turn
+            self.asked.clear();
+        }
+        if complete {
+            if self.completed.len() == 2 {
+                self.completed.pop_front();
+            }
+            self.completed.push_back(text.clone());
+        }
+        self.latest = Some(text);
+    }
+
+    /// Tracks the questions a rollout line asks or answers.
+    fn questions(&mut self, line: &[u8]) {
+        let asks = has_bytes(line, b"request_user_input");
+        let answers = !self.asked.is_empty()
+            && (has_bytes(line, b"\"function_call_output\"")
+                || has_bytes(line, b"send_user_message_question_reply"));
+        if !asks && !answers {
+            return;
+        }
+        let Ok(event) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        let p = &event["payload"];
+        match p["type"].as_str() {
+            Some("function_call") => {
+                let sync = p["name"] == "request_user_input";
+                let Some(call) = p["call_id"].as_str() else {
+                    return;
+                };
+                if !sync && p["name"] != "request_user_input_async" {
+                    return;
+                }
+                let args: Value = p["arguments"]
+                    .as_str()
+                    .and_then(|a| serde_json::from_str(a).ok())
+                    .unwrap_or_default();
+                let q = &args["questions"][0];
+                let text = q["title"]
+                    .as_str()
+                    .or_else(|| q["question"].as_str())
+                    .map_or_else(
+                        || "input needed".to_owned(),
+                        |t| t.chars().take(120).collect(),
+                    );
+                self.asked.push(CodexQuestion {
+                    call: call.to_owned(),
+                    text,
+                    sync,
+                });
+            }
+            Some("function_call_output") => {
+                self.asked
+                    .retain(|q| !(q.sync && p["call_id"] == q.call.as_str()));
+            }
+            Some("message") if p["role"] == "user" => {
+                let text = p["content"].to_string();
+                if text.contains("send_user_message_question_reply") {
+                    self.asked.retain(|q| !text.contains(q.call.as_str()));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Session `id`'s last turn marker after its last two completed turns, one JSON line each (a turn can write
+/// megabytes, so a fixed-size tail would lose them mid-turn), and the question it waits on you for.
+fn codex_markers(sessions: &Path, id: &str) -> Option<(String, Option<String>)> {
     use std::io::{BufRead, Seek, SeekFrom};
     static SEEN: std::sync::LazyLock<Mutex<HashMap<PathBuf, CodexMarkers>>> =
         std::sync::LazyLock::new(Default::default);
@@ -2639,26 +2725,14 @@ fn codex_markers(sessions: &Path, id: &str) -> Option<String> {
             break;
         }
         markers.read += n as u64;
-        let complete = has_bytes(&line, b"\"task_complete\"");
-        if complete
-            || has_bytes(&line, b"\"task_started\"")
-            || has_bytes(&line, b"\"turn_aborted\"")
-        {
-            let text = String::from_utf8_lossy(&line).trim_end().to_owned();
-            if complete {
-                if markers.completed.len() == 2 {
-                    markers.completed.pop_front();
-                }
-                markers.completed.push_back(text.clone());
-            }
-            markers.latest = Some(text);
-        }
+        markers.line(&line);
     }
     let mut lines: Vec<&str> = markers.completed.iter().map(String::as_str).collect();
     if let Some(latest) = markers.latest.as_deref().filter(|l| !lines.contains(l)) {
         lines.push(latest);
     }
-    Some(lines.join("\n"))
+    let waiting = markers.asked.last().map(|q| q.text.clone());
+    Some((lines.join("\n"), waiting))
 }
 
 fn has_bytes(haystack: &[u8], needle: &[u8]) -> bool {
@@ -2669,8 +2743,12 @@ fn has_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 fn codex_turns(running: &mut [Running], sessions: Option<&Path>) {
     let Some(sessions) = sessions else { return };
     for item in running.iter_mut().filter(|r| r.agent == "codex") {
-        if let Some(tail) = codex_markers(sessions, &item.session.id) {
+        if let Some((tail, waiting)) = codex_markers(sessions, &item.session.id) {
             codex_follow_ups(&tail, &mut item.session, item.asleep);
+            if !item.asleep && waiting.is_some() {
+                (item.session.busy, item.session.done) = (false, false);
+                item.session.waiting = waiting;
+            }
         }
     }
 }
@@ -4318,7 +4396,7 @@ mod tests {
         fs::write(&rollout, lines.join("\n") + "\n").unwrap();
         let mut session = AgentSession::default();
         super::codex_follow_ups(
-            &super::codex_markers(&dir, id).unwrap(),
+            &super::codex_markers(&dir, id).unwrap().0,
             &mut session,
             false,
         );
@@ -4339,20 +4417,69 @@ mod tests {
         };
         append(head);
         super::codex_follow_ups(
-            &super::codex_markers(&dir, id).unwrap(),
+            &super::codex_markers(&dir, id).unwrap().0,
             &mut session,
             false,
         );
         assert!(session.busy);
         append(&format!("{rest}\n"));
         super::codex_follow_ups(
-            &super::codex_markers(&dir, id).unwrap(),
+            &super::codex_markers(&dir, id).unwrap().0,
             &mut session,
             false,
         );
         fs::remove_dir_all(&dir).unwrap();
         assert!(!session.busy && session.done);
         assert_eq!(session.follow_ups_done, ["Test it"]);
+    }
+
+    #[test]
+    fn a_codex_question_waits_until_it_is_answered() {
+        let item = |payload: Value| json!({"type":"response_item","payload":payload});
+        let ask = |name: &str| {
+            let args =
+                json!({"questions":[{"title":"Merge after CI?","options":["Merge","Leave open"]}]});
+            item(
+                json!({"type":"function_call","name":name,"call_id":"call_7","arguments":args.to_string()}),
+            )
+        };
+        let ack = item(
+            json!({"type":"function_call_output","call_id":"call_7","output":"{\"accepted\":true}"}),
+        );
+        let reply = item(
+            json!({"type":"message","role":"user","content":[{"type":"input_text",
+            "text":"<send_user_message_question_reply>\n[{\"answer\":\"Merge\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call_7\\\"]\"}]"}]}),
+        );
+        let ended = json!({"type":"event_msg","payload":{"type":"task_complete"}});
+        let other = item(
+            json!({"type":"function_call","name":"shell","call_id":"call_8","arguments":"{}"}),
+        );
+        for (events, waiting) in [
+            // an async question's output is only an ack: your reply names its call
+            (
+                vec![ask("request_user_input_async"), ack.clone()],
+                Some("Merge after CI?"),
+            ),
+            (
+                vec![ask("request_user_input_async"), ack.clone(), reply],
+                None,
+            ),
+            (vec![ask("request_user_input"), ack], None),
+            (vec![ask("request_user_input")], Some("Merge after CI?")),
+            (vec![other], None),
+            // unanswered when its turn ends
+            (vec![ask("request_user_input_async"), ended], None),
+        ] {
+            let mut markers = super::CodexMarkers::default();
+            for e in &events {
+                markers.line((e.to_string() + "\n").as_bytes());
+            }
+            assert_eq!(
+                markers.asked.last().map(|q| q.text.as_str()),
+                waiting,
+                "{events:?}"
+            );
+        }
     }
 
     #[test]
