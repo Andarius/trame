@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { keptOnClose, ownWorkers } from "./attention.ts";
 import { projectFor, shellProject } from "./project-for.ts";
 import { boardRepos, searchRepos } from "./repo-search.ts";
-import { claudeFork } from "./shell-quote.ts";
+import { claudeFork, withPrompt } from "./shell-quote.ts";
 import { trameScheme } from "./trame-links.ts";
 
 const session = (term, busy) => ({ term, agent: "claude", id: `c-${term}`, name: null, named: false, busy, waiting: null, started_at: null, updated_at: null, done: false });
@@ -78,6 +78,14 @@ test("claudeFork resumes the conversation as a fork, on its account, with a quot
     [undefined, undefined, "claude --resume 0f3a --fork-session"],
     ["/home/u/.claude-work", "Check the user's export", "CLAUDE_CONFIG_DIR=/home/u/.claude-work claude --resume 0f3a --fork-session 'Check the user'\\''s export'"],
   ]) assert.equal(claudeFork("0f3a", account, prompt), want);
+});
+
+test("withPrompt starts an agent CLI on a quoted first prompt, as that CLI takes it", () => {
+  for (const [command, want] of [
+    ["codex", "codex 'Resume the work'"],
+    ["CLAUDE_CONFIG_DIR=/home/u/.claude-work claude", "CLAUDE_CONFIG_DIR=/home/u/.claude-work claude 'Resume the work'"],
+    ["agy", "agy -i 'Resume the work'"],
+  ]) assert.equal(withPrompt(command, "Resume the work"), want);
 });
 
 test("an /advices run's advisors are not listed again as workers", () => {

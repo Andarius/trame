@@ -16,7 +16,7 @@ import { type AgentPresence, type Live } from "../agents/presence";
 import { GroupMenu } from "./GroupMenu";
 import { Elapsed } from "../app/WorkingNow";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
-import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TerminalIcon } from "../ui/icons";
+import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, HandoffIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TerminalIcon } from "../ui/icons";
 import { fmtMem } from "../ui/ui";
 import Icon from "../components/lucide";
 import { AgentIcon, appConfirm, EntityIcon, MenuRow, Popover, PresenceDot, SECTION_LABEL } from "./controls";
@@ -29,6 +29,7 @@ import { ownWorkers } from "./attention";
 import { type ForkRun, runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
 import { FollowBar } from "./FollowBar";
+import { dismissHandoff, type Handoff, HandoffTo, handoffAgent, handoffTitle, useHandoffFrom, useHandoffs } from "./handoff";
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
 import { claudeEnv, claudeFork } from "./shell-quote";
@@ -145,6 +146,11 @@ export function TermCards(
   const [linkFor, setLinkFor] = useState<string | null>(null); // the shell to link to a card
   const [menu, setMenu] = useState<string | null>(null); // the agent row right-clicked
   const [restartFor, setRestartFor] = useState<string | null>(null); // the Gemini row whose menu shows Restart with…
+  const [handoffFor, setHandoffFor] = useState<string | null>(null); // the row whose menu shows Hand off to…
+  const handoffs = useHandoffs();
+  const handoffFrom = useHandoffFrom();
+  const shownTerm = useRef(selectedTerm);
+  shownTerm.current = selectedTerm;
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | undefined>(); // where it was right-clicked
   const leftOverButton = useRef<HostRef>(null);
   const { live } = presence;
@@ -389,6 +395,77 @@ export function TermCards(
       : !waiting && !working && open
       ? <span className="h-[7px] w-[7px] shrink-0 rounded-full border-[1.5px] border-copper" title={`Turn finished · ${open} follow-up${open > 1 ? "s" : ""} waiting for your go`} />
       : <PresenceDot size="md" state={waiting ? "waiting" : working ? "working" : "off"} className="shrink-0" />;
+  // under an agent: who takes its work over once its handoff is written, or why that failed (a click dismisses it)
+  // `x`'s work handed to `to`: its document written, the new shell started, then `x` exited
+  const startHandoff = (x: TermSession, to: Handoff["to"]) => {
+    const t = terms[x.term];
+    const shell = { cwd: t?.cwd, card: t?.card ?? null, project: t?.project ?? null, title: handoffTitle(sessionLabel(x)) };
+    // shown only if you are still on the agent handing off, not wherever you went meanwhile
+    const open = (opts: Parameters<typeof openTerminal>[0]) =>
+      openTerminal(opts, null, win).then((info) => {
+        if (shownTerm.current === x.term) onSelectTerm(info.id, info.title);
+        return info;
+      });
+    void handoffAgent({ term: x.term, agent: x.agent, label: sessionLabel(x) }, to, shell, open);
+  };
+  const reveal = (term: string, title: string) => {
+    onSelectTerm(term, title);
+    void revealTerminal(term, win).catch((e: Error) => setLaunchError(e.message));
+  };
+  // under an agent: its handoff writing (or waiting on you), starting, done (a click shows who took over), or failed
+  const handoffRow = (x: TermSession, h: Handoff, waiting: boolean) => {
+    const done = h.state === "done";
+    const failed = h.state === "failed";
+    const text = failed
+      ? h.error
+      : done
+      ? "Handed off"
+      : h.state === "starting"
+      ? "Starting…"
+      : waiting
+      ? "Needs you"
+      : "Writing…";
+    const act = (label: string, glyph: string, run: () => void) => (
+      <button
+        type="button"
+        title={label}
+        aria-label={label}
+        onClick={(e) => (e.stopPropagation(), run())}
+        className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10.5px] text-ink-faint hover:bg-hover hover:text-ink"
+      >
+        {glyph}
+      </button>
+    );
+    return (
+      <div
+        key={`handoff:${x.term}`}
+        id={`term-handoff-${x.term}`}
+        role="button"
+        tabIndex={0}
+        onClick={() => done && h.target ? reveal(h.target, handoffTitle(sessionLabel(x))) : reveal(x.term, sessionLabel(x))}
+        title={done
+          ? `${h.to.label} took this work over${h.error ? `; ${h.error}` : ""}. Click to show it`
+          : failed
+          ? `${h.error}. Click to show this agent`
+          : `${h.to.label} starts on its handoff document in a new shell, then this agent exits. Click to watch it write`}
+        className="group/handoff ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
+      >
+        <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
+        <ForkState state={failed ? "failed" : done ? "done" : waiting ? "waiting" : "running"} />
+        <AccountDot dir={h.to.account}><AgentIcon a={{ harness: h.to.agentProvider ?? h.to.command, icon: null }} /></AccountDot>
+        <span className={`min-w-0 flex-1 truncate ${failed ? "text-blocked" : waiting && !done ? "text-wait" : ""}`}>{text}</span>
+        {!done && !failed && (
+          <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">
+            <Elapsed since={h.since} state="working" />
+          </span>
+        )}
+        {failed && act(h.prompt ? `Start ${h.to.label} again on the document already written` : "Try again", "↻", () => startHandoff(x, h.to))}
+        <span className={`flex ${!done && !failed ? "opacity-0 group-hover/handoff:opacity-100" : ""}`}>
+          {act(done || failed ? "Dismiss" : "Stop waiting: nothing starts when the document is written", "✕", () => dismissHandoff(x.term))}
+        </span>
+      </div>
+    );
+  };
   // one agent running in a Trame shell
   const agentRow = (x: TermSession, flat = false) => {
     if (isRun(x.term)) return runRow(x, flat);
@@ -408,7 +485,7 @@ export function TermCards(
           if (droppedOutside(e)) handOff(x.term, win);
         }}
         className={`group/row relative ${waiting ? "rounded-md bg-wait/[0.14]" : working ? TINT_BG[tint] : ""}`}
-        title="right-click: pin, fork, stop, link to a card, close"
+        title="right-click: pin, fork, hand off, stop, link to a card, close"
         onContextMenu={(e) => {
           e.preventDefault();
           setMenuAt({ x: e.clientX, y: e.clientY });
@@ -420,7 +497,15 @@ export function TermCards(
             <RestartAgy term={x.term} done={() => (setMenu(null), setRestartFor(null))} />
           </Popover>
         )}
-        {menu === key && restartFor !== key && (
+        {menu === key && handoffFor === key && (
+          <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => (setMenu(null), setHandoffFor(null))} className="w-60 p-1">
+            <HandoffTo
+              done={() => (setMenu(null), setHandoffFor(null))}
+              onPick={(to) => startHandoff(x, to)}
+            />
+          </Popover>
+        )}
+        {menu === key && restartFor !== key && handoffFor !== key && (
           <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
             <AgentMenu
               x={x}
@@ -442,6 +527,7 @@ export function TermCards(
                   });
                 }
                 : undefined}
+              onHandoff={["writing", "starting"].includes(handoffs[x.term]?.state ?? "") ? undefined : () => (setMenu(key), setHandoffFor(key))}
               onAgentView={!popout && x.agent === "claude"
                 ? () => terminalToRun(x.term).then((r) => onSelectAgent(r.id), (e: Error) => setLaunchError(e.message))
                 : undefined}
@@ -461,12 +547,18 @@ export function TermCards(
             <span className="flex w-full flex-row items-center gap-2" title={`${x.agent} · ${x.id}`}>
               {dot(waiting, working, !waiting && !working && x.done, openCount(fu))}
               <span className="min-w-0 flex-1 truncate">{sessionLabel(x)}</span>
+              {handoffFrom[x.term] && (
+                <span className="flex shrink-0 flex-row items-center gap-0.5 text-[10.5px] text-ink-faint" title={`handed off from ${handoffFrom[x.term].label}`}>
+                  from <AgentIcon a={{ harness: handoffFrom[x.term].agent, icon: null }} size={11} />
+                </span>
+              )}
               {/* room for the pin button */}
               <span className="w-4 shrink-0" />
             </span>
             <AgentLine l={l} x={x} fu={fu} repo={flat || grouping === "project" || grouping === "story" || grouping === "storytree" || grouping === "none" ? repoOf(x) : null} />
           </>
         ))}
+        {handoffs[x.term] && handoffRow(x, handoffs[x.term], waiting)}
         {(runs.get(x.id)?.forks ?? []).map((f) => forkRow(f, x))}
         {ownWorkers(x, runs.get(x.id)?.advices).map((w) => workerRow(w, x))}
         {(runs.get(x.id)?.subs ?? []).map((a) => subRow(a, x))}
@@ -1345,7 +1437,7 @@ const STATE_LABEL: Record<MenuState, string> = { idle: "Idle", working: "Working
 const STATE_DOT: Record<MenuState, string> = { idle: "bg-ink-faint", working: "bg-live", waiting: "bg-wait", suspended: "border border-dashed border-ink-faint", asleep: "border border-dashed border-ink-faint" };
 
 // an agent row's right-click menu: its state and memory, then workspace, conversation and process actions
-export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onAgentView, onStop, onSuspend, onResume, onRestart, onClose, keys }: {
+export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onHandoff, onAgentView, onStop, onSuspend, onResume, onRestart, onClose, keys }: {
   x: Pick<TermSession, "rss">;
   state: MenuState;
   since: string | null;
@@ -1354,6 +1446,7 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
   onPin: (kind: "top" | "section") => void;
   onLink: () => void;
   onFork?: () => void;
+  onHandoff?: () => void; // pick the agent that takes this work over
   onAgentView?: () => void;
   onStop: () => void;
   onSuspend: () => void;
@@ -1372,6 +1465,20 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
     { id: "link", label: "Link to card…", icon: <LinkIcon />, combo: { key: "l", label: "L" }, run: onLink, group: 0 },
     ...(onFork
       ? [{ id: "fork", label: "Fork", icon: <ForkIcon />, combo: { key: "f", shift: true, label: "⇧F" }, run: onFork, group: 1, title: "a new agent in a new shell that starts from this conversation" }]
+      : []),
+    ...(onHandoff && !asleep
+      ? [{
+        id: "handoff",
+        label: "Hand off to…",
+        icon: <HandoffIcon />,
+        combo: { key: "h", label: "H" },
+        run: state === "idle" ? onHandoff : undefined,
+        pill: state === "working" ? { text: "Working", tone: "live" as const } : state === "waiting" ? { text: "Needs you", tone: "wait" as const } : undefined,
+        group: 1,
+        title: state === "idle"
+          ? "it writes a handoff document, another agent (Codex, Gemini, Pi…) starts on it in a new shell, then this one exits with its own /exit"
+          : "let it finish first",
+      }]
       : []),
     ...(onAgentView && !asleep
       ? [{

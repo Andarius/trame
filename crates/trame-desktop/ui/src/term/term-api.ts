@@ -536,6 +536,10 @@ export const termUsage = () => call("/api/term/usage") as Promise<UsageBar>;
 export const interruptTerminal = (id: string) => call(`/api/term/${id}/interrupt`, { method: "POST" });
 // stop an idle agent to free its memory; the tab sleeps and resume reopens the same conversation
 export const suspendTerminal = (id: string) => call(`/api/term/${id}/suspend`, { method: "POST" });
+// the idle agent in shell `id` writes a handoff document; resolves once it is written, with the prompt another agent resumes from
+// ends the agent in shell `id` with its own exit command once it is idle: the one that handed its work off
+export const exitAgent = (id: string) => call(`/api/term/${id}/exit`, { method: "POST" });
+export const handoffTerminal = (id: string) => call(`/api/term/${id}/handoff`, { method: "POST" }) as Promise<{ file: string; prompt: string }>;
 export const resumeTerminal = (id: string) => call(`/api/term/${id}/resume`, { method: "POST" });
 // Gemini stopped, in any state, and started again on its conversation with these flags
 export type AgyFlags = { sandbox: boolean; skipPermissions: boolean };
