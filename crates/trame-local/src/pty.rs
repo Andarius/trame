@@ -2351,7 +2351,7 @@ async fn running_in_shells() -> Vec<Running> {
         }
         if let Some(dir) = codex {
             for item in running.iter_mut().filter(|r| r.agent == "codex") {
-                if let Some(tail) = codex_tail(&dir, &item.session.id) {
+                if let Some(tail) = codex_markers(&dir, &item.session.id) {
                     codex_follow_ups(&tail, &mut item.session, item.asleep);
                 }
             }
@@ -2577,7 +2577,7 @@ fn codex_resume_id(record: &Record) -> Option<&str> {
 }
 
 /// The `UUIDv7` date narrows the lookup to one day's rollouts, including for resumed sessions.
-fn codex_tail(sessions: &Path, id: &str) -> Option<String> {
+fn codex_rollout(sessions: &Path, id: &str) -> Option<PathBuf> {
     let (seconds, _) = uuid::Uuid::parse_str(id).ok()?.get_timestamp()?.to_unix();
     let at = chrono::DateTime::from_timestamp(i64::try_from(seconds).ok()?, 0)?;
     let day = at
@@ -2589,7 +2589,66 @@ fn codex_tail(sessions: &Path, id: &str) -> Option<String> {
         .ok()?
         .flatten()
         .find(|e| e.file_name().to_string_lossy().ends_with(&suffix))?;
-    crate::imports::transcript::read_tail(&entry.path(), 256 << 10).ok()
+    Some(entry.path())
+}
+
+/// A rollout's turn markers, kept per file and read on from where the last poll stopped.
+#[derive(Default)]
+struct CodexMarkers {
+    read: u64,
+    completed: std::collections::VecDeque<String>, // the last two `task_complete` lines
+    latest: Option<String>,                        // the last turn marker of any kind
+}
+
+/// Session `id`'s last turn marker after its last two completed turns, one JSON line each: a turn can write
+/// megabytes, so a fixed-size tail would lose them mid-turn.
+fn codex_markers(sessions: &Path, id: &str) -> Option<String> {
+    use std::io::{BufRead, Seek, SeekFrom};
+    static SEEN: std::sync::LazyLock<Mutex<HashMap<PathBuf, CodexMarkers>>> =
+        std::sync::LazyLock::new(Default::default);
+    let path = codex_rollout(sessions, id)?;
+    let mut file = std::fs::File::open(&path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut seen = SEEN.lock().unwrap();
+    let markers = seen.entry(path).or_default();
+    if len < markers.read {
+        *markers = CodexMarkers::default();
+    }
+    file.seek(SeekFrom::Start(markers.read)).ok()?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = reader.read_until(b'\n', &mut line).ok()?;
+        // a line still being written is read again whole next time
+        if n == 0 || line.last() != Some(&b'\n') {
+            break;
+        }
+        markers.read += n as u64;
+        let complete = has_bytes(&line, b"\"task_complete\"");
+        if complete
+            || has_bytes(&line, b"\"task_started\"")
+            || has_bytes(&line, b"\"turn_aborted\"")
+        {
+            let text = String::from_utf8_lossy(&line).trim_end().to_owned();
+            if complete {
+                if markers.completed.len() == 2 {
+                    markers.completed.pop_front();
+                }
+                markers.completed.push_back(text.clone());
+            }
+            markers.latest = Some(text);
+        }
+    }
+    let mut lines: Vec<&str> = markers.completed.iter().map(String::as_str).collect();
+    if let Some(latest) = markers.latest.as_deref().filter(|l| !lines.contains(l)) {
+        lines.push(latest);
+    }
+    Some(lines.join("\n"))
+}
+
+fn has_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 /// Only finished turns contribute follow-ups, even while the next turn is running.
@@ -3992,33 +4051,55 @@ mod tests {
         let event = |payload: Value| json!({"type":"event_msg","payload":payload}).to_string();
         let complete =
             |reply: &str| event(json!({"type":"task_complete","last_agent_message":reply}));
-        let tail = [
+        // a turn writing more than any tail would hold still reads as running, its earlier turns kept
+        let output = event(json!({"type":"exec_command_end","stdout":"x".repeat(1 << 20)}));
+        let rollout = day.join(format!(
+            "rollout-{}-{id}.jsonl",
+            date.format("%Y-%m-%dT%H-%M-%S")
+        ));
+        let lines = [
             complete("Follow-ups:\n- Check the docs\n- Test it"),
             complete("Follow-ups:\n- Test it"),
             event(json!({"type":"task_started"})),
             event(json!({"type":"agent_message","message":"Follow-ups: none"})),
-        ]
-        .join("\n");
-        fs::write(
-            day.join(format!(
-                "rollout-{}-{id}.jsonl",
-                date.format("%Y-%m-%dT%H-%M-%S")
-            )),
-            tail,
-        )
-        .unwrap();
-        let tail = super::codex_tail(&dir, id).unwrap();
-        fs::remove_dir_all(&dir).unwrap();
+            output,
+        ];
+        fs::write(&rollout, lines.join("\n") + "\n").unwrap();
         let mut session = AgentSession::default();
-        super::codex_follow_ups(&tail, &mut session, false);
-        assert!(session.busy);
-        assert_eq!(session.follow_ups, Some(vec!["Test it".to_owned()]));
-        assert_eq!(session.follow_ups_done, ["Check the docs"]);
         super::codex_follow_ups(
-            &format!("{tail}\n{}", complete("Follow-ups: none")),
+            &super::codex_markers(&dir, id).unwrap(),
             &mut session,
             false,
         );
+        assert!(session.busy);
+        assert_eq!(session.follow_ups, Some(vec!["Test it".to_owned()]));
+        assert_eq!(session.follow_ups_done, ["Check the docs"]);
+        // the next poll reads only what was appended, a half-written line once it is whole
+        let done = complete("Follow-ups: none");
+        let (head, rest) = done.split_at(10);
+        let append = |text: &str| {
+            use std::io::Write;
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&rollout)
+                .unwrap()
+                .write_all(text.as_bytes())
+                .unwrap();
+        };
+        append(head);
+        super::codex_follow_ups(
+            &super::codex_markers(&dir, id).unwrap(),
+            &mut session,
+            false,
+        );
+        assert!(session.busy);
+        append(&format!("{rest}\n"));
+        super::codex_follow_ups(
+            &super::codex_markers(&dir, id).unwrap(),
+            &mut session,
+            false,
+        );
+        fs::remove_dir_all(&dir).unwrap();
         assert!(!session.busy && session.done);
         assert_eq!(session.follow_ups_done, ["Test it"]);
     }
