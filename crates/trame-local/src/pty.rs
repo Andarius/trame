@@ -2243,7 +2243,7 @@ fn runs_agent(command: &str) -> bool {
     let program = last.split_whitespace().find(|w| !w.contains('='));
     matches!(
         program.map(|p| p.rsplit('/').next().unwrap_or(p)),
-        Some("claude" | "codex" | "agy")
+        Some("claude" | "codex" | "agy" | "vibe")
     )
 }
 
@@ -2392,6 +2392,7 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
             "claude" => "claude",
             "codex" => "codex",
             "agy" => "agy",
+            "vibe" => "vibe",
             _ => return None,
         }
     };
@@ -2911,7 +2912,7 @@ fn vibe_command(p: &crate::diagnostics::Process) -> Option<VibeRun<'_>> {
 /// The top-level Vibe session a `vibe` started in `cwd` within a minute after `started_at` (epoch ms), from
 /// the `session_<local time>-<id>` folders under `~/.vibe/logs/session`; the earliest, as a later one is another run's.
 fn vibe_started_session(sessions: &Path, started_at: u64, cwd: &Path) -> Option<String> {
-    use chrono::{Local, NaiveDateTime, TimeZone};
+    use chrono::NaiveDateTime;
     let start = i64::try_from(started_at).ok()?;
     let mut found: Vec<(i64, PathBuf)> = std::fs::read_dir(sessions)
         .ok()?
@@ -2923,10 +2924,10 @@ fn vibe_started_session(sessions: &Path, started_at: u64, cwd: &Path) -> Option<
                 .to_str()?
                 .strip_prefix("session_")?
                 .get(..15)?;
-            let local = NaiveDateTime::parse_from_str(stamp, "%Y%m%d_%H%M%S").ok()?;
-            let ms = Local
-                .from_local_datetime(&local)
-                .single()?
+            // in UTC, as the session's `start_time`
+            let ms = NaiveDateTime::parse_from_str(stamp, "%Y%m%d_%H%M%S")
+                .ok()?
+                .and_utc()
                 .timestamp_millis();
             // folder names keep whole seconds
             (start - 1_000..=start + 60_000)
@@ -4813,6 +4814,9 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(super::asleep_agent(t1, &fork).unwrap().session.id, child);
+        // a suspended Vibe stays listed, with its Resume action
+        let vibe: SavedAgent = serde_json::from_value(json!({"kind":"vibe","session":s1})).unwrap();
+        assert_eq!(super::asleep_agent(t1, &vibe).unwrap().agent, "vibe");
         let saved = |id: &str, cwd: &str, agent: Option<(&str, &str)>, card: Option<&str>| Saved {
             id: id.into(),
             title: " api ".into(),

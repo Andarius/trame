@@ -25,9 +25,10 @@ export const PROVIDER_MODES: Partial<Record<Provider, readonly { value: string; 
     { value: "default", label: "Ask" },
     { value: "plan", label: "Plan" },
   ],
+  // Ask first: an unset choice must not loosen Vibe's own approval policy
   vibe: [
-    { value: "accept-edits", label: "Accept edits" },
     { value: "ask", label: "Ask" },
+    { value: "accept-edits", label: "Accept edits" },
     { value: "smart-approve", label: "Smart approve" },
     { value: "auto-approve", label: "Auto approve" },
   ],
