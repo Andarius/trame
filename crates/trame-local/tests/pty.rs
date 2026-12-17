@@ -385,7 +385,11 @@ fn suspended_agent_stops_and_resumes_on_a_key() {
             .await
             .unwrap();
         assert_eq!(again.status(), 409);
-        read_until(&mut ws, |f| has(f, "suspended to free memory")).await;
+        let note = read_until(&mut ws, |f| has(f, "suspended to free memory")).await;
+        assert!(
+            has(&note, "\x1b[?1003l"),
+            "the stopped program's mouse tracking is turned off"
+        );
 
         // a typed key resumes the same conversation instead of reaching the shell
         ws.send(Message::Binary(b"x".to_vec().into()))

@@ -1154,11 +1154,13 @@ fn suspend(
     agent.suspended = restart.is_none();
     state.asleep = Some(agent);
     drop(state);
-    term.push(if restart.is_some() {
-        b"\r\n\x1b[2m[trame] restarting Gemini with the flags picked\x1b[0m\r\n".as_slice()
+    let note: &[u8] = if restart.is_some() {
+        b"\r\n\x1b[2m[trame] restarting Gemini with the flags picked\x1b[0m\r\n"
     } else {
         b"\r\n\x1b[2m[trame] suspended to free memory: press any key here, or choose Resume, to bring it back\x1b[0m\r\n"
-    });
+    };
+    // the stopped program can't undo its mouse and key modes: left on, mouse moves type reports into the shell
+    term.push(&[PROGRAM_MODES_OFF, note].concat());
     save_now(false);
     Ok(())
 }
@@ -1958,6 +1960,10 @@ fn find_outside(
         busy: file["status"] == "busy",
     })
 }
+
+/// Turns off mouse reporting, focus events and kitty key flags, and shows the cursor.
+const PROGRAM_MODES_OFF: &[u8] =
+    b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1004l\x1b[<99u\x1b[?25h";
 
 /// SIGTERM, then wait up to 5 s for the process to go.
 fn stop_process(pid: u32) -> bool {
