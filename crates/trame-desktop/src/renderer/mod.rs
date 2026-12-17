@@ -423,8 +423,8 @@ impl Frame<'_> {
             && (node
                 .parent
                 .is_some_and(|p| self.tree.nodes[&p].kind == Kind::Portal)
-                || inherited.in_overlay
-                    && (inherited.ignore_pointer || props.role.as_deref() == Some("dialog")))
+                || props.role.as_deref() == Some("dialog")
+                || inherited.in_overlay && inherited.ignore_pointer)
         {
             el = el.occlude();
         }

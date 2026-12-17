@@ -5,6 +5,7 @@ import { keysOf, showCombo } from "../app/keymap";
 import { BranchIcon, CloseIcon, PinIcon, PrIcon } from "../ui/icons";
 import { Button, CountBadge, FIELD_LABEL, fmtMem, IconButton, Pill } from "../ui/ui";
 import { type FollowUp, followUpsOf, startFollowUp, useFollowStarted } from "./follow-ups";
+import { forkCommand } from "./shell-quote";
 import { revealTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 import { AdviceCard, ForkCard, SubagentCard, WorkerCard } from "./ChildCard";
 import { runsBySession, usePolledRuns } from "./children";
@@ -184,6 +185,7 @@ export function FollowUpsPanel({ x, footer, onClose }: { x: TermSession; footer?
   const done = [...(x.follow_ups_done ?? []), ...fu.filter((f) => f.state === "done").map((f) => f.item)];
   const open = fu.filter((f) => f.state !== "done");
   const from = terms[x.term];
+  const fork = !!forkCommand(x);
   return (
     <ToolWindow
       label="Follow-ups"
@@ -209,7 +211,7 @@ export function FollowUpsPanel({ x, footer, onClose }: { x: TermSession; footer?
                     item={item}
                     state={state}
                     started={!!term}
-                    fork={x.agent === "claude"}
+                    fork={fork}
                     onClick={() => void (term ? revealTerminal(term) : startFollowUp(x, item, { cwd: from?.cwd, card: from?.card, project: from?.project }))}
                   />
                 </li>

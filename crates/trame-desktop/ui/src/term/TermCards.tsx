@@ -32,8 +32,8 @@ import { FollowBar } from "./FollowBar";
 import { dismissHandoff, type Handoff, HandoffTo, handoffAgent, handoffTitle, useHandoffFrom, useHandoffs } from "./handoff";
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
-import { claudeEnv, claudeFork } from "./shell-quote";
-import { type Advice, ALL_AGENTS, closeTerminal, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, showGroupPopout, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
+import { claudeEnv, forkCommand } from "./shell-quote";
+import { type Advice, ALL_AGENTS, closeTerminal, liveCwd, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, showGroupPopout, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), by story, by
 // project with a folder per story, or not at all
@@ -472,6 +472,7 @@ export function TermCards(
     const key = `term:${x.term}:${x.id}`;
     const l = liveOf(x);
     const fu = followUps(x);
+    const fork = forkCommand(x);
     const waiting = isWaiting(x);
     const working = !waiting && (l?.state === "working" || x.busy);
     return (
@@ -485,7 +486,7 @@ export function TermCards(
           if (droppedOutside(e)) handOff(x.term, win);
         }}
         className={`group/row relative ${waiting ? "rounded-md bg-wait/[0.14]" : working ? TINT_BG[tint] : ""}`}
-        title="right-click: pin, fork, hand off, stop, link to a card, close"
+        title={`right-click: pin,${fork ? " fork," : ""} hand off, stop, link to a card, close`}
         onContextMenu={(e) => {
           e.preventDefault();
           setMenuAt({ x: e.clientX, y: e.clientY });
@@ -515,16 +516,17 @@ export function TermCards(
               done={() => setMenu(null)}
               onPin={(kind) => pin(x, kind)}
               onLink={() => setLinkFor(x.term)}
-              onFork={x.agent === "claude"
+              onFork={fork
                 ? () => {
                   const t = terms[x.term];
-                  void launch({
-                    cwd: t?.cwd,
+                  // in the folder the shell is in now: the agent may have been started after a cd
+                  void liveCwd(x.term).then((cwd) => launch({
+                    cwd: cwd ?? t?.cwd,
                     card: t?.card ?? null,
                     project: t?.project ?? null,
                     title: `${sessionLabel(x)} (fork)`,
-                    command: claudeFork(x.id, x.account),
-                  });
+                    command: fork,
+                  }));
                 }
                 : undefined}
               onHandoff={["writing", "starting"].includes(handoffs[x.term]?.state ?? "") ? undefined : () => (setMenu(key), setHandoffFor(key))}

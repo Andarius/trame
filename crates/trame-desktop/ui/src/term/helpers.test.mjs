@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { keptOnClose, ownWorkers } from "./attention.ts";
 import { projectFor, shellProject } from "./project-for.ts";
 import { boardRepos, searchRepos } from "./repo-search.ts";
-import { claudeFork, withPrompt } from "./shell-quote.ts";
+import { forkCommand, withPrompt } from "./shell-quote.ts";
 import { trameScheme } from "./trame-links.ts";
 
 const session = (term, busy) => ({ term, agent: "claude", id: `c-${term}`, name: null, named: false, busy, waiting: null, started_at: null, updated_at: null, done: false });
@@ -73,11 +73,22 @@ test("trame://window links name one of the app's own windows", () => {
   ]) assert.deepEqual(trameScheme(uri), want, uri);
 });
 
-test("claudeFork resumes the conversation as a fork, on its account, with a quoted prompt", () => {
+test("Claude resumes the conversation as a fork, on its account, with a quoted prompt", () => {
   for (const [account, prompt, want] of [
     [undefined, undefined, "claude --resume 0f3a --fork-session"],
     ["/home/u/.claude-work", "Check the user's export", "CLAUDE_CONFIG_DIR=/home/u/.claude-work claude --resume 0f3a --fork-session 'Check the user'\\''s export'"],
-  ]) assert.equal(claudeFork("0f3a", account, prompt), want);
+  ]) assert.equal(forkCommand({ agent: "claude", id: "0f3a", account, term: "t1" }, prompt), want);
+});
+
+test("Codex forks only saved conversations and passes a follow-up as one positional prompt", () => {
+  const id = "019ec628-759e-7000-a630-818b24e182d0";
+  const x = { agent: "codex", id, term: "t1" };
+  assert.equal(forkCommand(x), `codex fork ${id}`);
+  assert.equal(forkCommand(x, "--help; echo $USER"), `codex fork ${id} -- '--help; echo $USER'`);
+  assert.equal(forkCommand({ ...x, id: "codex-91" }), undefined);
+  assert.equal(forkCommand({ ...x, term: id }), undefined);
+  assert.equal(forkCommand({ ...x, agent: "agy" }), undefined);
+  assert.equal(forkCommand({ ...x, agent: "pi" }), undefined);
 });
 
 test("withPrompt starts an agent CLI on a quoted first prompt, as that CLI takes it", () => {
