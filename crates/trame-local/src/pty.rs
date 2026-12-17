@@ -1096,7 +1096,7 @@ fn suspend(
         |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
         |p, parent| codex_live_session(codex.as_deref(), p, parent),
         |id| codex_names.get(id).cloned(),
-        |p, run| vibe_live_session(vibe.as_deref(), p, run),
+        |p, run, children| vibe_live_session(vibe.as_deref(), p, run, children),
     );
     // a working Codex refuses, as a working Claude does
     codex_turns(&mut running, codex.as_deref());
@@ -2314,7 +2314,7 @@ async fn running_in_shells() -> Vec<Running> {
             |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
             |p, parent| codex_live_session(codex.as_deref(), p, parent),
             |id| codex_names.get(id).cloned(),
-            |p, run| vibe_live_session(vibe.as_deref(), p, run),
+            |p, run, children| vibe_live_session(vibe.as_deref(), p, run, children),
         );
         for term in terms {
             let state = term.resume.lock().unwrap();
@@ -2849,8 +2849,8 @@ fn vibe_args<'a>(name: &str, args: &'a [String]) -> Option<&'a [String]> {
     (name.rsplit('/').next() == Some("vibe")).then_some(args)
 }
 
-/// The interactive Vibe run `p` is, if any: the session id it was given (`--resume`, `--session-id`), else a new
-/// one to find by its folder; not its headless (`-p`) runs, its picker-only `--resume`, or its other commands.
+/// The interactive Vibe run `p` is, if any: the session id it was given (`--resume`, `--session-id`), else one
+/// to find; not its headless (`-p`) runs or its other commands.
 #[derive(Clone, Copy)]
 struct VibeRun<'a> {
     id: Option<&'a str>,
@@ -2859,7 +2859,7 @@ struct VibeRun<'a> {
 }
 
 fn vibe_command(p: &crate::diagnostics::Process) -> Option<VibeRun<'_>> {
-    const SUBS: [&str; 4] = ["mcp", "config", "logout", "help"];
+    const SUBS: [&str; 5] = ["mcp", "config", "logout", "update", "help"];
     const OFF: [&str; 6] = [
         "-p",
         "--prompt",
@@ -2876,7 +2876,7 @@ fn vibe_command(p: &crate::diagnostics::Process) -> Option<VibeRun<'_>> {
         id: None,
         workdir: None,
     };
-    let mut iter = args.iter();
+    let mut iter = args.iter().peekable();
     while let Some(arg) = iter.next() {
         let flag = arg.as_str();
         if OFF.contains(&flag) {
@@ -2895,8 +2895,11 @@ fn vibe_command(p: &crate::diagnostics::Process) -> Option<VibeRun<'_>> {
             continue;
         }
         match flag {
+            // a bare `--resume` opens the picker: the session is found once one is chosen
             "--resume" | "--session-id" => {
-                run.id = Some(iter.next().filter(|s| crate::routes::valid_uuid(s))?);
+                run.id = iter
+                    .next_if(|s| crate::routes::valid_uuid(s))
+                    .map(String::as_str);
             }
             "--workdir" => run.workdir = Some(iter.next()?),
             _ => {}
@@ -2948,15 +2951,24 @@ fn vibe_started_session(sessions: &Path, started_at: u64, cwd: &Path) -> Option<
 /// A Vibe session's title from its folder's `meta.json`, read live so a rename shows; its folder's name
 /// ends with the first group of the session's uuid.
 fn vibe_session_title(sessions: Option<&Path>, id: &str) -> Option<String> {
+    let sessions = sessions?;
     let suffix = format!("_{}", id.get(..8)?);
-    std::fs::read_dir(sessions?)
-        .ok()?
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let name = path.file_name()?.to_str()?;
-            (name.starts_with("session_") && name.ends_with(&suffix)).then_some(path)
-        })
+    // Vibe 3.2 keeps each session in `unified/<id>`; older ones in `session_<time>_<id8>`
+    let unified = crate::routes::valid_uuid(id).then(|| sessions.join("unified").join(id));
+    unified
+        .into_iter()
+        .chain(
+            std::fs::read_dir(sessions)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("session_") && n.ends_with(&suffix))
+                }),
+        )
         .find_map(|path| {
             let meta: Value =
                 serde_json::from_slice(&std::fs::read(path.join("meta.json")).ok()?).ok()?;
@@ -2971,16 +2983,36 @@ fn vibe_session_title(sessions: Option<&Path>, id: &str) -> Option<String> {
 
 /// The Vibe session a running `vibe` is on: the id its command line names, else the one its folder names
 /// (kept per process, as Vibe does not take the id on its command line); its title read live each time.
+/// The session Vibe 3.2 holds open for one of `pids` (its app-server child): `active/<id>.lock.json` names both.
+fn vibe_locked_session(sessions: &Path, pids: &[u32]) -> Option<String> {
+    std::fs::read_dir(sessions.join("active"))
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".lock.json"))
+        .find_map(|e| {
+            let lock: Value = serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()?;
+            let pid = u32::try_from(lock["process_id"].as_u64()?).ok()?;
+            lock["session_id"]
+                .as_str()
+                .filter(|id| pids.contains(&pid) && crate::routes::valid_uuid(id))
+                .map(str::to_owned)
+        })
+}
+
 fn vibe_live_session(
     sessions: Option<&Path>,
     p: &crate::diagnostics::Process,
     run: VibeRun<'_>,
+    children: &[u32],
 ) -> AgentSession {
     static FOUND: std::sync::LazyLock<Mutex<HashMap<(u32, u64), String>>> =
         std::sync::LazyLock::new(Default::default);
+    let mut pids = vec![p.pid];
+    pids.extend_from_slice(children);
     let id = run
         .id
         .map(str::to_owned)
+        .or_else(|| vibe_locked_session(sessions?, &pids))
         .or_else(|| {
             let started = p.started_at?;
             if let Some(id) = FOUND.lock().unwrap().get(&(p.pid, started)) {
@@ -3016,7 +3048,7 @@ fn running_agents(
     agy_of: impl Fn(u32, Option<&str>) -> AgentSession,
     codex_of: impl Fn(&crate::diagnostics::Process, Option<&str>) -> Option<String>,
     codex_name: impl Fn(&str) -> Option<String>,
-    vibe_of: impl Fn(&crate::diagnostics::Process, VibeRun<'_>) -> AgentSession,
+    vibe_of: impl Fn(&crate::diagnostics::Process, VibeRun<'_>, &[u32]) -> AgentSession,
 ) -> Vec<Running> {
     let mut out: Vec<Running> = Vec::new();
     for (term, pid) in shells {
@@ -3048,7 +3080,15 @@ fn running_agents(
                 })
             };
             let agy = || is_agy_process(&p).then(|| agy_of(p.pid, agy_arg_id(&p)));
-            let vibe = || vibe_command(&p).map(|run| ("vibe", vibe_of(&p, run)));
+            let vibe = || {
+                let run = vibe_command(&p)?;
+                let children: Vec<u32> = all
+                    .iter()
+                    .filter(|c| c.ppid == p.pid)
+                    .map(|c| c.pid)
+                    .collect();
+                Some(("vibe", vibe_of(&p, run, &children)))
+            };
             let found = session_of(p.pid)
                 .map(|s| ("claude", s))
                 .or_else(|| codex().map(|s| ("codex", s)))
@@ -3200,7 +3240,7 @@ fn snapshot() -> Vec<Saved> {
         |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
         |p, parent| codex_live_session(codex.as_deref(), p, parent),
         |id| codex_names.get(id).cloned(),
-        |p, run| vibe_live_session(vibe.as_deref(), p, run),
+        |p, run, children| vibe_live_session(vibe.as_deref(), p, run, children),
     );
     terms
         .iter()
@@ -4302,6 +4342,34 @@ mod tests {
     }
 
     #[test]
+    fn a_vibe_run_finds_the_session_its_app_server_locks() {
+        let id = "985c566e-1fd1-555b-2580-79ae6754e608";
+        let dir = std::env::temp_dir().join(format!("trame-vibe-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("active")).unwrap();
+        fs::create_dir_all(dir.join("unified").join(id)).unwrap();
+        fs::write(
+            dir.join("active").join(format!("{id}.lock.json")),
+            json!({"process_id": 122, "session_id": id}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("unified").join(id).join("meta.json"),
+            json!({"session_id": id, "title": " Checkout redesign "}).to_string(),
+        )
+        .unwrap();
+        let vibe = proc(121, 120, "vibe", &[]);
+        let run = super::vibe_command(&vibe).unwrap();
+        let mine = vibe_live_session(Some(&dir), &vibe, run, &[122]);
+        let other = vibe_live_session(Some(&dir), &vibe, run, &[123]);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            (mine.id.as_str(), mine.name.as_deref()),
+            (id, Some("Checkout redesign"))
+        );
+        assert_eq!(other.id, "vibe-121");
+    }
+
+    #[test]
     fn agents_running_in_shells_map_to_their_terminal() {
         let parent = "019ec628-759e-7000-a630-818b24e182d0";
         let all = [
@@ -4355,12 +4423,12 @@ mod tests {
                 111,
                 110,
                 "vibe",
-                &["vibe", "--resume", "9f34c311-f1f9-2f7c-d376-e46025e035fc"],
+                &["--resume", "9f34c311-f1f9-2f7c-d376-e46025e035fc"],
             ),
             proc(120, 1, "zsh", &[]),
-            proc(121, 120, "vibe", &[]),
+            proc(121, 120, "vibe", &["--resume"]),
             proc(130, 1, "zsh", &[]),
-            proc(131, 130, "vibe", &["vibe", "-p", "check"]),
+            proc(131, 130, "vibe", &["-p", "check"]),
         ];
         let agy_id = "74a67752-48a8-4e2b-a787-19ad98d013a8";
         let agy_fresh = "3420149f-3b9f-48a4-9c71-8cba238b26bc";
@@ -4432,7 +4500,7 @@ mod tests {
                     _ => None,
                 },
                 |id| (id == "x-new").then(|| "compliance-review".to_owned()),
-                |p, run| vibe_live_session(None, p, run)
+                |p, run, children| vibe_live_session(None, p, run, children)
             )),
             json!([
                 {"term":"t1","agent":"claude","id":"c-1","name":"test","named":true,"busy":true,"waiting":null,"started_at":1,"updated_at":2,"done":false,"follow_ups":null,
