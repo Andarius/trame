@@ -21,7 +21,7 @@ import { TermToolsRow, useTermTools } from "../term/AgentTools";
 import TerminalDock from "../term/TerminalDock";
 import { TermWindows } from "../term/TermGroupPopout";
 import { UsageBar } from "../term/UsageBar";
-import { FORGET_CLOSED_MS, liveCards, onFindTerminal, openTerminal, popOutAgents, restoreTerminals, revealTerminal, useTermDock } from "../term/term-api";
+import { FORGET_CLOSED_MS, liveCards, onFindTerminal, openTerminal, popOutAgents, restoreTerminals, revealTerminal, useHandoffTarget, useTermDock } from "../term/term-api";
 import { subscribeDesktopLinks, trameHttpTarget, trameScheme } from "../term/trame-links";
 import { useAgentPresence } from "../agents/presence";
 import { LiveTodos, usePresenceSettings } from "../agents/live";
@@ -72,6 +72,7 @@ function ExploreSidebar() {
 }
 
 function Workspace() {
+  const takeHandoff = useHandoffTarget();
   const { board, pages, dbs, due, dueLate, plugins, pluginChanged, status, error, refresh } = useWorkspace();
   const presence = useAgentPresence();
   const presenceCfg = usePresenceSettings();
@@ -346,6 +347,7 @@ function Workspace() {
     <BotsBoard.Provider value={board ?? null}>
     <div
       systemTheme={theme === "system"}
+      onMouseMove={takeHandoff}
       uiScale={scale}
       className={`flex h-full w-full flex-row bg-canvas text-ink ${theme === "dark" ? "dark" : ""}`}
     >
