@@ -25,6 +25,12 @@ export const PROVIDER_MODES: Partial<Record<Provider, readonly { value: string; 
     { value: "default", label: "Ask" },
     { value: "plan", label: "Plan" },
   ],
+  vibe: [
+    { value: "accept-edits", label: "Accept edits" },
+    { value: "ask", label: "Ask" },
+    { value: "smart-approve", label: "Smart approve" },
+    { value: "auto-approve", label: "Auto approve" },
+  ],
 };
 const MODE_CODECS = Object.fromEntries(
   Object.entries(PROVIDER_MODES).map(([p, cs]) => [p, enumCodec<string>(cs.map((c) => c.value))]),
