@@ -63,7 +63,7 @@ export const handoffTitle = (label: string) => `${label.replace(/( \(handoff\))+
 export type Source = { term: string; agent: string; label: string };
 
 // the agent in `src` writes its handoff (unless a failed start to `to` kept it), `to` starts on it in a new shell, then `src` exits
-export async function handOff(src: Source, to: TermAgent, shell: TermOpts, open: (opts: TermOpts) => Promise<{ id: string }>) {
+export async function handoffAgent(src: Source, to: TermAgent, shell: TermOpts, open: (opts: TermOpts) => Promise<{ id: string }>) {
   const was = handoffs[src.term];
   if (was?.state === "writing" || was?.state === "starting") return;
   writeStore(LAST_KEY, to.command);

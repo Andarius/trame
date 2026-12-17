@@ -29,7 +29,7 @@ import { ownWorkers } from "./attention";
 import { type ForkRun, runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
 import { FollowBar } from "./FollowBar";
-import { dismissHandoff, type Handoff, HandoffTo, handOff, handoffTitle, useHandoffFrom, useHandoffs } from "./handoff";
+import { dismissHandoff, type Handoff, HandoffTo, handoffAgent, handoffTitle, useHandoffFrom, useHandoffs } from "./handoff";
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
 import { claudeEnv, claudeFork } from "./shell-quote";
@@ -406,7 +406,7 @@ export function TermCards(
         if (shownTerm.current === x.term) onSelectTerm(info.id, info.title);
         return info;
       });
-    void handOff({ term: x.term, agent: x.agent, label: sessionLabel(x) }, to, shell, open);
+    void handoffAgent({ term: x.term, agent: x.agent, label: sessionLabel(x) }, to, shell, open);
   };
   const reveal = (term: string, title: string) => {
     onSelectTerm(term, title);
