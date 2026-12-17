@@ -16,7 +16,7 @@ import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follo
 import { FollowBar } from "./FollowBar";
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { projectFor } from "./project-for";
-import { claudeEnv, claudeFork } from "./shell-quote";
+import { claudeEnv, forkCommand } from "./shell-quote";
 import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, showGroupPopout, type Fork, interruptTerminal, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
 import { keyHint } from "../app/keymap";
 
@@ -253,13 +253,14 @@ export function TermCards(
     const key = `term:${x.term}:${x.id}`;
     const l = liveOf(x);
     const fu = followUps(x);
+    const fork = forkCommand(x);
     const waiting = isWaiting(x);
     const working = !waiting && (l?.state === "working" || x.busy);
     return (
       <div
         key={key}
         className={`group/row relative ${waiting ? "rounded-md bg-wait/[0.14]" : working ? TINT_BG[tint] : ""}`}
-        title="right-click: pin, fork, stop, link to a card, close"
+        title={`right-click: pin,${fork ? " fork," : ""} stop, link to a card, close`}
         onContextMenu={(e) => {
           e.preventDefault();
           setMenuAt({ x: e.clientX, y: e.clientY });
@@ -276,7 +277,7 @@ export function TermCards(
               done={() => setMenu(null)}
               onPin={() => flip(pinned, setPinned, x.id)}
               onLink={() => setLinkFor(x.term)}
-              onFork={x.agent === "claude"
+              onFork={fork
                 ? () => {
                   const t = terms[x.term];
                   void openTerminal({
@@ -284,7 +285,7 @@ export function TermCards(
                     card: t?.card ?? null,
                     project: t?.project ?? null,
                     title: `${sessionLabel(x)} (fork)`,
-                    command: claudeFork(x.id, x.account),
+                    command: fork,
                   });
                 }
                 : undefined}

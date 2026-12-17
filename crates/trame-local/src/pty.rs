@@ -1093,7 +1093,7 @@ fn suspend(
         &[(term.id.clone(), shell)],
         |pid| claude_session(&dirs, pid),
         |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
-        |p| codex_live_session(codex.as_deref(), p),
+        |p, parent| codex_live_session(codex.as_deref(), p, parent),
         |id| codex_names.get(id).cloned(),
     );
     let mut state = term.resume.lock().unwrap();
@@ -1667,7 +1667,7 @@ fn advice_runs(runs: &Path) -> Vec<Advice> {
 }
 
 /// An agent's transcript and, for Claude, its `/rename` name and busy / waiting state.
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, Default, PartialEq, serde::Serialize)]
 struct AgentSession {
     id: String,
     name: Option<String>,
@@ -1761,15 +1761,19 @@ fn codex_worker(p: &crate::diagnostics::Process) -> Option<Worker> {
     })
 }
 
-/// The arguments after `codex exec`, for `codex` itself or node running its script.
+/// A direct Codex invocation or its launcher script, excluding a shell's `-c` command.
+fn codex_args<'a>(name: &str, args: &'a [String]) -> Option<&'a [String]> {
+    if args
+        .first()
+        .is_some_and(|a| a.rsplit('/').next() == Some("codex"))
+    {
+        return Some(&args[1..]);
+    }
+    (name.rsplit('/').next() == Some("codex")).then_some(args)
+}
+
 fn exec_args<'a>(name: &str, args: &'a [String]) -> Option<&'a [String]> {
-    let rest = if name == "codex" {
-        args
-    } else {
-        args.first()
-            .filter(|a| a.rsplit('/').next() == Some("codex"))?;
-        &args[1..]
-    };
+    let rest = codex_args(name, args)?;
     rest.first().filter(|a| *a == "exec")?;
     Some(&rest[1..])
 }
@@ -2055,11 +2059,20 @@ fn reply_follow_ups(dir: &Path, id: &str, mid_turn: bool) -> (Option<Vec<String>
     let Some(tail) = transcript_tail(dir, id, 2 << 20) else {
         return (None, Vec::new());
     };
-    let list = |back| reply_text(&tail, mid_turn, back).and_then(|text| follow_ups(&text));
-    let Some(now) = list(0) else {
+    follow_up_changes(
+        (0..2).map(|back| reply_text(&tail, mid_turn, back).and_then(|text| follow_ups(&text))),
+    )
+}
+
+fn follow_up_changes(
+    mut lists: impl Iterator<Item = Option<Vec<String>>>,
+) -> (Option<Vec<String>>, Vec<String>) {
+    let Some(Some(now)) = lists.next() else {
         return (None, Vec::new());
     };
-    let done = list(1)
+    let done = lists
+        .next()
+        .flatten()
         .unwrap_or_default()
         .into_iter()
         .filter(|item| !now.iter().any(|n| same_item(n, item)))
@@ -2294,7 +2307,7 @@ async fn running_in_shells() -> Vec<Running> {
             &shells,
             |pid| claude_session(&dirs, pid),
             |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
-            |p| codex_live_session(codex.as_deref(), p),
+            |p, parent| codex_live_session(codex.as_deref(), p, parent),
             |id| codex_names.get(id).cloned(),
         );
         for term in terms {
@@ -2307,12 +2320,24 @@ async fn running_in_shells() -> Vec<Running> {
                     asleep_details(&dirs, &mut item.session);
                 }
                 item
-            } else if state.live.is_some() {
-                let Some((pid, agent, None)) =
-                    active_agent(&term, term.foreground_record(&state), state.agy, &running)
+            } else if let Some(osc) = term.foreground_record(&state) {
+                let Some((pid, agent, known)) = active_agent(&term, Some(osc), state.agy, &running)
                 else {
                     continue;
                 };
+                if let Some(known) = known {
+                    let owner = known.pid;
+                    if agent.kind == "codex"
+                        && known.agent == "codex"
+                        && known.session.id != agent.session
+                        && let Some(item) = running.iter_mut().find(|r| r.pid == owner)
+                    {
+                        item.session.name = codex_names.get(&agent.session).cloned();
+                        item.session.named = item.session.name.is_some();
+                        item.session.id = agent.session;
+                    }
+                    continue;
+                }
                 let Some(mut item) = asleep_agent(&term.id, &agent) else {
                     continue;
                 };
@@ -2323,6 +2348,13 @@ async fn running_in_shells() -> Vec<Running> {
                 continue;
             };
             running.push(item);
+        }
+        if let Some(dir) = codex {
+            for item in running.iter_mut().filter(|r| r.agent == "codex") {
+                if let Some(tail) = codex_tail(&dir, &item.session.id) {
+                    codex_follow_ups(&tail, &mut item.session, item.asleep);
+                }
+            }
         }
         running
     })
@@ -2368,7 +2400,12 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
         pid: 0,
         agent: kind,
         session: AgentSession {
-            id: agent.session.clone(),
+            id: agent
+                .osc
+                .as_ref()
+                .and_then(|osc| codex_resume_id(&osc.record))
+                .unwrap_or(&agent.session)
+                .to_owned(),
             name: agent.name.clone(),
             named: agent.named,
             busy: false,
@@ -2530,15 +2567,63 @@ fn agy_live_session(dir: Option<&Path>, pid: u32, arg_id: Option<&str>) -> Agent
     }
 }
 
-/// An interactive Codex run: resuming a session, or starting one.
+/// A signed resume record names the current conversation, even after an in-place `/fork`.
+fn codex_resume_id(record: &Record) -> Option<&str> {
+    let [_, action, id, ..] = record.argv.as_slice() else {
+        return None;
+    };
+    (record.program()? == "codex" && action == "resume" && crate::routes::valid_uuid(id))
+        .then_some(id)
+}
+
+/// The `UUIDv7` date narrows the lookup to one day's rollouts, including for resumed sessions.
+fn codex_tail(sessions: &Path, id: &str) -> Option<String> {
+    let (seconds, _) = uuid::Uuid::parse_str(id).ok()?.get_timestamp()?.to_unix();
+    let at = chrono::DateTime::from_timestamp(i64::try_from(seconds).ok()?, 0)?;
+    let day = at
+        .with_timezone(&chrono::Local)
+        .format("%Y/%m/%d")
+        .to_string();
+    let suffix = format!("-{id}.jsonl");
+    let entry = std::fs::read_dir(sessions.join(day))
+        .ok()?
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().ends_with(&suffix))?;
+    crate::imports::transcript::read_tail(&entry.path(), 256 << 10).ok()
+}
+
+/// Only finished turns contribute follow-ups, even while the next turn is running.
+fn codex_follow_ups(tail: &str, session: &mut AgentSession, asleep: bool) {
+    let mut replies = tail
+        .lines()
+        .rev()
+        .filter_map(|line| {
+            if !line.contains("\"task_complete\"")
+                && !line.contains("\"task_started\"")
+                && !line.contains("\"turn_aborted\"")
+            {
+                return None;
+            }
+            let mut event: Value = serde_json::from_str(line).ok()?;
+            (event["type"] == "event_msg").then(|| event["payload"].take())
+        })
+        .peekable();
+    session.busy = !asleep && replies.peek().is_some_and(|p| p["type"] == "task_started");
+    let completed = replies.filter(|p| p["type"] == "task_complete");
+    (session.follow_ups, session.follow_ups_done) =
+        follow_up_changes(completed.map(|p| follow_ups(p["last_agent_message"].as_str()?)));
+    session.done = !session.busy && session.follow_ups.as_ref().is_some_and(Vec::is_empty);
+}
+
+/// A fork starts a new session whose metadata names the original.
 enum CodexRun<'a> {
     Resume(&'a str),
-    New,
+    New { forked_from: Option<&'a str> },
 }
 
 /// The interactive Codex run `p` is, if any; not Codex's other commands.
 fn codex_command(p: &crate::diagnostics::Process) -> Option<CodexRun<'_>> {
-    const OTHERS: [&str; 17] = [
+    const OTHERS: [&str; 16] = [
         "exec",
         "e",
         "review",
@@ -2552,28 +2637,31 @@ fn codex_command(p: &crate::diagnostics::Process) -> Option<CodexRun<'_>> {
         "debug",
         "apply",
         "a",
-        "fork",
         "cloud",
         "features",
         "help",
     ];
-    let named = |a: &String| a.rsplit('/').next() == Some("codex");
-    let at =
-        if p.name.rsplit('/').next() == Some("codex") && p.args.first().is_none_or(|a| !named(a)) {
-            0
-        } else {
-            p.args.iter().position(named)? + 1
-        };
-    match p.args.get(at).map(String::as_str) {
-        Some("resume") => p.args.get(at + 1).map(|id| CodexRun::Resume(id)),
+    let args = codex_args(&p.name, &p.args)?;
+    match args.first().map(String::as_str) {
+        Some("resume") => args.get(1).map(|id| CodexRun::Resume(id)),
         Some(sub) if OTHERS.contains(&sub) => None,
-        _ => Some(CodexRun::New),
+        sub => Some(CodexRun::New {
+            forked_from: args
+                .get(1)
+                .filter(|id| sub == Some("fork") && crate::routes::valid_uuid(id))
+                .map(String::as_str),
+        }),
     }
 }
 
 /// The top-level Codex session a `codex` started in `cwd` within a minute after `started_at` (epoch ms), from
 /// the `rollout-<local time>-<id>.jsonl` files under `sessions`; the earliest, as a later one is another run's.
-fn codex_started_session(sessions: &Path, started_at: u64, cwd: &Path) -> Option<String> {
+fn codex_started_session(
+    sessions: &Path,
+    started_at: u64,
+    cwd: &Path,
+    forked_from: Option<&str>,
+) -> Option<String> {
     use chrono::{Local, NaiveDateTime, TimeZone};
     let start = i64::try_from(started_at).ok()?;
     let at = |ms: i64| Local.timestamp_millis_opt(ms).single();
@@ -2612,14 +2700,20 @@ fn codex_started_session(sessions: &Path, started_at: u64, cwd: &Path) -> Option
         let meta: Value = serde_json::from_str(&first).ok()?;
         let payload = &meta["payload"];
         // a sub-agent's or reviewer's session names its source as an object
-        (payload["source"].is_string() && payload["cwd"].as_str().map(Path::new) == Some(cwd))
-            .then(|| payload["id"].as_str().map(str::to_owned))
-            .flatten()
+        (payload["source"].is_string()
+            && payload["cwd"].as_str().map(Path::new) == Some(cwd)
+            && forked_from.is_none_or(|parent| payload["forked_from_id"] == parent))
+        .then(|| payload["id"].as_str().map(str::to_owned))
+        .flatten()
     })
 }
 
 /// [`codex_started_session`] for a running `codex`, in the folder of the shell that started it; found ids are kept.
-fn codex_live_session(sessions: Option<&Path>, p: &crate::diagnostics::Process) -> Option<String> {
+fn codex_live_session(
+    sessions: Option<&Path>,
+    p: &crate::diagnostics::Process,
+    forked_from: Option<&str>,
+) -> Option<String> {
     static FOUND: std::sync::LazyLock<Mutex<HashMap<(u32, u64), String>>> =
         std::sync::LazyLock::new(Default::default);
     let started = p.started_at?;
@@ -2630,7 +2724,7 @@ fn codex_live_session(sessions: Option<&Path>, p: &crate::diagnostics::Process) 
     let cwd = [p.pid, p.ppid]
         .into_iter()
         .find_map(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())?;
-    let id = codex_started_session(sessions?, started, &cwd)?;
+    let id = codex_started_session(sessions?, started, &cwd, forked_from)?;
     let mut found = FOUND.lock().unwrap();
     found.retain(|(pid, _), _| std::path::Path::new(&format!("/proc/{pid}")).exists());
     found.insert((p.pid, started), id.clone());
@@ -2672,7 +2766,7 @@ fn running_agents(
     shells: &[(String, u32)],
     session_of: impl Fn(u32) -> Option<AgentSession>,
     agy_of: impl Fn(u32, Option<&str>) -> AgentSession,
-    codex_of: impl Fn(&crate::diagnostics::Process) -> Option<String>,
+    codex_of: impl Fn(&crate::diagnostics::Process, Option<&str>) -> Option<String>,
     codex_name: impl Fn(&str) -> Option<String>,
 ) -> Vec<Running> {
     let mut out: Vec<Running> = Vec::new();
@@ -2692,23 +2786,16 @@ fn running_agents(
                 let id = match codex_command(&p)? {
                     CodexRun::Resume(id) => id.to_owned(),
                     // its session file names it; Codex hides its open files, so it is matched by start and folder
-                    CodexRun::New => codex_of(&p).unwrap_or_else(|| format!("codex-{}", p.pid)),
+                    CodexRun::New { forked_from } => {
+                        codex_of(&p, forked_from).unwrap_or_else(|| format!("codex-{}", p.pid))
+                    }
                 };
                 let name = codex_name(&id);
                 Some(AgentSession {
                     id,
                     named: name.is_some(),
                     name,
-                    busy: false,
-                    waiting: None,
-                    started_at: None,
-                    updated_at: None,
-                    done: false,
-                    follow_ups: None,
-                    follow_ups_done: Vec::new(),
-                    model: None,
-                    account: None,
-                    context: None,
+                    ..AgentSession::default()
                 })
             };
             let agy = || is_agy_process(&p).then(|| agy_of(p.pid, agy_arg_id(&p)));
@@ -2819,7 +2906,11 @@ fn active_agent<'a>(
     };
     let saved = SavedAgent {
         kind: kind.to_owned(),
-        session: known.map_or_else(|| term.id.clone(), |r| r.session.id.clone()),
+        session: osc
+            .and_then(codex_resume_id)
+            .or_else(|| known.map(|r| r.session.id.as_str()))
+            .unwrap_or(&term.id)
+            .to_owned(),
         name: known.and_then(|r| r.session.name.clone()),
         named: known.is_some_and(|r| r.session.named),
         suspended: false,
@@ -2855,7 +2946,7 @@ fn snapshot() -> Vec<Saved> {
         &shells,
         |pid| claude_session(&dirs, pid),
         |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
-        |p| codex_live_session(codex.as_deref(), p),
+        |p, parent| codex_live_session(codex.as_deref(), p, parent),
         |id| codex_names.get(id).cloned(),
     );
     terms
@@ -3848,9 +3939,9 @@ mod tests {
         let day = dir.join(start.format("%Y/%m/%d").to_string());
         fs::create_dir_all(&day).unwrap();
         let cwd = Path::new("/w/sre-config");
-        let rollout = |secs: i64, id: &str, source: Value, cwd: &str| {
+        let rollout = |secs: i64, id: &str, source: Value, cwd: &str, parent: Option<&str>| {
             let at = start + chrono::Duration::seconds(secs);
-            let meta = json!({"type":"session_meta","payload":{"id":id,"cwd":cwd,"source":source}});
+            let meta = json!({"type":"session_meta","payload":{"id":id,"cwd":cwd,"source":source,"forked_from_id":parent}});
             fs::write(
                 day.join(format!(
                     "rollout-{}-{id}.jsonl",
@@ -3861,26 +3952,80 @@ mod tests {
             .unwrap();
         };
         let started = u64::try_from(start.timestamp_millis()).unwrap();
-        rollout(-30, "before", json!("cli"), "/w/sre-config");
+        rollout(-30, "before", json!("cli"), "/w/sre-config", None);
         rollout(
             1,
             "reviewer",
             json!({"subagent":{"other":"guardian"}}),
             "/w/sre-config",
+            None,
         );
-        rollout(2, "elsewhere", json!("cli"), "/w/other");
-        assert_eq!(super::codex_started_session(&dir, started, cwd), None);
-        rollout(3, "mine", json!("cli"), "/w/sre-config");
-        rollout(9, "later", json!("cli"), "/w/sre-config");
+        rollout(2, "elsewhere", json!("cli"), "/w/other", None);
+        assert_eq!(super::codex_started_session(&dir, started, cwd, None), None);
+        rollout(3, "mine", json!("cli"), "/w/sre-config", None);
+        rollout(8, "unrelated", json!("cli"), "/w/sre-config", Some("other"));
         assert_eq!(
-            super::codex_started_session(&dir, started, cwd).as_deref(),
+            super::codex_started_session(&dir, started, cwd, Some("mine")),
+            None
+        );
+        rollout(9, "later", json!("cli"), "/w/sre-config", Some("mine"));
+        assert_eq!(
+            super::codex_started_session(&dir, started, cwd, Some("mine")).as_deref(),
+            Some("later")
+        );
+        assert_eq!(
+            super::codex_started_session(&dir, started, cwd, None).as_deref(),
             Some("mine")
         );
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
+    fn codex_follow_ups_use_the_last_completed_turn_in_this_rollout() {
+        let id = "019ec628-759e-7000-a630-818b24e182d0";
+        let dir = std::env::temp_dir().join(format!("trame-codex-{}", uuid::Uuid::new_v4()));
+        let date = chrono::DateTime::from_timestamp_millis(0x019e_c628_759e)
+            .unwrap()
+            .with_timezone(&chrono::Local);
+        let day = dir.join(date.format("%Y/%m/%d").to_string());
+        fs::create_dir_all(&day).unwrap();
+        let event = |payload: Value| json!({"type":"event_msg","payload":payload}).to_string();
+        let complete =
+            |reply: &str| event(json!({"type":"task_complete","last_agent_message":reply}));
+        let tail = [
+            complete("Follow-ups:\n- Check the docs\n- Test it"),
+            complete("Follow-ups:\n- Test it"),
+            event(json!({"type":"task_started"})),
+            event(json!({"type":"agent_message","message":"Follow-ups: none"})),
+        ]
+        .join("\n");
+        fs::write(
+            day.join(format!(
+                "rollout-{}-{id}.jsonl",
+                date.format("%Y-%m-%dT%H-%M-%S")
+            )),
+            tail,
+        )
+        .unwrap();
+        let tail = super::codex_tail(&dir, id).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let mut session = AgentSession::default();
+        super::codex_follow_ups(&tail, &mut session, false);
+        assert!(session.busy);
+        assert_eq!(session.follow_ups, Some(vec!["Test it".to_owned()]));
+        assert_eq!(session.follow_ups_done, ["Check the docs"]);
+        super::codex_follow_ups(
+            &format!("{tail}\n{}", complete("Follow-ups: none")),
+            &mut session,
+            false,
+        );
+        assert!(!session.busy && session.done);
+        assert_eq!(session.follow_ups_done, ["Test it"]);
+    }
+
+    #[test]
     fn agents_running_in_shells_map_to_their_terminal() {
+        let parent = "019ec628-759e-7000-a630-818b24e182d0";
         let all = [
             proc(10, 1, "zsh", &[]),
             proc(11, 10, "claude", &["--resume", "c-1"]),
@@ -3896,7 +4041,7 @@ mod tests {
             proc(14, 11, "zsh", &["-c", "run-worker.sh"]),
             proc(15, 14, "codex", &["exec", "-m", "gpt-6.2-astra", "-c"]),
             proc(16, 15, "codex-linux-sandbox", &["--sandbox-policy-cwd"]),
-            proc(20, 1, "zsh", &[]),
+            proc(20, 1, "zsh", &["-l", "-i", "-c", "codex"]),
             proc(
                 21,
                 20,
@@ -3924,6 +4069,8 @@ mod tests {
             proc(90, 1, "zsh", &[]),
             proc(91, 90, "node", &["/usr/bin/codex", "-m", "gpt-6"]),
             proc(92, 90, "codex", &["app-server", "daemon"]),
+            proc(100, 1, "zsh", &["-l", "-i", "-c", "codex"]),
+            proc(101, 100, "codex", &["fork", parent, "--", "Follow up"]),
         ];
         let agy_id = "74a67752-48a8-4e2b-a787-19ad98d013a8";
         let agy_fresh = "3420149f-3b9f-48a4-9c71-8cba238b26bc";
@@ -3936,6 +4083,7 @@ mod tests {
             ("t6".into(), 70),
             ("t7".into(), 80),
             ("t8".into(), 90),
+            ("t9".into(), 100),
         ];
         let claude = |id: &str| AgentSession {
             id: id.into(),
@@ -3985,7 +4133,11 @@ mod tests {
                 &shells,
                 session,
                 agy,
-                |p| (p.pid == 81).then(|| "x-new".to_owned()),
+                |p, from| match (p.pid, from) {
+                    (81, None) => Some("x-new".to_owned()),
+                    (101, Some(id)) if id == parent => Some("x-child".to_owned()),
+                    _ => None,
+                },
                 |id| (id == "x-new").then(|| "compliance-review".to_owned())
             )),
             json!([
@@ -4000,6 +4152,7 @@ mod tests {
                 {"term":"t6","agent":"agy","id":"agy-71","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":71000},
                 {"term":"t7","agent":"codex","id":"x-new","name":"compliance-review","named":true,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":81000},
                 {"term":"t8","agent":"codex","id":"codex-91","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":91000},
+                {"term":"t9","agent":"codex","id":"x-child","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":101_000},
             ])
         );
         // agy_live_session still reports a fresh agy process before any conversation file exists
@@ -4287,6 +4440,13 @@ mod tests {
             "6f0a2c1e-0000-4000-8000-0000000000aa",
             "6f0a2c1e-0000-4000-8000-0000000000cc",
         );
+        let child = "019ec628-759e-7000-a630-818b24e182d0";
+        let fork: SavedAgent = serde_json::from_value(json!({
+            "kind":"codex","session":s1,
+            "osc":{"pid":23,"argv":["/usr/bin/codex","resume",child]}
+        }))
+        .unwrap();
+        assert_eq!(super::asleep_agent(t1, &fork).unwrap().session.id, child);
         let saved = |id: &str, cwd: &str, agent: Option<(&str, &str)>, card: Option<&str>| Saved {
             id: id.into(),
             title: " api ".into(),

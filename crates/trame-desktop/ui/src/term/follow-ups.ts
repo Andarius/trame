@@ -5,7 +5,7 @@
 
 import { useSyncExternalStore } from "react";
 import { readStore, writeStore } from "./preferences";
-import { claudeFork, withPrompt } from "./shell-quote";
+import { forkCommand, withPrompt } from "./shell-quote";
 import { openTerminal, type TermSession } from "./term-api";
 
 // a follow-up and the agent started on it, if any: "started" is idle without having finished
@@ -48,14 +48,14 @@ export function followUpsOf(
   });
 }
 
-// a new shell beside `x` working on `item`: a fork of a Claude agent's conversation, else a new agent of `x`'s kind
+// Keep the conversation when the agent can fork it.
 export async function startFollowUp(x: TermSession, item: string, from: { cwd?: string; card?: string | null; project?: string | null }) {
   const info = await openTerminal({
     cwd: from.cwd,
     card: from.card ?? null,
     project: from.project ?? null,
     title: item,
-    command: x.agent === "claude" ? claudeFork(x.id, x.account, item) : withPrompt(x.agent, item),
+    command: forkCommand(x, item) ?? withPrompt(x.agent, item),
   });
   started = { ...started, [`${x.id}\n${item}`]: info.id };
   writeStore(KEY, JSON.stringify(started));

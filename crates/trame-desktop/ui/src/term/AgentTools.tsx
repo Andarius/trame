@@ -18,6 +18,7 @@ import { liveRuns, runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, startFollowUp, useFollowStarted } from "./follow-ups";
 import { FollowBar } from "./FollowBar";
 import { BOOL_CODEC, enumCodec, useLocalStorage } from "./preferences";
+import { forkCommand } from "./shell-quote";
 import { revealTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 import { ADVISOR_HARNESS, ForkState } from "./TermCards";
 
@@ -97,7 +98,13 @@ export function TermToolsRow({ t, card, children }: { t: TermTools; card: (c: Se
       {t.tools.length > 0 && (
         <div className="relative flex shrink-0 flex-row">
           {panel && (
-            <div className={docked ? "flex flex-row" : "absolute bottom-0 right-full top-0 z-20 flex flex-row shadow-2xl"}>{panel}</div>
+            <div
+              role={docked ? undefined : "dialog"}
+              aria-label={t.tools.find((tool) => tool.id === t.shown)?.label}
+              className={docked ? "flex flex-row" : "absolute bottom-0 right-full top-0 z-20 flex flex-row shadow-2xl"}
+            >
+              {panel}
+            </div>
           )}
           <ToolStripe
             tools={t.tools}
@@ -299,6 +306,7 @@ export function FollowUpsPanel({ x, waiting, footer, onClose }: {
   const done = [...(x.follow_ups_done ?? []), ...fu.filter((f) => f.state === "done").map((f) => f.item)];
   const open = fu.filter((f) => f.state !== "done");
   const from = terms[x.term];
+  const fork = !!forkCommand(x);
   return (
     <ToolWindow
       label="Follow-ups"
@@ -324,7 +332,7 @@ export function FollowUpsPanel({ x, waiting, footer, onClose }: {
                   item={item}
                   state={state}
                   started={!!term}
-                  fork={x.agent === "claude"}
+                  fork={fork}
                   onClick={() => void (term ? revealTerminal(term) : startFollowUp(x, item, { cwd: from?.cwd, card: from?.card, project: from?.project }))}
                 />
               ))}
