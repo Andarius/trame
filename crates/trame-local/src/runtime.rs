@@ -64,6 +64,7 @@ pub fn owns(method: &str, path: &str) -> bool {
                 | "/api/hub/test"
                 | "/api/pr-state"
                 | "/api/pr-branch"
+                | "/api/pr-session"
                 | "/api/update/restart"
         ))
 }
@@ -153,6 +154,27 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
         })
         .await
         .unwrap_or(Value::Null);
+        return json_response(200, value);
+    }
+    // the pull requests a Claude session's recent transcript links to
+    if path == "/api/pr-session" {
+        let Some(id) = body["session"]
+            .as_str()
+            .filter(|s| crate::routes::valid_uuid(s))
+            .map(str::to_owned)
+        else {
+            return json_response(400, json!({"error":"invalid session"}));
+        };
+        let offline = state.sync.offline;
+        let value = crate::blocking::spawn(move || {
+            let tail = crate::pty::claude_transcript_tail(&id, 2 << 20).unwrap_or_default();
+            Value::from(crate::forge::prs_at(
+                &crate::forge::pr_links(&tail, 6),
+                offline,
+            ))
+        })
+        .await
+        .unwrap_or_else(|_| json!([]));
         return json_response(200, value);
     }
     if path == "/api/pr-branch" {

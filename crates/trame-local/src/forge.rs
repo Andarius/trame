@@ -316,15 +316,51 @@ pub fn branch_pr(cwd: &str, offline: bool) -> Value {
     if offline {
         return Value::Null;
     }
-    let key = format!("branch:{cwd}");
+    pr_view(&format!("branch:{cwd}"), None, Some(cwd))
+}
+
+/// The GitHub pull requests `text` links to, newest mention first, at most `max`.
+pub fn pr_links(text: &str, max: usize) -> Vec<String> {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+")
+            .unwrap()
+    });
+    let mut out: Vec<String> = Vec::new();
+    for m in RE.find_iter(text).collect::<Vec<_>>().into_iter().rev() {
+        if out.len() == max {
+            break;
+        }
+        if !out.iter().any(|u| u == m.as_str()) {
+            out.push(m.as_str().to_owned());
+        }
+    }
+    out
+}
+
+/// The pull requests at `urls` (see [`pr_links`]), with their CI checks; those `gh` can't read are left out.
+pub fn prs_at(urls: &[String], offline: bool) -> Vec<Value> {
+    if offline {
+        return Vec::new();
+    }
+    urls.iter()
+        .map(|url| pr_view(&format!("pr:{url}"), Some(url), None))
+        .filter(|pr| !pr.is_null())
+        .collect()
+}
+
+/// `gh pr view [target]` in `cwd`, cached a minute under `key`.
+fn pr_view(key: &str, target: Option<&str>, cwd: Option<&str>) -> Value {
     let cache = CACHE.get_or_init(Default::default);
-    if let Some((at, value)) = cache.lock().unwrap().get(&key) {
+    if let Some((at, value)) = cache.lock().unwrap().get(key) {
         if at.elapsed() < Duration::from_mins(1) {
             return value.clone();
         }
     }
     let fields = "number,title,url,state,isDraft,headRefName,baseRefName,additions,deletions,statusCheckRollup";
-    let value = run_at("gh", &["pr", "view", "--json", fields], None, Some(cwd))
+    let mut args = vec!["pr", "view"];
+    args.extend(target);
+    args.extend(["--json", fields]);
+    let value = run_at("gh", &args, None, cwd)
         .and_then(|out| serde_json::from_str::<Value>(&out).ok())
         .map_or(Value::Null, |pr| {
             json!({
@@ -337,7 +373,7 @@ pub fn branch_pr(cwd: &str, offline: bool) -> Value {
     cache
         .lock()
         .unwrap()
-        .insert(key, (Instant::now(), value.clone()));
+        .insert(key.to_owned(), (Instant::now(), value.clone()));
     value
 }
 
@@ -436,6 +472,24 @@ pub fn pr_info(url: &str, offline: bool) -> Value {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pr_links_are_the_newest_distinct_github_prs() {
+        let text = r#"opened https://github.com/acme/web/pull/12 then https://github.com/acme/api/pull/7,
+            see https://github.com/acme/web/pull/12 and issue https://github.com/acme/web/issues/3; "url":"https://github.com/acme/web/pull/40"}"#;
+        assert_eq!(
+            super::pr_links(text, 6),
+            [
+                "https://github.com/acme/web/pull/40",
+                "https://github.com/acme/web/pull/12",
+                "https://github.com/acme/api/pull/7"
+            ]
+        );
+        assert_eq!(
+            super::pr_links(text, 1),
+            ["https://github.com/acme/web/pull/40"]
+        );
+    }
+
     type Row = (String, String, Option<i64>, Option<String>, Option<String>);
     fn rows(checks: &[Value]) -> Vec<Row> {
         checks

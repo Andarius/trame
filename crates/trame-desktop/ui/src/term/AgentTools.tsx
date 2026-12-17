@@ -5,7 +5,7 @@
 
 import { type ReactNode, useEffect, useState } from "react";
 import type { AgentPresence } from "../agents/presence";
-import { type BoardData, type BranchPr, branchPr, openInBrowser, type PrCheck, type Session } from "../api";
+import { type BoardData, type BranchPr, branchPr, openInBrowser, type PrCheck, type Session, sessionPrs } from "../api";
 import Icon from "../components/lucide";
 import { keysOf, showCombo } from "../app/keymap";
 import { createPortal } from "../reconciler";
@@ -171,6 +171,24 @@ export function useWide(px: number) {
   const [width, setWidth] = useState(Infinity);
   const probe = createPortal(<div className="pointer-events-none absolute inset-0" onLayout={(box) => setWidth(box.width)} />);
   return { wide: width >= px, probe };
+}
+
+// the PRs Claude session `id` linked to, newest first, refreshed every minute like the branch's
+export function useSessionPrs(id: string | null) {
+  const [prs, setPrs] = useState<BranchPr[]>([]);
+  useEffect(() => {
+    setPrs([]);
+    if (!id) return;
+    let gone = false;
+    const load = () => void sessionPrs(id).then((p) => !gone && setPrs(p));
+    load();
+    const t = setInterval(load, 60_000);
+    return () => {
+      gone = true;
+      clearInterval(t);
+    };
+  }, [id]);
+  return prs;
 }
 
 // the PR of the branch checked out in `cwd`, refreshed every minute (the backend caches as long)
@@ -490,43 +508,55 @@ export function RunsPanel({ x, footer, onClose }: { x: TermSession; footer?: Rea
 export function PrPanel({ x, pr, onClose }: { x: TermSession; pr: BranchPr | null; onClose: () => void }) {
   const passed = pr?.checks.filter((c) => c.state === "done" || c.state === "skipped").length ?? 0;
   const tone = pr ? ({ failed: "bad", running: "wait", done: "live" } as const)[ciState(pr) ?? "done"] : "plain";
+  // the PRs the session linked to, from other worktrees too; the branch's own is shown above them
+  const linked = useSessionPrs(x.agent === "claude" ? x.id : null).filter((p) => p.url !== pr?.url);
+  return (
+    <ToolWindow label="PR and CI" title="PR & CI" count={pr && pr.checks.length > 0 && <Pill tone={tone}>{`CI ${passed}/${pr.checks.length}`}</Pill>} x={x} onClose={onClose}>
+      {pr
+        ? <PrCard pr={pr} />
+        : <span className="px-1 py-2 text-[12px] text-ink-muted">No pull request for this agent's branch.</span>}
+      {linked.length > 0 && (
+        <>
+          <div className={`px-1 pb-1 pt-3 uppercase ${FIELD_LABEL}`}>From this session</div>
+          <div className="flex flex-col gap-2">{linked.map((p) => <PrCard key={p.url} pr={p} />)}</div>
+        </>
+      )}
+    </ToolWindow>
+  );
+}
+
+function PrCard({ pr }: { pr: BranchPr }) {
   const dur = (c: PrCheck) =>
     c.state === "running" ? (c.started ? `running · ${ago(c.started)}` : "running") : c.seconds !== null ? `${Math.floor(c.seconds / 60)}m ${String(c.seconds % 60).padStart(2, "0")}s` : "";
   return (
-    <ToolWindow label="PR and CI" title="PR & CI" count={pr && pr.checks.length > 0 && <Pill tone={tone}>{`CI ${passed}/${pr.checks.length}`}</Pill>} x={x} onClose={onClose}>
-      {!pr
-        ? <span className="px-1 py-2 text-[12px] text-ink-muted">No pull request for this agent's branch.</span>
-        : (
-          <div className="flex flex-col gap-1.5 rounded-md border border-line bg-panel p-2.5">
-            <div className="flex flex-row items-start gap-2 text-[12px]">
-              <span className="mt-px"><PrIcon size={13} /></span>
-              <span className="min-w-0 flex-1 font-medium text-ink">#{pr.number} {pr.title}</span>
-              {(pr.draft || pr.state !== "OPEN") && <Pill>{pr.draft ? "draft" : pr.state.toLowerCase()}</Pill>}
+    <div className="flex flex-col gap-1.5 rounded-md border border-line bg-panel p-2.5">
+      <div className="flex flex-row items-start gap-2 text-[12px]">
+        <span className="mt-px"><PrIcon size={13} /></span>
+        <span className="min-w-0 flex-1 font-medium text-ink">#{pr.number} {pr.title}</span>
+        {(pr.draft || pr.state !== "OPEN") && <Pill>{pr.draft ? "draft" : pr.state.toLowerCase()}</Pill>}
+      </div>
+      <div className="flex flex-row items-center gap-1.5 pl-[21px] font-mono text-[10.5px] text-ink-faint">
+        <BranchIcon size={11} />
+        <span className="min-w-0 truncate">{pr.head} → {pr.base}</span>
+        <span className="ml-auto text-live">+{pr.additions}</span>
+        <span className="text-blocked">−{pr.deletions}</span>
+      </div>
+      {pr.checks.length > 0 && (
+        <div className="mt-1 flex flex-col">
+          {pr.checks.map((c, i) => (
+            <div key={`${c.name}:${i}`} className="flex flex-row items-center gap-2 border-t border-line py-1 text-[11.5px]">
+              <ForkState state={c.state === "skipped" ? "idle" : c.state} />
+              <span className={`min-w-0 flex-1 truncate ${c.state === "skipped" ? "text-ink-faint" : "text-ink-soft"}`}>{c.name}</span>
+              <span className="font-mono text-[10.5px] text-ink-faint">{c.state === "skipped" ? "skipped" : dur(c)}</span>
             </div>
-            <div className="flex flex-row items-center gap-1.5 pl-[21px] font-mono text-[10.5px] text-ink-faint">
-              <BranchIcon size={11} />
-              <span className="min-w-0 truncate">{pr.head} → {pr.base}</span>
-              <span className="ml-auto text-live">+{pr.additions}</span>
-              <span className="text-blocked">−{pr.deletions}</span>
-            </div>
-            {pr.checks.length > 0 && (
-              <div className="mt-1 flex flex-col">
-                {pr.checks.map((c, i) => (
-                  <div key={`${c.name}:${i}`} className="flex flex-row items-center gap-2 border-t border-line py-1 text-[11.5px]">
-                    <ForkState state={c.state === "skipped" ? "idle" : c.state} />
-                    <span className={`min-w-0 flex-1 truncate ${c.state === "skipped" ? "text-ink-faint" : "text-ink-soft"}`}>{c.name}</span>
-                    <span className="font-mono text-[10.5px] text-ink-faint">{c.state === "skipped" ? "skipped" : dur(c)}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-            <div className="mt-1 flex flex-row gap-1.5">
-              <Button size="sm" variant="outline" onClick={() => void openInBrowser(pr.url)}>Open on GitHub</Button>
-              <Button size="sm" variant="ghost" onClick={() => void navigator.clipboard?.writeText(pr.head)}>Copy branch</Button>
-            </div>
-          </div>
-        )}
-    </ToolWindow>
+          ))}
+        </div>
+      )}
+      <div className="mt-1 flex flex-row gap-1.5">
+        <Button size="sm" variant="outline" onClick={() => void openInBrowser(pr.url)}>Open on GitHub</Button>
+        <Button size="sm" variant="ghost" onClick={() => void navigator.clipboard?.writeText(pr.head)}>Copy branch</Button>
+      </div>
+    </div>
   );
 }
 
