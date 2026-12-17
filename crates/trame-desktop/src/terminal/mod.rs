@@ -379,6 +379,13 @@ impl Terminal {
         cx.defer(move |cx| (callbacks.selection)(end, cx));
     }
 
+    /// Pastes the clipboard as typed text, bracketed when the program asked for it.
+    pub(crate) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.send_text(keys::paste(&text, *self.model.mode()), cx);
+        }
+    }
+
     /// The bubble's Copy (to the clipboard) or Reply (a `> ` quote pasted at the prompt).
     pub(crate) fn act_on_selection(&mut self, reply: bool, cx: &mut Context<Self>) {
         let Some(text) = self.model.selection_to_string().filter(|t| !t.is_empty()) else {
@@ -462,9 +469,7 @@ impl Terminal {
                     return true;
                 }
                 "v" | "V" => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        self.send_text(keys::paste(&text, *self.model.mode()), cx);
-                    }
+                    self.paste_clipboard(cx);
                     return true;
                 }
                 _ => {}

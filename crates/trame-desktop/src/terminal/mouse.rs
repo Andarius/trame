@@ -281,7 +281,7 @@ impl Terminal {
         cx.notify();
     }
 
-    fn report_mouse(&self, modifiers: Modifiers) -> bool {
+    pub(super) fn report_mouse(&self, modifiers: Modifiers) -> bool {
         !modifiers.shift
             && self.model.grid().display_offset() == 0
             && self.model.mode().intersects(TermMode::MOUSE_MODE)

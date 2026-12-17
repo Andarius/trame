@@ -70,6 +70,9 @@ export const PrIcon = dock([circle(4, 3.5, 1.5), circle(4, 12.5, 1.5), circle(12
 export const SplitRightIcon = dock([rect(1.75, 2.75, 12.5, 10.5, 1.5), p("M8 2.75v10.5")]);
 export const SplitDownIcon = dock([rect(1.75, 2.75, 12.5, 10.5, 1.5), p("M1.75 8h12.5")]);
 export const PlusIcon = dock([p("M8 3v10M3 8h10")]);
+// the terminal's right-click menu
+export const CopyIcon = dock([rect(5.25, 5.25, 8.5, 8.5, 1.5), p("M10.75 5.25V3.75a1.5 1.5 0 0 0-1.5-1.5h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5h1.5")]);
+export const PasteIcon = dock([rect(3.25, 3.25, 9.5, 11, 1.5), rect(5.75, 1.75, 4.5, 3, 1)]);
 // a window of its own, and back into the dock
 export const PopOutIcon = dock([p("M7 2.75H3.25a1.5 1.5 0 0 0-1.5 1.5v8.5a1.5 1.5 0 0 0 1.5 1.5h8.5a1.5 1.5 0 0 0 1.5-1.5V9"), p("M9.5 2.5h4v4M13.5 2.5 7.5 8.5")]);
 export const DockIcon = dock([rect(1.75, 2.75, 12.5, 10.5, 1.5), p("M1.75 9.5h12.5M8 5v3M6.5 6.5 8 8l1.5-1.5")]);

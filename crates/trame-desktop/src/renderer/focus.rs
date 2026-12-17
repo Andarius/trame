@@ -175,6 +175,7 @@ impl Host {
                     | Command::SetCaretAtPoint { .. }
                     | Command::SetCaretOnLine { .. }
                     | Command::TerminalSelection { .. }
+                    | Command::TerminalPaste
             );
             let owner = tree.window_of(id);
             if windowed && tree.nodes.contains_key(&id) && owner != root {
@@ -215,6 +216,13 @@ impl Host {
                     if let Some(pane) = self.terminals.get(&id) {
                         pane.view
                             .update(cx, |view, cx| view.act_on_selection(reply, cx));
+                        window.focus(&pane.focus, cx);
+                    }
+                }
+                Command::TerminalPaste => {
+                    if let Some(pane) = self.terminals.get(&id) {
+                        pane.view
+                            .update(cx, crate::terminal::Terminal::paste_clipboard);
                         window.focus(&pane.focus, cx);
                     }
                 }

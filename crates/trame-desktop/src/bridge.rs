@@ -212,6 +212,8 @@ pub(crate) enum Command {
     TerminalSelection {
         reply: bool,
     },
+    /// Pastes the clipboard into a terminal, as Ctrl+Shift+V does.
+    TerminalPaste,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
