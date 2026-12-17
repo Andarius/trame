@@ -1,4 +1,4 @@
-# Run with `cargo deny check licenses` (not wired into CI yet).
+# Run with `cargo deny --all-features check licenses`.
 [licenses]
 allow = [
     "0BSD",
