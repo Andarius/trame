@@ -16,7 +16,7 @@ export const APP_WINDOWS = ["agents", "bots"] as const;
 export type AppWindow = typeof APP_WINDOWS[number];
 const isAppWindow = (name: string): name is AppWindow => (APP_WINDOWS as readonly string[]).includes(name);
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // a saved view opened through POST /api/open keeps its grouping
 function boardTarget(params: URLSearchParams): TrameTarget {
