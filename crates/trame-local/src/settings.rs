@@ -89,29 +89,86 @@ pub fn normalize_agent_presence(raw: &Value) -> Value {
         "chip":raw["chip"]!=false,"tint":raw["tint"]!=false,"timer":raw["timer"]!=false,"motion":raw["motion"]!=false,"liveMinutes":live as u32,"staleMinutes":bounded(&raw["staleMinutes"],30.0,live.max(5.0),240.0) as u32})
 }
 
-/// The most shells kept open: settings' `terminalLimit`, 32 when unset, clamped to 8..=256.
-/// Flags passed together to Gemini (`agy`) when the user opts into sandboxed auto-approval.
-pub const AGY_SANDBOX_ARGS: &[&str] = &["--sandbox", "--dangerously-skip-permissions"];
-
-pub fn agy_sandbox_skip_permissions(root: &Path) -> bool {
-    read(&crate::settings_file(root))["agySandboxSkipPermissions"].as_bool() == Some(true)
+/// Default launch mode for Gemini (`agy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgyLaunchMode {
+    #[default]
+    Default,
+    Auto,
+    Skip,
 }
 
-/// Inserts `--sandbox --dangerously-skip-permissions` into an `agy` command when opted in.
+impl AgyLaunchMode {
+    pub fn from_settings(raw: &Value) -> Self {
+        match raw["agyMode"].as_str() {
+            Some("auto") => Self::Auto,
+            Some("skip") => Self::Skip,
+            Some("default") => Self::Default,
+            _ if raw["agySandboxSkipPermissions"].as_bool() == Some(true) => Self::Skip,
+            _ => Self::Default,
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "default" => Some(Self::Default),
+            "auto" => Some(Self::Auto),
+            "skip" => Some(Self::Skip),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Auto => "auto",
+            Self::Skip => "skip",
+        }
+    }
+
+    /// Flags for interactive `agy` terminal sessions.
+    pub fn terminal_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Default => &[],
+            Self::Auto => &["--sandbox", "--mode", "auto"],
+            Self::Skip => &["--sandbox", "--dangerously-skip-permissions"],
+        }
+    }
+
+    /// Flags for `agy acp` (Agent View; `agy acp` does not accept `--mode`).
+    pub fn acp_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Default => &[],
+            Self::Auto => &["--sandbox"],
+            Self::Skip => &["--sandbox", "--dangerously-skip-permissions"],
+        }
+    }
+}
+
+pub fn agy_mode(root: &Path) -> AgyLaunchMode {
+    AgyLaunchMode::from_settings(&read(&crate::settings_file(root)))
+}
+
+/// Inserts the configured Gemini launch flags into an `agy` command.
 pub fn agy_command(root: &Path, command: &str) -> String {
-    agy_command_with(agy_sandbox_skip_permissions(root), command)
+    agy_command_with(agy_mode(root), command)
 }
 
-fn agy_command_with(enabled: bool, command: &str) -> String {
-    if !enabled {
+fn agy_command_with(mode: AgyLaunchMode, command: &str) -> String {
+    let args = mode.terminal_args();
+    if args.is_empty() {
         return command.to_owned();
     }
-    let flags = AGY_SANDBOX_ARGS.join(" ");
+    let flags = args.join(" ");
     if command == "agy" {
         return format!("agy {flags}");
     }
     if let Some(rest) = command.strip_prefix("agy ") {
-        if rest.split_whitespace().any(|a| a == "--sandbox") {
+        if rest
+            .split_whitespace()
+            .any(|a| matches!(a, "--sandbox" | "--mode" | "--dangerously-skip-permissions"))
+        {
             return command.to_owned();
         }
         return format!("agy {flags} {rest}");
@@ -208,8 +265,9 @@ pub fn explore(path: &Path) -> Result<Value> {
             .map(str::to_owned)
             .collect()
     };
+    let agy_mode = AgyLaunchMode::from_settings(&s);
     Ok(
-        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"autoSuspendMinutes":auto_suspend_minutes(&s["autoSuspendMinutes"]),"agySandboxSkipPermissions":s["agySandboxSkipPermissions"].as_bool() == Some(true),"remoteControl":crate::remote::mode(&s["remoteControl"]),"boardViews":normalize_board_views(&s["boardViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>(),"artifactHosts":strings(&s["artifactHosts"])?.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
+        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"autoSuspendMinutes":auto_suspend_minutes(&s["autoSuspendMinutes"]),"agyMode":agy_mode.as_str(),"agySandboxSkipPermissions":agy_mode == AgyLaunchMode::Skip,"remoteControl":crate::remote::mode(&s["remoteControl"]),"boardViews":normalize_board_views(&s["boardViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>(),"artifactHosts":strings(&s["artifactHosts"])?.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
     )
 }
 
@@ -255,7 +313,16 @@ pub fn save_explore(path: &Path, patch: &Value) -> Result<()> {
         if patch["autoSuspendMinutes"].is_number() {
             s["autoSuspendMinutes"] = json!(auto_suspend_minutes(&patch["autoSuspendMinutes"]));
         }
-        if let Some(v) = patch["agySandboxSkipPermissions"].as_bool() {
+        if let Some(mode) = patch["agyMode"].as_str().and_then(AgyLaunchMode::parse) {
+            s["agyMode"] = json!(mode.as_str());
+            s["agySandboxSkipPermissions"] = json!(mode == AgyLaunchMode::Skip);
+        } else if let Some(v) = patch["agySandboxSkipPermissions"].as_bool() {
+            let mode = if v {
+                AgyLaunchMode::Skip
+            } else {
+                AgyLaunchMode::Default
+            };
+            s["agyMode"] = json!(mode.as_str());
             s["agySandboxSkipPermissions"] = json!(v);
         }
         if patch["remoteControl"].is_string() {
@@ -451,23 +518,46 @@ mod tests {
     }
 
     #[test]
-    fn agy_command_always_adds_sandbox_and_skip_permissions_together() {
-        assert_eq!(agy_command_with(false, "agy"), "agy");
+    fn agy_command_applies_configured_mode() {
+        assert_eq!(agy_command_with(AgyLaunchMode::Default, "agy"), "agy");
         assert_eq!(
-            agy_command_with(true, "agy"),
+            agy_command_with(AgyLaunchMode::Auto, "agy"),
+            "agy --sandbox --mode auto"
+        );
+        assert_eq!(
+            agy_command_with(AgyLaunchMode::Auto, "agy --resume abc"),
+            "agy --sandbox --mode auto --resume abc"
+        );
+        assert_eq!(
+            agy_command_with(AgyLaunchMode::Skip, "agy"),
             "agy --sandbox --dangerously-skip-permissions"
         );
         assert_eq!(
-            agy_command_with(true, "agy --resume abc"),
+            agy_command_with(AgyLaunchMode::Skip, "agy --resume abc"),
             "agy --sandbox --dangerously-skip-permissions --resume abc"
         );
         assert_eq!(
-            agy_command_with(true, "agy --sandbox --resume abc"),
+            agy_command_with(AgyLaunchMode::Auto, "agy --sandbox --resume abc"),
             "agy --sandbox --resume abc"
         );
         assert_eq!(
-            agy_command_with(true, "claude --resume abc"),
+            agy_command_with(AgyLaunchMode::Auto, "agy --mode plan --resume abc"),
+            "agy --mode plan --resume abc"
+        );
+        assert_eq!(
+            agy_command_with(AgyLaunchMode::Skip, "claude --resume abc"),
             "claude --resume abc"
         );
+        assert_eq!(
+            AgyLaunchMode::from_settings(&json!({"agySandboxSkipPermissions": true})),
+            AgyLaunchMode::Skip
+        );
+        assert_eq!(
+            AgyLaunchMode::from_settings(
+                &json!({"agyMode": "auto", "agySandboxSkipPermissions": true})
+            ),
+            AgyLaunchMode::Auto
+        );
+        assert_eq!(AgyLaunchMode::Auto.acp_args(), &["--sandbox"]);
     }
 }

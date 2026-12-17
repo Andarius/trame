@@ -235,10 +235,12 @@ export type Settings = {
   agentPresence: AgentPresenceSettings;
   terminalLimit: number; // the most awake shells at once (suspended tabs don't count); the server clamps it to 8–256
   autoSuspendMinutes?: number; // idle minutes before an agent is suspended; 0: never
-  agySandboxSkipPermissions?: boolean; // Gemini starts with --sandbox --dangerously-skip-permissions
+  agyMode?: AgyMode; // default Gemini flags: none, --sandbox --mode auto, or --sandbox --dangerously-skip-permissions
+  agySandboxSkipPermissions?: boolean; // legacy mirror of agyMode === "skip"
   remoteControl?: RemoteControl; // what this user's other machines may do with this machine's runs
   boardViews: BoardView[]; // saved session queries, this machine only
 };
+export type AgyMode = "default" | "auto" | "skip";
 // mirrors app/files.ts — the server fills defaults and clamps
 export type AgentPresenceSettings = {
   marker: "ring" | "rail";
@@ -333,6 +335,7 @@ export const patchSettings = (
     agentPresence?: AgentPresenceSettings;
     terminalLimit?: number;
     autoSuspendMinutes?: number;
+    agyMode?: AgyMode;
     agySandboxSkipPermissions?: boolean;
     remoteControl?: RemoteControl;
     boardViews?: BoardView[];

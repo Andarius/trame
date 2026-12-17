@@ -1024,7 +1024,10 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
                 return json_response(400, json!({"error":"body unavailable"}));
             };
             let Ok(flags) = serde_json::from_slice::<AgyFlags>(&bytes) else {
-                return json_response(400, json!({"error":"expected {sandbox, skipPermissions}"}));
+                return json_response(
+                    400,
+                    json!({"error":"expected {sandbox, mode?, skipPermissions?}"}),
+                );
             };
             let stopping = term.clone();
             match crate::blocking::spawn(move || suspend(&stopping, Some(flags), None)).await {
@@ -3249,23 +3252,36 @@ struct SavedAgent {
     agy: Option<AgyFlags>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AgyFlags {
     sandbox: bool,
+    #[serde(default)]
     skip_permissions: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<crate::settings::AgyLaunchMode>,
 }
 
 impl AgyFlags {
+    fn effective_mode(self) -> crate::settings::AgyLaunchMode {
+        self.mode.unwrap_or(if self.skip_permissions {
+            crate::settings::AgyLaunchMode::Skip
+        } else {
+            crate::settings::AgyLaunchMode::Default
+        })
+    }
+
     fn args(self) -> String {
-        [
-            (self.sandbox, "--sandbox "),
-            (self.skip_permissions, "--dangerously-skip-permissions "),
-        ]
-        .iter()
-        .filter(|(on, _)| *on)
-        .map(|(_, flag)| *flag)
-        .collect()
+        let mut out = String::new();
+        if self.sandbox {
+            out.push_str("--sandbox ");
+        }
+        match self.effective_mode() {
+            crate::settings::AgyLaunchMode::Default => {}
+            crate::settings::AgyLaunchMode::Auto => out.push_str("--mode auto "),
+            crate::settings::AgyLaunchMode::Skip => out.push_str("--dangerously-skip-permissions "),
+        }
+        out
     }
 }
 
@@ -5211,18 +5227,55 @@ mod tests {
 
     #[test]
     fn a_restarted_gemini_resumes_with_the_flags_picked() {
+        use crate::settings::AgyLaunchMode;
         let id = "6f0a2c1e-0000-4000-8000-0000000000aa";
-        for (sandbox, skip_permissions, want) in [
-            (false, false, format!("agy --resume {id}")),
-            (true, false, format!("agy --sandbox --resume {id}")),
+        for (flags, want) in [
             (
-                false,
-                true,
+                AgyFlags {
+                    sandbox: false,
+                    skip_permissions: false,
+                    mode: None,
+                },
+                format!("agy --resume {id}"),
+            ),
+            (
+                AgyFlags {
+                    sandbox: true,
+                    skip_permissions: false,
+                    mode: None,
+                },
+                format!("agy --sandbox --resume {id}"),
+            ),
+            (
+                AgyFlags {
+                    sandbox: true,
+                    skip_permissions: false,
+                    mode: Some(AgyLaunchMode::Auto),
+                },
+                format!("agy --sandbox --mode auto --resume {id}"),
+            ),
+            (
+                AgyFlags {
+                    sandbox: false,
+                    skip_permissions: false,
+                    mode: Some(AgyLaunchMode::Auto),
+                },
+                format!("agy --mode auto --resume {id}"),
+            ),
+            (
+                AgyFlags {
+                    sandbox: false,
+                    skip_permissions: true,
+                    mode: None,
+                },
                 format!("agy --dangerously-skip-permissions --resume {id}"),
             ),
             (
-                true,
-                true,
+                AgyFlags {
+                    sandbox: true,
+                    skip_permissions: true,
+                    mode: Some(AgyLaunchMode::Skip),
+                },
                 format!("agy --sandbox --dangerously-skip-permissions --resume {id}"),
             ),
         ] {
@@ -5233,10 +5286,7 @@ mod tests {
                 named: false,
                 suspended: false,
                 osc: None,
-                agy: Some(AgyFlags {
-                    sandbox,
-                    skip_permissions,
-                }),
+                agy: Some(flags),
             };
             assert_eq!(resume_command(&agent), Some(want));
         }
@@ -5248,7 +5298,20 @@ mod tests {
             saved.agy,
             Some(AgyFlags {
                 sandbox: true,
-                skip_permissions: false
+                skip_permissions: false,
+                mode: None,
+            })
+        );
+        let saved_auto: SavedAgent = serde_json::from_value(json!({
+            "kind":"agy","session":id,"agy":{"sandbox":true,"mode":"auto"}
+        }))
+        .unwrap();
+        assert_eq!(
+            saved_auto.agy,
+            Some(AgyFlags {
+                sandbox: true,
+                skip_permissions: false,
+                mode: Some(AgyLaunchMode::Auto),
             })
         );
     }
@@ -5317,6 +5380,7 @@ mod tests {
         let flags = AgyFlags {
             sandbox: true,
             skip_permissions: false,
+            mode: Some(crate::settings::AgyLaunchMode::Auto),
         };
         term.resume.lock().unwrap().asleep = Some(SavedAgent {
             kind: "agy".into(),
@@ -5362,8 +5426,8 @@ mod tests {
             lines,
             vec![
                 format!("--resume {id}"),
-                format!("--sandbox --resume {id}"),
-                format!("--sandbox --resume {id}"),
+                format!("--sandbox --mode auto --resume {id}"),
+                format!("--sandbox --mode auto --resume {id}"),
             ]
         );
         fs::remove_dir_all(dir).unwrap();

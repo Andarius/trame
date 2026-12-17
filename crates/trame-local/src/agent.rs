@@ -222,8 +222,11 @@ pub async fn restore(native: &Native) -> usize {
                 .or_else(|| crate::claude_accounts::holding(session))
                 .and_then(|a| a.config_dir().map(Path::to_path_buf))
                 .filter(|_| provider == Provider::Claude),
-            agy_sandbox: matches!(provider, Provider::Acp(p) if p.name == "agy")
-                && crate::settings::agy_sandbox_skip_permissions(&native.root),
+            agy_mode: if matches!(provider, Provider::Acp(p) if p.name == "agy") {
+                crate::settings::agy_mode(&native.root)
+            } else {
+                crate::settings::AgyLaunchMode::Default
+            },
         };
         let run = Run::new(
             id.to_owned(),
@@ -656,7 +659,7 @@ async fn start(native: &Native, body: &Value) -> Response {
         model: model.map(str::to_owned),
         effort: effort.map(str::to_owned),
         account,
-        agy_sandbox: false,
+        agy_mode: crate::settings::AgyLaunchMode::Default,
     };
     if let Some(taken) = resume.as_deref().and_then(|s| owner(provider, s)) {
         return json_response(409, taken);
@@ -679,8 +682,11 @@ async fn start_run(
         launch.account = crate::claude_accounts::holding(session)
             .and_then(|a| a.config_dir().map(Path::to_path_buf));
     }
-    launch.agy_sandbox = matches!(provider, Provider::Acp(p) if p.name == "agy")
-        && crate::settings::agy_sandbox_skip_permissions(&native.root);
+    launch.agy_mode = if matches!(provider, Provider::Acp(p) if p.name == "agy") {
+        crate::settings::agy_mode(&native.root)
+    } else {
+        crate::settings::AgyLaunchMode::Default
+    };
     let history = match &resume {
         Some(session) => history(native, provider, session).await,
         None => Vec::new(),
