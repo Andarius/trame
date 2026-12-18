@@ -1,7 +1,7 @@
 use super::{AGENTS, Running, Term, get, running_in_shells};
 use serde_json::{Value, json};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -85,6 +85,30 @@ async fn clear_prompt(term: &Term, source: &Running) -> bool {
     current(source).await.is_some()
 }
 
+/// Where handoff documents go: their own folder, trusted by a Vibe target (--add-dir); day-old ones pruned.
+fn docs_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join("trame-handoffs");
+    let _ = std::fs::create_dir_all(&dir);
+    let cutoff = SystemTime::now() - Duration::from_secs(24 * 3600);
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let ours = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("trame-handoff-") && n.ends_with(".md"));
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|at| at < cutoff);
+            if ours && old {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    dir
+}
+
 /// Asks the idle agent in shell `id` for a handoff document and waits for it: its path and the prompt another agent resumes from.
 pub(super) async fn write(id: &str) -> Result<Value, String> {
     let term = get(id).ok_or("that shell is gone")?;
@@ -93,7 +117,7 @@ pub(super) async fn write(id: &str) -> Result<Value, String> {
         return Err("the agent is busy: let it finish first".into());
     }
     let from = label(source.agent);
-    let path = std::env::temp_dir().join(format!("trame-handoff-{}.md", uuid::Uuid::new_v4()));
+    let path = docs_dir().join(format!("trame-handoff-{}.md", uuid::Uuid::new_v4()));
     let file = path.to_str().ok_or("invalid temp folder")?.to_owned();
     if !clear_prompt(&term, &source).await {
         return Err(format!("{from} left when its prompt was cleared"));
@@ -170,7 +194,7 @@ pub(super) async fn exit(id: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{QUIET, SETTLED, exit_command, label, request, resume, settled};
+    use super::{QUIET, SETTLED, docs_dir, exit_command, label, request, resume, settled};
     use crate::pty;
     use std::fs;
     use std::time::{Duration, SystemTime};
@@ -267,6 +291,28 @@ done
             );
         }
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn day_old_documents_are_pruned_from_their_folder() {
+        let dir = docs_dir();
+        let name = |tag: &str| dir.join(format!("trame-handoff-{tag}.md"));
+        let (old, new, other) = (name("old"), name("new"), dir.join("keep.txt"));
+        for path in [&old, &new, &other] {
+            fs::write(path, "x").unwrap();
+        }
+        fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(25 * 3600))
+            .unwrap();
+        docs_dir();
+        assert!(!old.exists(), "pruned");
+        assert!(new.exists(), "kept");
+        assert!(other.exists(), "not ours");
+        fs::remove_file(&new).unwrap();
+        fs::remove_file(&other).unwrap();
     }
 
     #[test]
