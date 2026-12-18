@@ -25,9 +25,9 @@ const bucket = (iso: string, now = new Date()) => {
 const LAYOUTS = ["day", "repo", "card"] as const;
 type Layout = typeof LAYOUTS[number];
 const LAYOUT_LABEL: Record<Layout, string> = { day: "Day", repo: "Repo", card: "Card" };
-const repoOf = (s: ClaudeSession) => s.repoPath?.replace(/\/+$/, "").split("/").at(-1) ?? "no folder";
+export const repoOf = (s: ClaudeSession) => s.repoPath?.replace(/\/+$/, "").split("/").at(-1) ?? "no folder";
 // the title without the "repo — " the scan puts first, since the row shows the repo itself
-const topic = (s: ClaudeSession) => {
+export const topic = (s: ClaudeSession) => {
   const prefix = `${repoOf(s)} — `;
   return s.title.startsWith(prefix) ? s.title.slice(prefix.length) : s.title;
 };

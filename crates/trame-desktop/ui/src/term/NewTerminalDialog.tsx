@@ -13,6 +13,7 @@ import { AgentIcon, EntityIcon, Modal, SECTION_LABEL, timeAgo } from "./controls
 import { useLocalStorage } from "./preferences";
 import { agentCmd } from "./resume";
 import { cachedScan, useScan } from "../agents/scan";
+import { repoOf, topic } from "../agents/RecentList";
 import { boardRepos, searchRepos } from "./repo-search";
 import { openTerminal, pickTermFolder, type TermAgent, termAgents, termWorktrees, useTermSessions } from "./term-api";
 import { useView } from "../reconciler";
@@ -181,7 +182,9 @@ export function NewTerminalDialog(
   const folders = projectRepos.filter((f) => !worktrees.has(f));
   const projectWorktrees = projectRepos.filter((f) => worktrees.has(f));
   const found = query.trim() ? searchRepos([...repos.keys()].filter((f) => !missing.has(f)), query, worktrees) : [];
-  // past sessions of the chosen agent in these folders, not running now: picked up with --resume
+  // past sessions of the chosen agent, not running now: picked up with --resume
+  // in the project's folders, or any folder whose title or path matches the search
+  const needle = query.trim().toLowerCase();
   const scan = useScan(7, source === "claude" || source === "codex" || !!query.trim());
   const running = new Set(useTermSessions().map((x) => x.id));
   const where = new Set([...folders, ...(project === null && here?.cwd ? [here.cwd] : [])].map((f) => f.replace(/\/+$/, "")));
@@ -189,7 +192,9 @@ export function NewTerminalDialog(
     ? (scan?.groups ?? []).flatMap((g) => g.sessions)
       .filter((x) => x.source === source && !x.ignored && !running.has(x.claudeId))
       .filter((x) => chosen?.account === undefined || (x.account ?? null) === chosen.account)
-      .filter((x) => x.repoPath && where.has(x.repoPath.replace(/\/+$/, "")))
+      .filter((x) => x.repoPath && (needle
+        ? x.title.toLowerCase().includes(needle) || x.repoPath.toLowerCase().includes(needle)
+        : where.has(x.repoPath.replace(/\/+$/, ""))))
       .sort((a, b) => b.lastActive.localeCompare(a.lastActive))
       .slice(0, 5)
     : [];
@@ -245,7 +250,9 @@ export function NewTerminalDialog(
   choices.push({ key: "other", label: "Other folder…", act: () => void other(), icon: <span className="w-3.5 text-center text-ink-muted">…</span>, metadata: "file manager dialog" });
   // the row Enter opens: the ↑↓ cursor, else the project's last folder, else the first
   const lastAt = query.trim() ? -1 : choices.findIndex((c) => c.folder === lastFolder);
-  const enterAt = cursor ?? Math.max(lastAt, 0);
+  // ↑↓ walk the folders then the resume rows; a search with no repo match lands on the first session
+  const acts = [...choices.map((c) => c.act), ...resumable.map((x) => () => void resume(x))];
+  const enterAt = cursor ?? (lastAt >= 0 ? lastAt : query.trim() && !found.length && resumable.length ? choices.length : 0);
   // the renderer orders conflicting classes itself: each state sets its own border, padding and ink
   const rowState = (i: number) =>
     i === cursor ? "border-copper/50 bg-copper/10 py-1.5 text-ink"
@@ -318,25 +325,25 @@ export function NewTerminalDialog(
               autoFocus
               value={query}
               onChange={(e) => (setQuery(e.target.value), setCursor(null))}
-              placeholder="type to search every repo…"
-              aria-label="Search repos"
+              placeholder="type to search repos and sessions…"
+              aria-label="Search repos and sessions"
               className="min-w-0 flex-1 rounded-md border border-line bg-transparent px-2 py-1 text-[12px] text-ink outline-none placeholder:text-ink-faint focus:border-copper/50"
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
                   if (opening || picking) return;
-                  choices[enterAt]?.act();
+                  acts[enterAt]?.();
                 } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                   e.preventDefault();
                   const step = e.key === "ArrowDown" ? 1 : -1;
-                  setCursor((previous) => previous === null ? (step > 0 ? 0 : choices.length - 1)
-                    : (previous + step + choices.length) % choices.length);
+                  // from the ↵ row on the first press
+                  setCursor((previous) => ((previous ?? enterAt) + step + acts.length) % acts.length);
                 }
               }}
             />
           </div>
           <div className="flex max-h-[320px] flex-col overflow-y-auto">
-            {query.trim() && found.length === 0 && <span className="px-2 py-1.5 text-[12px] text-ink-faint">No repo matches.</span>}
+            {query.trim() && found.length === 0 && <span className="px-2 py-1.5 text-[12px] text-ink-faint">{resumable.length ? "No repo matches — sessions below." : "No repo or session matches."}</span>}
             {choices.map(({ key, label, act, icon, metadata, pill, folder }, i) => (
               <Fragment key={key}>
                 {key === "other" && i > 0 && <div className="my-1 h-px bg-line" />}
@@ -346,7 +353,7 @@ export function NewTerminalDialog(
                   onKeyDown={(e) => {
                     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
                     e.preventDefault();
-                    buttons.current[(i + (e.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length]?.focus();
+                    buttons.current[(i + (e.key === "ArrowDown" ? 1 : -1) + acts.length) % acts.length]?.focus();
                   }}>
                   {icon}
                   <span className={metadata ? "min-w-0 truncate" : "min-w-0 flex-1 truncate"}>{label}</span>
@@ -363,14 +370,19 @@ export function NewTerminalDialog(
         </div>
         {resumable.length > 0 && (
           <div className="flex flex-col gap-1.5">
-            <div className={SECTION_LABEL}>RESUME</div>
+            <div className={SECTION_LABEL}>{needle ? "RESUME · MATCHES" : "RESUME"}</div>
             <div className="flex flex-col">
-              {resumable.map((x) => (
-                <button key={x.claudeId} type="button" disabled={opening || picking} className={`${choice} ${rowState(-1)}`} title={x.repoPath ?? undefined} onClick={() => void resume(x)}>
+              {resumable.map((x, j) => (
+                <button key={x.claudeId} type="button" disabled={opening || picking} className={`${choice} ${rowState(choices.length + j)}`} title={x.repoPath ?? undefined} onClick={() => void resume(x)}
+                  ref={(el) => { buttons.current[choices.length + j] = el; if (choices.length + j === cursor) cursorRef.current = el; }}>
                   <AccountDot dir={x.account}><AgentIcon a={{ harness: x.source, icon: null }} /></AccountDot>
-                  <span className="min-w-0 flex-1 truncate">{x.title}</span>
+                  <span className="min-w-0 flex-1 truncate">{topic(x)}</span>
+                  {needle && repoOf(x) && <span className="max-w-[25%] shrink-0 truncate text-[11px] text-ink-muted">{repoOf(x)}</span>}
                   {x.branch && <span className="max-w-[30%] truncate text-[11px] text-ink-faint">{x.branch}</span>}
                   <span className="shrink-0 text-[11px] text-ink-faint">{timeAgo(x.lastActive)}</span>
+                  {choices.length + j === enterAt && (
+                    <span className={`shrink-0 rounded border px-1 font-mono text-[10px] ${choices.length + j === cursor ? "border-copper/40 text-copper" : "border-line bg-well text-ink-muted"}`}>↵</span>
+                  )}
                 </button>
               ))}
             </div>
