@@ -209,26 +209,50 @@ fn restored_agent_resumes_only_once_its_shell_is_shown() {
     ));
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(bin.join("claude"), "#!/bin/sh\necho \"resumed:$1:$2\"\n").unwrap();
+    let codex_home = bin.join(".codex");
+    let standalone = codex_home.join("packages/standalone");
+    let codex = standalone.join("current/bin/codex");
+    std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    std::fs::write(
+        &codex,
+        r#"#!/bin/sh
+set -eu
+if [ ! -e updated ]; then
+    printf '\033]7501;state=clear:id=startup/update\033\\\r\nUpdating Codex via `test`...\n'
+    read -r answer
+    touch updated
+    exit 0
+fi
+printf 'resumed:%s:%s\n' "$1" "$2"
+"#,
+    )
+    .unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        for program in [bin.join("claude"), codex] {
+            std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let osc_term = "6f0a2c1e-0000-4000-8000-000000000002";
+    let codex_term = "6f0a2c1e-0000-4000-8000-000000000003";
     let saved = json!([
         {"id":term,"title":"api","cwd":dir,"card":null,"project":null,
          "agent":{"kind":"claude","session":session,"name":"billing-docs","named":true}},
         {"id":osc_term,"title":"osc","cwd":bin.join("gone"),"card":null,"project":null,
          "agent":{"kind":"claude","session":session,"osc":{
-             "pid":111,"argv":["claude","from-osc","two words"],"cwd":bin}}}
+             "pid":111,"argv":["claude","from-osc","two words"],"cwd":bin}}},
+        {"id":codex_term,"title":"codex","cwd":dir,"card":CARD,"project":null,
+         "agent":{"kind":"codex","session":session,"osc":{
+             "pid":112,"argv":[standalone.join("releases/old/bin/codex"),"resume",session],"cwd":bin}}}
     ]);
     let t = TestDb::with_files(
         &[
             ("SHELL", "/bin/sh"),
             ("PATH", &path),
             ("HOME", bin.to_str().unwrap()),
+            ("CODEX_HOME", codex_home.to_str().unwrap()),
         ],
         &[("terms.json", saved.to_string().as_bytes())],
     );
@@ -260,7 +284,7 @@ fn restored_agent_resumes_only_once_its_shell_is_shown() {
         // listed under its name, not started
         let before = sessions().await;
         let before = before.as_array().unwrap();
-        assert_eq!(before.len(), 2);
+        assert_eq!(before.len(), 3);
         assert!(before.iter().all(|r| r["asleep"] == true));
         let legacy = before.iter().find(|r| r["term"] == term).unwrap();
         assert_eq!(legacy["id"], session);
@@ -269,11 +293,20 @@ fn restored_agent_resumes_only_once_its_shell_is_shown() {
         for (id, expected) in [
             (term, format!("resumed:--resume:{session}")),
             (osc_term, "resumed:from-osc:two words".to_owned()),
+            (codex_term, format!("resumed:resume:{session}")),
         ] {
             let mut ws = attach(&base, id, &token, None).await;
+            if id == codex_term {
+                let updating = read_until(&mut ws, |f| has(f, "Updating Codex via")).await;
+                assert!(has(&updating, "Updating Codex via"));
+                ws.send(Message::Binary(b"\r".to_vec().into()))
+                    .await
+                    .unwrap();
+            }
             let output = read_until(&mut ws, |f| has(f, &expected)).await;
             assert!(has(&output, &expected));
         }
+        assert!(bin.join("updated").is_file());
         assert_eq!(sessions().await, json!([]));
     });
     let _ = std::fs::remove_dir_all(&bin);
