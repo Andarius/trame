@@ -8,12 +8,14 @@ import type { CanvasShape } from "../reconciler/canvas";
 import { boardStatuses, daysSince } from "../sessions/board-model";
 import { AgentIcon } from "../term/controls";
 import { EmptyState, EntityIcon, SegToggle, usePreference } from "./controls";
+import { TimeTab } from "./time/TimeTab";
 import { burn, type CostParts, costOf, costParts, costSum, heatLevels, hourGrid, median, modelMix, topModels, usd, weekOf } from "./insights-stats";
 
 const RANGES = [
   { value: "7", label: "7 days" }, { value: "30", label: "30 days" },
   { value: "90", label: "90 days" }, { value: "365", label: "1 year" },
 ];
+const TABS = [{ value: "general", label: "General", id: "insights-tab-general" }, { value: "time", label: "Time", id: "insights-tab-time" }];
 const RANKS = [{ value: "cost", label: "Est. cost" }, { value: "tokens", label: "Tokens" }];
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const PANEL = "flex min-w-0 flex-col gap-3 rounded-xl border border-line bg-panel p-4";
@@ -516,6 +518,7 @@ function Cost({ data, current, previous, board, period, daily, onOpenSession, wi
 }
 
 export function Insights({ board, onOpenSession }: { board: BoardData | null; onOpenSession: (id: string) => void }) {
+  const [tab, setTab] = usePreference<"general" | "time">("trame:insightsTab", "general", (saved) => saved === "time" ? "time" : "general");
   const [range, setRange] = usePreference("trame:insightsRange", "30", (saved) => RANGES.some(({ value }) => value === saved) ? saved : "30");
   const [data, setData] = useState<Stats | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -559,12 +562,17 @@ export function Insights({ board, onOpenSession }: { board: BoardData | null; on
             <span>{shortDate(view.period.from)} – {shortDate(view.period.through)}</span>
             {view.previous && <span className="text-ink-faint">· vs {shortDate(view.prior.from)} – {shortDate(view.prior.through)}</span>}
           </div>
-          <RangeButtons options={RANGES} value={range} onChange={setRange} />
+          <div className="flex flex-row flex-wrap items-center gap-2">
+            <RangeButtons options={TABS} value={tab} onChange={(t) => setTab(t as "general" | "time")} />
+            <RangeButtons options={RANGES} value={range} onChange={setRange} />
+          </div>
         </div>
+        {tab === "time" ? <TimeTab data={data} board={board} from={view.period.from} through={view.period.through} onOpenSession={onOpenSession} width={width} /> : <>
         <Activity data={data} current={view.current} previous={view.previous} wide={width >= 850} tiles={width >= 600} />
         <Flow current={view.current} previous={view.previous} board={board} loading={data.prs.pending && !data.prs.fetched} onOpenSession={onOpenSession} wide={width >= 850} tiles={width >= 600} />
         <Cost data={data} current={view.current} previous={view.previous} board={board} period={view.period} daily={days <= 30} onOpenSession={onOpenSession} wide={width >= 850} tiles={width >= 600} />
         <span className="text-[11px] text-ink-faint">Prompts and tokens come from the {fmt(data.scan.files)} Claude Code, Codex and Vibe transcripts on this machine{data.devices.others ? ` and ${data.devices.others} other ${data.devices.others === 1 ? "device" : "devices"} through the hub` : data.devices.hub ? " (other devices show up once they run this version)" : " only (no hub configured)"}. The worklog and cards come from Trame.</span>
+        </>}
       </div>
     </div>
   );

@@ -1148,6 +1148,7 @@ export type CardUsage = {
   prompts: number;
   sub: number; // of `tokens`, spent in subagents
 };
+import type { Sitting } from "./screens/time/model";
 export const getStats = () =>
   fetch("/api/stats").then(async (r) => {
     if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? r.statusText);
@@ -1160,6 +1161,7 @@ export const getStats = () =>
       closed: { s: string; p: string | null; d: string; days: number }[]; // closed cards and how long they were open
       agent_time: { d: string; a: string; ms: number }[]; // agent time on cards, from presence
       parallel: { d: string; peak: number; ms: number }[]; // most agents at once, and time with two or more
+      sittings: Sitting[]; // estimated work on cards: worklog entries and agent joins clustered into sittings
       scan: { files: number; parsed: number; ms: number };
       prs: { pending: boolean; fetched: boolean }; // merged PRs come from GitHub/GitLab in the background
       // other devices' prompts and tokens, from the hub in the background

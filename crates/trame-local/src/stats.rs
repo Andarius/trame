@@ -157,6 +157,8 @@ struct Owners {
     agent_time: Vec<Value>,
     // agents at work at once: day, peak, ms with two or more
     parallel: Vec<Value>,
+    // estimated work stretches on cards: card, start, end (epoch seconds)
+    sittings: Vec<Value>,
 }
 
 fn stats(state: &Native) -> Result<Value> {
@@ -251,6 +253,7 @@ fn stats(state: &Native) -> Result<Value> {
         "closed": owners.closed,
         "agent_time": owners.agent_time,
         "parallel": owners.parallel,
+        "sittings": owners.sittings,
         "scan": {"files": files, "parsed": parsed, "ms": started.elapsed().as_millis()},
         "prs": {"pending": FETCHING.load(Ordering::SeqCst), "fetched": !cache.checked.is_empty()},
         "devices": {
@@ -485,6 +488,7 @@ fn db_rows(db: &mut Db, from: NaiveDate, rows: &mut BTreeMap<Key, Counts>) -> Re
     }
     owners.closed = closed_cards(db, &since)?;
     (owners.agent_time, owners.parallel) = agent_time(db, &since)?;
+    owners.sittings = card_sittings(db, &since)?;
     owners.repos = elected(repos).collect();
     owners.pr_projects = elected(pr_repos).collect();
     Ok(owners)
@@ -803,6 +807,76 @@ fn visits<'a>(
         }
     }
     out
+}
+
+// worklog events this close on a card belong to one sitting
+const SITTING_GAP: f64 = 30.0 * 60.0;
+// time credited after a sitting's last event
+const SITTING_PAD: f64 = 10.0 * 60.0;
+// this many cards each touched once within BURST_SECS is bulk triage, not work
+const BURST_CARDS: usize = 4;
+const BURST_SECS: f64 = 120.0;
+
+/// Estimated work on cards: worklog entries and agent joins clustered into sittings.
+fn card_sittings(db: &mut Db, since: &Value) -> Result<Vec<Value>> {
+    let rows = db.query(
+        "select e.session_id::text s, extract(epoch from e.at)::float8 t
+           from session_events e join sessions s on s.id = e.session_id
+          where not e.deleted and not s.deleted and e.at >= $1::date
+            and (e.kind in ('track','log') or e.kind = 'presence' and e.summary like 'joined%')
+          order by e.at, e.id",
+        std::slice::from_ref(since),
+    )?;
+    let events = rows
+        .iter()
+        .filter_map(|r| Some((r["s"].as_str()?, r["t"].as_f64()?)));
+    Ok(sittings(events)
+        .into_iter()
+        .map(|(s, a, b)| json!({"s": s, "a": a, "b": b}))
+        .collect())
+}
+
+/// One card's stretch of work: card, start, end in epoch seconds.
+type Sitting = (String, f64, f64);
+
+/// Clusters each card's events (in time order) into padded sittings, minus bulk-triage touches.
+fn sittings<'a>(events: impl Iterator<Item = (&'a str, f64)>) -> Vec<Sitting> {
+    // card → open sitting: start, last event, event count
+    let mut open: HashMap<&str, (f64, f64, usize)> = HashMap::new();
+    let mut done: Vec<(&str, f64, f64, usize)> = Vec::new();
+    for (card, t) in events {
+        match open.get_mut(card) {
+            Some(cur) if t - cur.1 <= SITTING_GAP => {
+                cur.1 = t;
+                cur.2 += 1;
+            }
+            _ => {
+                if let Some((a, b, n)) = open.insert(card, (t, t, 1)) {
+                    done.push((card, a, b, n));
+                }
+            }
+        }
+    }
+    done.extend(open.into_iter().map(|(card, (a, b, n))| (card, a, b, n)));
+    done.sort_by(|x, y| x.1.total_cmp(&y.1));
+    let lone: Vec<usize> = (0..done.len()).filter(|&i| done[i].3 == 1).collect();
+    let mut triage = HashSet::new();
+    for (k, &i) in lone.iter().enumerate() {
+        let window: Vec<usize> = lone[k..]
+            .iter()
+            .copied()
+            .take_while(|&j| done[j].1 - done[i].1 <= BURST_SECS)
+            .collect();
+        let cards: HashSet<&str> = window.iter().map(|&j| done[j].0).collect();
+        if cards.len() >= BURST_CARDS {
+            triage.extend(window);
+        }
+    }
+    done.into_iter()
+        .enumerate()
+        .filter(|(i, _)| !triage.contains(i))
+        .map(|(_, (card, a, b, _))| (card.to_owned(), a, b + SITTING_PAD))
+        .collect()
 }
 
 /// Agent time per day (the day a visit started) and agent.
@@ -1361,6 +1435,79 @@ mod tests {
             presence_ms(&visits(events.into_iter())),
             BTreeMap::from([((d, "claude".to_owned()), 600_000)])
         );
+    }
+
+    #[test]
+    fn sittings_cluster_events_and_skip_bulk_triage() {
+        let t0 = 1_777_716_000.0;
+        let min = 60.0;
+        let pad = SITTING_PAD;
+        for (id, events, expected) in [
+            (
+                "events within the gap join, a longer gap starts a new sitting",
+                vec![
+                    ("a", 0.0),
+                    ("a", 20.0 * min),
+                    ("a", 45.0 * min),
+                    ("a", 120.0 * min),
+                ],
+                vec![
+                    ("a", 0.0, 45.0 * min + pad),
+                    ("a", 120.0 * min, 120.0 * min + pad),
+                ],
+            ),
+            (
+                "cards cluster on their own",
+                vec![("a", 0.0), ("b", 5.0 * min), ("a", 10.0 * min)],
+                vec![
+                    ("a", 0.0, 10.0 * min + pad),
+                    ("b", 5.0 * min, 5.0 * min + pad),
+                ],
+            ),
+            (
+                "four cards touched once within two minutes are triage",
+                vec![
+                    ("a", 0.0),
+                    ("b", 10.0),
+                    ("c", 20.0),
+                    ("d", 30.0),
+                    ("e", 600.0 * min),
+                ],
+                vec![("e", 600.0 * min, 600.0 * min + pad)],
+            ),
+            (
+                "three lone touches are not a burst",
+                vec![("a", 0.0), ("b", 10.0), ("c", 20.0)],
+                vec![
+                    ("a", 0.0, pad),
+                    ("b", 10.0, 10.0 + pad),
+                    ("c", 20.0, 20.0 + pad),
+                ],
+            ),
+            (
+                "a card with real work in the burst window keeps it",
+                vec![
+                    ("a", 0.0),
+                    ("a", 5.0),
+                    ("b", 10.0),
+                    ("c", 20.0),
+                    ("d", 30.0),
+                ],
+                vec![
+                    ("a", 0.0, 5.0 + pad),
+                    ("b", 10.0, 10.0 + pad),
+                    ("c", 20.0, 20.0 + pad),
+                    ("d", 30.0, 30.0 + pad),
+                ],
+            ),
+        ] {
+            let got = sittings(events.iter().map(|&(c, t)| (c, t0 + t)));
+            let want: Vec<Sitting> = expected
+                .into_iter()
+                .map(|(c, a, b)| (c.to_owned(), t0 + a, t0 + b))
+                .collect();
+            assert_eq!(got, want, "{id}");
+        }
     }
 
     #[test]
