@@ -1,4 +1,4 @@
-use super::{AGENTS, get, running_in_shells};
+use super::{AGENTS, Running, Term, get, running_in_shells};
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -63,26 +63,39 @@ fn settled(path: &Path, now: SystemTime, quiet: Duration) -> bool {
     })
 }
 
+async fn agent(id: &str) -> Option<Running> {
+    running_in_shells()
+        .await
+        .into_iter()
+        .find(|r| r.term == id && !r.asleep)
+}
+
+async fn current(source: &Running) -> Option<Running> {
+    agent(&source.term).await.filter(|r| r.pid == source.pid)
+}
+
+/// Clear the whole draft and check that the same agent still owns the prompt.
+async fn clear_prompt(term: &Term, source: &Running) -> bool {
+    term.write(match source.agent {
+        // Codex quits on Ctrl+C at an empty prompt. Paste a space first so it clears the draft.
+        "codex" => b"\x1b[200~ \x1b[201~\x03",
+        _ => b"\x03",
+    });
+    tokio::time::sleep(AFTER_CLEAR).await;
+    current(source).await.is_some()
+}
+
 /// Asks the idle agent in shell `id` for a handoff document and waits for it: its path and the prompt another agent resumes from.
 pub(super) async fn write(id: &str) -> Result<Value, String> {
-    let agent = || async {
-        running_in_shells()
-            .await
-            .into_iter()
-            .find(|r| r.term == id && !r.asleep)
-    };
     let term = get(id).ok_or("that shell is gone")?;
-    let source = agent().await.ok_or("no agent runs in that shell")?;
+    let source = agent(id).await.ok_or("no agent runs in that shell")?;
     if source.session.busy || source.session.waiting.is_some() {
         return Err("the agent is busy: let it finish first".into());
     }
     let from = label(source.agent);
     let path = std::env::temp_dir().join(format!("trame-handoff-{}.md", uuid::Uuid::new_v4()));
     let file = path.to_str().ok_or("invalid temp folder")?.to_owned();
-    // a draft left in its prompt would be sent with the request: Ctrl+C clears it
-    term.write(b"\x03");
-    tokio::time::sleep(AFTER_CLEAR).await;
-    if agent().await.is_none() {
+    if !clear_prompt(&term, &source).await {
         return Err(format!("{from} left when its prompt was cleared"));
     }
     // pasted, then Enter on its own: a TUI takes text and Enter in one burst as a paste with a newline
@@ -93,7 +106,7 @@ pub(super) async fn write(id: &str) -> Result<Value, String> {
     let mut idle_since = None;
     while start.elapsed() < WAIT {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let Some(now) = agent().await else {
+        let Some(now) = current(&source).await else {
             return Err(format!("{from} left before writing the handoff"));
         };
         // only Claude and Gemini report a turn in progress: theirs ends once the document is written
@@ -124,50 +137,95 @@ fn exit_command(kind: &str) -> &'static str {
 
 /// Ends the agent in shell `id` with its own exit command once it is idle again (it may still be writing its recap).
 pub(super) async fn exit(id: &str) -> Result<(), String> {
-    let agent = || async {
-        running_in_shells()
-            .await
-            .into_iter()
-            .find(|r| r.term == id && !r.asleep)
-    };
-    if agent().await.is_none() {
-        return Err("no agent runs in that shell".into());
-    }
+    let mut source = agent(id).await.ok_or("no agent runs in that shell")?;
     let start = Instant::now();
-    let kind = loop {
-        let Some(now) = agent().await else {
-            return Ok(());
-        };
-        if !now.session.busy && now.session.waiting.is_none() {
-            break now.agent;
-        }
+    while source.session.busy || source.session.waiting.is_some() {
         if start.elapsed() >= EXIT_WAIT {
-            return Err(format!("{} never went idle to exit", label(now.agent)));
+            return Err(format!("{} never went idle to exit", label(source.agent)));
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
-    };
+        let Some(now) = current(&source).await else {
+            return Ok(());
+        };
+        source = now;
+    }
     let term = get(id).ok_or("that shell is gone")?;
-    term.write(b"\x03");
-    tokio::time::sleep(AFTER_CLEAR).await;
+    if !clear_prompt(&term, &source).await {
+        return Ok(());
+    }
     // typed, not pasted, so the agent's command menu sees it; a second Enter when that menu took the first
-    term.write(exit_command(kind).as_bytes());
+    term.write(exit_command(source.agent).as_bytes());
     for _ in 0..2 {
         tokio::time::sleep(Duration::from_secs(1)).await;
         term.write(b"\r");
         for _ in 0..10 {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            if agent().await.is_none() {
+            if current(&source).await.is_none() {
                 return Ok(());
             }
         }
     }
-    Err(format!("{} did not exit", label(kind)))
+    Err(format!("{} did not exit", label(source.agent)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{QUIET, SETTLED, exit_command, label, request, resume, settled};
+    use crate::pty;
+    use std::fs;
     use std::time::{Duration, SystemTime};
+
+    #[tokio::test]
+    async fn codex_stays_open_until_it_has_written_the_handoff() {
+        let dir = std::env::temp_dir().join(format!("trame-brief-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("codex"),
+            r#"# DESCRIPTION Simulate Codex quitting on Ctrl+C at an empty prompt.
+# USAGE bash ./codex
+set -euo pipefail
+stty -echo intr undef
+touch ready
+for step in write exit; do
+    IFS= read -rt 20 -d $'\003' draft
+    [[ -n "$draft" ]] || exit 0
+    IFS= read -rt 10 input
+    if [[ $step == write ]]; then
+        [[ $input =~ (/.*/trame-handoff-[a-f0-9-]+\.md) ]]
+        printf 'handoff' > "${BASH_REMATCH[1]}"
+        touch -t 200001010000 "${BASH_REMATCH[1]}" # already settled
+    elif [[ $input == /exit ]]; then
+        touch done
+    fi
+done
+"#,
+        )
+        .unwrap();
+        let term = pty::spawn(
+            None,
+            dir.to_str().unwrap(),
+            Some("bash ./codex"),
+            "handoff",
+            None,
+            None,
+        )
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !dir.join("ready").exists() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let result = super::write(&term.id).await.unwrap();
+        let file = result["file"].as_str().unwrap();
+        assert_eq!(result["prompt"], resume("Codex", file));
+        fs::remove_file(file).unwrap();
+        super::exit(&term.id).await.unwrap();
+        pty::kill(&term.id);
+        assert!(dir.join("done").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn prompts_name_the_document_on_one_line() {
