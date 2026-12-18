@@ -452,6 +452,8 @@ pub fn spawn(
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "trame");
+    // Trame renders OSC 8 links; CLIs only emit them for terminals they recognize
+    cmd.env("FORCE_HYPERLINK", "1");
     cmd.env_remove("OSC7577_TOKEN");
     cmd.env("OSC7577_TOKEN", &token);
     let mut child = pair.slave.spawn_command(cmd)?;
