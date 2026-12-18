@@ -19,7 +19,7 @@ import { type FollowUp, followUpsOf, openCount, startFollowUp, useFollowStarted 
 import { FollowBar } from "./FollowBar";
 import { BOOL_CODEC, enumCodec, useLocalStorage } from "./preferences";
 import { forkCommand } from "./shell-quote";
-import { revealTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
+import { liveCwd, revealTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 import { ADVISOR_HARNESS, ForkState } from "./TermCards";
 
 // the tool windows of the Terminals view's right stripe
@@ -48,7 +48,7 @@ export function useTermTools({ board, presence, term, card, visible, drawer = fa
   const agent = term ? sessions.find((x) => x.term === term) ?? null : null;
   const toolCard = card ??
     (agent ? board?.sessions.find((s) => s.id === terms[agent.term]?.card || s.claude_id === agent.id) ?? null : null);
-  const cwd = agent ? terms[agent.term]?.cwd ?? null : null;
+  const cwd = useLiveCwd(visible && agent ? agent.term : null, agent ? terms[agent.term]?.cwd ?? null : null);
   const pr = useBranchPr(visible ? cwd : null);
   const runs = runsBySession(usePolledRuns(agent?.agent === "claude" ? [agent.id] : []), agent ? [agent] : []);
   const byCard = new Map(presence.live.map((l) => [l.a.session_id, l]));
@@ -189,6 +189,23 @@ export function useSessionPrs(id: string | null) {
     };
   }, [id]);
   return prs;
+}
+
+// the folder shell `term` is in now (`start` until read), re-read every 10 s: an agent may have cd'd since
+export function useLiveCwd(term: string | null, start: string | null) {
+  const [cwd, setCwd] = useState<{ term: string | null; cwd: string | null }>({ term, cwd: start });
+  useEffect(() => {
+    if (!term) return;
+    let gone = false;
+    const load = () => void liveCwd(term).then((c) => !gone && setCwd({ term, cwd: c ?? start }));
+    load();
+    const t = setInterval(load, 10_000);
+    return () => {
+      gone = true;
+      clearInterval(t);
+    };
+  }, [term, start]);
+  return cwd.term === term ? cwd.cwd : start;
 }
 
 // the PR of the branch checked out in `cwd`, refreshed every minute (the backend caches as long)
