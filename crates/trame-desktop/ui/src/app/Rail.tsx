@@ -178,7 +178,7 @@ export function Rail({
       <RailButton label="Explore" active={view === "explore"} onClick={() => onRoute("explore")}>
         ✦
       </RailButton>
-      <RailButton label="Insights" active={view === "insights"} onClick={() => onRoute("insights")}>
+      <RailButton id="rail-insights" label="Insights" active={view === "insights"} onClick={() => onRoute("insights")}>
         <ChartIcon />
       </RailButton>
       <RailButton
