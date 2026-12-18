@@ -64,6 +64,7 @@ enum Event {
 
 struct Buf {
     data: VecDeque<u8>,
+    codex_startup: Option<resume::CodexStartup>,
     /// Byte offset just past the last output byte.
     end: u64,
     exit: Option<Exited>,
@@ -133,6 +134,11 @@ impl Term {
     fn push(&self, chunk: &[u8]) {
         self.active.store(idle::now(), Ordering::Relaxed);
         let mut buf = self.buf.lock().unwrap();
+        if let Some(startup) = &mut buf.codex_startup
+            && !startup.feed(chunk)
+        {
+            buf.codex_startup = None;
+        }
         let offset = buf.end;
         buf.data.extend(chunk);
         let over = buf.data.len().saturating_sub(RING);
@@ -146,6 +152,7 @@ impl Term {
     fn finish(&self, code: Option<u32>) {
         self.release_keep_shell();
         let mut buf = self.buf.lock().unwrap();
+        buf.codex_startup = None;
         buf.exit = Some(Exited { code });
         let _ = self.tx.send(Event::Exit(Exited { code }));
     }
@@ -274,6 +281,7 @@ impl Term {
             {
                 return false;
             }
+            self.buf.lock().unwrap().codex_startup = None;
             state.live = Some(LiveRecord { record, started });
             true
         } else {
@@ -350,8 +358,10 @@ impl Term {
         if agent.osc.is_some() {
             save_now(false);
         }
-        if let Some(command) = command {
+        if let Some(mut command) = command {
             let keep = self.keep_shell_arg();
+            self.buf.lock().unwrap().codex_startup =
+                resume::CodexStartup::guard(&mut command, agent.osc.as_ref(), &keep);
             self.task.store(true, Ordering::SeqCst);
             self.write(
                 format!(" rm -f {keep}; {command} && test ! -e {keep} && exit\r").as_bytes(),
@@ -411,13 +421,16 @@ pub fn spawn(
     let shell = CommandBuilder::new_default_prog().get_shell();
     let mut cmd = CommandBuilder::new(&shell);
     cmd.args(["-l", "-i"]);
+    let mut codex_startup = None;
     if let Some(command) = command {
         cmd.arg("-c");
-        cmd.arg(shell_script(
+        let (script, startup) = shell_script(
             command,
             &crate::terminal::shq(&shell),
             &crate::terminal::shq(&keep_shell.to_string_lossy()),
-        ));
+        );
+        codex_startup = startup;
+        cmd.arg(script);
     }
     cmd.cwd(cwd);
     // launched from an agent session, Trame inherits its env: an agent started here would
@@ -469,6 +482,7 @@ pub fn spawn(
         input,
         buf: Mutex::new(Buf {
             data: VecDeque::new(),
+            codex_startup,
             end: 0,
             exit: None,
         }),
@@ -2242,11 +2256,16 @@ pub(crate) async fn agent_in_shell(term: &str) -> Option<ShellAgent> {
 
 /// A shell's `-c` script for `command`, then an interactive shell; an agent's clean exit (`/exit`) ends the
 /// shell and so its tab instead, while its crash or Trame stopping it (suspend, restart) keeps the shell.
-fn shell_script(command: &str, shell: &str, keep: &str) -> String {
+fn shell_script(command: &str, shell: &str, keep: &str) -> (String, Option<resume::CodexStartup>) {
     if runs_agent(command) {
-        format!("{command} && test ! -e {keep} || exec {shell} -l -i")
+        let mut command = command.to_owned();
+        let startup = resume::CodexStartup::guard(&mut command, None, keep);
+        (
+            format!("{command} && test ! -e {keep} || exec {shell} -l -i"),
+            startup,
+        )
     } else {
-        format!("{command} ; exec {shell} -l -i")
+        (format!("{command} ; exec {shell} -l -i"), None)
     }
 }
 
@@ -2915,12 +2934,14 @@ fn codex_thread_names(sessions: Option<&Path>) -> HashMap<String, String> {
         .collect()
 }
 
-/// Codex's session folder: `$CODEX_HOME/sessions`, else `~/.codex/sessions`.
-fn codex_sessions_dir() -> Option<PathBuf> {
+fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".codex")))
-        .map(|home| home.join("sessions"))
+}
+
+fn codex_sessions_dir() -> Option<PathBuf> {
+    Some(codex_home()?.join("sessions"))
 }
 
 /// Vibe's session folder: `$VIBE_HOME/logs/session`, else `~/.vibe/logs/session`.
