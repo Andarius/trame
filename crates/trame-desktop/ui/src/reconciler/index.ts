@@ -566,15 +566,16 @@ hostEvents.dispatchEvent = (nodeId, name, payloadJSON) => {
   const invoke = () => {
     if (typeof handler === "function") (handler as EventHandler)(event);
     if (bubbles) {
-      // bubble up to this window's root, never across a `<window>` or `<portal>` boundary
-      let parent = node?.kind === "window" || node?.kind === "portal" ? undefined : node?.parent;
+      // up to this window's root: keys never into the window that opened it, clicks not out of a `<portal>` either
+      const edge = (n: typeof node) => n?.kind === "window" || (name !== "onKeyDown" && n?.kind === "portal");
+      let parent = edge(node) ? undefined : node?.parent;
       while (!event.propagationStopped && parent && parent.kind !== "root") {
         const listener = parent.props[name];
         if (typeof listener === "function" && (name === "onKeyDown" || !parent.props.disabled)) {
           event.currentTarget = publicInstance(parent);
           (listener as EventHandler)(event);
         }
-        parent = parent.kind === "window" || parent.kind === "portal" ? undefined : parent.parent;
+        parent = edge(parent) ? undefined : parent.parent;
       }
       if (name === "onKeyDown" && !event.propagationStopped) dispatchWindowKey(event);
     }
