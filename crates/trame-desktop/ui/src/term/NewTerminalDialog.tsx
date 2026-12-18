@@ -6,7 +6,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { isProvider, startRun, useAgentDest } from "../agents/agent-run";
 import { AccountDot, AccountTag, useClaudeAccounts } from "../agents/claude-accounts";
-import type { BoardData } from "../api";
+import { type BoardData, type ProjectAgent, projectAgents, saveProjectAgent } from "../api";
 import type { HostRef } from "../reconciler";
 import { GitBranch as BranchIcon, Terminal as TerminalIcon } from "lucide-react";
 import { AgentIcon, EntityIcon, Modal, SECTION_LABEL, timeAgo } from "./controls";
@@ -73,11 +73,14 @@ export function NewTerminalDialog(
   // undefined until a chip is clicked: the default resolves again once the board has loaded
   const [picked, setProject] = useState<string | null | undefined>(undefined);
   const project = picked !== undefined ? picked : known(presetProject) ?? known(lastProject) ?? known(hereProject);
-  const wanted = presetRun ?? lastAgents[project ?? ""] ?? last;
+  // this user's pick per project from every machine (hub-synced), ahead of this machine's memory
+  const [synced, setSynced] = useState<Record<string, ProjectAgent>>({});
+  useEffect(() => void projectAgents().then(setSynced), []);
   // a clicked run becomes the project's run at once: switching back to the project shows it
   const setRun = (command: string) => {
     setPresetRun(undefined);
     setLastAgents({ ...lastAgents, [project ?? ""]: command });
+    share(project, command);
   };
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
@@ -112,12 +115,30 @@ export function NewTerminalDialog(
   // a shell opened from a window of its own goes in that window's dock
   const view = useView();
   const availableAgents = agents?.filter((a) => onAgent || !a.agentOnly);
+  const accounts = useClaudeAccounts();
+  // the portable name of a run: provider + Claude account name, the same on every machine
+  const keyOf = (command: string): ProjectAgent => {
+    if (command === SHELL) return { provider: SHELL, account: "" };
+    const a = agents?.find((x) => x.command === command);
+    const provider = a?.agentProvider ?? command.split(/\s/)[0].split("/").at(-1) ?? command;
+    return { provider, account: accounts.find((x) => !x.default && x.dir === a?.account)?.name ?? "" };
+  };
+  // the synced pick, when this machine has that agent and account
+  const fromSynced = (id: string | null): string | undefined => {
+    const s = id ? synced[id] : undefined;
+    if (!s) return undefined;
+    if (s.provider === SHELL) return SHELL;
+    return availableAgents?.find((a) => {
+      const k = keyOf(a.command);
+      return k.provider === s.provider && k.account === s.account;
+    })?.command;
+  };
   // a remembered agent that is gone falls back to the last pick, else a shell
   const offered = (command: string) => command === SHELL || !availableAgents || availableAgents.some((a) => a.command === command);
+  const wanted = presetRun ?? fromSynced(project) ?? lastAgents[project ?? ""] ?? last;
   const run = offered(wanted) ? wanted : offered(last) ? last : SHELL;
   const chosen = availableAgents?.find((a) => a.command === run) ?? null;
   // a terminal's title names a non-default Claude account
-  const accounts = useClaudeAccounts();
   const marked = accounts.find((a) => !a.default && a.dir === chosen?.account);
   const chosenTitle = chosen && (marked ? `${chosen.label} · ${marked.name}` : chosen.label);
   // a Claude account's command starts with its config dir
@@ -125,11 +146,18 @@ export function NewTerminalDialog(
   const provider = chosen?.agentProvider !== undefined ? chosen.agentProvider : isProvider(source) ? source : null;
   const [dest] = useAgentDest(provider ?? "claude");
   const viaAgent = !!onAgent && !!provider && (dest === "agent" || !!chosen?.agentOnly);
+  const share = (owner: string | null, command: string) => {
+    if (!owner || !agents) return;
+    const k = keyOf(command);
+    setSynced({ ...synced, [owner]: k });
+    void saveProjectAgent(owner, k).catch(() => {});
+  };
   // the next dialog starts on these picks; the run and folder are remembered for `owner`, the project it opened for
   const remember = (command: string, cwd: string | null, owner = project) => {
     setLast(command);
     setLastProject(owner ?? "");
     setLastAgents({ ...lastAgents, [owner ?? ""]: command });
+    share(owner, command);
     if (cwd) setLastFolders({ ...lastFolders, [owner ?? ""]: cwd });
   };
   // the agent view runs the agent itself in that folder, fresh or resuming `resume`

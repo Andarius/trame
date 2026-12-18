@@ -370,6 +370,17 @@ create table if not exists project_repos (
   deleted boolean not null default false
 );
 create index if not exists project_repos_remote on project_repos (remote) where not deleted;
+-- Each user's agent per project (New terminal preselects it); id derived from (user, project)
+create table if not exists user_project_agents (
+  id uuid primary key,                    -- md5(user_id || project_id)::uuid: one row per pair on every node
+  user_id uuid not null,
+  project_id uuid not null,               -- the project page; no FK (LWW pull order)
+  provider text not null default '',      -- claude | codex | shell | ...
+  account text not null default '',       -- Claude account name; '' = the default account
+  origin text not null default 'seed',
+  updated_at timestamptz not null default now(),
+  deleted boolean not null default false
+);
 alter table sessions add column if not exists repo_id uuid;
 -- Interactive HTML apps agents publish: every version kept, state saved per key
 create table if not exists artifacts (
@@ -581,7 +592,7 @@ declare t text;
 begin
   foreach t in array array['users','devices','pages','page_shares','page_links','page_comments','comment_agent_status','statuses','status_rules','tags','sessions',
                            'session_events','reports','udb_databases','udb_properties','udb_rows','udb_links','project_repos',
-                           'artifacts','artifact_versions','artifact_state'] loop
+                           'artifacts','artifact_versions','artifact_state','user_project_agents'] loop
     execute format(
       'create or replace trigger %I after insert or update or delete on %I for each row execute function trame_log_change()',
       t || '_change_log', t
@@ -690,7 +701,7 @@ declare t text;
 begin
   foreach t in array array['pages','page_comments','comment_agent_status','statuses','status_rules','sessions','session_events','reports',
                            'udb_databases','udb_properties','udb_rows','udb_links','users','devices','page_shares','page_links','project_repos',
-                           'artifacts','artifact_versions','artifact_state'] loop
+                           'artifacts','artifact_versions','artifact_state','user_project_agents'] loop
     execute format('comment on column %I.id is %L', t, 'PK. uuidv7() on newer tables (time-ordered), gen_random_uuid() v4 on the originals — minted per node, no sequence (offline multi-writer).');
     execute format('comment on column %I.origin is %L', t, 'NODE_ID that wrote the row — push only sends own-origin rows (not ones just pulled).');
     execute format('comment on column %I.updated_at is %L', t, 'LWW clock: on conflict the newer updated_at wins, on both ends of the sync.');

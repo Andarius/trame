@@ -1,5 +1,5 @@
 {
-  "version": 12,
+  "version": 13,
   "entities": [
     {
       "name": "users",
@@ -66,6 +66,19 @@
         "name",
         "remote",
         "sort_key",
+        "origin",
+        "updated_at",
+        "deleted"
+      ]
+    },
+    {
+      "name": "user_project_agents",
+      "cols": [
+        "id",
+        "user_id",
+        "project_id",
+        "provider",
+        "account",
         "origin",
         "updated_at",
         "deleted"
