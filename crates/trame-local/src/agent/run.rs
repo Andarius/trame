@@ -259,7 +259,7 @@ struct State {
     commands: Vec<Value>,
     can_load: Option<bool>,
     terminal_resume: bool,
-    agy_sandbox: bool,
+    agy_mode: crate::settings::AgyLaunchMode,
     queued: u64,
     relay: bool,
     relay_error: Option<String>,
@@ -381,7 +381,7 @@ impl Run {
                     model: launch.model,
                     effort: launch.effort,
                     account: launch.account,
-                    agy_sandbox: launch.agy_sandbox,
+                    agy_mode: launch.agy_mode,
                     items,
                     ..State::default()
                 },
@@ -455,7 +455,7 @@ impl Run {
                 model: st.model.clone(),
                 effort: st.effort.clone(),
                 account: st.account.clone(),
-                agy_sandbox: st.agy_sandbox,
+                agy_mode: st.agy_mode,
             };
             (st.session.clone(), launch)
         };
@@ -465,12 +465,8 @@ impl Run {
             Provider::Codex => vec!["app-server".into()],
             Provider::Acp(p) => {
                 let mut args: Vec<String> = p.args.iter().map(|a| (*a).to_owned()).collect();
-                if p.name == "agy" && launch.agy_sandbox {
-                    args.extend(
-                        crate::settings::AGY_SANDBOX_ARGS
-                            .iter()
-                            .map(|a| (*a).to_owned()),
-                    );
+                if p.name == "agy" {
+                    args.extend(launch.agy_mode.acp_args().iter().map(|a| (*a).to_owned()));
                 }
                 args
             }

@@ -542,7 +542,7 @@ export const exitAgent = (id: string) => call(`/api/term/${id}/exit`, { method: 
 export const handoffTerminal = (id: string) => call(`/api/term/${id}/handoff`, { method: "POST" }) as Promise<{ file: string; prompt: string }>;
 export const resumeTerminal = (id: string) => call(`/api/term/${id}/resume`, { method: "POST" });
 // Gemini stopped, in any state, and started again on its conversation with these flags
-export type AgyFlags = { sandbox: boolean; skipPermissions: boolean };
+export type AgyFlags = { sandbox: boolean; mode: import("../api").AgyMode; skipPermissions?: boolean };
 export const restartAgy = (id: string, flags: AgyFlags) =>
   call(`/api/term/${id}/restart`, { method: "POST", body: JSON.stringify(flags) });
 

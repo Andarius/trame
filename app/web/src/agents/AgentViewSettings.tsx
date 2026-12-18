@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { AgyMode } from "../api";
 import { Card, Row, type Status, track, type useSaved } from "../app/settings-ui";
 import { seg } from "../modals/modal-ui";
 import { Toggle } from "../plugins/PluginsPage";
@@ -25,13 +26,19 @@ import {
 
 type Saved = ReturnType<typeof useSaved>;
 
+const AGY_MODES: [AgyMode, string, string][] = [
+  ["default", "Default", "agy (no extra flags)"],
+  ["auto", "Sandbox + auto", "agy --sandbox --mode auto"],
+  ["skip", "Sandbox + skip", "agy --sandbox --dangerously-skip-permissions"],
+];
+
 // Settings › Agents: per provider, where new and resumed sessions open; absent means the terminal
 export function AgentRunCard(
-  { saved, agySandbox, agySandboxStatus, onAgySandbox }: {
+  { saved, agyMode, agyModeStatus, onAgyMode }: {
     saved: Saved;
-    agySandbox?: boolean;
-    agySandboxStatus?: Status;
-    onAgySandbox?: (next: boolean) => void;
+    agyMode?: AgyMode;
+    agyModeStatus?: Status;
+    onAgyMode?: (next: AgyMode) => void;
   },
 ) {
   const providers = Object.keys(PROVIDER_LABEL).filter(isProvider);
@@ -54,20 +61,33 @@ export function AgentRunCard(
         {modeProviders.map((provider) => (
           <ModeRow key={provider} provider={provider} saved={saved} />
         ))}
-        {onAgySandbox && (
+        {onAgyMode && (
           <Row
-            id="agySandboxSkipPermissions"
+            id="agyMode"
             label={
               <span className="flex items-center gap-1.5">
                 <AgentIcon a={{ harness: "agy", icon: null }} />
-                Gemini sandbox + skip permissions
+                Gemini launch mode
               </span>
             }
-            help="Launch Gemini with --sandbox --dangerously-skip-permissions (always together) in both Agent View and Terminal."
+            help="Default flags for Gemini: Auto passes --sandbox --mode auto (keeps /grill-me working); Skip passes --sandbox --dangerously-skip-permissions."
             scope="machine"
-            status={agySandboxStatus ?? null}
+            status={agyModeStatus ?? null}
           >
-            <Toggle on={!!agySandbox} onChange={onAgySandbox} />
+            <div className={track}>
+              {AGY_MODES.map(([v, label, hint]) => (
+                <button
+                  key={v}
+                  type="button"
+                  title={hint}
+                  aria-pressed={v === (agyMode ?? "default")}
+                  className={seg(v === (agyMode ?? "default"))}
+                  onClick={() => onAgyMode(v)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </Row>
         )}
       </Card>

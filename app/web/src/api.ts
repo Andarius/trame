@@ -225,9 +225,11 @@ export type Settings = {
   authorAvatar: string;
   agentPresence: AgentPresenceSettings;
   terminalLimit: number; // the most awake shells at once (suspended tabs don't count); the server clamps it to 8–256
+  agyMode?: AgyMode;
   agySandboxSkipPermissions?: boolean;
   boardViews: import("./sessions/views").BoardView[]; // saved session queries, this machine only
 };
+export type AgyMode = "default" | "auto" | "skip";
 // mirrors app/files.ts — the server fills defaults and clamps
 export type AgentPresenceSettings = {
   marker: "ring" | "rail";
@@ -295,6 +297,7 @@ export const patchSettings = (
     authorAvatar?: string;
     agentPresence?: AgentPresenceSettings;
     terminalLimit?: number;
+    agyMode?: AgyMode;
     agySandboxSkipPermissions?: boolean;
     boardViews?: import("./sessions/views").BoardView[];
   },

@@ -701,12 +701,12 @@ const clampMinutes = (p: AgentPresenceSettings) => {
 
 function AgentsPage({ data, saver, local }: PageProps) {
   const [p, setP] = useState<AgentPresenceSettings | null>(null);
-  const [agySandbox, setAgySandbox] = useState(false);
+  const [agyMode, setAgyMode] = useState<import("../api").AgyMode>("default");
   const [foldOlder, setFoldOlder] = useFoldOlder();
   useEffect(() => {
     if (data) {
       setP(data.agentPresence);
-      setAgySandbox(!!data.agySandboxSkipPermissions);
+      setAgyMode(data.agyMode ?? (data.agySandboxSkipPermissions ? "skip" : "default"));
     }
   }, [data]);
   // each presence change saves the whole block, marked on the row that changed
@@ -734,11 +734,11 @@ function AgentsPage({ data, saver, local }: PageProps) {
     <SettingsPage title="Agents" lede="How each agent runs, the accounts it uses, and how it shows on your todos. Changes save as you make them.">
       <AgentRunCard
         saved={local}
-        agySandbox={agySandbox}
-        agySandboxStatus={saver.status("agySandboxSkipPermissions")}
-        onAgySandbox={(v) => {
-          setAgySandbox(v);
-          void saver.save("agySandboxSkipPermissions", { agySandboxSkipPermissions: v });
+        agyMode={agyMode}
+        agyModeStatus={saver.status("agyMode")}
+        onAgyMode={(v) => {
+          setAgyMode(v);
+          void saver.save("agyMode", { agyMode: v });
         }}
       />
       <ClaudeAccountsCard />

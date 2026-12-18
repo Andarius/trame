@@ -76,9 +76,9 @@ const S = {
   },
   agySandbox: {
     page: "agents",
-    label: "Gemini sandbox + skip permissions",
-    help: "Start Gemini with --sandbox --dangerously-skip-permissions. Right-click a Gemini agent › Restart with… to change one.",
-    words: "agy gemini sandbox yolo dangerously skip permissions approve",
+    label: "Gemini launch mode",
+    help: "Default flags for Gemini: Auto passes --sandbox --mode auto (keeps /grill-me working); Skip passes --sandbox --dangerously-skip-permissions. Right-click a Gemini agent › Restart with… to change one.",
+    words: "agy gemini sandbox mode auto yolo dangerously skip permissions approve grill",
   },
   foldOlder: { page: "agents", label: "Fold idle agents after", help: "In the sidebar, agents idle longer than this fold into one row at the bottom of their project.", words: "older hide collapse sidebar stale" },
   relay: { page: "agents", label: "Manage the relay with Trame", words: "agent relay" },
@@ -429,8 +429,10 @@ function AgentsPage({ data, saver, local }: PageProps) {
       {data && (
         <Card title="GEMINI">
           <Row id="agySandbox" label={S.agySandbox.label} help={S.agySandbox.help} scope="machine" status={saver.status("agySandbox")}>
-            <AgySandboxToggle on={!!data.agySandboxSkipPermissions}
-              onChange={(v) => void saver.save("agySandbox", { agySandboxSkipPermissions: v })} />
+            <AgyModePicker
+              mode={data.agyMode ?? (data.agySandboxSkipPermissions ? "skip" : "default")}
+              onChange={(v) => void saver.save("agySandbox", { agyMode: v })}
+            />
           </Row>
         </Card>
       )}
@@ -469,9 +471,25 @@ function RemoteControlChoice({ value, onChange }: { value: RemoteControl; onChan
   );
 }
 
-function AgySandboxToggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
-  const [value, setValue] = useState(on);
-  return <Toggle id="settings-agy-sandbox" on={value} onChange={(v) => (setValue(v), onChange(v))} />;
+const AGY_MODES: [import("../api").AgyMode, string, string][] = [
+  ["default", "Default", "agy (no extra flags)"],
+  ["auto", "Sandbox + auto", "agy --sandbox --mode auto"],
+  ["skip", "Sandbox + skip", "agy --sandbox --dangerously-skip-permissions"],
+];
+
+function AgyModePicker({ mode, onChange }: { mode: import("../api").AgyMode; onChange: (v: import("../api").AgyMode) => void }) {
+  const [value, setValue] = useState(mode);
+  useEffect(() => setValue(mode), [mode]);
+  return (
+    <div className={track}>
+      {AGY_MODES.map(([v, label, hint]) => (
+        <button key={v} id={`settings-agy-mode-${v}`} type="button" title={hint} aria-pressed={v === value} className={seg(v === value)}
+          onClick={() => (setValue(v), onChange(v))}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 // connecting tests the hub first, then saves and syncs: a half-typed address is never saved
