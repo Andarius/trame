@@ -45,6 +45,7 @@ pub(crate) struct Host {
     webviews: crate::webview::Views,
     hovered: HashSet<Id>,
     active: HashSet<Id>,
+    click_claimed: bool,
     surfaces: HashMap<Id, Surface>,
     trace_xtest: bool,
     last_snapshot: Option<(u64, String)>,
@@ -104,6 +105,7 @@ impl Host {
             styles: StyleResolver::default(),
             hovered: HashSet::new(),
             active: HashSet::default(),
+            click_claimed: false,
             surfaces: HashMap::from([(ROOT, Surface::new(cx))]),
             last_snapshot: None,
             last_dark: None,
@@ -269,6 +271,26 @@ impl Host {
         let payload = pointer_payload(position, button, modifiers);
         self.turn(Turn::Event(id, name, &payload.to_string()), cx);
     }
+}
+
+fn has_ancestor_prop(
+    tree: &Tree,
+    mut id: Id,
+    pred: impl Fn(&crate::bridge::Props) -> bool,
+) -> bool {
+    while let Some(node) = tree.nodes.get(&id) {
+        if !node.props.disabled && pred(&node.props) {
+            return true;
+        }
+        if matches!(node.kind, Kind::Portal | Kind::Window) {
+            break;
+        }
+        let Some(parent) = node.parent else {
+            break;
+        };
+        id = parent;
+    }
+    false
 }
 
 fn pointer_payload(
@@ -457,8 +479,12 @@ impl Frame<'_> {
             );
         }
         if pointer && (props.on_click || props.on_double_click) {
-            let (click, double_click) = (props.on_click, props.on_double_click);
-            el = el.on_click(cx.listener(move |_, event: &gpui::ClickEvent, window, cx| {
+            el = el.on_click(cx.listener(move |host, event: &gpui::ClickEvent, _, cx| {
+                // deliver only the topmost hitbox; JS bubbles through DOM ancestors, not siblings
+                if host.click_claimed {
+                    return;
+                }
+                host.click_claimed = true;
                 let button = match event {
                     gpui::ClickEvent::Mouse(event) => Some(event.up.button),
                     // a tap is a primary click, as in a browser
@@ -469,19 +495,25 @@ impl Frame<'_> {
                 let modifiers = event.modifiers();
                 let count = event.click_count();
                 // GPUI synthesizes clicks inside mouseup dispatch; deliver mouseup first.
-                cx.defer_in(window, move |host, _, cx| {
-                    if !host.engine.tree().nodes.contains_key(&id) {
-                        return;
-                    }
-                    let mut payload = pointer_payload(position, button, modifiers);
-                    payload["detail"] = json!(count);
-                    let payload = payload.to_string();
-                    if click {
-                        host.turn(Turn::Event(id, c"onClick", &payload), cx);
-                    }
-                    if double_click && count == 2 && host.engine.tree().nodes.contains_key(&id) {
-                        host.turn(Turn::Event(id, c"onDoubleClick", &payload), cx);
-                    }
+                let entity = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = entity.update(cx, |host, cx| {
+                        host.click_claimed = false;
+                        if !host.engine.tree().nodes.contains_key(&id) {
+                            return;
+                        }
+                        let mut payload = pointer_payload(position, button, modifiers);
+                        payload["detail"] = json!(count);
+                        let payload = payload.to_string();
+                        if has_ancestor_prop(host.engine.tree(), id, |p| p.on_click) {
+                            host.turn(Turn::Event(id, c"onClick", &payload), cx);
+                        }
+                        if count == 2
+                            && has_ancestor_prop(host.engine.tree(), id, |p| p.on_double_click)
+                        {
+                            host.turn(Turn::Event(id, c"onDoubleClick", &payload), cx);
+                        }
+                    });
                 });
             }));
         }
@@ -1431,5 +1463,31 @@ impl Host {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_ancestor_prop;
+    use crate::bridge::Tree;
+
+    #[test]
+    fn ancestor_prop_walks_dom_and_stops_at_portal() {
+        let mut tree = Tree::default();
+        tree.commit(
+            br#"[
+                ["create",1,"div"],["setProps",1,{"onClick":true,"onDoubleClick":true}],["append",0,1],
+                ["create",2,"button"],["setProps",2,{"onClick":true}],["append",1,2],
+                ["create",3,"div"],["setProps",3,{"onClick":true,"disabled":true}],["append",0,3],
+                ["create",4,"button"],["append",3,4],
+                ["create",5,"portal"],["append",1,5],
+                ["create",6,"button"],["append",5,6]
+            ]"#,
+        )
+        .unwrap();
+        assert!(has_ancestor_prop(&tree, 2, |p| p.on_click));
+        assert!(has_ancestor_prop(&tree, 2, |p| p.on_double_click));
+        assert!(!has_ancestor_prop(&tree, 4, |p| p.on_click));
+        assert!(!has_ancestor_prop(&tree, 6, |p| p.on_click));
     }
 }

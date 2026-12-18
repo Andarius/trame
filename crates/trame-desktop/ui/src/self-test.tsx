@@ -113,6 +113,26 @@ export function testRenderer() {
     const unmounted = commit(() => render(null));
     check(unmounted.some((op) => op[0] === "remove" && op[1] === 0 && op[2] === sceneId), "root unmount");
 
+    const hits: string[] = [];
+    let bubbleTargetMatch = false;
+    const nested = commit(() => render(
+      <div id="bubble-parent" onClick={(e) => { hits.push("parent"); bubbleTargetMatch = e.target !== e.currentTarget; }}
+        onDoubleClick={() => hits.push("parent-dbl")}>
+        <button id="bubble-child" onClick={() => hits.push("child")}>Child</button>
+        <button id="stop-child" onClick={(e) => { e.stopPropagation(); hits.push("stop"); }}>Stop</button>
+        <button id="sibling" onClick={() => hits.push("sibling")}>Sibling</button>
+      </div>,
+    ));
+    hostEvents.dispatchEvent(nodeId(nested, "bubble-child"), "onClick", "{}");
+    check(hits.join(",") === "child,parent" && bubbleTargetMatch, "click bubbles to parent with distinct target");
+    hits.length = 0;
+    hostEvents.dispatchEvent(nodeId(nested, "stop-child"), "onClick", "{}");
+    check(hits.join(",") === "stop", "stopPropagation blocks parent onClick");
+    hits.length = 0;
+    hostEvents.dispatchEvent(nodeId(nested, "bubble-child"), "onDoubleClick", "{}");
+    check(hits.join(",") === "parent-dbl", "double-click bubbles to parent");
+    commit(() => render(null));
+
     const pending = new Promise<never>(() => {});
     let renderedProbe = false;
     function Probe() {
