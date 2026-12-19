@@ -89,14 +89,16 @@ async fn clear_prompt(term: &Term, source: &Running) -> bool {
 fn docs_dir() -> PathBuf {
     let dir = std::env::temp_dir().join("trame-handoffs");
     let _ = std::fs::create_dir_all(&dir);
-    let cutoff = SystemTime::now() - Duration::from_secs(24 * 3600);
+    let cutoff = SystemTime::now() - Duration::from_hours(24);
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            let ours = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("trame-handoff-") && n.ends_with(".md"));
+            let ours = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.starts_with("trame-handoff-")
+                    && Path::new(n)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            });
             let old = entry
                 .metadata()
                 .and_then(|m| m.modified())
@@ -305,7 +307,7 @@ done
             .write(true)
             .open(&old)
             .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(25 * 3600))
+            .set_modified(SystemTime::now() - Duration::from_hours(25))
             .unwrap();
         docs_dir();
         assert!(!old.exists(), "pruned");
