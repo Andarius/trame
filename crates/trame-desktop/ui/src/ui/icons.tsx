@@ -27,6 +27,19 @@ export const LiveRing = ({ size = 10, spin = false, className = "" }: { size?: n
   />
 );
 
+// a faint ring filled clockwise from the top to `pct` percent, as a usage gauge
+export function UsageRing({ pct, size = 13, className = "" }: { pct: number; size?: number; className?: string }) {
+  const f = Math.min(Math.max(pct, 0), 100) / 100;
+  const a = 2 * Math.PI * f, r = 9;
+  const arc: Node = f >= 1
+    ? circle(12, 12, r)
+    : p(`M12 3A${r} ${r} 0 ${f > 0.5 ? 1 : 0} 1 ${(12 + r * Math.sin(a)).toFixed(2)} ${(12 - r * Math.cos(a)).toFixed(2)}`);
+  return (
+    <Icon iconNode={[["circle", { cx: 12, cy: 12, r, opacity: 0.3 }], ...(f > 0 ? [arc] : [])]} size={size} strokeWidth={3.2}
+      className={`shrink-0 ${className}`.trim()} />
+  );
+}
+
 // a device by kind: laptop, desktop or server
 export function DeviceIcon({ kind, size = 13 }: { kind?: string; size?: number }) {
   const nodes: Node[] = kind === "laptop"
