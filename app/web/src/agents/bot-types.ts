@@ -2,7 +2,7 @@
 export type RunSource = "slack" | "hook" | "app" | "relay";
 export type Outcome = "success" | "error" | "interrupted";
 // the agents a bot can run
-export const AGENTS = ["claude", "codex", "agy", "pi"] as const;
+export const AGENTS = ["claude", "codex", "agy", "vibe", "pi"] as const;
 export type Agent = (typeof AGENTS)[number];
 // what one start may change from the bot's defaults; a hook can't set `cwd`
 export type StartOptions = { cwd?: string; agent?: Agent; mode?: string };
