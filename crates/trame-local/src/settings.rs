@@ -67,6 +67,104 @@ pub fn normalize_board_views(raw: &Value) -> Value {
     json!(out)
 }
 
+const PROJECT_SHELLS: &[&str] = &["mission"];
+const PROJECT_RANGES: &[&str] = &["7", "30", "90", "365"];
+const PROJECT_WIDGETS: &[&str] = &[
+    "triage",
+    "kpis",
+    "open-us",
+    "open-tickets",
+    "oldest",
+    "age-radar",
+    "in-progress",
+    "repos",
+    "notes-docs",
+    "graph",
+    "timeline",
+    "insights.heatmap",
+    "insights.spend",
+    "insights.models",
+    "insights.top-cards",
+];
+
+fn normalize_project_slots(raw: &Value) -> Option<serde_json::Map<String, Value>> {
+    let map = raw.as_object()?;
+    let mut out = serde_json::Map::new();
+    for (slot, list) in map {
+        let slot = trim(slot);
+        if slot.is_empty() || slot.len() > 24 {
+            continue;
+        }
+        let Some(arr) = list.as_array() else {
+            continue;
+        };
+        let mut widgets: Vec<Value> = Vec::new();
+        for item in arr {
+            let Some(w) = item.as_str().filter(|s| PROJECT_WIDGETS.contains(s)) else {
+                continue;
+            };
+            if !widgets.iter().any(|existing| existing.as_str() == Some(w)) {
+                widgets.push(json!(w));
+            }
+        }
+        out.insert(slot.to_owned(), Value::Array(widgets));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "stalledDays is rounded and clamped to 1.0..=90.0"
+)]
+fn normalize_project_view(raw: &Value, fill_defaults: bool) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    let shell = raw["shell"].as_str().filter(|s| PROJECT_SHELLS.contains(s));
+    if let Some(s) = shell.or(fill_defaults.then_some("mission")) {
+        out.insert("shell".into(), json!(s));
+    }
+    let range = raw["range"].as_str().filter(|r| PROJECT_RANGES.contains(r));
+    if let Some(r) = range.or(fill_defaults.then_some("30")) {
+        out.insert("range".into(), json!(r));
+    }
+    let stalled = raw["stalledDays"]
+        .as_f64()
+        .filter(|n| n.is_finite())
+        .map(|n| n.round().clamp(1.0, 90.0) as u32);
+    if let Some(d) = stalled.or(fill_defaults.then_some(7)) {
+        out.insert("stalledDays".into(), json!(d));
+    }
+    if let Some(b) = raw["triageCollapsed"]
+        .as_bool()
+        .or(fill_defaults.then_some(true))
+    {
+        out.insert("triageCollapsed".into(), json!(b));
+    }
+    if let Some(slots) = normalize_project_slots(&raw["slots"]) {
+        out.insert("slots".into(), Value::Object(slots));
+    }
+    out
+}
+
+/// Configurable project page views: global `default` plus per-project `overrides` keyed by page id.
+pub fn normalize_project_views(raw: &Value) -> Value {
+    let default = normalize_project_view(&raw["default"], true);
+    let mut overrides = serde_json::Map::new();
+    if let Some(map) = raw["overrides"].as_object() {
+        for (id, cfg) in map {
+            let id = trim(id);
+            if id.is_empty() {
+                continue;
+            }
+            let normalized = normalize_project_view(cfg, false);
+            if !normalized.is_empty() {
+                overrides.insert(id.to_owned(), Value::Object(normalized));
+            }
+        }
+    }
+    json!({"default": default, "overrides": overrides})
+}
+
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -267,7 +365,7 @@ pub fn explore(path: &Path) -> Result<Value> {
     };
     let agy_mode = AgyLaunchMode::from_settings(&s);
     Ok(
-        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"autoSuspendMinutes":auto_suspend_minutes(&s["autoSuspendMinutes"]),"agyMode":agy_mode.as_str(),"agySandboxSkipPermissions":agy_mode == AgyLaunchMode::Skip,"remoteControl":crate::remote::mode(&s["remoteControl"]),"boardViews":normalize_board_views(&s["boardViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>(),"artifactHosts":strings(&s["artifactHosts"])?.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
+        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"autoSuspendMinutes":auto_suspend_minutes(&s["autoSuspendMinutes"]),"agyMode":agy_mode.as_str(),"agySandboxSkipPermissions":agy_mode == AgyLaunchMode::Skip,"remoteControl":crate::remote::mode(&s["remoteControl"]),"boardViews":normalize_board_views(&s["boardViews"]),"projectViews":normalize_project_views(&s["projectViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>(),"artifactHosts":strings(&s["artifactHosts"])?.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
     )
 }
 
@@ -303,6 +401,9 @@ pub fn save_explore(path: &Path, patch: &Value) -> Result<()> {
         }
         if patch["boardViews"].is_array() {
             s["boardViews"] = normalize_board_views(&patch["boardViews"]);
+        }
+        if patch["projectViews"].is_object() {
+            s["projectViews"] = normalize_project_views(&patch["projectViews"]);
         }
         if let Some(v) = patch.get("agentPresence") {
             s["agentPresence"] = normalize_agent_presence(v);
@@ -573,5 +674,37 @@ mod tests {
             AgyLaunchMode::Auto
         );
         assert_eq!(AgyLaunchMode::Auto.acp_args(), &["--sandbox"]);
+    }
+
+    #[test]
+    fn project_views_normalize_clamp_strip_and_roundtrip() {
+        let v = normalize_project_views(&json!({
+            "default": {"shell": "bogus", "range": "30", "stalledDays": 999, "triageCollapsed": false},
+            "overrides": {
+                " 0195-proj ": {
+                    "shell": "mission",
+                    "stalledDays": 0,
+                    "slots": {"top": ["kpis", "bogus", "kpis"], "empty": []}
+                },
+                "empty-override": {"shell": "nope"}
+            }
+        }));
+        assert_eq!(v["default"]["shell"], "mission");
+        assert_eq!(v["default"]["stalledDays"], 90);
+        assert_eq!(v["default"]["triageCollapsed"], false);
+        assert_eq!(v["overrides"]["0195-proj"]["shell"], "mission");
+        assert_eq!(v["overrides"]["0195-proj"]["stalledDays"], 1);
+        assert_eq!(v["overrides"]["0195-proj"]["slots"]["top"], json!(["kpis"]));
+        assert_eq!(v["overrides"]["0195-proj"]["slots"]["empty"], json!([]));
+        assert!(v["overrides"].get("empty-override").is_none());
+
+        let root = crate::scratch_root(
+            &crate::workspace().join(format!(".scratch/settings-{}", uuid::Uuid::new_v4())),
+        )
+        .unwrap();
+        let file = root.join("settings.json");
+        save_explore(&file, &json!({"projectViews": v})).unwrap();
+        assert_eq!(explore(&file).unwrap()["projectViews"], v);
+        fs::remove_dir_all(root).unwrap();
     }
 }

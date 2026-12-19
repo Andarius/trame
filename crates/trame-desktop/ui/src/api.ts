@@ -220,6 +220,36 @@ export const getPageEvents = (id: string) =>
 export type FileHit = { path: string; name: string; mtime: string };
 export type Group = "none" | "story" | "project";
 export type BoardView = { name: string; q: string; group: Group };
+export type ProjectShell = "mission";
+export type ProjectRange = "7" | "30" | "90" | "365";
+export type ProjectWidgetId =
+  | "triage"
+  | "kpis"
+  | "open-us"
+  | "open-tickets"
+  | "oldest"
+  | "age-radar"
+  | "in-progress"
+  | "repos"
+  | "notes-docs"
+  | "graph"
+  | "timeline"
+  | "insights.heatmap"
+  | "insights.spend"
+  | "insights.models"
+  | "insights.top-cards";
+export type ProjectViewConfig = {
+  shell: ProjectShell;
+  range: ProjectRange;
+  stalledDays: number;
+  triageCollapsed: boolean;
+  slots?: Record<string, ProjectWidgetId[]>;
+};
+export type ProjectViewPatch = Partial<ProjectViewConfig>;
+export type ProjectViewsSettings = {
+  default: ProjectViewConfig;
+  overrides: Record<string, ProjectViewPatch>;
+};
 export type Settings = {
   embedHosts: string[]; // hostnames the embed block may frame; empty = embeds off
   paths: string[];
@@ -239,6 +269,7 @@ export type Settings = {
   agySandboxSkipPermissions?: boolean; // legacy mirror of agyMode === "skip"
   remoteControl?: RemoteControl; // what this user's other machines may do with this machine's runs
   boardViews: BoardView[]; // saved session queries, this machine only
+  projectViews?: ProjectViewsSettings; // configurable project page layouts + per-project overrides
 };
 export type AgyMode = "default" | "auto" | "skip";
 // mirrors app/files.ts — the server fills defaults and clamps
@@ -339,6 +370,7 @@ export const patchSettings = (
     agySandboxSkipPermissions?: boolean;
     remoteControl?: RemoteControl;
     boardViews?: BoardView[];
+    projectViews?: ProjectViewsSettings;
   },
 ) =>
   fetch("/api/settings", {

@@ -42,12 +42,20 @@ const parseDay = (iso: string) => {
 type Data = { entries: TimelineEntry[]; spans: TimelineSpan[]; due: DueTodo[] };
 
 // Timeline: when each card was worked on (Gantt), and what was logged day by day (Journal), from the worklog.
-export function Timeline({ board, onOpenSession }: { board: BoardData | null; onOpenSession: (id: string) => void }) {
+export function Timeline({
+  board,
+  onOpenSession,
+  embedded = false,
+}: {
+  board: BoardData | null;
+  onOpenSession: (id: string) => void;
+  embedded?: boolean;
+}) {
   const [tabRaw, setTab] = usePreference("trame:timelineTab", "gantt", String);
   const tab = tabRaw === "journal" ? "journal" : "gantt";
   const [range, setRange] = usePreference("trame:timelineRange", "42", String);
   const [groupRaw, setGroup] = usePreference("trame:timelineGroup", "project", String);
-  const group = groupRaw === "status" ? "status" : "project";
+  const group = embedded ? "status" : groupRaw === "status" ? "status" : "project";
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState<string | null>(null);
   const days = Number(range);
@@ -71,26 +79,41 @@ export function Timeline({ board, onOpenSession }: { board: BoardData | null; on
     };
   }, [days]);
 
+  const scopedData = useMemo(() => {
+    if (!data || !board || !embedded) return data;
+    const ids = new Set(board.sessions.map((s) => s.id));
+    return {
+      entries: data.entries.filter((e) => ids.has(e.session_id)),
+      spans: data.spans.filter((sp) => ids.has(sp.session_id)),
+      due: data.due.filter((d) => d.card_id && ids.has(d.card_id)),
+    };
+  }, [data, board, embedded]);
+
+  const body = (
+    <div className={embedded ? "flex min-w-0 flex-col gap-3" : "mx-auto flex w-full max-w-[1200px] flex-col gap-4 px-6 py-6"}>
+      <div className="flex flex-row flex-wrap items-center gap-2">
+        <SegToggle options={TABS} value={tab} onChange={setTab} />
+        <div className="ml-auto flex flex-row flex-wrap items-center gap-2">
+          {!embedded && tab === "gantt" && <SegToggle options={GROUPS} value={group} onChange={setGroup} />}
+          <SegToggle options={RANGES} value={range} onChange={setRange} />
+        </div>
+      </div>
+      {error ? (
+        <EmptyState page={!embedded}>Could not load the worklog: {error}</EmptyState>
+      ) : !scopedData || !board ? (
+        <EmptyState page={!embedded}>Reading the worklog…</EmptyState>
+      ) : tab === "gantt" ? (
+        <Gantt data={scopedData} board={board} days={days} group={group} onOpenSession={onOpenSession} />
+      ) : (
+        <Journal entries={scopedData.entries} board={board} onOpenSession={onOpenSession} />
+      )}
+    </div>
+  );
+
+  if (embedded) return body;
   return (
     <div id="timeline" className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-4 px-6 py-6">
-        <div className="flex flex-row flex-wrap items-center gap-2">
-          <SegToggle options={TABS} value={tab} onChange={setTab} />
-          <div className="ml-auto flex flex-row flex-wrap items-center gap-2">
-            {tab === "gantt" && <SegToggle options={GROUPS} value={group} onChange={setGroup} />}
-            <SegToggle options={RANGES} value={range} onChange={setRange} />
-          </div>
-        </div>
-        {error ? (
-          <EmptyState page>Could not load the worklog: {error}</EmptyState>
-        ) : !data || !board ? (
-          <EmptyState page>Reading the worklog…</EmptyState>
-        ) : tab === "gantt" ? (
-          <Gantt data={data} board={board} days={days} group={group} onOpenSession={onOpenSession} />
-        ) : (
-          <Journal entries={data.entries} board={board} onOpenSession={onOpenSession} />
-        )}
-      </div>
+      {body}
     </div>
   );
 }

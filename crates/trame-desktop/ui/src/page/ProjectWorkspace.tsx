@@ -1,0 +1,671 @@
+// Copyright (c) 2026 Julien Brayere
+// SPDX-License-Identifier: MIT
+
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Code2, SlidersHorizontal } from "lucide-react";
+import {
+  getSettings,
+  getStats,
+  patchSettings,
+  type BoardData,
+  type PageDetail,
+  type ProjectRange,
+  type ProjectViewConfig,
+  type ProjectViewsSettings,
+  type ProjectWidgetId,
+} from "../api";
+import { CheckRow, Footer, IconButton, label as modalLabel, Modal } from "../modals/modal-ui";
+import type { HostRef } from "../reconciler";
+import { createPortal, overlayRoot } from "../reconciler/portal";
+import { SegToggle } from "../screens/controls";
+import { SECTION_LABEL } from "../term/controls";
+import { storyOf } from "../tree";
+import { pageSessions, useFinishedPrs } from "./PageSessions";
+import {
+  AgingRule,
+  DeepViewsStage,
+  InProgressWidget,
+  InsightsHeatmapWidget,
+  InsightsModelsWidget,
+  InsightsSpendWidget,
+  InsightsTopCardsWidget,
+  KpisStrip,
+  NotesDocsWidget,
+  OldestWidget,
+  OpenStoriesWidget,
+  OpenTicketsWidget,
+  ReposWidget,
+  TriageChip,
+  TriageDrawer,
+  useTriageState,
+  type WidgetCtx,
+} from "./project-widgets";
+import {
+  buildProjectWorkItems,
+  DEFAULT_PROJECT_VIEWS,
+  isWidgetEnabled,
+  parseProjectViewJson,
+  PROJECT_RANGES,
+  PROJECT_WIDGETS,
+  resolveProjectView,
+  sliceProjectStats,
+  toggleWidget,
+  type AgeBucket,
+  type ProjectStatsPayload,
+  type ResolvedProjectView,
+} from "./project-view-model";
+
+type Props = {
+  page: PageDetail;
+  board?: BoardData | null;
+  headerSlot: ReactNode;
+  notesSlot: ReactNode;
+  onOpenPage: (id: string) => void;
+  onOpenSession: (id: string) => void;
+  onChanged: () => void;
+  onNewStory: () => void;
+};
+
+type SaveScope = "project" | "default";
+
+/** Modal to inspect and edit the declarative JSON layout config directly. */
+function EditJsonModal({
+  resolved,
+  scope,
+  onScope,
+  onSave,
+  onResetOverride,
+  onClose,
+}: {
+  resolved: ResolvedProjectView;
+  scope: SaveScope;
+  onScope: (s: SaveScope) => void;
+  onSave: (cfg: ProjectViewConfig, scope: SaveScope) => Promise<void>;
+  onResetOverride: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const [text, setText] = useState(() => JSON.stringify(resolved.editable, null, 2));
+  const [busy, setBusy] = useState(false);
+  const parsed = useMemo(() => parseProjectViewJson(text), [text]);
+
+  const submit = async () => {
+    if (!parsed.ok || busy) return;
+    setBusy(true);
+    try {
+      await onSave(parsed.value, scope);
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      id="project-view-json-modal"
+      width={620}
+      busy={busy}
+      onClose={onClose}
+      onSubmit={() => void submit()}
+      header={
+        <>
+          <Code2 size={14} className="text-copper" />
+          <span className={modalLabel}>PROJECT VIEW JSON</span>
+          <span className="flex-1" />
+          <SegToggle
+            value={scope}
+            onChange={onScope}
+            options={[
+              { value: "project", label: "This project" },
+              { value: "default", label: "Global default" },
+            ]}
+          />
+          <IconButton title="Close" onClick={onClose}>✕</IconButton>
+        </>
+      }
+      footer={
+        <div className="flex w-full flex-col gap-2">
+          <Footer
+            id="project-view-json-save"
+            hint={parsed.ok ? "Stored in settings.json under projectViews" : parsed.error}
+            action="Apply JSON"
+            disabled={!parsed.ok}
+            busy={busy}
+            onClose={onClose}
+            onSubmit={() => void submit()}
+          />
+        </div>
+      }
+    >
+      <span className="text-xs text-ink-muted">
+        Slots: top, deck, main, side, bottom · Ranges: 7, 30, 90, 365 · Omit slots to use Mission defaults.
+      </span>
+      <textarea
+        id="project-view-json-input"
+        aria-label="Project view JSON configuration"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        className="min-h-[260px] w-full rounded-lg border border-chipline bg-block p-3 font-mono text-[12px] leading-relaxed text-ink outline-none focus-visible:border-copper"
+      />
+      {!parsed.ok && <span className="text-xs text-blocked">{parsed.error}</span>}
+      <div className="flex flex-row items-center gap-2">
+        <button
+          type="button"
+          onClick={() =>
+            setText(
+              JSON.stringify(
+                {
+                  shell: resolved.shell,
+                  range: resolved.range,
+                  stalledDays: resolved.stalledDays,
+                  triageCollapsed: resolved.triageCollapsed,
+                },
+                null,
+                2,
+              ),
+            )
+          }
+          className="rounded border border-line px-2 py-1 text-[11px] text-ink-muted hover:bg-hover hover:text-ink"
+        >
+          Reset slots to preset
+        </button>
+        {resolved.hasOverride && (
+          <button
+            type="button"
+            onClick={() => void onResetOverride().then(onClose)}
+            className="rounded border border-line px-2 py-1 text-[11px] text-copper hover:bg-hover"
+          >
+            Clear project override
+          </button>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+/** Calm inline command toolbar: triage chip, range toggle, Display, JSON. */
+function CommandToolbar({
+  resolved,
+  triageChip,
+  scope,
+  onScope,
+  onSelectRange,
+  onToggleWidget,
+  onSetStalled,
+  onSetTriageCollapsed,
+  onResetOverride,
+  onOpenJson,
+}: {
+  resolved: ResolvedProjectView;
+  triageChip: ReactNode;
+  scope: SaveScope;
+  onScope: (s: SaveScope) => void;
+  onSelectRange: (range: ProjectRange) => void;
+  onToggleWidget: (widget: ProjectWidgetId) => void;
+  onSetStalled: (days: number) => void;
+  onSetTriageCollapsed: (collapsed: boolean) => void;
+  onResetOverride: () => void;
+  onOpenJson: () => void;
+}) {
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const displayBtn = useRef<HostRef>(null);
+
+  return (
+    <div className="flex min-w-0 flex-row flex-wrap items-center gap-2.5">
+      {triageChip}
+      <span className="min-w-0 flex-1" />
+      <SegToggle
+        value={resolved.range}
+        onChange={onSelectRange}
+        options={PROJECT_RANGES.map((r) => ({ value: r.value, label: r.label }))}
+      />
+      <button
+        id="project-display-btn"
+        ref={displayBtn}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={Boolean(menuPos)}
+        onClick={() => {
+          const rect = displayBtn.current?.getBoundingClientRect();
+          setMenuPos(menuPos || !rect ? null : { left: Math.max(12, rect.right - 290), top: rect.bottom + 6 });
+        }}
+        className={`flex flex-row items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11.5px] ${
+          resolved.hasOverride ? "border-copper/60 bg-copper/10 text-copper" : "border-line text-ink-soft hover:border-chipline hover:text-ink"
+        }`}
+      >
+        <SlidersHorizontal size={12} />
+        <span>Display</span>
+      </button>
+      <button
+        id="project-json-btn"
+        type="button"
+        onClick={onOpenJson}
+        title="Edit layout JSON in settings.json"
+        className="flex flex-row items-center gap-1 rounded-md border border-line px-2 py-1 text-[11.5px] text-ink-muted hover:border-chipline hover:text-ink"
+      >
+        <Code2 size={12} />
+        <span>JSON</span>
+      </button>
+
+      {menuPos &&
+        createPortal(
+          <>
+            <div className="absolute inset-0" onClick={() => setMenuPos(null)} />
+            <div
+              id="project-display-menu"
+              role="menu"
+              style={menuPos}
+              className="absolute z-50 flex w-[290px] flex-col gap-2.5 rounded-xl border border-overlay-border bg-panel-modal p-3 shadow-lg"
+            >
+              <div className="flex flex-row items-center justify-between gap-2">
+                <span className={SECTION_LABEL}>SAVE CHANGES TO</span>
+                <SegToggle
+                  value={scope}
+                  onChange={onScope}
+                  options={[
+                    { value: "project", label: "This project" },
+                    { value: "default", label: "Default" },
+                  ]}
+                />
+              </div>
+
+              <div className="flex flex-row items-center justify-between gap-2">
+                <span className="text-xs text-ink-soft">Stalled after</span>
+                <div className="flex flex-row gap-1">
+                  {[3, 7, 14, 30].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => onSetStalled(d)}
+                      className={`rounded border px-1.5 py-0.5 font-mono text-[10.5px] ${
+                        resolved.stalledDays === d ? "border-copper text-copper" : "border-line text-ink-muted hover:text-ink"
+                      }`}
+                    >
+                      {d}d
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <CheckRow
+                on={resolved.triageCollapsed}
+                label="Collapse finished PRs by default"
+                onChange={onSetTriageCollapsed}
+              />
+
+              <div className="flex flex-col gap-1 border-t border-line pt-2">
+                <span className={SECTION_LABEL}>CORE WIDGETS</span>
+                {PROJECT_WIDGETS.filter((w) => w.group === "Core").map((w) => (
+                  <CheckRow
+                    key={w.id}
+                    on={isWidgetEnabled(resolved, w.id)}
+                    label={w.label}
+                    onChange={() => onToggleWidget(w.id)}
+                  />
+                ))}
+              </div>
+
+              <div className="flex flex-col gap-1 border-t border-line pt-2">
+                <span className={SECTION_LABEL}>INSIGHTS WIDGETS</span>
+                {PROJECT_WIDGETS.filter((w) => w.group === "Insights").map((w) => (
+                  <CheckRow
+                    key={w.id}
+                    on={isWidgetEnabled(resolved, w.id)}
+                    label={w.label}
+                    onChange={() => onToggleWidget(w.id)}
+                  />
+                ))}
+              </div>
+
+              <div className="flex flex-row items-center justify-between gap-2 border-t border-line pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuPos(null);
+                    onOpenJson();
+                  }}
+                  className="text-[11px] text-copper hover:underline"
+                >
+                  Edit layout JSON…
+                </button>
+                {resolved.hasOverride && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuPos(null);
+                      onResetOverride();
+                    }}
+                    className="text-[11px] text-ink-muted hover:text-ink"
+                  >
+                    Use default
+                  </button>
+                )}
+              </div>
+            </div>
+          </>,
+          overlayRoot,
+        )}
+    </div>
+  );
+}
+
+function renderCellWidget(id: ProjectWidgetId, ctx: WidgetCtx): ReactNode {
+  switch (id) {
+    case "open-us":
+      return <OpenStoriesWidget key={id} ctx={ctx} filterBucket frameless />;
+    case "open-tickets":
+      return <OpenTicketsWidget key={id} ctx={ctx} filterBucket frameless />;
+    case "oldest":
+      return <OldestWidget key={id} ctx={ctx} filterBucket frameless />;
+    case "in-progress":
+      return <InProgressWidget key={id} ctx={ctx} frameless />;
+    case "notes-docs":
+      return <NotesDocsWidget key={id} ctx={ctx} frameless />;
+    case "repos":
+      return <ReposWidget key={id} ctx={ctx} />;
+    case "insights.heatmap":
+      return <InsightsHeatmapWidget key={id} ctx={ctx} frameless />;
+    case "insights.spend":
+      return <InsightsSpendWidget key={id} ctx={ctx} frameless />;
+    case "insights.models":
+      return <InsightsModelsWidget key={id} ctx={ctx} frameless />;
+    case "insights.top-cards":
+      return <InsightsTopCardsWidget key={id} ctx={ctx} frameless />;
+    default:
+      return null;
+  }
+}
+
+/** Unified Typographic Command Sheet project page workspace (zero box-soup). */
+export function ProjectWorkspace({
+  page,
+  board,
+  headerSlot,
+  notesSlot,
+  onOpenPage,
+  onOpenSession,
+  onChanged,
+  onNewStory,
+}: Props) {
+  const [viewSettings, setViewSettings] = useState<ProjectViewsSettings>(DEFAULT_PROJECT_VIEWS);
+  const [scope, setScope] = useState<SaveScope>("project");
+  const [jsonOpen, setJsonOpen] = useState(false);
+  const [ageBucket, setAgeBucket] = useState<AgeBucket | "all">("all");
+  const [layoutTier, setLayoutTier] = useState<"wide" | "medium" | "narrow">("wide");
+  const [rawStats, setRawStats] = useState<ProjectStatsPayload | null>(null);
+  const [statsLoading, setStatsLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    void getSettings()
+      .then((s) => {
+        if (!active) return;
+        if (s.projectViews) {
+          setViewSettings(s.projectViews);
+          setScope(s.projectViews.overrides?.[page.id] ? "project" : "default");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [page.id]);
+
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const load = async () => {
+      try {
+        const next = await getStats();
+        if (!active) return;
+        setRawStats(next);
+        setStatsLoading(false);
+        if (next.prs.pending || next.devices.pending) timer = setTimeout(() => void load(), 8000);
+      } catch {
+        if (active) setStatsLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [page.id]);
+
+  const resolved = useMemo(() => resolveProjectView(viewSettings, page.id), [viewSettings, page.id]);
+
+  const saveConfig = async (cfg: ProjectViewConfig, target: SaveScope = scope) => {
+    const next: ProjectViewsSettings =
+      target === "default"
+        ? { default: cfg, overrides: { ...viewSettings.overrides } }
+        : { default: viewSettings.default, overrides: { ...viewSettings.overrides, [page.id]: cfg } };
+    setViewSettings(next);
+    const saved = await patchSettings({ projectViews: next }).catch(() => null);
+    if (saved?.projectViews) setViewSettings(saved.projectViews);
+  };
+
+  const resetOverride = async () => {
+    const overrides = { ...viewSettings.overrides };
+    delete overrides[page.id];
+    const next: ProjectViewsSettings = { default: viewSettings.default, overrides };
+    setViewSettings(next);
+    const saved = await patchSettings({ projectViews: next }).catch(() => null);
+    if (saved?.projectViews) setViewSettings(saved.projectViews);
+  };
+
+  const { byId, displayed, statuses } = useMemo(() => pageSessions(page, board), [page, board]);
+  const current = useMemo(() => displayed.filter((s) => !statuses.get(s.status)?.terminal), [displayed, statuses]);
+  const doneSessions = useMemo(() => displayed.filter((s) => statuses.get(s.status)?.terminal), [displayed, statuses]);
+  const finishedStates = useFinishedPrs(current);
+  const recentlyFinished = useMemo(() => current.filter(({ id }) => finishedStates.has(id)), [current, finishedStates]);
+  const openSessions = useMemo(() => current.filter(({ id }) => !finishedStates.has(id)), [current, finishedStates]);
+
+  const storyById = useMemo(
+    () => new Map(page.children.filter((c) => c.kind === "story").map((c) => [c.id, c])),
+    [page.children],
+  );
+  const storyBySession = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of displayed) {
+      const st = storyOf(s, byId);
+      if (st && storyById.has(st.id)) map.set(s.id, st.id);
+    }
+    return map;
+  }, [displayed, byId, storyById]);
+
+  const projectSessionIds = useMemo(() => new Set(displayed.map((s) => s.id)), [displayed]);
+  const stats = useMemo(
+    () => (rawStats ? sliceProjectStats(rawStats, page.id, projectSessionIds, Number(resolved.range)) : null),
+    [rawStats, page.id, projectSessionIds, resolved.range],
+  );
+
+  const workItems = useMemo(
+    () =>
+      buildProjectWorkItems({
+        page,
+        board,
+        openSessions,
+        allSessions: displayed,
+        statuses,
+        storyBySession,
+        cardUsage: stats?.cardUsage,
+      }),
+    [page, board, openSessions, displayed, statuses, storyBySession, stats?.cardUsage],
+  );
+
+  const ctx: WidgetCtx = {
+    page,
+    board,
+    byId,
+    statuses,
+    displayed,
+    openSessions,
+    doneSessions,
+    recentlyFinished,
+    finishedStates,
+    storyById,
+    storyBySession,
+    stories: workItems.stories,
+    tickets: workItems.tickets,
+    cards: workItems.cards,
+    allItems: workItems.all,
+    stats,
+    statsLoading,
+    stalledDays: resolved.stalledDays,
+    range: resolved.range,
+    triageCollapsed: resolved.triageCollapsed,
+    ageBucket,
+    onAgeBucket: setAgeBucket,
+    onOpenPage,
+    onOpenSession,
+    onChanged,
+    onNewStory,
+    notesSlot,
+  };
+
+  const triage = useTriageState(ctx);
+  const wide = layoutTier === "wide";
+  const medium = layoutTier !== "narrow";
+
+  const showTriage = isWidgetEnabled(resolved, "triage");
+  const showKpis = isWidgetEnabled(resolved, "kpis");
+  const showAging = isWidgetEnabled(resolved, "age-radar");
+  const deckWidgets = resolved.slots.deck ?? [];
+  const mainWidgets = resolved.slots.main ?? [];
+  const intelWidgets = resolved.slots.side ?? [];
+  const showGraph = isWidgetEnabled(resolved, "graph");
+  const showTimeline = isWidgetEnabled(resolved, "timeline");
+  const hasWorkSurface = deckWidgets.length > 0 || mainWidgets.length > 0;
+  const hasIntelSurface = intelWidgets.length > 0 || showGraph || showTimeline;
+
+  return (
+    <div
+      id="project-workspace"
+      onLayout={(box) => {
+        const next = box.width >= 920 ? "wide" : box.width >= 620 ? "medium" : "narrow";
+        setLayoutTier((prev) => (prev === next ? prev : next));
+      }}
+      className="mx-auto flex w-full max-w-[1260px] shrink-0 flex-col gap-5 px-7 py-6"
+    >
+      {/* 1. Calm Hero Header + Inline Counts + Triage Chip + 6px Aging Rule */}
+      <div className="flex min-w-0 flex-col gap-3">
+        {headerSlot}
+        <CommandToolbar
+          resolved={resolved}
+          triageChip={
+            showTriage ? (
+              <TriageChip
+                count={triage.visible.length}
+                expanded={triage.expanded}
+                onToggle={() => triage.setExpanded((v) => !v)}
+              />
+            ) : null
+          }
+          scope={scope}
+          onScope={setScope}
+          onSelectRange={(range) => void saveConfig({ ...resolved.editable, range })}
+          onToggleWidget={(widget) => void saveConfig(toggleWidget(resolved, widget))}
+          onSetStalled={(stalledDays) => void saveConfig({ ...resolved.editable, stalledDays })}
+          onSetTriageCollapsed={(triageCollapsed) => void saveConfig({ ...resolved.editable, triageCollapsed })}
+          onResetOverride={() => void resetOverride()}
+          onOpenJson={() => setJsonOpen(true)}
+        />
+        {showAging && <AgingRule ctx={ctx} />}
+        {showTriage && triage.expanded && (
+          <TriageDrawer
+            ctx={ctx}
+            visible={triage.visible}
+            busy={triage.busy}
+            onCloseOne={(id) => void triage.closeOne(id)}
+            onCloseAll={() => void triage.closeAll()}
+            onHide={() => triage.setExpanded(false)}
+          />
+        )}
+      </div>
+
+      {/* 2. Borderless Typographic KPI Hairline Strip (Open right beside Done) */}
+      {showKpis && <KpisStrip ctx={ctx} cols={medium ? 5 : 2} />}
+
+      {/* 3. ONE Unified Work Surface (3 hairline preview columns + paginated In Progress) */}
+      {hasWorkSurface && (
+        <div id="project-work-surface" className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-panel">
+          {deckWidgets.length > 0 && (
+            <div
+              className={`grid ${mainWidgets.length > 0 ? "border-b border-line" : ""} ${
+                wide && deckWidgets.length === 3
+                  ? "grid-cols-3"
+                  : medium && deckWidgets.length >= 2
+                    ? "grid-cols-2"
+                    : "grid-cols-1"
+              }`}
+            >
+              {deckWidgets.map((w, i) => {
+                const isLastCol = wide
+                  ? i === deckWidgets.length - 1
+                  : medium
+                    ? i % 2 === 1 || i === deckWidgets.length - 1
+                    : true;
+                const needsBottom = !wide && i < deckWidgets.length - 1;
+                return (
+                  <div
+                    key={w}
+                    className={`min-w-0 p-4 ${!isLastCol ? "border-r border-line-soft" : ""} ${needsBottom ? "border-b border-line-soft" : ""}`}
+                  >
+                    {renderCellWidget(w, ctx)}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {mainWidgets.map((w, i) => (
+            <div key={w} className={`min-w-0 p-4 ${i > 0 ? "border-t border-line-soft" : ""}`}>
+              {renderCellWidget(w, ctx)}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* 4. ONE Unified Intelligence Footer Strip + Lazy Deep Views (Graph / Timeline) */}
+      {hasIntelSurface && (
+        <div id="project-intel-surface" className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-well">
+          {intelWidgets.length > 0 && (
+            <div
+              className={`grid ${
+                wide && intelWidgets.length >= 3
+                  ? "grid-cols-3"
+                  : medium && intelWidgets.length >= 2
+                    ? "grid-cols-2"
+                    : "grid-cols-1"
+              }`}
+            >
+              {intelWidgets.map((w, i) => {
+                const cols = wide && intelWidgets.length >= 3 ? 3 : medium && intelWidgets.length >= 2 ? 2 : 1;
+                const isLastInRow = (i + 1) % cols === 0 || i === intelWidgets.length - 1;
+                const needsBottom = i + cols < intelWidgets.length;
+                return (
+                  <div
+                    key={w}
+                    className={`min-w-0 p-4 ${!isLastInRow ? "border-r border-line-soft" : ""} ${needsBottom ? "border-b border-line-soft" : ""}`}
+                  >
+                    {renderCellWidget(w, ctx)}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <DeepViewsStage ctx={ctx} showGraph={showGraph} showTimeline={showTimeline} />
+        </div>
+      )}
+
+      {jsonOpen && (
+        <EditJsonModal
+          resolved={resolved}
+          scope={scope}
+          onScope={setScope}
+          onSave={saveConfig}
+          onResetOverride={resetOverride}
+          onClose={() => setJsonOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
