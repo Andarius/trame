@@ -24,3 +24,10 @@ export function forkCommand({ agent, id, account, term }: Pick<TermSession, "age
 // agent CLI `command` starting on `prompt`: Gemini takes its first prompt as `-i`, the others as an argument
 export const withPrompt = (command: string, prompt: string) =>
   `${command}${command.split(" ").pop() === "agy" ? " -i" : ""} ${shellWord(prompt)}`;
+
+// the agent taking a handoff over: Vibe trusts the folder for this run only and the document's folder outright
+export const handoffCommand = (command: string, prompt: string, file?: string) => {
+  if (command.split(" ").pop() !== "vibe") return withPrompt(command, prompt);
+  const dir = file?.replace(/\/[^/]*$/, "");
+  return `${command} --trust${dir ? ` --add-dir ${shellWord(dir)}` : ""} ${shellWord(prompt)}`;
+};

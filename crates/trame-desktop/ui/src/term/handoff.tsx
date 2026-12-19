@@ -6,7 +6,7 @@ import { AccountDot, useClaudeAccounts } from "../agents/claude-accounts";
 import { ActionMenu } from "../ui/ActionMenu";
 import { AgentIcon } from "./controls";
 import { readStore, writeStore } from "./preferences";
-import { withPrompt } from "./shell-quote";
+import { handoffCommand } from "./shell-quote";
 import { exitAgent, handoffTerminal, type TermAgent, termAgents, type TermOpts } from "./term-api";
 
 // a handoff, by the shell of the agent handing off: writing its document, starting `to`, done (`target` took over), or failed
@@ -17,6 +17,7 @@ export type Handoff = {
   state: "writing" | "starting" | "done" | "failed";
   error?: string;
   prompt?: string;
+  file?: string;
   target?: string;
 };
 let handoffs: Record<string, Handoff> = {};
@@ -71,23 +72,26 @@ export async function handoffAgent(src: Source, to: TermAgent, shell: TermOpts, 
   // still this handoff, not dismissed nor replaced meanwhile
   const mine = () => handoffs[src.term]?.since === since;
   let prompt = was?.state === "failed" && was.to.command === to.command ? was.prompt : undefined;
+  let file = was?.state === "failed" && was.to.command === to.command ? was.file : undefined;
   let started = false;
   try {
     if (!prompt) {
       set(src.term, { to, since, state: "writing" });
-      prompt = (await handoffTerminal(src.term)).prompt;
+      const handoff = await handoffTerminal(src.term);
+      prompt = handoff.prompt;
+      file = handoff.file;
       if (!mine()) return;
     }
-    set(src.term, { to, since, state: "starting", prompt });
-    const info = await open({ ...shell, command: withPrompt(to.command, prompt) });
+    set(src.term, { to, since, state: "starting", prompt, file });
+    const info = await open({ ...shell, command: handoffCommand(to.command, prompt, file) });
     started = true;
     remember(info.id, { agent: src.agent, label: src.label, term: src.term });
-    if (mine()) set(src.term, { to, since, state: "done", prompt, target: info.id });
+    if (mine()) set(src.term, { to, since, state: "done", prompt, file, target: info.id });
     await exitAgent(src.term);
   } catch (error) {
     if (!mine()) return;
     const message = error instanceof Error ? error.message : String(error);
-    set(src.term, { ...handoffs[src.term], state: started ? "done" : "failed", error: message, prompt });
+    set(src.term, { ...handoffs[src.term], state: started ? "done" : "failed", error: message, prompt, file });
   }
 }
 
