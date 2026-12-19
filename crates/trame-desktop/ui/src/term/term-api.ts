@@ -711,6 +711,13 @@ export async function linkTermCard(id: string, card: string | null) {
   if (current) set({ terms: { ...state.terms, [id]: { ...current, card: info.card } } });
 }
 
+// moves a running shell to a project: the sidebar then groups it there unless its card has a project
+export async function setTermProject(id: string, project: string) {
+  const info = (await call(`/api/term/${id}`, { method: "PATCH", body: JSON.stringify({ project }) })) as TermInfo;
+  const current = state.terms[id];
+  if (current) set({ terms: { ...state.terms, [id]: { ...current, project: info.project } } });
+}
+
 // Windows of their own: a project's agents (`g-<project>`), or every agent (`g-all`), in a second window with a dock
 // of its own (tabs, splits). Their shells leave the main dock; closing the window brings them back.
 export const GROUP_POPOUT = "g-";

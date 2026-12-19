@@ -4,7 +4,7 @@
 // Adapted from Trame app/web/src/term/TermCards.tsx (licenses/trame-MIT.txt).
 
 import { useEffect, useRef, useState } from "react";
-import type { BoardData, BoardPage, ClaudeSession } from "../api";
+import { type BoardData, type BoardPage, type ClaudeSession, moveCardToProject } from "../api";
 import { PageIcon, pageGlyph } from "../sessions/session-chips";
 import { type HostRef, useView } from "../reconciler";
 import { useRefreshAt } from "../app/clock";
@@ -33,7 +33,7 @@ import { dismissHandoff, type Handoff, HandoffTo, handoffAgent, handoffTitle, us
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
 import { claudeEnv, forkCommand } from "./shell-quote";
-import { type Advice, ALL_AGENTS, closeTerminal, liveCwd, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, showGroupPopout, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, ALL_AGENTS, closeTerminal, liveCwd, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, setTermProject, showGroupPopout, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), by story, by
 // project with a folder per story, or not at all
@@ -108,7 +108,7 @@ export function TermCards(
     popout?: { only: (x: TermSession) => boolean; onNew: () => void };
   },
 ) {
-  const { terms: dockTerms, tabs, out } = useTermDock();
+  const { terms: dockTerms, tabs, out, drag } = useTermDock();
   // the window this list is in: rows reveal and open shells there
   const win = useView();
   // projects whose agents are in a window of their own (TermGroupPopout)
@@ -280,6 +280,16 @@ export function TermCards(
   // the agents of a story section stay listed when their project has a window of its own
   const poppedHere = (project: string | null) => !byStoryGroup && !!project && popped.has(project);
   const label = (project: string | null) => (project ? projectName(board, project).toUpperCase() : "NO PROJECT");
+  // an agent dragged onto another project's section moves there, with its card
+  const [dropOn, setDropOn] = useState<string | null>(null);
+  const moving = drag?.kind === "term" && !isRun(drag.id) && terms[drag.id] ? drag.id : null;
+  const canDrop = (project: string | null): project is string =>
+    !!moving && !!project && byProject && !byStoryGroup && shellProject(board, terms[moving]) !== project;
+  const moveTo = (id: string, project: string) => {
+    const card = terms[id]?.card ? cardOf.get(terms[id].card!) : undefined;
+    void Promise.all([setTermProject(id, project), card && card.client_id !== project ? moveCardToProject(card, project) : null])
+      .catch((e: Error) => console.error(`moving ${id} to ${project}: ${e.message}`));
+  };
   // agents running in a terminal outside Trame: a card's presence with no shell here, waiting ones first
   const shelled = new Set(Object.values(terms).map((t) => t.card));
   const outside = popout ? [] : live.filter((l) => cardOf.has(l.a.session_id) && !shelled.has(l.a.session_id)).sort((a, b) =>
@@ -486,7 +496,7 @@ export function TermCards(
           if (droppedOutside(e)) handOff(x.term, win);
         }}
         className={`group/row relative ${waiting ? "rounded-md bg-wait/[0.14]" : working ? TINT_BG[tint] : ""}`}
-        title={`right-click: pin,${fork ? " fork," : ""} hand off, stop, link to a card, close`}
+        title={`drag onto another project to move it · right-click: pin,${fork ? " fork," : ""} hand off, stop, link to a card, close`}
         onContextMenu={(e) => {
           e.preventDefault();
           setMenuAt({ x: e.clientX, y: e.clientY });
@@ -1082,7 +1092,19 @@ export function TermCards(
         </div>
       )}
       {sections.map(({ key, project, repo, story, xs }) => (
-        <div key={key} className={`flex flex-col ${gap}`}>
+        <div
+          key={key}
+          className={`flex flex-col ${gap} rounded-md${canDrop(project) && dropOn === key ? " bg-copper/10 ring-1 ring-copper/40" : ""}`}
+          onDragEnter={canDrop(project) ? () => setDropOn(key) : undefined}
+          onDragLeave={canDrop(project) ? () => setDropOn(null) : undefined}
+          onDragOver={canDrop(project) ? (e) => (e.preventDefault(), dropOn !== key && setDropOn(key)) : undefined}
+          onDrop={canDrop(project) ? (e) => {
+            e.preventDefault();
+            setDropOn(null);
+            setTermDrag(null);
+            moveTo(moving!, project);
+          } : undefined}
+        >
           {grouping !== "none" && (
             <div className={`group/head relative mb-0.5 ${GROUP_HEAD}`} onContextMenu={openMenu(`group:${key}`)}>
               {menu === `group:${key}` && (
