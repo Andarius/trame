@@ -752,3 +752,166 @@ fn history_pages_back_and_follows_whole_lines_only() {
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     assert_eq!(texts(&next), ["hal"]);
 }
+
+#[test]
+fn native_archive_syncs_agy_pbtxt_codex_archived_sessions_and_claude_desktop() {
+    use std::fs;
+    let mut t = TestDb::new();
+    let now = chrono::Utc::now().to_rfc3339();
+
+    // 1. Antigravity: single-line .pbtxt title + archive round-trip preserving other fields
+    let agy_id = "aaaa1111-1111-4111-8111-111111111111";
+    let agy_root = t.root.join("agy-sessions");
+    let agy_logs = agy_root
+        .join("brain")
+        .join(agy_id)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&agy_logs).unwrap();
+    fs::create_dir_all(agy_root.join("annotations")).unwrap();
+    fs::write(
+        agy_root.join("history.jsonl"),
+        jsonl(&[json!({"conversationId": agy_id, "workspace": "/repo/alpha"})]),
+    )
+    .unwrap();
+    fs::write(
+        agy_logs.join("transcript.jsonl"),
+        jsonl(&[json!({"type": "PLANNER_RESPONSE", "created_at": now})]),
+    )
+    .unwrap();
+    let pbtxt = agy_root.join("annotations").join(format!("{agy_id}.pbtxt"));
+    fs::write(&pbtxt, r#"title:"Keep \"this\" title" pinned:true"#).unwrap();
+
+    // 2. Codex: rollout in archived_sessions is scanned as archived and still readable via tail
+    let codex_id = "bbbb2222-2222-4222-8222-222222222222";
+    let codex_arch = t.root.join("codex-archived-sessions");
+    fs::create_dir_all(&codex_arch).unwrap();
+    fs::write(
+        codex_arch.join(format!("rollout-2026-12-19-{codex_id}.jsonl")),
+        jsonl(&[
+            json!({"timestamp": now, "type": "session_meta", "payload": {"id": codex_id, "cwd": "/repo/alpha", "thread_source": "user"}}),
+            json!({"timestamp": now, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "archived codex prompt"}]}}),
+        ]),
+    )
+    .unwrap();
+
+    // 3. Claude Desktop: local_*.json carries isArchived for cliSessionId
+    let claude_id = "cccc3333-3333-4333-8333-333333333333";
+    let claude_proj = t.root.join("claude-projects/-repo-alpha");
+    fs::create_dir_all(&claude_proj).unwrap();
+    fs::write(
+        claude_proj.join(format!("{claude_id}.jsonl")),
+        jsonl(&[
+            json!({"cwd": "/repo/alpha", "timestamp": now}),
+            json!({"type": "user", "message": {"content": "desktop claude prompt"}}),
+        ]),
+    )
+    .unwrap();
+    let desktop_dir = t.root.join("claude-desktop-sessions/org1/acc1");
+    fs::create_dir_all(&desktop_dir).unwrap();
+    let desktop_file = desktop_dir.join("local_1.json");
+    fs::write(
+        &desktop_file,
+        json!({"cliSessionId": claude_id, "isArchived": false, "title": "keep me"}).to_string(),
+    )
+    .unwrap();
+
+    let find = |db: &mut trame_local::db::Db, id: &str| {
+        let (_, scan) = imports::handle(db, "GET", "/api/import/claude", "days=7", &Value::Null)
+            .unwrap()
+            .unwrap();
+        scan["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|g| g["sessions"].as_array().unwrap())
+            .find(|s| s["claudeId"] == id)
+            .cloned()
+            .unwrap()
+    };
+
+    // Archive agy via API: preserves title + pinned in .pbtxt, does not add to sessionIgnored
+    let (st, _) = imports::handle(
+        &mut t.db,
+        "POST",
+        "/api/import/claude/ignore",
+        "",
+        &json!({"claudeId": agy_id, "ignored": true, "source": "agy"}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(st, 200);
+    let raw_pbtxt = fs::read_to_string(&pbtxt).unwrap();
+    assert!(
+        raw_pbtxt.contains("pinned:true"),
+        "lost pinned: {raw_pbtxt}"
+    );
+    assert!(
+        raw_pbtxt.contains("archived:true"),
+        "missing archived: {raw_pbtxt}"
+    );
+    let agy_item = find(&mut t.db, agy_id);
+    assert_eq!(agy_item["ignored"], true);
+    assert_eq!(agy_item["title"], "alpha — Keep \"this\" title");
+    assert!(trame_local::settings::read(&t.root.join("settings.json"))["sessionIgnored"].is_null());
+
+    // Unarchive agy via API
+    imports::handle(
+        &mut t.db,
+        "POST",
+        "/api/import/claude/ignore",
+        "",
+        &json!({"claudeId": agy_id, "ignored": false, "source": "agy"}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(find(&mut t.db, agy_id)["ignored"], false);
+    assert_eq!(
+        find(&mut t.db, agy_id)["title"],
+        "alpha — Keep \"this\" title"
+    );
+
+    // Codex archived session shows as ignored=true and its transcript tail is still readable
+    let codex_item = find(&mut t.db, codex_id);
+    assert_eq!(codex_item["ignored"], true);
+    let (tail_st, tail) = imports::handle(
+        &mut t.db,
+        "GET",
+        "/api/import/claude/tail",
+        &format!("source=codex&id={codex_id}"),
+        &Value::Null,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(tail_st, 200);
+    assert_eq!(tail["steps"].as_array().unwrap().len(), 1);
+
+    // Archive Claude Desktop session via API: updates local_*.json in place and reflects in scan
+    imports::handle(
+        &mut t.db,
+        "POST",
+        "/api/import/claude/ignore",
+        "",
+        &json!({"claudeId": claude_id, "ignored": true, "source": "claude"}),
+    )
+    .unwrap()
+    .unwrap();
+    let updated: Value = serde_json::from_str(&fs::read_to_string(&desktop_file).unwrap()).unwrap();
+    assert_eq!(updated["isArchived"], true);
+    assert_eq!(updated["title"], "keep me");
+    assert_eq!(find(&mut t.db, claude_id)["ignored"], true);
+
+    // Unarchive Claude Desktop session via API
+    imports::handle(
+        &mut t.db,
+        "POST",
+        "/api/import/claude/ignore",
+        "",
+        &json!({"claudeId": claude_id, "ignored": false, "source": "claude"}),
+    )
+    .unwrap()
+    .unwrap();
+    let restored: Value =
+        serde_json::from_str(&fs::read_to_string(&desktop_file).unwrap()).unwrap();
+    assert_eq!(restored["isArchived"], false);
+    assert_eq!(find(&mut t.db, claude_id)["ignored"], false);
+}

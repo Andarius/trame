@@ -191,22 +191,339 @@ fn codex_files(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
         }
     }
 }
+fn codex_archived_dir(codex_dir: &Path) -> Option<PathBuf> {
+    let parent = codex_dir.parent()?;
+    match codex_dir.file_name().and_then(|n| n.to_str()) {
+        Some("sessions") => Some(parent.join("archived_sessions")),
+        Some("codex-sessions") => Some(parent.join("codex-archived-sessions")),
+        _ => None,
+    }
+}
+fn codex_home_for(codex_dir: &Path) -> Option<PathBuf> {
+    (codex_dir.file_name().and_then(|n| n.to_str()) == Some("sessions"))
+        .then(|| codex_dir.parent().map(Path::to_path_buf))
+        .flatten()
+}
+fn codex_file_in(dir: &Path, id: &str) -> Option<PathBuf> {
+    let suffix = format!("{id}.jsonl");
+    let mut files = Vec::new();
+    codex_files(dir, 0, &mut files);
+    files.into_iter().find(|path| {
+        path.file_name()
+            .and_then(|v| v.to_str())
+            .is_some_and(|name| name.ends_with(&suffix))
+    })
+}
+fn write_atomic(path: &Path, content: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = path.with_file_name(format!(".{name}.{}.{nanos}.tmp", std::process::id()));
+    fs::write(&tmp, content)?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    Ok(())
+}
+/// Top-level `(key, value, raw_entry)` pairs in single-line or multi-line protobuf text format.
+fn pbtxt_fields(text: &str) -> Vec<(&str, &str, &str)> {
+    let b = text.as_bytes();
+    let mut i = 0;
+    let mut out = Vec::new();
+    while i < b.len() {
+        while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\r' | b'\n' | b',' | b';') {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
+        if b[i] == b'#' {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        let start = i;
+        while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+            i += 1;
+        }
+        let key = &text[start..i];
+        if key.is_empty() {
+            break;
+        }
+        while i < b.len() && matches!(b[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if i < b.len() && b[i] == b':' {
+            i += 1;
+            while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\r' | b'\n') {
+                i += 1;
+            }
+        } else if i >= b.len() || !matches!(b[i], b'{' | b'<') {
+            break;
+        }
+        if i >= b.len() {
+            break;
+        }
+        let val_start = i;
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\\' && i + 1 < b.len() {
+                        i += 2;
+                    } else if b[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'{' | b'<' | b'[' => {
+                let (open, close) = match b[i] {
+                    b'{' => (b'{', b'}'),
+                    b'<' => (b'<', b'>'),
+                    _ => (b'[', b']'),
+                };
+                let mut depth = 0usize;
+                let mut in_str = false;
+                while i < b.len() {
+                    if in_str {
+                        if b[i] == b'\\' && i + 1 < b.len() {
+                            i += 2;
+                            continue;
+                        }
+                        if b[i] == b'"' {
+                            in_str = false;
+                        }
+                        i += 1;
+                    } else if b[i] == b'"' {
+                        in_str = true;
+                        i += 1;
+                    } else if b[i] == open {
+                        depth += 1;
+                        i += 1;
+                    } else if b[i] == close {
+                        depth -= 1;
+                        i += 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            _ => {
+                while i < b.len() && !matches!(b[i], b' ' | b'\t' | b'\r' | b'\n' | b',' | b';') {
+                    i += 1;
+                }
+            }
+        }
+        out.push((key, &text[val_start..i], &text[start..i]));
+    }
+    out
+}
 /// Title from `<agy_dir>/annotations/<id>.pbtxt` (`title:"..."`), when present.
 pub(crate) fn agy_annotation_title(dir: &Path, id: &str) -> Option<String> {
     let text = fs::read_to_string(dir.join("annotations").join(format!("{id}.pbtxt"))).ok()?;
-    for line in text.lines() {
-        let Some(rest) = line.trim().strip_prefix("title:") else {
+    for (key, val, _) in pbtxt_fields(&text) {
+        if key != "title" {
             continue;
-        };
-        let rest = rest.trim();
-        let title = serde_json::from_str::<String>(rest)
+        }
+        let title = serde_json::from_str::<String>(val)
             .ok()
-            .unwrap_or_else(|| rest.trim_matches('"').to_owned());
+            .unwrap_or_else(|| val.trim_matches('"').to_owned());
         if !title.is_empty() {
             return Some(title);
         }
     }
     None
+}
+fn agy_annotation_archived(dir: &Path, id: &str) -> bool {
+    let Ok(text) = fs::read_to_string(dir.join("annotations").join(format!("{id}.pbtxt"))) else {
+        return false;
+    };
+    pbtxt_fields(&text)
+        .into_iter()
+        .rev()
+        .find(|(key, _, _)| *key == "archived")
+        .is_some_and(|(_, val, _)| val == "true")
+}
+/// Updates `archived` in `<agy_dir>/annotations/<id>.pbtxt`, preserving other annotation fields.
+fn set_agy_archived(dir: &Path, id: &str, archived: bool) -> Result<bool> {
+    if !valid_uuid(id) {
+        return Ok(false);
+    }
+    let path = dir.join("annotations").join(format!("{id}.pbtxt"));
+    if !path.is_file() && !dir.join("brain").join(id).is_dir() {
+        return Ok(false);
+    }
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let mut kept: Vec<String> = pbtxt_fields(&existing)
+        .into_iter()
+        .filter(|(key, _, _)| !matches!(*key, "archived" | "archival_status_timestamp"))
+        .map(|(_, _, raw)| raw.to_owned())
+        .collect();
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    kept.push(format!("archived:{archived}"));
+    kept.push(format!(
+        "archival_status_timestamp:{{seconds:{secs} nanos:0}}"
+    ));
+    write_atomic(&path, kept.join(" ").as_bytes())?;
+    Ok(true)
+}
+/// Runs `codex archive` or `codex unarchive` when the rollout file lives in the matching dir.
+fn run_codex_archive(codex_dir: &Path, id: &str, archive: bool) -> bool {
+    if !valid_uuid(id) {
+        return false;
+    }
+    let Some(home) = codex_home_for(codex_dir) else {
+        return false;
+    };
+    let source_dir = if archive {
+        Some(codex_dir.to_path_buf())
+    } else {
+        codex_archived_dir(codex_dir)
+    };
+    if source_dir.is_none_or(|d| codex_file_in(&d, id).is_none()) {
+        return false;
+    }
+    let bin = std::env::var_os("TRAME_CODEX_BIN").unwrap_or_else(|| "codex".into());
+    std::process::Command::new(bin)
+        .env("CODEX_HOME", &home)
+        .arg(if archive { "archive" } else { "unarchive" })
+        .arg(id)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+/// Unarchives a Codex session before resuming it, since Codex refuses to resume archived threads.
+pub(crate) fn ensure_codex_unarchived(db: &Db, id: &str) {
+    if let Ok(codex_dir) = transcript_dir(db, "TRACKER_CODEX_DIR", "codex-sessions") {
+        let _ = run_codex_archive(&codex_dir, id, false);
+    }
+}
+fn claude_desktop_dir(db: &Db) -> Option<PathBuf> {
+    if crate::demo::active() {
+        return None;
+    }
+    let scratch = crate::isolated_mode()
+        || db
+            .settings_path()
+            .is_ok_and(|p| crate::scratch_path(p).is_ok());
+    if let Some(dir) = std::env::var_os("TRACKER_CLAUDE_DESKTOP_DIR") {
+        let path = PathBuf::from(dir);
+        if scratch && crate::scratch_path(&path).is_err() {
+            return None;
+        }
+        return Some(path);
+    }
+    if scratch {
+        return db
+            .settings_path()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("claude-desktop-sessions")));
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    if cfg!(target_os = "macos") {
+        Some(home.join("Library/Application Support/Claude/claude-code-sessions"))
+    } else {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"));
+        Some(config.join("Claude/claude-code-sessions"))
+    }
+}
+fn claude_desktop_session_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(orgs) = fs::read_dir(dir) else {
+        return out;
+    };
+    for org in orgs.flatten() {
+        if !org.path().is_dir() {
+            continue;
+        }
+        let Ok(accounts) = fs::read_dir(org.path()) else {
+            continue;
+        };
+        for account in accounts.flatten() {
+            if !account.path().is_dir() {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(account.path()) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_local = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("local_"))
+                    && path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+                if is_local && path.is_file() {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    out
+}
+fn claude_desktop_archived(dir: &Path) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for path in claude_desktop_session_files(dir) {
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if v["isArchived"] == true
+            && let Some(id) = v["cliSessionId"].as_str().filter(|s| valid_uuid(s))
+        {
+            out.insert(id.to_owned());
+        }
+    }
+    out
+}
+fn set_claude_desktop_archived(dir: &Path, id: &str, archived: bool) -> bool {
+    if !valid_uuid(id) {
+        return false;
+    }
+    let mut updated = false;
+    for path in claude_desktop_session_files(dir) {
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(mut v) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if v["cliSessionId"].as_str() != Some(id) {
+            continue;
+        }
+        v["isArchived"] = json!(archived);
+        v["archiveSetAtMs"] = json!(now_ms());
+        if let Ok(bytes) = serde_json::to_vec(&v)
+            && write_atomic(&path, &bytes).is_ok()
+        {
+            updated = true;
+        }
+    }
+    updated
 }
 
 struct AgySummary {
@@ -299,13 +616,13 @@ pub(crate) fn transcript_path(db: &Db, source: &str, id: &str) -> Result<Option<
     }
     if source == "codex" {
         let dir = transcript_dir(db, "TRACKER_CODEX_DIR", "codex-sessions")?;
-        let mut files = Vec::new();
-        codex_files(&dir, 0, &mut files);
-        return Ok(files.into_iter().find(|path| {
-            path.file_name()
-                .and_then(|v| v.to_str())
-                .is_some_and(|name| name.ends_with(&format!("{id}.jsonl")))
-        }));
+        if let Some(path) = codex_file_in(&dir, id) {
+            return Ok(Some(path));
+        }
+        if let Some(archived) = codex_archived_dir(&dir) {
+            return Ok(codex_file_in(&archived, id));
+        }
+        return Ok(None);
     }
     if source == "claude" {
         let name = format!("{id}.jsonl");
@@ -359,9 +676,17 @@ fn scan(db: &mut Db, days: f64) -> Result<Value> {
         at >= cutoff || id.is_some_and(|id| flags.starred.contains(&format!("{source}:{id}")))
     };
     let mut found = Vec::new();
-    let mut files = Vec::new();
-    codex_files(&codex_dir, 0, &mut files);
-    for path in files {
+    let mut codex_entries = Vec::new();
+    let mut active_codex = Vec::new();
+    codex_files(&codex_dir, 0, &mut active_codex);
+    codex_entries.extend(active_codex.into_iter().map(|p| (p, false)));
+    if let Some(archived_dir) = codex_archived_dir(&codex_dir) {
+        let mut archived_codex = Vec::new();
+        codex_files(&archived_dir, 0, &mut archived_codex);
+        codex_entries.extend(archived_codex.into_iter().map(|p| (p, true)));
+    }
+    let mut seen_codex = HashSet::new();
+    for (path, native_archived) in codex_entries {
         let Ok(mtime) = modified_ms(&path) else {
             continue;
         };
@@ -382,6 +707,9 @@ fn scan(db: &mut Db, days: f64) -> Result<Value> {
         let Some(id) = id.filter(|id| valid_uuid(id)) else {
             continue;
         };
+        if !seen_codex.insert(id.to_owned()) {
+            continue;
+        }
         let Some(cwd) = meta["cwd"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
@@ -402,9 +730,15 @@ fn scan(db: &mut Db, days: f64) -> Result<Value> {
             &flags,
             now,
         );
+        if native_archived {
+            item["ignored"] = json!(true);
+        }
         item["ended"] = transcript::ending(&tail, transcript::Source::Codex);
         found.push(item);
     }
+    let desktop_archived = claude_desktop_dir(db)
+        .map(|d| claude_desktop_archived(&d))
+        .unwrap_or_default();
     // a session still running elsewhere is attached to (background) rather than resumed
     let live = crate::pty::live_claude_sessions();
     for (claude_dir, account) in &claude_dirs {
@@ -468,6 +802,9 @@ fn scan(db: &mut Db, days: f64) -> Result<Value> {
                     &flags,
                     now,
                 );
+                if desktop_archived.contains(id) {
+                    item["ignored"] = json!(true);
+                }
                 item["ended"] = transcript::ending(&tail, transcript::Source::Claude);
                 // the config dir `claude --resume` needs, for an account other than the default
                 if let Some(account) = account {
@@ -526,6 +863,9 @@ fn scan(db: &mut Db, days: f64) -> Result<Value> {
                 .or_else(|| meta["firstPrompt"].as_str())
                 .or_else(|| meta["lastPrompt"].as_str());
             let mut item = make_item("agy", &id, cwd, &Value::Null, topic, last, &flags, now);
+            if agy_annotation_archived(&agy_dir, &id) {
+                item["ignored"] = json!(true);
+            }
             item["ended"] = transcript::ending(&tail, transcript::Source::Agy);
             found.push(item);
         }
@@ -580,6 +920,7 @@ fn set_flag(db: &mut Db, body: &Value, setting: &str, field: &str) -> Result<Val
     let source = match body["source"].as_str() {
         Some("codex") => "codex",
         Some("agy") => "agy",
+        Some("vibe") => "vibe",
         _ => "claude",
     };
     let id = trame_core::js_string(&body["claudeId"]);
@@ -598,6 +939,44 @@ fn set_flag(db: &mut Db, body: &Value, setting: &str, field: &str) -> Result<Val
         Ok(())
     })?;
     Ok(json!({ field: value }))
+}
+/// Archives or unarchives a session natively when supported (Codex, Antigravity, Claude Desktop), else in `sessionIgnored`.
+fn set_archived(db: &mut Db, body: &Value) -> Result<Value> {
+    let source = match body["source"].as_str() {
+        Some("codex") => "codex",
+        Some("agy") => "agy",
+        Some("vibe") => "vibe",
+        _ => "claude",
+    };
+    let id = trame_core::js_string(&body["claudeId"]);
+    let archived = trame_core::truthy(&body["ignored"]);
+    let native = match source {
+        "codex" => transcript_dir(db, "TRACKER_CODEX_DIR", "codex-sessions")
+            .is_ok_and(|dir| run_codex_archive(&dir, &id, archived)),
+        "agy" => transcript_dir(db, "TRACKER_AGY_DIR", "agy-sessions")
+            .ok()
+            .and_then(|dir| set_agy_archived(&dir, &id, archived).ok())
+            .unwrap_or(false),
+        "claude" => claude_desktop_dir(db)
+            .is_some_and(|dir| set_claude_desktop_archived(&dir, &id, archived)),
+        _ => false,
+    };
+    if !archived || !native {
+        let key = format!("{source}:{id}");
+        settings::update(db.settings_path()?, |settings| {
+            let mut ids: Vec<String> = settings["sessionIgnored"]
+                .as_array()
+                .map(|v| v.iter().map(trame_core::js_string).collect())
+                .unwrap_or_default();
+            ids.retain(|s| s != &key);
+            if archived {
+                ids.push(key);
+            }
+            settings["sessionIgnored"] = json!(ids);
+            Ok(())
+        })?;
+    }
+    Ok(json!({ "ignored": archived }))
 }
 fn import(db: &mut Db, body: &Value) -> Result<Value> {
     let items = body["items"].as_array().cloned().unwrap_or_default();
@@ -674,9 +1053,7 @@ pub fn handle(
     }
     Some((|| {
         let result = match (method, path) {
-            ("POST", "/api/import/claude/ignore") => {
-                set_flag(db, body, "sessionIgnored", "ignored")?
-            }
+            ("POST", "/api/import/claude/ignore") => set_archived(db, body)?,
             ("POST", "/api/import/claude/star") => set_flag(db, body, "sessionStarred", "starred")?,
             ("POST", "/api/import/claude") => import(db, body)?,
             (_, "/api/import/claude/tail") => {

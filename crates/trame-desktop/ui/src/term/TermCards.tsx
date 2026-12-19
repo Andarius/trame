@@ -4,11 +4,12 @@
 // Adapted from Trame app/web/src/term/TermCards.tsx (licenses/trame-MIT.txt).
 
 import { useEffect, useRef, useState } from "react";
-import { type BoardData, type BoardPage, type ClaudeSession, moveCardToProject } from "../api";
+import { type BoardData, type BoardPage, type ClaudeSession, moveCardToProject, type SessionSource } from "../api";
 import { PageIcon, pageGlyph } from "../sessions/session-chips";
 import { type HostRef, useView } from "../reconciler";
 import { useRefreshAt } from "../app/clock";
 import { RecentList } from "../agents/RecentList";
+import { archiveSession } from "../agents/scan";
 import { deleteRun, runToTerminal, terminalToRun, useAgentRuns } from "../agents/agent-run";
 import type { RunSummary } from "../agents/agent-run-state";
 import { AccountDot } from "../agents/claude-accounts";
@@ -16,7 +17,7 @@ import { type AgentPresence, type Live } from "../agents/presence";
 import { GroupMenu } from "./GroupMenu";
 import { Elapsed } from "../app/WorkingNow";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
-import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, HandoffIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TerminalIcon } from "../ui/icons";
+import { AgentViewIcon, ArchiveIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, HandoffIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TerminalIcon } from "../ui/icons";
 import { fmtMem } from "../ui/ui";
 import Icon from "../components/lucide";
 import { AgentIcon, appConfirm, EntityIcon, MenuRow, Popover, PresenceDot, SECTION_LABEL } from "./controls";
@@ -307,7 +308,20 @@ export function TermCards(
     if (!(await appConfirm("Close this shell? The agent running in it stops.", "Close", win))) return;
     await closeTerminal(term);
   };
-  const STAY = "Claude conversations stay in Recent, to resume.";
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const archiveSource = (agent: string): SessionSource | null =>
+    agent === "claude" || agent === "codex" || agent === "agy" || agent === "vibe" ? agent : null;
+  const closeAndArchiveShell = async (x: Pick<TermSession, "term" | "id" | "agent" | "asleep">) => {
+    const source = archiveSource(x.agent);
+    if (!source || !UUID_RE.test(x.id)) return;
+    const msg = x.asleep
+      ? "Close and archive this agent? The conversation leaves Recent (still in All sessions)."
+      : "Close and archive this shell? The agent stops and the conversation leaves Recent (still in All sessions).";
+    if (!(await appConfirm(msg, "Archive", win))) return;
+    await closeTerminal(x.term);
+    await archiveSession({ claudeId: x.id, source }, true).catch((e: Error) => setLaunchError(e.message));
+  };
+  const STAY = "Conversations stay in Recent, to resume.";
   const plural = (n: number) => (n === 1 ? "agent" : "agents");
   const agentsN = (n: number) => `${n} ${plural(n)}`;
   const sessionOf = new Map(termSessions.map((x) => [x.term, x]));
@@ -564,6 +578,7 @@ export function TermCards(
               onSuspend={() => void suspendTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
               onResume={() => void resumeTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
               onRestart={x.agent === "agy" ? () => (setMenu(key), setRestartFor(key)) : undefined}
+              onArchive={archiveSource(x.agent) && UUID_RE.test(x.id) ? () => void closeAndArchiveShell(x) : undefined}
               onClose={() => void closeShell(x.term)}
             />
           </Popover>
@@ -630,6 +645,22 @@ export function TermCards(
         group: 0,
         title: working ? "let it finish first" : "stop this run and resume the same conversation in a Trame shell",
       },
+      ...(archiveSource(x.agent) && UUID_RE.test(x.id)
+        ? [{
+          id: "archive",
+          label: "Close & archive",
+          icon: <ArchiveIcon />,
+          run: () => {
+            const source = archiveSource(x.agent)!;
+            void deleteRun(id)
+              .then(() => archiveSession({ claudeId: x.id, source }, true))
+              .catch((e: Error) => setLaunchError(e.message));
+          },
+          tone: "danger" as const,
+          group: 1,
+          title: "stop the run and archive its conversation (leaves Recent; still in All sessions)",
+        }]
+        : []),
       {
         id: "close",
         label: "Close run",
@@ -988,7 +1019,7 @@ export function TermCards(
         <button
           type="button"
           onClick={() => void closeShells(xs.map((x) => x.term))}
-          title="close these agents: Claude conversations stay in Recent"
+          title="close these agents: conversations stay in Recent"
           className="shrink-0 rounded px-1 text-[11px] text-ink-faint opacity-0 hover:bg-active-row hover:text-ink focus-visible:opacity-100 group-hover/older:opacity-100"
         >
           Close all
@@ -1478,7 +1509,7 @@ const STATE_LABEL: Record<MenuState, string> = { idle: "Idle", working: "Working
 const STATE_DOT: Record<MenuState, string> = { idle: "bg-ink-faint", working: "bg-live", waiting: "bg-wait", suspended: "border border-dashed border-ink-faint", asleep: "border border-dashed border-ink-faint" };
 
 // an agent row's right-click menu: its state and memory, then workspace, conversation and process actions
-export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onHandoff, onAgentView, onStop, onSuspend, onResume, onRestart, onClose, keys }: {
+export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onHandoff, onAgentView, onStop, onSuspend, onResume, onRestart, onArchive, onClose, keys }: {
   x: Pick<TermSession, "rss">;
   state: MenuState;
   since: string | null;
@@ -1493,6 +1524,7 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
   onSuspend: () => void;
   onResume: () => void;
   onRestart?: () => void; // Gemini: pick its flags, then stop it and start it again
+  onArchive?: () => void;
   onClose: () => void;
   keys?: boolean;
 }) {
@@ -1557,6 +1589,18 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
       },
     ...(onRestart && !asleep
       ? [{ id: "restart", label: "Restart with…", icon: <RestartIcon />, combo: { key: "r", label: "R" }, run: onRestart, group: 2, title: "stop it, even mid-turn, and start it again on this conversation: sandbox, skip permissions" }]
+      : []),
+    ...(onArchive
+      ? [{
+        id: "archive",
+        label: "Close & archive",
+        icon: <ArchiveIcon />,
+        combo: { key: "a", shift: true, label: "⇧A" },
+        run: onArchive,
+        tone: "danger" as const,
+        group: 2,
+        title: "close the shell and archive this conversation (leaves Recent; still in All sessions)",
+      }]
       : []),
     { id: "close", label: "Close shell", icon: <CloseIcon />, combo: { key: "w", mod: true, label: `${MOD}W` }, run: onClose, tone: "danger", group: 2 },
   ];

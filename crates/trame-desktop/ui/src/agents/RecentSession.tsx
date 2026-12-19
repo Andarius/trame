@@ -12,6 +12,7 @@ import { AgentHistory } from "./AgentHistory";
 import { ResumeButton } from "./AgentSessions";
 import { AccountDot, AccountTag } from "./claude-accounts";
 import { agentLabel, useResumeMode } from "./resume-modes";
+import { archiveSession } from "./scan";
 
 const VIEW_CODEC = enumCodec<"summary" | "history">(["summary", "history"]);
 
@@ -33,6 +34,8 @@ export function RecentSession(
   const [tail, setTail] = useState<{ steps: TailStep[]; more: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [archived, setArchived] = useState(session.ignored);
+  useEffect(() => setArchived(session.ignored), [session.claudeId, session.ignored]);
   useEffect(() => {
     let live = true;
     setTail(null);
@@ -46,7 +49,7 @@ export function RecentSession(
     };
   }, [session.source, session.claudeId]);
   const card = board?.sessions.find((s) => s.id === session.claudeId || s.claude_id === session.claudeId);
-  const agent = session.source === "codex" ? "codex" : "claude";
+  const agent = session.source === "codex" ? "codex" : session.source === "agy" ? "agy" : "claude";
   // open in another terminal: resuming beside it would fork the conversation, so it moves here instead
   const elsewhere = !!session.live && session.live.kind !== "bg" && session.source !== "codex";
   const resume = async () => {
@@ -56,6 +59,10 @@ export function RecentSession(
         if (info) onResumed(info.id);
         return;
       }
+      if (session.source === "codex" && archived) {
+        await archiveSession(session, false);
+        setArchived(false);
+      }
       const info = await openTerminal({
         cwd: session.repoPath,
         command: agentCmd(session),
@@ -64,6 +71,16 @@ export function RecentSession(
       });
       onResumed(info.id);
     } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const toggleArchive = async () => {
+    const next = !archived;
+    setArchived(next);
+    try {
+      await archiveSession(session, next);
+    } catch (e) {
+      setArchived(!next);
       setError(e instanceof Error ? e.message : String(e));
     }
   };
@@ -121,6 +138,9 @@ export function RecentSession(
       )}
       <ResumeButton session={session} card={card?.id} onCopied={() => setCopied(true)} onResumed={onResumed} modePick={modePick} />
       <button type="button" className={btn} onClick={() => void copy()}>{copied ? "Copied" : "Copy command"}</button>
+      <button type="button" id="recent-archive-toggle" className={btn} onClick={() => void toggleArchive()}>
+        {archived ? "Unarchive" : "Archive"}
+      </button>
     </>
   );
   const views = (

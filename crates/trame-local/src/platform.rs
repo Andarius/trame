@@ -489,6 +489,9 @@ fn resume(db: &mut Db, root: Option<&Path>, body: &Value) -> Result<(u16, Value)
         result["launched"] = json!(false);
         return Ok((200, result));
     }
+    if agent == "codex" && fresh.is_none() {
+        crate::imports::ensure_codex_unarchived(db, &cid);
+    }
     if mode == "desktop" && agent == "agy" {
         result["ok"] = json!(false);
         result["launched"] = json!(false);
