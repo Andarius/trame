@@ -22,7 +22,8 @@ const resetsIn = (at: number | null) => {
   const d = Math.floor(min / 1440), h = Math.floor((min % 1440) / 60);
   return `resets in ${d ? `${d} d ${h} h` : h ? `${h} h ${min % 60} min` : `${min} min`}`;
 };
-const toolName = (tool: string) => tool.charAt(0).toUpperCase() + tool.slice(1);
+// "glm" is an acronym; the others read as names
+const toolName = (tool: string) => (tool === "glm" ? "GLM" : tool.charAt(0).toUpperCase() + tool.slice(1));
 const tone = (used: number) => (used >= 95 ? "text-blocked" : used >= 80 ? "text-wait" : "text-ink-muted");
 
 // the Terminals column's footer: each tool's most-used plan window, this host and the others syncing with it
