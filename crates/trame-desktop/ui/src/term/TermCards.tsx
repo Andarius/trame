@@ -341,16 +341,33 @@ export function TermCards(
     await Promise.all(ids.map((id) => (isRun(id) ? deleteRun(id.slice(RUN.length)) : closeTerminal(id))));
   };
   // a header's right-click menu: close the sleeping agents under it, or all of them
+  // one failure (an agent that cannot be suspended) doesn't stop the others
+  const suspendAll = async (terms: string[]) => {
+    const failed = (await Promise.allSettled(terms.map(suspendTerminal))).find((r) => r.status === "rejected");
+    if (failed) setLaunchError(String((failed as PromiseRejectedResult).reason?.message ?? failed));
+  };
   const closeAgentsMenu = (xs: TermSession[], where = "") => {
     const sleeping = xs.filter((x) => x.asleep).map((x) => x.term);
     const engaged = xs.filter((x) => x.busy || x.waiting).length;
+    // awake agents not working nor waiting on you: stopped to free memory, each resumes when its tab is opened
+    const idle = xs.filter((x) => !isRun(x.term) && !x.asleep && !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working");
+    const rss = idle.reduce((sum, x) => sum + (x.rss ?? 0), 0);
     const items: ActionItem[] = [
+      {
+        id: "suspend-idle",
+        label: `Suspend idle agents${idle.length ? ` (${idle.length})` : ""}`,
+        icon: <MoonIcon />,
+        run: idle.length ? () => void suspendAll(idle.map((x) => x.term)) : undefined,
+        saves: rss > 0 ? `−${fmtMem(rss)}` : undefined,
+        group: 0,
+        title: "stop the agents not working nor waiting on you to free their memory; each resumes when its tab is opened",
+      },
       {
         id: "close-sleeping",
         label: `Close sleeping agents${sleeping.length ? ` (${sleeping.length})` : ""}`,
         icon: <MoonIcon />,
         run: sleeping.length ? () => void closeShells(sleeping, `Close the ${sleeping.length} sleeping ${plural(sleeping.length)}${where}? ${STAY}`) : undefined,
-        group: 0,
+        group: 1,
         title: "close the shells of suspended agents and of those not resumed since launch",
       },
       {
@@ -363,7 +380,7 @@ export function TermCards(
           } ${STAY}`)
           : undefined,
         tone: "danger",
-        group: 1,
+        group: 2,
         title: "close their shells; running agents stop",
       },
     ];
