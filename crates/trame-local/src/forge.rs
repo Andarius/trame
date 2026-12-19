@@ -356,7 +356,7 @@ fn pr_view(key: &str, target: Option<&str>, cwd: Option<&str>) -> Value {
             return value.clone();
         }
     }
-    let fields = "number,title,url,state,isDraft,headRefName,baseRefName,additions,deletions,statusCheckRollup";
+    let fields = "number,title,url,state,isDraft,headRefName,baseRefName,additions,deletions,statusCheckRollup,author";
     let mut args = vec!["pr", "view"];
     args.extend(target);
     args.extend(["--json", fields]);
@@ -368,6 +368,7 @@ fn pr_view(key: &str, target: Option<&str>, cwd: Option<&str>) -> Value {
                 "draft": pr["isDraft"], "head": pr["headRefName"], "base": pr["baseRefName"],
                 "additions": pr["additions"], "deletions": pr["deletions"],
                 "checks": checks(&pr["statusCheckRollup"]),
+                "author": author(&pr["author"]),
             })
         });
     cache
@@ -375,6 +376,16 @@ fn pr_view(key: &str, target: Option<&str>, cwd: Option<&str>) -> Value {
         .unwrap()
         .insert(key.to_owned(), (Instant::now(), value.clone()));
     value
+}
+
+/// `gh`'s PR author as `{login, avatar}`; a bot (`app/…`) has no avatar URL, an unknown author is null.
+fn author(author: &Value) -> Value {
+    let Some(login) = author["login"].as_str().filter(|l| !l.is_empty()) else {
+        return Value::Null;
+    };
+    let bot = author["is_bot"].as_bool().unwrap_or(false) || login.contains('/');
+    let avatar = (!bot).then(|| format!("https://github.com/{login}.png?size=48"));
+    json!({"login": login, "avatar": avatar})
 }
 
 /// `gh`'s status check rollup as `{name, state: done|failed|running|skipped, seconds}`: check runs and commit statuses.
@@ -472,6 +483,23 @@ pub fn pr_info(url: &str, offline: bool) -> Value {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn author_has_an_avatar_unless_a_bot() {
+        for (input, expected) in [
+            (
+                json!({"login": "octo", "is_bot": false}),
+                json!({"login": "octo", "avatar": "https://github.com/octo.png?size=48"}),
+            ),
+            (
+                json!({"login": "app/renovate", "is_bot": true}),
+                json!({"login": "app/renovate", "avatar": null}),
+            ),
+            (Value::Null, Value::Null),
+        ] {
+            assert_eq!(author(&input), expected);
+        }
+    }
+
     #[test]
     fn pr_links_are_the_newest_distinct_github_prs() {
         let text = r#"opened https://github.com/acme/web/pull/12 then https://github.com/acme/api/pull/7,

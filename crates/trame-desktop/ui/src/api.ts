@@ -456,6 +456,7 @@ export type BranchPr = {
   additions: number;
   deletions: number;
   checks: PrCheck[];
+  author?: { login: string; avatar: string | null } | null;
 };
 export const branchPr = (cwd: string) =>
   post("/api/pr-branch", { cwd })
