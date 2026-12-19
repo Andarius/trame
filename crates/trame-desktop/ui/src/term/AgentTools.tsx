@@ -573,6 +573,7 @@ function PrCard({ pr }: { pr: BranchPr }) {
       <div className="flex flex-row items-start gap-2 text-[12px]">
         <span className="mt-px"><ForgeMark url={pr.url} size={13} /></span>
         <span className="min-w-0 flex-1 font-medium text-ink">#{pr.number} {pr.title}</span>
+        <PrAuthor pr={pr} size={16} />
         <PrStatePill pr={pr} />
       </div>
       <div className="flex flex-row items-center gap-1.5 pl-[21px] font-mono text-[10.5px] text-ink-faint">
@@ -611,6 +612,18 @@ function PrStatePill({ pr }: { pr: BranchPr }) {
   const state = prState(pr);
   const color = PR_STATE_COLOR[state];
   return <Pill style={{ color, borderColor: color }}>{state}</Pill>;
+}
+
+// the PR author's avatar, or the login's initial for a bot or when the image can't load
+function PrAuthor({ pr, size }: { pr: BranchPr; size: number }) {
+  const a = pr.author;
+  if (!a) return null;
+  const name = a.login.replace(/^app\//, "");
+  return (
+    <span title={`by ${name}`} className="flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-chipline text-[9px] font-semibold text-ink-soft" style={{ width: size, height: size }}>
+      {a.avatar ? <img src={a.avatar} alt={name.charAt(0).toUpperCase()} className="rounded-full object-cover" style={{ width: size, height: size }} /> : name.charAt(0).toUpperCase()}
+    </span>
+  );
 }
 
 // one chip per state the PRs are in, with its count; a click shows only that state, again shows them all
@@ -653,6 +666,7 @@ function PrRow({ pr }: { pr: BranchPr }) {
         <ForgeMark url={pr.url} size={12} />
         <span className="shrink-0 font-mono text-[11px] text-ink-soft">#{pr.number}</span>
         <span className="min-w-0 flex-1 truncate text-ink">{pr.title}</span>
+        <PrAuthor pr={pr} size={14} />
         <PrStatePill pr={pr} />
         {pr.checks.length > 0 && <span className={`shrink-0 font-mono text-[10.5px] ${ciTone(pr)}`}>{passed}/{pr.checks.length}</span>}
       </div>
