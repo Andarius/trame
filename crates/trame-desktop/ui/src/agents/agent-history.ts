@@ -90,7 +90,7 @@ export function finalReply(turn: Turn): Keyed | null {
   return null;
 }
 
-const lines = (s: string, sign: DiffLine["sign"]) => (s ? s.replace(/\n$/, "").split("\n").map((text) => ({ sign, text })) : []);
+export const diffLines = (s: string, sign: DiffLine["sign"]) => (s ? s.replace(/\n$/, "").split("\n").map((text) => ({ sign, text })) : []);
 
 // Codex patches: `*** Update File: path` sections of `+`/`-` lines
 function patchDiffs(patch: string): FileDiff[] {
@@ -111,13 +111,13 @@ export function toolDiffs(tool: Tool): FileDiff[] | null {
   const file = str(input.file_path) ?? str(input.notebook_path) ?? "";
   if (name === "Edit" || name === "NotebookEdit") {
     const o = str(input.old_string) ?? "", n = str(input.new_string) ?? str(input.new_source) ?? "";
-    return [{ file, lines: [...lines(o, "-"), ...lines(n, "+")] }];
+    return [{ file, lines: [...diffLines(o, "-"), ...diffLines(n, "+")] }];
   }
   if (name === "MultiEdit" && Array.isArray(input.edits)) {
     const edits = input.edits as Record<string, unknown>[];
-    return [{ file, lines: edits.flatMap((e) => [...lines(str(e.old_string) ?? "", "-"), ...lines(str(e.new_string) ?? "", "+")]) }];
+    return [{ file, lines: edits.flatMap((e) => [...diffLines(str(e.old_string) ?? "", "-"), ...diffLines(str(e.new_string) ?? "", "+")]) }];
   }
-  if (name === "Write") return [{ file, lines: lines(str(input.content) ?? "", "+") }];
+  if (name === "Write") return [{ file, lines: diffLines(str(input.content) ?? "", "+") }];
   const cmd = input.command;
   const patch = name === "apply_patch"
     ? str(input.input) ?? str(input.patch)

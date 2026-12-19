@@ -6,6 +6,7 @@ import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo,
 import { type HistoryPage, transcriptHistory } from "../api";
 import type { HostRef } from "../reconciler";
 import { SECTION_LABEL } from "../term/controls";
+import { questionsFrom } from "./agent-question";
 import { TurnMarkIcon } from "../ui/icons";
 import { BOOL_CODEC, useLocalStorage } from "../term/preferences";
 import {
@@ -386,6 +387,26 @@ export function Reply({ text, truncated, strong }: { text: string; truncated: bo
 
 // `● Edit(total.ts)` with a one-line gist under it; the whole call opens on click
 export function ToolLine({ tool, result, diffOpen }: { tool: Tool; result?: Result; diffOpen?: boolean }) {
+  if (tool.name === "AskUserQuestion" || tool.name === "request_user_input") {
+    const questions = questionsFrom(tool.input);
+    if (questions.length) {
+      return (
+        <Fold summary={
+          <span className="flex flex-row items-center gap-2 font-sans">
+            <span className="shrink-0 text-ink-muted">{!result ? "Question" : result.error ? "Skipped" : "Answered"}</span>
+            <span className="min-w-0 truncate text-ink-soft">{questions.map((q) => q.question).join(" · ")}</span>
+          </span>
+        }>
+          <div className={`flex flex-col gap-1 ${INDENT}`}>
+            {questions.map((q, i) => (
+              <span key={i} className="whitespace-pre-wrap">{q.question} {q.options.map((o) => o.label).join(" · ")}</span>
+            ))}
+            {result && <span className="max-h-64 overflow-auto whitespace-pre-wrap text-[11px] text-ink-muted">{result.text}</span>}
+          </div>
+        </Fold>
+      );
+    }
+  }
   const diffs = toolDiffs(tool);
   const arg = toolArg(tool);
   const tone = !result ? "text-wait" : result.error ? "text-blocked" : "text-active";

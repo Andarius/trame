@@ -28,6 +28,7 @@ import {
   useAgentRun,
 } from "./agent-run";
 import { Diffs, HistoryRail, jumpTo, type Pin, pinOnScroll, resultsOf, ToolInput, type TurnRefs, TurnView } from "./AgentHistory";
+import { QuestionCard } from "./QuestionCard";
 import { AccountDot, AccountTag } from "./claude-accounts";
 
 const STATUS: Record<RunStatus, { label: string; tone: string }> = {
@@ -54,7 +55,11 @@ export const AgentView = memo(function AgentView(
     () => (state?.items ?? []).map((item, i) => ({ key: (state?.droppedItems ?? 0) + i, item })),
     [state?.items, state?.droppedItems],
   );
-  const turns = useMemo(() => toTurns(items), [items]);
+  const turns = useMemo(() => {
+    // The pending question already has an interactive row below the transcript.
+    const pending = state?.interactions.filter((x) => x.kind === "question").map((x) => x.toolUseId);
+    return toTurns(pending?.length ? items.filter(({ item }) => item.kind !== "tool" || !pending.includes(item.id)) : items);
+  }, [items, state?.interactions]);
   const results = useMemo(() => resultsOf(items), [items]);
   const scroller = useRef<HostRef>(null);
   const turnRefs = useRef<TurnRefs>(new Map());
@@ -105,6 +110,7 @@ export const AgentView = memo(function AgentView(
   }
   if (!state) return <span className="px-8 py-7 text-[12.5px] text-ink-faint">connecting to the agent…</span>;
 
+  const asking = state.interactions.some((x) => x.kind === "question");
   const busy = state.status === "busy" || state.status === "interrupting";
   const ended = state.status === "stopped" || state.status === "failed";
   const folder = state.cwd.split("/").pop() || state.cwd;
@@ -206,7 +212,7 @@ export const AgentView = memo(function AgentView(
                   turn={t}
                   results={results}
                   refs={turnRefs.current}
-                  working={busy && i === turns.length - 1 && !finalReply(t)}
+                  working={busy && !asking && i === turns.length - 1 && !finalReply(t)}
                 />
               ))}
               {state.partial && (
@@ -237,6 +243,7 @@ export const AgentView = memo(function AgentView(
             onInterrupt={interrupt}
             onCycleMode={cycleMode}
             watching={!!remote}
+            asking={asking}
           />
         </div>
         <HistoryRail
@@ -259,7 +266,8 @@ const PAD = 8;
 
 // The textarea keeps its own state so streaming renders never touch what is being typed.
 const Composer = memo(function Composer(
-  { bar, who, commands, ready, active, stopped, canResume, busy, onSend, onInterrupt, onCycleMode, watching }: {
+  { bar, who, commands, ready, active, stopped, canResume, busy, onSend, onInterrupt, onCycleMode, watching, asking }: {
+    asking: boolean;
     bar: ReactNode;
     // a run on another machine: its status line only, nothing to type or stop
     watching?: boolean;
@@ -282,8 +290,8 @@ const Composer = memo(function Composer(
   const commandDraft = ready && text.startsWith("/") && !/\s/.test(text);
   const matches = commandDraft ? commands?.filter(({ name }) => name.startsWith(text.slice(1))) : undefined;
   useEffect(() => {
-    if (ready && active) box.current?.focus();
-  }, [ready, active]);
+    if (ready && active && !asking) box.current?.focus();
+  }, [ready, active, asking]);
   const submit = async () => {
     if (!ready || sending || !text.trim()) return;
     setSending(true);
@@ -292,7 +300,18 @@ const Composer = memo(function Composer(
     if (r.accepted) setText("");
   };
   const rows = Math.min(8, Math.max(1, text.split("\n").length));
-  if (watching) return <div className="flex shrink-0 flex-row items-center gap-0.5 px-5 pb-3 pt-2">{bar}</div>;
+  if (watching || asking) {
+    return (
+      <div className="flex shrink-0 flex-row items-center gap-0.5 px-5 pb-3 pt-2">
+        {bar}
+        {!watching && busy && (
+          <button type="button" id="agent-stop" className="ml-auto text-[12px] text-ink-muted hover:text-blocked" onClick={onInterrupt}>
+            Stop turn
+          </button>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="flex shrink-0 flex-col px-4 pb-3 pt-2">
       {!!matches?.length && (
@@ -388,7 +407,12 @@ function InteractionCard(
   const [message, setMessage] = useState("");
   const answer = (decision: string, extra: Record<string, unknown> = {}) =>
     void send("answer", { requestId: x.requestId, decision, message, ...extra });
-  if (x.kind === "question") return <QuestionCard x={x} disabled={disabled} send={send} />;
+  if (x.kind === "question") {
+    return (
+      <QuestionCard request={x} disabled={disabled}
+        onReply={(decision, answers) => send("answer", { requestId: x.requestId, decision, answers })} />
+    );
+  }
   if (x.kind === "plan") {
     return (
       <div id={`agent-interaction-${x.requestId}`} className={card}>
@@ -443,72 +467,6 @@ function InteractionCard(
         )}
         <button type="button" id="agent-deny" className={btn} disabled={disabled} onClick={() => answer("deny")}>
           {x.decisionLabels?.deny || "Deny"}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-type Question = { question: string; header?: string; multiSelect?: boolean; options?: { label: string; description?: string }[] };
-
-function QuestionCard({ x, disabled, send }: { x: Interaction; disabled: boolean; send: Send }) {
-  const questions = (Array.isArray(x.input.questions) ? x.input.questions : []) as Question[];
-  const [picked, setPicked] = useState<Record<string, string[]>>({});
-  const [other, setOther] = useState<Record<string, string>>({});
-  const toggle = (q: Question, label: string) =>
-    setPicked((p) => {
-      const cur = p[q.question] ?? [];
-      const next = q.multiSelect ? (cur.includes(label) ? cur.filter((l) => l !== label) : [...cur, label]) : [label];
-      return { ...p, [q.question]: next };
-    });
-  const answers = Object.fromEntries(
-    questions.map((q) => [q.question, [...(picked[q.question] ?? []), ...(other[q.question]?.trim() ? [other[q.question].trim()] : [])].join(", ")]),
-  );
-  const complete = questions.every((q) => answers[q.question]);
-  return (
-    <div id={`agent-interaction-${x.requestId}`} className={card}>
-      {questions.map((q, qi) => (
-        <div key={q.question} className="flex flex-col gap-1.5">
-          {q.header && <div className={SECTION_LABEL}>{q.header.toUpperCase()}</div>}
-          <span>{q.question}</span>
-          <div className="flex flex-row flex-wrap gap-1.5">
-            {(q.options ?? []).map((o, oi) => {
-              const on = picked[q.question]?.includes(o.label);
-              return (
-                <button
-                  key={o.label}
-                  id={`agent-option-${qi}-${oi}`}
-                  type="button"
-                  title={o.description}
-                  aria-pressed={on}
-                  className={`rounded-md border px-2.5 py-1 text-[12px] ${on ? "border-copper bg-copper/15 text-ink" : "border-line text-ink-soft hover:text-ink"}`}
-                  onClick={() => toggle(q, o.label)}
-                >
-                  {o.label}
-                </button>
-              );
-            })}
-            <input
-              className={`min-w-40 flex-1 ${field}`}
-              placeholder="Other…"
-              value={other[q.question] ?? ""}
-              onChange={(e) => setOther((o) => ({ ...o, [q.question]: e.target.value }))}
-            />
-          </div>
-        </div>
-      ))}
-      <div className="flex flex-row gap-2">
-        <button
-          type="button"
-          id="agent-answer"
-          className={`${btn} border-copper/60 bg-copper/10 text-ink`}
-          disabled={disabled || !complete}
-          onClick={() => void send("answer", { requestId: x.requestId, decision: "answer", answers })}
-        >
-          Answer
-        </button>
-        <button type="button" className={btn} disabled={disabled} onClick={() => void send("answer", { requestId: x.requestId, decision: "deny" })}>
-          Skip
         </button>
       </div>
     </div>
@@ -601,7 +559,9 @@ function RunBar(
       </button>
     </span>
   );
-  const status = STATUS[state.status];
+  const status = state.interactions.some((x) => x.kind === "question")
+    ? { label: "awaiting reply", tone: "text-wait" }
+    : STATUS[state.status];
   return (
     <>
       <span className="flex min-w-0 flex-row items-center gap-1.5 text-[12px]" title={state.cwd}>
