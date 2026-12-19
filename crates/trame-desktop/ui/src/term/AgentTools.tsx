@@ -21,7 +21,7 @@ import { BOOL_CODEC, enumCodec, useLocalStorage } from "./preferences";
 import { forkCommand } from "./shell-quote";
 import { liveCwd, revealTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 import { ADVISOR_HARNESS, ForkState } from "./TermCards";
-import { ForgeMark, isGitLab } from "./LinkPreview";
+import { ForgeMark, isGitLab, PR_STATE_COLOR } from "./LinkPreview";
 
 // the tool windows of the Terminals view's right stripe
 export const TOOLS = ["followups", "runs", "pr", "card", "session"] as const;
@@ -543,15 +543,22 @@ export function PrPanel({ x, pr, onClose }: { x: TermSession; pr: BranchPr | nul
     </IconButton>
   );
   const Card = compact ? PrRow : PrCard;
+  const [filter, setFilter] = useLocalStorage<PrFilter>("trame:prFilter", "all", PR_FILTER_CODEC);
+  const all = pr ? [pr, ...linked] : linked;
+  // a filter whose PRs are all gone shows them all again
+  const active = filter !== "all" && all.some((p) => prState(p) === filter) ? filter : "all";
+  const shown = (p: BranchPr) => active === "all" || prState(p) === active;
+  const rest = linked.filter(shown);
   return (
     <ToolWindow label="PR and CI" title="PR & CI" count={pr && pr.checks.length > 0 && <Pill tone={tone}>{`CI ${passed}/${pr.checks.length}`}</Pill>} actions={toggle} x={x} onClose={onClose}>
+      {all.length > 1 && <PrFilters prs={all} filter={active} onFilter={setFilter} />}
       {pr
-        ? <Card pr={pr} />
+        ? shown(pr) && <Card pr={pr} />
         : <span className="px-1 py-2 text-[12px] text-ink-muted">No pull request for this agent's branch.</span>}
-      {linked.length > 0 && (
+      {rest.length > 0 && (
         <>
           <div className={`px-1 pb-1 pt-3 uppercase ${FIELD_LABEL}`}>From this session</div>
-          <div className={`flex flex-col ${compact ? "gap-1" : "gap-2"}`}>{linked.map((p) => <Card key={p.url} pr={p} />)}</div>
+          <div className={`flex flex-col ${compact ? "gap-1" : "gap-2"}`}>{rest.map((p) => <Card key={p.url} pr={p} />)}</div>
         </>
       )}
     </ToolWindow>
@@ -566,7 +573,7 @@ function PrCard({ pr }: { pr: BranchPr }) {
       <div className="flex flex-row items-start gap-2 text-[12px]">
         <span className="mt-px"><ForgeMark url={pr.url} size={13} /></span>
         <span className="min-w-0 flex-1 font-medium text-ink">#{pr.number} {pr.title}</span>
-        {(pr.draft || pr.state !== "OPEN") && <Pill>{pr.draft ? "draft" : pr.state.toLowerCase()}</Pill>}
+        <PrStatePill pr={pr} />
       </div>
       <div className="flex flex-row items-center gap-1.5 pl-[21px] font-mono text-[10.5px] text-ink-faint">
         <BranchIcon size={11} />
@@ -593,6 +600,43 @@ function PrCard({ pr }: { pr: BranchPr }) {
   );
 }
 
+const PR_FILTERS = ["all", "open", "draft", "merged", "closed"] as const;
+type PrFilter = typeof PR_FILTERS[number];
+const PR_FILTER_CODEC = enumCodec(PR_FILTERS);
+const prState = (pr: BranchPr): Exclude<PrFilter, "all"> =>
+  pr.draft && pr.state === "OPEN" ? "draft" : pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : "open";
+
+// a PR's state in its color, as the link preview shows it: open green, draft grey, merged purple, closed red
+function PrStatePill({ pr }: { pr: BranchPr }) {
+  const state = prState(pr);
+  const color = PR_STATE_COLOR[state];
+  return <Pill style={{ color, borderColor: color }}>{state}</Pill>;
+}
+
+// one chip per state the PRs are in, with its count; a click shows only that state, again shows them all
+function PrFilters({ prs, filter, onFilter }: { prs: BranchPr[]; filter: PrFilter; onFilter: (f: PrFilter) => void }) {
+  const count = (f: PrFilter) => f === "all" ? prs.length : prs.filter((p) => prState(p) === f).length;
+  return (
+    <div className="flex flex-row flex-wrap items-center gap-1 px-1 pb-2 text-[10.5px]">
+      {PR_FILTERS.filter((f) => count(f) > 0).map((f) => (
+        <button
+          key={f}
+          id={`pr-filter-${f}`}
+          type="button"
+          onClick={() => onFilter(filter === f ? "all" : f)}
+          className={`flex flex-row items-center gap-1 rounded-full border px-1.5 leading-[18px] ${
+            filter === f ? "border-ink-faint bg-tab-active text-ink" : "border-chipline text-ink-soft hover:text-ink"
+          }`}
+        >
+          {f !== "all" && <span className="size-[6px] rounded-full" style={{ backgroundColor: PR_STATE_COLOR[f] }} />}
+          <span>{f}</span>
+          <span className="font-semibold text-ink">{count(f)}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 const forgeName = (url: string) => isGitLab(url) ? "GitLab" : url.includes("github.") ? "GitHub" : "the forge";
 
 // a PR on one line, its failing or running checks under it; a click opens it in the browser
@@ -609,7 +653,7 @@ function PrRow({ pr }: { pr: BranchPr }) {
         <ForgeMark url={pr.url} size={12} />
         <span className="shrink-0 font-mono text-[11px] text-ink-soft">#{pr.number}</span>
         <span className="min-w-0 flex-1 truncate text-ink">{pr.title}</span>
-        {(pr.draft || pr.state !== "OPEN") && <Pill>{pr.draft ? "draft" : pr.state.toLowerCase()}</Pill>}
+        <PrStatePill pr={pr} />
         {pr.checks.length > 0 && <span className={`shrink-0 font-mono text-[10.5px] ${ciTone(pr)}`}>{passed}/{pr.checks.length}</span>}
       </div>
       {open.map((c, i) => (

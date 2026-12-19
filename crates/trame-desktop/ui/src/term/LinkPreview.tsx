@@ -35,7 +35,7 @@ export function Floating({ children }: { children: (view: { width: number; heigh
   );
 }
 
-const PR_STATE_COLOR: Record<string, string> = {
+export const PR_STATE_COLOR: Record<string, string> = {
   open: "#7bd88f",
   draft: "#8b93a3",
   merged: "#b590e7",
