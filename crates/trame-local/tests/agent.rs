@@ -1421,9 +1421,10 @@ fn a_bots_hook_starts_its_runs_up_to_a_cap_and_only_with_its_secret() {
 #[test]
 fn a_bot_start_picks_its_folder_and_agent() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
-    let (claude, codex) = (
+    let (claude, codex, acp) = (
         format!("{dir}/fake-claude.py"),
         format!("{dir}/fake-codex.py"),
+        format!("{dir}/fake-acp.py"),
     );
     let log = trame_local::workspace().join(format!(
         ".scratch/agent-bot-start-{}.log",
@@ -1432,6 +1433,8 @@ fn a_bot_start_picks_its_folder_and_agent() {
     let t = TestDb::with_env(&[
         ("TRAME_CLAUDE_BIN", &claude),
         ("TRAME_CODEX_BIN", &codex),
+        ("TRAME_AGY_BIN", &acp),
+        ("TRAME_VIBE_BIN", &acp),
         ("FAKE_LOG", log.to_str().unwrap()),
     ]);
     let base = t.base_url();
@@ -1477,6 +1480,17 @@ fn a_bot_start_picks_its_folder_and_agent() {
                 .unwrap();
             assert_eq!(patched["cwd"], want, "{body}");
         }
+        for provider in ["agy", "vibe", "pi", "claude"] {
+            let patched: Value = app(http
+                .patch(format!("{bots}/{id}"))
+                .json(&json!({"provider":provider})))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+            assert_eq!(patched["provider"], json!(provider));
+        }
         let hook: Value = app(http.get(format!("{bots}/{id}/hook")))
             .await
             .unwrap()
@@ -1504,6 +1518,11 @@ fn a_bot_start_picks_its_folder_and_agent() {
                 400,
                 "Codex has no permission modes",
             ),
+            (
+                json!({"text":"ping","agent":"agy","mode":"plan"}),
+                400,
+                "this agent has no permission modes",
+            ),
             (json!({"text":"ping","agent":"gpt"}), 400, "unknown agent"),
             (
                 json!({"text":"ping","mode":"yolo"}),
@@ -1523,6 +1542,7 @@ fn a_bot_start_picks_its_folder_and_agent() {
                 .json(&json!({"text":"ping","cwd":elsewhere})))
             .await,
             by_hook(json!({"text":"ping","agent":"codex"})).await,
+            by_hook(json!({"text":"ping","agent":"agy"})).await,
         ] {
             let res = res.unwrap();
             assert_eq!(res.status(), 201);
@@ -1558,6 +1578,7 @@ fn a_bot_start_picks_its_folder_and_agent() {
                 (json!(workspace), json!("claude")),
                 (json!(elsewhere), json!("claude")),
                 (json!(workspace), json!("codex")),
+                (json!(workspace), json!("agy")),
             ]
         );
 

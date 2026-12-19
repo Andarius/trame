@@ -111,6 +111,9 @@ def main() -> None:
                 )
             elif prompt == [{"type": "text", "text": "hold"}]:
                 prompt_permission(32)
+            elif len(prompt) == 1 and prompt[0].get("type") == "text" and prompt[0].get("text", "").startswith("Message from "):
+                update("agent_message_chunk", content={"type": "text", "text": f"echo: {prompt[0]['text']}"})
+                send(id=prompt_id, result={"stopReason": "end_turn"})
             else:
                 raise ValueError(f"unexpected prompt: {prompt}")
         elif method is None and request_id == "read" and message.get("error", {}).get("code") == -32601:

@@ -382,7 +382,7 @@ pub(crate) fn offered_to_slack(db: &mut Db) -> Result<Vec<Bot>> {
 pub(crate) type Routed = (String, String, Option<Provider>);
 
 pub(crate) fn provider(name: &str) -> Option<Provider> {
-    Provider::parse(name).filter(|p| !matches!(p, Provider::Acp(_)))
+    Provider::parse(name)
 }
 
 /// The Slack bot name a mention is for and its task: `name: task` or `name with codex: task` names
@@ -705,6 +705,8 @@ mod tests {
     #[test]
     fn a_task_names_its_bot_before_a_colon_or_not_at_all() {
         let codex = Some(Provider::Codex);
+        let agy = Provider::parse("agy");
+        let vibe = Provider::parse("vibe");
         for (text, want) in [
             ("trame: fix the test", (Some("trame"), None, "fix the test")),
             ("  web-2 :  deploy ", (Some("web-2"), None, "deploy")),
@@ -716,6 +718,12 @@ mod tests {
             (
                 " web  with  claude : go",
                 (Some("web"), Some(Provider::Claude), "go"),
+            ),
+            ("trame with agy: fix", (Some("trame"), agy, "fix")),
+            ("trame with vibe: fix", (Some("trame"), vibe, "fix")),
+            (
+                "trame with pi: fix",
+                (Some("trame"), Some(Provider::Pi), "fix"),
             ),
             ("trame with gpt: fix", (None, None, "trame with gpt: fix")),
             (

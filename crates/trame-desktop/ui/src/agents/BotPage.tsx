@@ -1048,7 +1048,7 @@ function StartedBy({ bot, runs, reload }: { bot: Bot; runs: BotRun[] | null; rel
               </Button>
             </div>
             <div className="mt-1.5">
-              its body may also set <span className="font-mono">"agent"</span> (claude, codex) and <span className="font-mono">"mode"</span>
+              its body may also set <span className="font-mono">"agent"</span> ({AGENTS.join(", ")}) and <span className="font-mono">"mode"</span>
             </div>
             {notice && <div className="mt-1.5 text-ink-muted">{notice}</div>}
             {error && <ErrorNote className="mt-1.5">{error}</ErrorNote>}
