@@ -76,8 +76,8 @@ pub struct Term {
     cwd: String,
     /// The card this shell works for, so the card can list and show its terminals; relinkable.
     card: Mutex<Option<String>>,
-    /// The project a shell without a card was opened for.
-    project: Option<String>,
+    /// The project a shell without a card was opened for; reassignable from the sidebar.
+    project: Mutex<Option<String>>,
     pid: Option<i32>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     // keystrokes go to a writer thread that owns the pty writer; dropping this sends EOF to the shell
@@ -371,7 +371,7 @@ impl Term {
     }
 
     pub(crate) fn summary(&self) -> Value {
-        json!({"id":self.id,"title":self.title,"cwd":self.cwd,"card":*self.card.lock().unwrap(),"project":self.project,"exited":self.exited()})
+        json!({"id":self.id,"title":self.title,"cwd":self.cwd,"card":*self.card.lock().unwrap(),"project":*self.project.lock().unwrap(),"exited":self.exited()})
     }
 }
 
@@ -478,7 +478,7 @@ pub fn spawn(
         title: title.to_owned(),
         cwd: cwd.to_owned(),
         card: Mutex::new(card),
-        project,
+        project: Mutex::new(project),
         pid: child.process_id().and_then(|p| i32::try_from(p).ok()),
         master: Mutex::new(pair.master),
         input,
@@ -997,20 +997,19 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             .unwrap_or_else(|_| json!({"cwd":null,"process":null}));
             json_response(200, now)
         }
-        // link a running shell to a card, or unlink it with `{"card":null}`
+        // link a running shell to a card (`{"card":null}` unlinks), or move it to a project; a key left out is kept
         (Method::PATCH, ["", "api", "term", id]) => {
             let Ok(bytes) = axum::body::to_bytes(req.into_body(), 64 * 1024).await else {
                 return json_response(400, json!({"error":"body unavailable"}));
             };
             let body = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
-            let Ok(card) = card_id(&body["card"]) else {
-                return json_response(400, json!({"error":"card must be a card id"}));
-            };
             let Some(term) = registry().terms.lock().unwrap().get(*id).cloned() else {
                 return json_response(404, json!({"error":"not found"}));
             };
-            *term.card.lock().unwrap() = card;
-            json_response(200, term.summary())
+            match relink(&term, &body) {
+                Ok(()) => json_response(200, term.summary()),
+                Err(e) => json_response(400, json!({"error":e})),
+            }
         }
         // stop the agent's current turn: the Esc key it reads as an interrupt
         (Method::POST, ["", "api", "term", id, "interrupt"]) => {
@@ -1184,7 +1183,28 @@ fn suspend(
     Ok(())
 }
 
-/// A request's `card`: absent or null for none, else a card id.
+/// Sets the `card` and `project` a PATCH names, keeping the other; nothing changes when either is invalid.
+fn relink(term: &Term, body: &Value) -> Result<(), &'static str> {
+    let card = body
+        .get("card")
+        .map(card_id)
+        .transpose()
+        .map_err(|()| "card must be a card id")?;
+    let project = body
+        .get("project")
+        .map(card_id)
+        .transpose()
+        .map_err(|()| "project must be a project id")?;
+    if let Some(card) = card {
+        *term.card.lock().unwrap() = card;
+    }
+    if let Some(project) = project {
+        *term.project.lock().unwrap() = project;
+    }
+    Ok(())
+}
+
+/// A request's `card` or `project`: null for none, else its id.
 fn card_id(value: &Value) -> Result<Option<String>, ()> {
     match value {
         Value::Null => Ok(None),
@@ -2298,7 +2318,7 @@ impl Term {
             Some(command),
             &self.title,
             card,
-            self.project.clone(),
+            self.project.lock().unwrap().clone(),
         )
         .map(|_| ())
     }
@@ -2319,7 +2339,7 @@ pub(crate) async fn fleet_snapshot() -> Vec<Value> {
             let mut v = serde_json::to_value(&r).ok()?;
             v["title"] = json!(t.title);
             v["card"] = json!(*t.card.lock().unwrap());
-            v["project"] = json!(t.project);
+            v["project"] = json!(*t.project.lock().unwrap());
             Some(v)
         })
         .collect()
@@ -3401,7 +3421,7 @@ fn snapshot() -> Vec<Saved> {
                 title: t.title.clone(),
                 cwd,
                 card: t.card.lock().unwrap().clone(),
-                project: t.project.clone(),
+                project: t.project.lock().unwrap().clone(),
                 agent,
             })
         })
@@ -4797,6 +4817,43 @@ mod tests {
         ] {
             assert_eq!(found(f.clone()), Err(err), "{f}");
         }
+    }
+
+    #[test]
+    fn relink_keeps_what_the_patch_leaves_out() {
+        let (card, project) = (
+            "0b9c7c43-5d5f-4a51-9d0e-5c1b2a3d4e5f",
+            "7f0e1c2d-3b4a-4c5d-8e9f-0a1b2c3d4e5f",
+        );
+        let t = super::spawn(None, "/", None, "t", Some(card.into()), None).unwrap();
+        let ids = |t: &super::Term| {
+            (
+                t.card.lock().unwrap().clone(),
+                t.project.lock().unwrap().clone(),
+            )
+        };
+        for (body, ok, want) in [
+            (
+                json!({"project": project}),
+                true,
+                (Some(card), Some(project)),
+            ),
+            (json!({"card": null}), true, (None, Some(project))),
+            (
+                json!({"card": card, "project": "../x"}),
+                false,
+                (None, Some(project)),
+            ),
+            (json!({"project": null}), true, (None, None)),
+        ] {
+            assert_eq!(super::relink(&t, &body).is_ok(), ok, "{body}");
+            assert_eq!(
+                ids(&t),
+                (want.0.map(Into::into), want.1.map(Into::into)),
+                "{body}"
+            );
+        }
+        t.signal(libc::SIGKILL);
     }
 
     #[test]

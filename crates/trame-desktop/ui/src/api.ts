@@ -400,6 +400,11 @@ export const uploadAsset = (file: Blob) =>
 
 export const saveSession = (s: Record<string, unknown>) =>
   post("/api/sessions", s);
+// moves a card to another project (only that field: a stale snapshot never clobbers an agent's edit)
+export const moveCardToProject = (card: { id: string; branch: string | null }, project: string) =>
+  saveSession({ card: card.id, no_event: true, branch: card.branch, client_id: project }).then(jsonOrThrow).then(() =>
+    notifyApiChange(PAGES_CHANGED)
+  );
 // find-or-create the session's spec page (deterministic id server-side)
 export const ensureSpecsPage = (id: string) =>
   post(`/api/sessions/${id}/specs-page`, {}).then((r) =>
