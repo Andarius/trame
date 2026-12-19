@@ -297,6 +297,11 @@ impl Host {
                     size,
                     file_name,
                 } => self.save_image(request, data, mime, size, file_name, cx),
+                Command::SaveFile {
+                    request,
+                    data,
+                    file_name,
+                } => self.save_file(request, data, file_name, cx),
                 Command::ClipboardWrite { request, text } => {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                     self.turn(

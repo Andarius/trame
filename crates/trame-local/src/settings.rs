@@ -234,7 +234,7 @@ pub fn explore(path: &Path) -> Result<Value> {
         Value::Null
     };
     let token = if !local_hub.is_empty() {
-        !trim(s["hubApiToken"].as_str().unwrap_or("")).is_empty()
+        crate::secrets::hub_api_token(path).is_some()
     } else {
         !std::env::var("TRACKER_HUB_API_TOKEN")
             .unwrap_or_default()
@@ -333,11 +333,13 @@ pub fn save_explore(path: &Path, patch: &Value) -> Result<()> {
             if url.is_empty() {
                 s.as_object_mut().unwrap().remove("hubApi");
                 s.as_object_mut().unwrap().remove("hubApiToken");
+                crate::secrets::set_hub_api_token(path, None)?;
             } else {
                 s["hubApi"] = json!(url);
                 let token = trim(patch["hubApiToken"].as_str().unwrap_or(""));
                 if !token.is_empty() {
-                    s["hubApiToken"] = json!(token);
+                    s.as_object_mut().unwrap().remove("hubApiToken");
+                    crate::secrets::set_hub_api_token(path, Some(token))?;
                 }
             }
         }
@@ -356,16 +358,14 @@ pub fn plugin(path: &Path, id: &str) -> Value {
 
 pub fn hub_api(path: &Path) -> Option<(String, String)> {
     let s = read(path);
-    let field = |key: &str, env: &str| {
-        s[key]
-            .as_str()
-            .map(trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| std::env::var(env).unwrap_or_default())
-    };
-    let url = field("hubApi", "TRACKER_HUB_API");
-    let token = field("hubApiToken", "TRACKER_HUB_API_TOKEN");
+    let url = s["hubApi"]
+        .as_str()
+        .map(trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| std::env::var("TRACKER_HUB_API").unwrap_or_default());
+    let token = crate::secrets::hub_api_token(path)
+        .unwrap_or_else(|| std::env::var("TRACKER_HUB_API_TOKEN").unwrap_or_default());
     if url.is_empty() || token.is_empty() {
         None
     } else {
@@ -449,7 +449,20 @@ mod tests {
         .unwrap();
         let s = read(&file);
         assert_eq!(s["other"], json!({"kept":true}));
-        assert_eq!(s["hubApiToken"], "fixture-secret");
+        assert_eq!(
+            crate::secrets::hub_api_token(&file).as_deref(),
+            Some("fixture-secret")
+        );
+        save_explore(
+            &file,
+            &json!({"hubApi":"https://fixture.invalid/","hubApiToken":"new-secret"}),
+        )
+        .unwrap();
+        assert!(read(&file).get("hubApiToken").is_none());
+        assert_eq!(
+            crate::secrets::hub_api_token(&file).as_deref(),
+            Some("new-secret")
+        );
         let public = explore(&file).unwrap();
         assert_eq!(public["hubApi"], "https://fixture.invalid");
         assert_eq!(public["authorName"], "Writer");
@@ -471,6 +484,7 @@ mod tests {
         assert_eq!(plugin(&file, "test")["enabled"], true);
         save_explore(&file, &json!({"hubApi":"","authorName":""})).unwrap();
         assert!(read(&file).get("hubApiToken").is_none());
+        assert!(crate::secrets::hub_api_token(&file).is_none());
         assert!(read(&file).get("authorName").is_none());
         fs::remove_dir_all(root).unwrap();
     }

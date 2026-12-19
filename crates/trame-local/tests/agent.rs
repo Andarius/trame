@@ -1989,14 +1989,16 @@ fn a_bot_gets_its_own_slack_app_without_its_tokens_leaking() {
             listed[0]["slackApp"],
             json!({"connected":true,"botUser":"U0FIX","botName":"ada","teamName":"Fixture"})
         );
-        // the sync client runs its own runtime: off this one
+        // tokens live in secrets.json, not in the Postgres table
         let stored: Vec<Value> = std::thread::scope(|s| {
             s.spawn(|| t.db.query("select bot_token from agent_bot_slack", &[]))
                 .join()
                 .unwrap()
                 .unwrap()
         });
-        assert_eq!(stored[0]["bot_token"], "xoxb-good");
+        assert_eq!(stored[0]["bot_token"], "");
+        let secrets = trame_local::secrets::read(&t.root.join("secrets.json"));
+        assert_eq!(secrets["bots"][&ids[0]]["slack"]["botToken"], "xoxb-good");
 
         // one Slack app answers for one bot
         let taken = app(http.put(format!("{bots}/{}/slack", ids[1])).json(&good))
@@ -2113,14 +2115,17 @@ fn a_configuration_token_creates_each_bots_app_once() {
     });
     let rows = std::thread::scope(|s| {
         s.spawn(|| {
-            t.db.query("select refresh_token from agent_slack_config", &[])
+            t.db.query("select team_id, refresh_token from agent_slack_config", &[])
         })
         .join()
         .unwrap()
         .unwrap()
     });
+    assert_eq!(rows[0]["refresh_token"], "");
+    let team = rows[0]["team_id"].as_str().unwrap();
+    let secrets = trame_local::secrets::read(&t.root.join("secrets.json"));
     assert_eq!(
-        rows[0]["refresh_token"], "xoxe-1-good-next",
+        secrets["slackConfig"][team]["refreshToken"], "xoxe-1-good-next",
         "the spent token is replaced"
     );
     drop(held);

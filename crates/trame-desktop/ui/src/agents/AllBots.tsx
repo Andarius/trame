@@ -2,9 +2,20 @@
 // SPDX-License-Identifier: MIT
 
 // Adapted from Trame app/web/src/agents/AllBots.tsx (licenses/trame-MIT.txt).
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
+import type { HostRef } from "../reconciler";
 import type { CanvasShape, Point } from "../reconciler/canvas";
-import { type Bot, botRuns, botsActivity, type BotRun, useBots, usePoll } from "./bot-api.ts";
+import {
+  type Bot,
+  botRuns,
+  botsActivity,
+  type BotRun,
+  formatImportSummary,
+  importConfig,
+  readJsonFile,
+  useBots,
+  usePoll,
+} from "./bot-api.ts";
 import { BotAvatar, botState, Glyph } from "./bot-faces.tsx";
 import { groupBots } from "./bot-groups.ts";
 import { heatLevel, mondayMark, pct, sumSources } from "./bot-stats.ts";
@@ -23,7 +34,31 @@ export function AllBots({ onOpenBot, onOpenRun, onNew }: {
   onOpenRun: (run: string) => void;
   onNew: () => void;
 }) {
-  const { bots, loaded } = useBots(true);
+  const { bots, loaded, reload } = useBots(true);
+  const file = useRef<HostRef>(null);
+  const [importMsg, setImportMsg] = useState<string | null>(null);
+  const [importErr, setImportErr] = useState<string | null>(null);
+  const onImport = async (picked: File | undefined) => {
+    if (!picked) return;
+    setImportErr(null);
+    setImportMsg(null);
+    try {
+      const res = await importConfig(await readJsonFile(picked));
+      reload();
+      setImportMsg(formatImportSummary(res));
+    } catch (e) {
+      setImportErr(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const importInput = (
+    <input
+      ref={file}
+      type="file"
+      accept="application/json,.json"
+      className="hidden"
+      onChange={(e) => (void onImport(e.target.files?.[0]), (e.target.value = ""))}
+    />
+  );
   const groups = groupBots(useBotsBoard(), bots);
   const [width, setWidth] = useState(0);
   const activity = usePoll(() => botsActivity(DAYS), 30_000, "activity");
@@ -39,7 +74,13 @@ export function AllBots({ onOpenBot, onOpenRun, onNew }: {
     return (
       <div className="flex flex-col items-start gap-3 px-7 py-7 text-[13px] text-ink-muted">
         No bots yet. A bot is an agent that Slack, a hook or you start in one folder.
-        <Button variant="primary" onClick={onNew}>New bot</Button>
+        <div className="flex flex-row items-center gap-2">
+          <Button variant="primary" onClick={onNew}>New bot</Button>
+          <Button id="bots-import" onClick={() => file.current?.click()}>Import…</Button>
+        </div>
+        {importInput}
+        {importErr && <ErrorNote>{importErr}</ErrorNote>}
+        {importMsg && <span className="text-[12px] text-ink-soft">{importMsg}</span>}
       </div>
     );
   }
@@ -57,7 +98,13 @@ export function AllBots({ onOpenBot, onOpenRun, onNew }: {
 
   return (
     <div id="all-bots" className="min-h-full bg-canvas px-6 py-5" onLayout={(box) => setWidth(box.width)}>
-      <div className="mb-3.5 mt-0 text-[18px] font-semibold text-ink flex">Bots · last 4 weeks</div>
+      <div className="mb-3.5 flex flex-row items-center gap-2">
+        <span className="text-[18px] font-semibold text-ink">Bots · last 4 weeks</span>
+        <Button id="bots-import" size="sm" className="ml-auto" onClick={() => file.current?.click()}>Import…</Button>
+        {importInput}
+      </div>
+      {importErr && <ErrorNote className="mb-3">{importErr}</ErrorNote>}
+      {importMsg && <div className="mb-3 text-[12px] text-ink-soft">{importMsg}</div>}
       {activity.error && !activity.data && <ErrorNote className="mb-3">{activity.error}</ErrorNote>}
       <div className="flex flex-col" style={{ gap: GAP }}>
         <div className="flex flex-row items-center" style={{ gap: GAP }}>

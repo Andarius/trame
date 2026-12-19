@@ -125,6 +125,66 @@ impl Host {
         .detach();
     }
 
+    /// Asks where to save UTF-8 text, writes it, and answers with a `hostSave` event.
+    #[allow(
+        clippy::unused_self,
+        clippy::needless_pass_by_value,
+        reason = "host-op signature; the request moves into a task"
+    )]
+    pub(super) fn save_file(
+        &mut self,
+        request: u64,
+        data: String,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let chosen = std::env::var_os(SAVE_OVERRIDE).map(PathBuf::from);
+        let dialog = chosen.is_none().then(|| {
+            let directory = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+            let directory = Some(directory.join("Downloads"))
+                .filter(|d| d.is_dir())
+                .unwrap_or(directory);
+            cx.prompt_for_new_path(&directory, Some(&name))
+        });
+        cx.spawn(async move |host, app| {
+            let path = match (chosen, dialog) {
+                (Some(path), _) => Some(path),
+                (None, Some(dialog)) => match dialog.await {
+                    Ok(Ok(path)) => path,
+                    Ok(Err(error)) => {
+                        let payload = json!({"request": request, "error": error.to_string()});
+                        let _ = host.update(app, |host, cx| {
+                            host.turn(Turn::Event(ROOT, c"hostSave", &payload.to_string()), cx);
+                        });
+                        return;
+                    }
+                    Err(_) => None,
+                },
+                (None, None) => None,
+            };
+            let result = match path {
+                Some(path) => {
+                    app.background_executor()
+                        .spawn(async move {
+                            std::fs::write(&path, data.as_bytes())
+                                .map(|()| true)
+                                .map_err(|e| e.to_string())
+                        })
+                        .await
+                }
+                None => Ok(false),
+            };
+            let payload = match result {
+                Ok(saved) => json!({"request": request, "saved": saved}),
+                Err(error) => json!({"request": request, "error": error}),
+            };
+            let _ = host.update(app, |host, cx| {
+                host.turn(Turn::Event(ROOT, c"hostSave", &payload.to_string()), cx);
+            });
+        })
+        .detach();
+    }
+
     /// Downscales an encoded image off the main thread and answers with a `hostImage` event.
     #[allow(
         clippy::unused_self,

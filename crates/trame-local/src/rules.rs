@@ -103,6 +103,10 @@ pub fn delete(db: &mut Db, id: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn validate(entry: &Value) -> Result<(), String> {
+    parse_rule(entry).map(|_| ())
+}
+
 fn parse_rule(entry: &Value) -> Result<Kind, String> {
     if let Some(query) = entry.get("count") {
         let query = query.as_str().ok_or("count must be a board query")?;

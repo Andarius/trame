@@ -198,11 +198,7 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
             (url, token) = config;
         }
     } else if token.is_empty() {
-        token = settings::read(&state.settings)["hubApiToken"]
-            .as_str()
-            .map(trame_core::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+        token = crate::secrets::hub_api_token(&state.settings)
             .unwrap_or_else(|| std::env::var("TRACKER_HUB_API_TOKEN").unwrap_or_default());
     }
     if url.is_empty() || token.is_empty() {

@@ -108,24 +108,21 @@ async fn rotate(refresh: &str) -> Result<Rotated, String> {
 }
 
 fn store(db: &mut Db, r: &Rotated) -> Result<()> {
+    let root = db.root_path()?.to_path_buf();
+    crate::secrets::set_slack_config_tokens(&root, &r.team, &r.refresh, &r.access)?;
     db.query(
         "insert into agent_slack_config (team_id, user_id, refresh_token, access_token, expires_at)
-         values ($1, $2, $3, $4, to_timestamp($5))
+         values ($1, $2, '', '', to_timestamp($3))
          on conflict (team_id) do update set user_id = excluded.user_id,
-           refresh_token = excluded.refresh_token, access_token = excluded.access_token,
+           refresh_token = '', access_token = '',
            expires_at = excluded.expires_at",
-        &[
-            json!(r.team),
-            json!(r.user),
-            json!(r.refresh),
-            json!(r.access),
-            json!(r.expires),
-        ],
+        &[json!(r.team), json!(r.user), json!(r.expires)],
     )?;
     Ok(())
 }
 
 fn load(db: &mut Db) -> Result<Vec<Stored>> {
+    let root = db.root_path()?.to_path_buf();
     let rows = db.query(
         "select team_id, user_id, refresh_token, access_token,
                 extract(epoch from expires_at)::bigint as expires
@@ -136,11 +133,19 @@ fn load(db: &mut Db) -> Result<Vec<Stored>> {
         .iter()
         .filter_map(|r| {
             let text = |k: &str| r[k].as_str().map(str::to_owned);
+            let team = text("team_id")?;
+            let (refresh, access) =
+                crate::secrets::slack_config_tokens(&root, &team).or_else(|| {
+                    Some((
+                        text("refresh_token").filter(|s| !s.is_empty())?,
+                        text("access_token").filter(|s| !s.is_empty())?,
+                    ))
+                })?;
             Some(Stored {
-                team: text("team_id")?,
+                team,
                 user: text("user_id")?,
-                refresh: text("refresh_token")?,
-                access: text("access_token")?,
+                refresh,
+                access,
                 expires: r["expires"].as_u64()?,
             })
         })
@@ -269,14 +274,16 @@ pub(in crate::agent) async fn route(
         (&Method::DELETE, Some(team)) => {
             let owned = team.to_owned();
             match with_db(native, move |db| {
+                let root = db.root_path()?.to_path_buf();
                 db.query(
                     "delete from agent_slack_config where team_id = $1",
                     &[json!(owned)],
-                )
+                )?;
+                crate::secrets::remove_slack_config_tokens(&root, &owned)
             })
             .await
             {
-                Ok(_) => json_response(200, json!({"ok":true})),
+                Ok(()) => json_response(200, json!({"ok":true})),
                 Err(_) => db_failed(),
             }
         }

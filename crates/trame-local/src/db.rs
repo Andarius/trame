@@ -34,6 +34,7 @@ pub struct Db {
     pub client: Client,
     pub origin: String,
     pub(crate) formula: Executor,
+    root: Option<PathBuf>,
     settings: Option<PathBuf>,
     gate: Option<OperationGate>,
     in_operation: bool,
@@ -95,6 +96,11 @@ impl ToSql for Param<'_> {
 }
 
 impl Db {
+    pub fn root_path(&self) -> Result<&Path> {
+        self.root
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("data root unavailable"))
+    }
     pub fn settings_path(&self) -> Result<&Path> {
         self.settings
             .as_deref()
@@ -111,6 +117,7 @@ impl Db {
             client: crate::pg::connect(root)?,
             origin: origin.into(),
             formula: Executor::local(),
+            root: Some(root.to_path_buf()),
             settings,
             gate: Some(operation_gate(root)?),
             in_operation: false,
@@ -123,6 +130,7 @@ impl Db {
             client,
             origin,
             formula,
+            root: None,
             settings: None,
             gate: None,
             in_operation: false,

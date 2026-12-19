@@ -154,6 +154,19 @@ export async function saveImage(data: Uint8Array | string, { type, size, name }:
   });
 }
 
+export async function saveTextFile(data: string, name: string) {
+  const request = ++nextRequest;
+  return new Promise<boolean>((resolve, reject) => {
+    pendingSaves.set(request, { resolve, reject });
+    try {
+      command(0, "saveFile", { request, data, fileName: name });
+    } catch (error) {
+      pendingSaves.delete(request);
+      reject(error);
+    }
+  });
+}
+
 export function receiveSave(reply: { request: number; saved?: boolean; error?: string }) {
   const pending = pendingSaves.get(reply.request);
   pendingSaves.delete(reply.request);
