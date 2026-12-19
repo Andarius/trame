@@ -149,7 +149,12 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
             })
             .await;
             match result {
-                Ok(Ok((status, value))) => json_response(status, value),
+                Ok(Ok((status, value))) => {
+                    if !dry_run && status == 200 {
+                        crate::agent::slack::own::reconcile().await;
+                    }
+                    json_response(status, value)
+                }
                 Ok(Err(e)) => {
                     eprintln!("config import: {e:#}");
                     json_response(500, json!({"error": "config import failed"}))
@@ -242,6 +247,7 @@ fn export_bundle(
             None => all_bots,
         };
         let projects = project_titles(db)?;
+        let slack_configs = bot_slack_configs(db)?;
         let mut total_bytes = 0usize;
         let mut exported_bots = Vec::with_capacity(selected.len());
         for bot in selected {
@@ -261,6 +267,9 @@ fn export_bundle(
                 && let Some(title) = projects.get(pid)
             {
                 item.insert("projectName".into(), json!(title));
+            }
+            if let Some(slack_cfg) = slack_configs.get(&bot.id) {
+                item.insert("slackConfig".into(), slack_cfg.clone());
             }
             if let Some((ct, bytes)) = bots::image(db, &bot.id)? {
                 item.insert(
@@ -283,6 +292,70 @@ fn export_bundle(
     }
 
     Ok((200, Value::Object(out)))
+}
+
+fn bot_slack_configs(db: &mut Db) -> anyhow::Result<HashMap<String, Value>> {
+    let mut out = HashMap::new();
+    let app_rows = db.query(
+        "select bot_id::text as bot_id, team_id, app_id from agent_bot_slack_app",
+        &[],
+    )?;
+    for r in app_rows {
+        if let (Some(bot_id), Some(team_id), Some(app_id)) = (
+            r["bot_id"].as_str(),
+            r["team_id"].as_str(),
+            r["app_id"].as_str(),
+        ) {
+            out.insert(
+                bot_id.to_owned(),
+                json!({ "teamId": team_id, "appId": app_id }),
+            );
+        }
+    }
+    let connected = db.query(
+        "select bot_id::text as bot_id, team_id, team_name, app_id, bot_user_id,
+                bot_user_name, bot_id_slack, allowed, anyone
+           from agent_bot_slack",
+        &[],
+    )?;
+    for r in connected {
+        let Some(bot_id) = r["bot_id"].as_str() else {
+            continue;
+        };
+        let mut cfg = Map::new();
+        for (src, dst) in [
+            ("team_id", "teamId"),
+            ("team_name", "teamName"),
+            ("app_id", "appId"),
+            ("bot_user_id", "botUserId"),
+            ("bot_user_name", "botUserName"),
+            ("bot_id_slack", "botSlackId"),
+        ] {
+            if let Some(val) = r[src].as_str().filter(|s| !s.is_empty()) {
+                cfg.insert(dst.into(), json!(val));
+            }
+        }
+        if !cfg.contains_key("appId")
+            && let Some(app_id) = out
+                .get(bot_id)
+                .and_then(|v| v["appId"].as_str())
+                .map(str::to_owned)
+        {
+            cfg.insert("appId".into(), json!(app_id));
+        }
+        let allowed: Vec<String> = r["allowed"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        cfg.insert("allowed".into(), json!(allowed));
+        cfg.insert("anyone".into(), json!(r["anyone"] == true));
+        out.insert(bot_id.to_owned(), Value::Object(cfg));
+    }
+    Ok(out)
 }
 
 fn project_titles(db: &mut Db) -> anyhow::Result<HashMap<String, String>> {
@@ -385,12 +458,66 @@ struct PlannedWorkspace {
     files: Vec<(PathBuf, Vec<u8>)>,
 }
 
+struct PlannedSlack {
+    team_id: Option<String>,
+    team_name: Option<String>,
+    app_id: Option<String>,
+    bot_user_id: Option<String>,
+    bot_user_name: Option<String>,
+    bot_slack_id: Option<String>,
+    allowed: Option<Vec<String>>,
+    anyone: Option<bool>,
+}
+
 struct PlannedBot {
     name: String,
     existing_id: Option<String>,
     body: Value,
     avatar: Option<(String, Vec<u8>)>,
     workspace: Option<PlannedWorkspace>,
+    slack: Option<PlannedSlack>,
+}
+
+fn parse_slack_config(raw: &Value) -> Result<PlannedSlack, String> {
+    let Some(map) = raw.as_object() else {
+        return Err("slackConfig must be an object".into());
+    };
+    let text = |k: &str| {
+        map.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let allowed = match map.get("allowed") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                    return Err("slackConfig.allowed entries must be non-empty strings".into());
+                };
+                out.push(s.to_owned());
+            }
+            Some(out)
+        }
+        Some(_) => return Err("slackConfig.allowed must be an array of strings".into()),
+    };
+    let anyone = match map.get("anyone") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err("slackConfig.anyone must be true or false".into()),
+    };
+    Ok(PlannedSlack {
+        team_id: text("teamId"),
+        team_name: text("teamName"),
+        app_id: text("appId"),
+        bot_user_id: text("botUserId"),
+        bot_user_name: text("botUserName"),
+        bot_slack_id: text("botSlackId"),
+        allowed,
+        anyone,
+    })
 }
 
 fn parse_workspace(raw: &Value, total: &mut usize) -> Result<PlannedWorkspace, String> {
@@ -702,6 +829,13 @@ fn import_bundle(
                     Err(e) => return Ok((400, json!({"error": format!("bot {name}: {e}")}))),
                 },
             };
+            let slack = match entry.get("slackConfig") {
+                None | Some(Value::Null) => None,
+                Some(raw) => match parse_slack_config(raw) {
+                    Ok(cfg) => Some(cfg),
+                    Err(e) => return Ok((400, json!({"error": format!("bot {name}: {e}")}))),
+                },
+            };
             let mut body = Map::new();
             body.insert("name".into(), json!(name));
             body.insert("provider".into(), json!(provider.name()));
@@ -736,6 +870,7 @@ fn import_bundle(
                 body: Value::Object(body),
                 avatar,
                 workspace,
+                slack,
             });
         }
 
@@ -763,6 +898,9 @@ fn import_bundle(
                 {
                     write_workspace(&bots::workspace(root, &saved.id), &ws, replace)?;
                 }
+                if let Some(slack) = &item.slack {
+                    apply_slack_config(db, root, &saved, slack, &mut warnings)?;
+                }
             }
             if existed {
                 bots_updated.push(item.name);
@@ -786,6 +924,88 @@ fn import_bundle(
             "warnings": warnings,
         }),
     ))
+}
+
+fn apply_slack_config(
+    db: &mut Db,
+    root: &Path,
+    bot: &bots::Bot,
+    slack: &PlannedSlack,
+    warnings: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    if let (Some(team_id), Some(app_id)) = (&slack.team_id, &slack.app_id) {
+        db.query(
+            "insert into agent_bot_slack_app (bot_id, team_id, app_id)
+             values ($1::uuid, $2, $3)
+             on conflict (bot_id) do update set team_id = excluded.team_id, app_id = excluded.app_id",
+            &[json!(bot.id), json!(team_id), json!(app_id)],
+        )?;
+    }
+    let connected = db.query(
+        "select 1 from agent_bot_slack where bot_id = $1::uuid",
+        &[json!(bot.id)],
+    )?;
+    if !connected.is_empty() {
+        if let (Some(allowed), Some(anyone)) = (&slack.allowed, slack.anyone) {
+            db.query(
+                "update agent_bot_slack set allowed = $2::jsonb, anyone = $3 where bot_id = $1::uuid",
+                &[json!(bot.id), json!(json!(allowed).to_string()), json!(anyone)],
+            )?;
+        }
+        return Ok(());
+    }
+    let has_tokens = crate::secrets::bot_slack_tokens(root, &bot.name, &bot.id).is_some();
+    if has_tokens
+        && let (
+            Some(team_id),
+            Some(team_name),
+            Some(bot_user_id),
+            Some(bot_user_name),
+            Some(bot_slack_id),
+        ) = (
+            &slack.team_id,
+            &slack.team_name,
+            &slack.bot_user_id,
+            &slack.bot_user_name,
+            &slack.bot_slack_id,
+        )
+    {
+        let allowed = slack.allowed.as_deref().unwrap_or(&[]);
+        let anyone = slack.anyone.unwrap_or(false);
+        db.query(
+            "insert into agent_bot_slack (bot_id, team_id, team_name, app_id, bot_user_id,
+                                          bot_user_name, bot_id_slack, app_token, bot_token,
+                                          allowed, anyone)
+             values ($1::uuid, $2, $3, $4, $5, $6, $7, '', '', $8::jsonb, $9)
+             on conflict (bot_id) do update set team_id = excluded.team_id,
+               team_name = excluded.team_name, app_id = excluded.app_id,
+               bot_user_id = excluded.bot_user_id, bot_user_name = excluded.bot_user_name,
+               bot_id_slack = excluded.bot_id_slack,
+               allowed = excluded.allowed, anyone = excluded.anyone",
+            &[
+                json!(bot.id),
+                json!(team_id),
+                json!(team_name),
+                json!(slack.app_id),
+                json!(bot_user_id),
+                json!(bot_user_name),
+                json!(bot_slack_id),
+                json!(json!(allowed).to_string()),
+                json!(anyone),
+            ],
+        )?;
+        return Ok(());
+    }
+    let app_note = slack
+        .app_id
+        .as_deref()
+        .map(|a| format!(" ({a})"))
+        .unwrap_or_default();
+    warnings.push(format!(
+        "bot {}: Slack app{app_note} imported without tokens — connect tokens in Bot › Wiring or run tramecli bot slack {}",
+        bot.name, bot.name
+    ));
+    Ok(())
 }
 
 fn write_workspace(dir: &Path, ws: &PlannedWorkspace, replace: bool) -> anyhow::Result<()> {

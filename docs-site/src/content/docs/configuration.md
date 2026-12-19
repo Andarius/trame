@@ -22,8 +22,8 @@ Trame keeps portable preferences separate from machine-local credentials. Settin
 Machine-local credentials live in `~/.config/trame/secrets.json` (parent directory `0700`, atomic writes at `0600`):
 
 - `hubApiToken` — device bearer token for the sync hub (`TRACKER_HUB_API_TOKEN` env var overrides when unset).
-- `bots.<bot-id>.hook` — webhook secret presented in `x-trame-hook` to trigger a bot.
-- `bots.<bot-id>.slack.{appToken, botToken}` — Socket Mode (`xapp-…`) and Bot User (`xoxb-…`) tokens for a bot's own Slack app.
+- `bots.<bot-name>.hook` — webhook secret presented in `x-trame-hook` to trigger a bot.
+- `bots.<bot-name>.slack.{appToken, botToken}` — Socket Mode (`xapp-…`) and Bot User (`xoxb-…`) tokens for a bot's own Slack app.
 - `slackConfig.<team-id>.{refreshToken, accessToken}` — rotating Slack app-configuration tokens (`xoxe-…`).
 
 Override the path with `TRAME_SECRETS_FILE`. In isolated or demo runs (`TRAME_ISOLATED=1`, `TRAME_DEMO=1`, or debug builds), Trame stores secrets at `<root>/secrets.json` inside the isolated root so test instances never read or rotate real credentials.
@@ -96,6 +96,13 @@ Exports produce a versioned JSON object (`version: 1`) containing zero secrets:
       "cwd": null,
       "role": "Creates other bots in Trame",
       "projectName": "Trame",
+      "slackConfig": {
+        "teamId": "T01234567",
+        "teamName": "Workspace",
+        "appId": "A01234567",
+        "allowed": ["U01234567"],
+        "anyone": false
+      },
       "avatar": { "contentType": "image/png", "base64": "<BASE64>" },
       "workspace": {
         "CLAUDE.md": { "text": "# Instructions\n" }
@@ -111,9 +118,10 @@ Exports produce a versioned JSON object (`version: 1`) containing zero secrets:
 
 ## Import behavior & limitations
 
-- **Merge by name**: re-importing updates matching rules and bots in place. Existing bot IDs, webhook secrets, and Slack connections are preserved; newly created bots receive a fresh webhook secret in `secrets.json`.
+- **Merge by name**: re-importing updates matching rules and bots in place. Existing bot IDs, webhook secrets, and Slack connections are preserved. Because bot secrets in `secrets.json` are keyed by bot name, importing onto a machine that already holds `bots.<name>.hook` or `bots.<name>.slack` automatically re-attaches them without regenerating or re-pasting tokens; otherwise a fresh webhook secret is generated.
+- **Slack app config (`slackConfig`)**: exports non-secret metadata (`teamId`, `teamName`, `appId`, `botUserId`, `botUserName`, `botSlackId`, `allowed`, `anyone`) without tokens. On import, `appId` is restored so `tramecli bot slack <name>` reuses the existing Slack app; if `secrets.json` has no tokens for that bot, a warning reminds you to connect them.
 - **Missing folder (`cwd`)**: if an imported bot names a folder that does not exist on the target machine, Trame falls back to the bot's own workspace and returns a warning.
 - **Missing project (`projectName`)**: if no matching project page exists, the bot is left unassigned and a warning is returned.
 - **Sandbox mismatch**: if a bot requests `sandbox: true` on a host without `bwrap`/`systemd-run` or for a provider without sandbox support (only `claude` and `codex` run sandboxed), sandbox mode is disabled on import with a warning.
 - **Workspace path safety**: imports reject absolute paths, `..` traversal, null bytes, and `.git/` entries with HTTP `400`.
-- **What is not exported**: secrets (`secrets.json`, `connectors.env`), Slack app connections, bot run history (`agent_bot_runs`), and board data (cards, pages, databases — those sync through the hub).
+- **What is not exported**: secrets (`secrets.json`, `connectors.env`), Slack OAuth/Socket tokens, bot run history (`agent_bot_runs`), and board data (cards, pages, databases — those sync through the hub).

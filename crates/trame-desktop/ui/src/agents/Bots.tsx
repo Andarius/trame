@@ -89,7 +89,7 @@ export function BotsColumn({ selected, onSelect }: { selected: string | null; on
         </div>
         {loaded && bots.length === 0 && <NewChip label="New bot" indent={8} onClick={() => onSelect("new")} />}
         {groups.map(({ project, bots: grouped }) => [
-          groups.length > 1 && (
+          (groups.length > 1 || project !== null) && (
             <ProjectHeading key={`project-${project?.id ?? "none"}`} project={project} className="px-2 pb-0.5 pt-2 text-[11px] text-ink-faint" />
           ),
           ...grouped.map((b) => {

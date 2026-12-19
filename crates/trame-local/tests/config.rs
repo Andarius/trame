@@ -335,3 +335,188 @@ fn config_export_and_import_round_trip_without_leaking_secrets() {
         }
     });
 }
+
+#[test]
+fn slack_config_and_name_keyed_secrets_reattach_on_import() {
+    let src = TestDb::new();
+    let dst_no_secrets = TestDb::new();
+    let dst_with_secrets = TestDb::new();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let http = reqwest::Client::new();
+        let token_of = |base: String| {
+            let http = http.clone();
+            async move {
+                http.get(format!("{base}/api/term/token"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json::<Value>()
+                    .await
+                    .unwrap()["token"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            }
+        };
+        let src_base = src.base_url();
+        let src_tok = token_of(src_base.clone()).await;
+
+        let bot: Value = http
+            .post(format!("{src_base}/api/agent/bots"))
+            .header(TOKEN_HEADER, &src_tok)
+            .json(&json!({"name": "ops-bot", "provider": "claude", "slack": true}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let bot_id = bot["id"].as_str().unwrap().to_owned();
+
+        // seed Slack app metadata + secret tokens in src
+        trame_local::secrets::set_bot_slack_tokens(
+            &src.root,
+            "ops-bot",
+            &bot_id,
+            "xapp-1-A0OPS-secret",
+            "xoxb-ops-secret",
+        )
+        .unwrap();
+        let seed_id = bot_id.clone();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut db = trame_local::db::Db::connect(
+                    &src.root.join("socket"),
+                    "test",
+                    Some(src.root.join("settings.json")),
+                )
+                .unwrap();
+                db.query(
+                    "insert into agent_bot_slack (bot_id, team_id, team_name, app_id, bot_user_id,
+                                                  bot_user_name, bot_id_slack, app_token, bot_token,
+                                                  allowed, anyone)
+                     values ($1::uuid, 'T0OPS', 'OpsTeam', 'A0OPS', 'U0BOT', 'ops', 'B0BOT', '', '',
+                             '[\"U1\",\"U2\"]'::jsonb, false)",
+                    &[json!(seed_id)],
+                )
+                .unwrap();
+                db.query(
+                    "insert into agent_bot_slack_app (bot_id, team_id, app_id)
+                     values ($1::uuid, 'T0OPS', 'A0OPS')",
+                    &[json!(seed_id)],
+                )
+                .unwrap();
+            })
+            .join()
+            .unwrap();
+        });
+
+        let bundle: Value = http
+            .get(format!("{src_base}/api/config/export?bot=ops-bot"))
+            .header(TOKEN_HEADER, &src_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let serialized = bundle.to_string();
+        assert!(!serialized.contains("xapp-1-A0OPS-secret"));
+        assert!(!serialized.contains("xoxb-ops-secret"));
+        assert_eq!(bundle["bots"][0]["slackConfig"]["appId"], "A0OPS");
+        assert_eq!(
+            bundle["bots"][0]["slackConfig"]["allowed"],
+            json!(["U1", "U2"])
+        );
+
+        // machine without tokens: restores appId and warns about missing tokens
+        let dst1_base = dst_no_secrets.base_url();
+        let dst1_tok = token_of(dst1_base.clone()).await;
+        let res1: Value = http
+            .post(format!("{dst1_base}/api/config/import"))
+            .header(TOKEN_HEADER, &dst1_tok)
+            .json(&bundle)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            res1["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w.as_str().unwrap_or("").contains("A0OPS"))
+        );
+        let dst1_bots: Vec<Value> = http
+            .get(format!("{dst1_base}/api/agent/bots"))
+            .header(TOKEN_HEADER, &dst1_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(dst1_bots[0]["slackApp"], Value::Null);
+
+        // machine that already holds name-keyed secrets in secrets.json: hook + Slack auto-reattach
+        trame_local::secrets::set_bot_hook(
+            &dst_with_secrets.root,
+            "ops-bot",
+            "ops-bot",
+            "preexisting-hook-secret",
+        )
+        .unwrap();
+        trame_local::secrets::set_bot_slack_tokens(
+            &dst_with_secrets.root,
+            "ops-bot",
+            "ops-bot",
+            "xapp-1-A0OPS-secret",
+            "xoxb-ops-secret",
+        )
+        .unwrap();
+        let dst2_base = dst_with_secrets.base_url();
+        let dst2_tok = token_of(dst2_base.clone()).await;
+        let res2: Value = http
+            .post(format!("{dst2_base}/api/config/import"))
+            .header(TOKEN_HEADER, &dst2_tok)
+            .json(&bundle)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(res2["warnings"], json!([]));
+
+        let dst2_bots: Vec<Value> = http
+            .get(format!("{dst2_base}/api/agent/bots"))
+            .header(TOKEN_HEADER, &dst2_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let dst2_id = dst2_bots[0]["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            dst2_bots[0]["slackApp"],
+            json!({"connected": true, "botUser": "U0BOT", "botName": "ops", "teamName": "OpsTeam"})
+        );
+        let dst2_hook = http
+            .get(format!("{dst2_base}/api/agent/bots/{dst2_id}/hook"))
+            .header(TOKEN_HEADER, &dst2_tok)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(dst2_hook, "preexisting-hook-secret");
+    });
+}
