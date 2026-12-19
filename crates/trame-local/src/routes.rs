@@ -42,6 +42,7 @@ pub fn owns(method: &str, path: &str) -> bool {
         ["", "api", "pages", id, "story" | "session"] => !id.is_empty() && method == "POST",
         ["", "api", "pages", id, "events"] => !id.is_empty() && method == "GET",
         ["", "api", "fleet"] => true,
+        ["", "api", "project-agents"] => method == "GET" || method == "POST",
         ["", "api", "repos", "suggest"] => method == "GET",
         ["", "api", "repos"] | ["", "api", "repos", _] | ["", "api", "repos", _, "delete"] => {
             method == "POST"
@@ -170,6 +171,7 @@ fn handle_inner(
     if !db.is_hub()
         && let Some(result) = crate::imports::handle(db, method, path, query, body)
             .or_else(|| crate::repos::handle(db, method, path, query, body))
+            .or_else(|| crate::project_agents::handle(db, method, path, body))
             .or_else(|| crate::artifacts::handle(db, method, path, query, body))
     {
         return result;
@@ -329,7 +331,7 @@ fn parses_json(method: &str, path: &str) -> bool {
             "api",
             "pages" | "comments" | "sessions" | "stories" | "statuses" | "tags" | "presence"
             | "fleet" | "settings" | "reports" | "shares" | "page-links" | "open-path" | "udb"
-            | "repos" | "claude-accounts" | "artifacts" | "rules",
+            | "repos" | "claude-accounts" | "artifacts" | "rules" | "project-agents",
         ] => true,
         ["", "api", "pages" | "repos" | "artifacts", _]
         | ["", "api", "pages", _, "move"]
@@ -534,6 +536,7 @@ mod tests {
             ("POST", "/api/pages/import".into()),
             ("GET", "/api/repos/suggest".into()),
             ("POST", format!("/api/repos/{id}")),
+            ("GET", "/api/project-agents".into()),
             ("GET", "/api/reports".into()),
             ("POST", "/api/report-files/delete".into()),
             ("GET", "/api/timeline".into()),

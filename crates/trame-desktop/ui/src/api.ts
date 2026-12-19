@@ -548,6 +548,13 @@ export const removeRepo = (id: string) => repoPost(`/api/repos/${id}/delete`);
 export const repoSuggestions = (project: string): Promise<{ path: string; remote: string; name: string }[]> =>
   fetch(`/api/repos/suggest?project=${project}`).then((r) => (r.ok ? r.json() : []));
 
+// this user's agent per project, synced through the hub: provider + Claude account name ("" = default)
+export type ProjectAgent = { provider: string; account: string };
+export const projectAgents = (): Promise<Record<string, ProjectAgent>> =>
+  fetch("/api/project-agents").then((r) => (r.ok ? r.json() : {}), () => ({}));
+export const saveProjectAgent = (project_id: string, agent: ProjectAgent) =>
+  repoPost("/api/project-agents", { project_id, ...agent });
+
 export const setStatus = (id: string, status: Status) =>
   fetch(`/api/sessions/${id}/status`, {
     method: "POST",

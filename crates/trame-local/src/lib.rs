@@ -32,6 +32,7 @@ pub mod pg;
 pub mod platform;
 pub mod plugin_updates;
 pub mod plugins;
+pub mod project_agents;
 pub mod proxy;
 pub mod pty;
 pub mod remote;
