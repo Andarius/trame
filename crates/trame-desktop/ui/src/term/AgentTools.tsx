@@ -9,7 +9,7 @@ import { type BoardData, type BranchPr, branchPr, openInBrowser, type PrCheck, t
 import Icon from "../components/lucide";
 import { keysOf, showCombo } from "../app/keymap";
 import { createPortal } from "../reconciler";
-import { BranchIcon, CardIcon, ChecklistIcon, CloseIcon, ExpandIcon, FolderIcon, PinIcon, PrIcon, RunsIcon } from "../ui/icons";
+import { AllToolsIcon, BranchIcon, CardIcon, ChecklistIcon, CloseIcon, ExpandIcon, FolderIcon, PinIcon, PrIcon, RunsIcon } from "../ui/icons";
 import { Button, CountBadge, fmtMem, IconButton, Pill } from "../ui/ui";
 import { AdviceCard, clock, FIELD_LABEL, ForkCard, SubagentCard, WorkerCard } from "./ChildCard";
 import { AgentIcon } from "./controls";
@@ -24,7 +24,7 @@ import { ADVISOR_HARNESS, ForkState } from "./TermCards";
 import { ForgeMark, isGitLab, PR_STATE_COLOR } from "./LinkPreview";
 
 // the tool windows of the Terminals view's right stripe
-export const TOOLS = ["followups", "runs", "pr", "card", "session"] as const;
+export const TOOLS = ["all", "followups", "runs", "pr", "card", "session"] as const;
 export type Tool = typeof TOOLS[number];
 // badge: a count on the button (tone: its colours); dot: a state on its corner (a bg- class)
 export type ToolButton = { id: Tool; label: string; icon: ReactNode; badge?: number; tone?: string; dot?: string };
@@ -58,6 +58,7 @@ export function useTermTools({ board, presence, term, card, visible, drawer = fa
   const tools: ToolButton[] = [
     ...(agent
       ? [
+        { id: "all" as const, label: "everything", icon: <AllToolsIcon /> },
         {
           id: "followups" as const,
           label: "the follow-ups",
@@ -85,7 +86,9 @@ export function TermToolsRow({ t, card, children }: { t: TermTools; card: (c: Se
   const agent = t.agent;
   const panel = !t.shown ? null : t.shown === "card" && t.card
     ? card(t.card, close)
-    : agent && (t.shown === "runs"
+    : agent && (t.shown === "all"
+      ? <AllPanel key={agent.term} x={agent} cwd={t.cwd} pr={t.pr} waiting={t.waiting} onClose={close} />
+      : t.shown === "runs"
       ? <RunsPanel key={agent.term} x={agent} footer={footer} onClose={close} />
       : t.shown === "pr"
       ? <PrPanel key={agent.term} x={agent} pr={t.pr} onClose={close} />
@@ -331,11 +334,7 @@ const STATE_TONE: Record<FollowUp["state"], string> = {
   done: "text-ink-faint",
 };
 
-// the open follow-ups of `x`'s last reply in full, each starting an agent on it or showing the one started
-// `waiting`: an agent asks for you, from its shell or through its hooks' presence
-export function FollowUpsPanel({ x, waiting, footer, onClose }: {
-  x: TermSession; waiting: (s: TermSession) => boolean; footer?: ReactNode; onClose: () => void;
-}) {
+function useFollowUpData(x: TermSession, waiting: (s: TermSession) => boolean) {
   const { terms } = useTermDock();
   const sessions = useTermSessions();
   const started = useFollowStarted();
@@ -345,6 +344,47 @@ export function FollowUpsPanel({ x, waiting, footer, onClose }: {
   const open = fu.filter((f) => f.state !== "done");
   const from = terms[x.term];
   const fork = !!forkCommand(x);
+  return { done, open, from, fork };
+}
+
+function FollowUpsBody({ x, done, open, from, fork }: {
+  x: TermSession;
+  done: string[];
+  open: FollowUp[];
+  from: ReturnType<typeof useTermDock>["terms"][string] | undefined;
+  fork: boolean;
+}) {
+  return !open.length
+    ? (
+      <span className="px-1 py-2 text-[12px] text-ink-muted">
+        {done.length ? "Nothing left to do." : x.busy ? "Working. Its last reply listed no follow-ups." : "Its last reply listed no follow-ups."}
+      </span>
+    )
+    : (
+      <>
+        {x.busy && <span className="px-1 pb-2 text-[11.5px] text-ink-faint">From its previous reply, while it works on a new turn.</span>}
+        <div className="flex flex-col gap-1.5">
+          {open.map(({ item, state, term }) => (
+            <FollowUpRow
+              key={item}
+              item={item}
+              state={state}
+              started={!!term}
+              fork={fork}
+              onClick={() => void (term ? revealTerminal(term) : startFollowUp(x, item, { cwd: from?.cwd, card: from?.card, project: from?.project }))}
+            />
+          ))}
+        </div>
+      </>
+    );
+}
+
+// the open follow-ups of `x`'s last reply in full, each starting an agent on it or showing the one started
+// `waiting`: an agent asks for you, from its shell or through its hooks' presence
+export function FollowUpsPanel({ x, waiting, footer, onClose }: {
+  x: TermSession; waiting: (s: TermSession) => boolean; footer?: ReactNode; onClose: () => void;
+}) {
+  const { done, open, from, fork } = useFollowUpData(x, waiting);
   return (
     <ToolWindow
       label="Follow-ups"
@@ -354,29 +394,7 @@ export function FollowUpsPanel({ x, waiting, footer, onClose }: {
       footer={footer}
       onClose={onClose}
     >
-      {!open.length
-        ? (
-          <span className="px-1 py-2 text-[12px] text-ink-muted">
-            {done.length ? "Nothing left to do." : x.busy ? "Working. Its last reply listed no follow-ups." : "Its last reply listed no follow-ups."}
-          </span>
-        )
-        : (
-          <>
-            {x.busy && <span className="px-1 pb-2 text-[11.5px] text-ink-faint">From its previous reply, while it works on a new turn.</span>}
-            <div className="flex flex-col gap-1.5">
-              {open.map(({ item, state, term }) => (
-                <FollowUpRow
-                  key={item}
-                  item={item}
-                  state={state}
-                  started={!!term}
-                  fork={fork}
-                  onClick={() => void (term ? revealTerminal(term) : startFollowUp(x, item, { cwd: from?.cwd, card: from?.card, project: from?.project }))}
-                />
-              ))}
-            </div>
-          </>
-        )}
+      <FollowUpsBody x={x} done={done} open={open} from={from} fork={fork} />
     </ToolWindow>
   );
 }
@@ -468,10 +486,8 @@ const ago = (ms: number | null) => {
 };
 type Run = { key: string; state: string; agent: string; name: string; kind: string; at: number | null; live: boolean; card: () => ReactNode };
 
-// the agent's runs (subagents, forks, workers, /advices), running ones first; a click shows its hover card's details in place
-export function RunsPanel({ x, footer, onClose }: { x: TermSession; footer?: ReactNode; onClose: () => void }) {
+function useRunsData(x: TermSession) {
   const r = runsBySession(usePolledRuns(x.agent === "claude" ? [x.id] : []), [x]).get(x.id);
-  const [shown, setShown] = useState<string | null>(null);
   const parent = sessionLabel(x);
   const runs: Run[] = [
     ...(r?.forks ?? []).map((f): Run => {
@@ -494,8 +510,11 @@ export function RunsPanel({ x, footer, onClose }: { x: TermSession; footer?: Rea
         card: () => <AdviceCard a={a} parent={parent} state={<ForkState state={state} />} pinned={false} harness={harness} inline /> };
     }),
   ];
-  const live = runs.filter((u) => u.live);
-  const ended = runs.filter((u) => !u.live);
+  return { runs, live: runs.filter((u) => u.live), ended: runs.filter((u) => !u.live) };
+}
+
+function RunsBody({ runs, live, ended }: { runs: Run[]; live: Run[]; ended: Run[] }) {
+  const [shown, setShown] = useState<string | null>(null);
   const row = (u: Run) => (
     <div key={u.key} className={`flex flex-col rounded-md ${shown === u.key ? "border border-line bg-panel" : ""}`}>
       <button
@@ -514,53 +533,94 @@ export function RunsPanel({ x, footer, onClose }: { x: TermSession; footer?: Rea
     </div>
   );
   return (
-    <ToolWindow label="Runs" title="Runs" count={live.length > 0 && <Pill tone="live">{live.length} live</Pill>} x={x} footer={footer} onClose={onClose}>
+    <>
       {!runs.length && <span className="px-1 py-2 text-[12px] text-ink-muted">No subagent, fork, worker or /advices run.</span>}
       {live.length > 0 && <div className={`px-1 pb-1 uppercase ${FIELD_LABEL}`}>Running</div>}
       <div className="flex flex-col gap-0.5">{live.map(row)}</div>
-      {ended.length > 0 && <div className={`px-1 pb-1 pt-3 uppercase ${FIELD_LABEL}`}>Finished</div>}
+      {ended.length > 0 && <div className={`px-1 pb-1 ${live.length > 0 ? "pt-3" : ""} uppercase ${FIELD_LABEL}`}>Finished</div>}
       <div className="flex flex-col gap-0.5">{ended.map(row)}</div>
+    </>
+  );
+}
+
+// the agent's runs (subagents, forks, workers, /advices), running ones first; a click shows its hover card's details in place
+export function RunsPanel({ x, footer, onClose }: { x: TermSession; footer?: ReactNode; onClose: () => void }) {
+  const { runs, live, ended } = useRunsData(x);
+  return (
+    <ToolWindow label="Runs" title="Runs" count={live.length > 0 && <Pill tone="live">{live.length} live</Pill>} x={x} footer={footer} onClose={onClose}>
+      <RunsBody runs={runs} live={live} ended={ended} />
     </ToolWindow>
   );
 }
 
-// the PR of the agent's branch and its CI checks
-export function PrPanel({ x, pr, onClose }: { x: TermSession; pr: BranchPr | null; onClose: () => void }) {
+function usePrData(x: TermSession, pr: BranchPr | null) {
   const passed = pr?.checks.filter((c) => c.state === "done" || c.state === "skipped").length ?? 0;
-  const tone = pr ? ({ failed: "bad", running: "wait", done: "live" } as const)[ciState(pr) ?? "done"] : "plain";
+  const tone = pr ? ({ failed: "bad", running: "wait", done: "live" } as const)[ciState(pr) ?? "done"] : ("plain" as const);
   // the PRs the session linked to, from other worktrees too; the branch's own is shown above them
   const linked = useSessionPrs(x.agent === "claude" ? x.id : null).filter((p) => p.url !== pr?.url);
-  const [compact, setCompact] = useLocalStorage("trame:prCompact", false, BOOL_CODEC);
-  const toggle = (
+  const all = pr ? [pr, ...linked] : linked;
+  return { linked, all, passed, tone };
+}
+
+function PrCompactToggle({ compact, onToggle, id }: { compact: boolean; onToggle: () => void; id?: string }) {
+  return (
     <IconButton
-      id="pr-compact"
+      id={id}
       className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover"
       title={compact ? "show every check" : "compact: one line per PR, failing checks only"}
       aria-label={compact ? "Expand PRs" : "Compact PRs"}
-      onClick={() => setCompact(!compact)}
+      onClick={onToggle}
     >
       <ExpandIcon open={!compact} />
     </IconButton>
   );
+}
+
+function PrBody({ pr, linked, all, compact, filter, onFilter, hideMissingBranch = false }: {
+  pr: BranchPr | null;
+  linked: BranchPr[];
+  all: BranchPr[];
+  compact: boolean;
+  filter: PrFilter;
+  onFilter: (f: PrFilter) => void;
+  hideMissingBranch?: boolean;
+}) {
   const Card = compact ? PrRow : PrCard;
-  const [filter, setFilter] = useLocalStorage<PrFilter>("trame:prFilter", "all", PR_FILTER_CODEC);
-  const all = pr ? [pr, ...linked] : linked;
   // a filter whose PRs are all gone shows them all again
   const active = filter !== "all" && all.some((p) => prState(p) === filter) ? filter : "all";
   const shown = (p: BranchPr) => active === "all" || prState(p) === active;
   const rest = linked.filter(shown);
   return (
-    <ToolWindow label="PR and CI" title="PR & CI" count={pr && pr.checks.length > 0 && <Pill tone={tone}>{`CI ${passed}/${pr.checks.length}`}</Pill>} actions={toggle} x={x} onClose={onClose}>
-      {all.length > 1 && <PrFilters prs={all} filter={active} onFilter={setFilter} />}
+    <>
+      {all.length > 1 && <PrFilters prs={all} filter={active} onFilter={onFilter} />}
       {pr
         ? shown(pr) && <Card pr={pr} />
-        : <span className="px-1 py-2 text-[12px] text-ink-muted">No pull request for this agent's branch.</span>}
+        : (!hideMissingBranch || !linked.length) && <span className="px-1 py-2 text-[12px] text-ink-muted">No pull request for this agent's branch.</span>}
       {rest.length > 0 && (
         <>
-          <div className={`px-1 pb-1 pt-3 uppercase ${FIELD_LABEL}`}>From this session</div>
+          <div className={`px-1 pb-1 ${pr || !hideMissingBranch ? "pt-3" : ""} uppercase ${FIELD_LABEL}`}>From this session</div>
           <div className={`flex flex-col ${compact ? "gap-1" : "gap-2"}`}>{rest.map((p) => <Card key={p.url} pr={p} />)}</div>
         </>
       )}
+    </>
+  );
+}
+
+// the PR of the agent's branch and its CI checks
+export function PrPanel({ x, pr, onClose }: { x: TermSession; pr: BranchPr | null; onClose: () => void }) {
+  const { linked, all, passed, tone } = usePrData(x, pr);
+  const [compact, setCompact] = useLocalStorage("trame:prCompact", false, BOOL_CODEC);
+  const [filter, setFilter] = useLocalStorage<PrFilter>("trame:prFilter", "all", PR_FILTER_CODEC);
+  return (
+    <ToolWindow
+      label="PR and CI"
+      title="PR & CI"
+      count={pr && pr.checks.length > 0 && <Pill tone={tone}>{`CI ${passed}/${pr.checks.length}`}</Pill>}
+      actions={<PrCompactToggle id="pr-compact" compact={compact} onToggle={() => setCompact(!compact)} />}
+      x={x}
+      onClose={onClose}
+    >
+      <PrBody pr={pr} linked={linked} all={all} compact={compact} filter={filter} onFilter={setFilter} />
     </ToolWindow>
   );
 }
@@ -680,8 +740,7 @@ function PrRow({ pr }: { pr: BranchPr }) {
   );
 }
 
-// where and how the agent runs: folder, branch, model, account, context, memory, start
-export function SessionPanel({ x, cwd, pr, footer, onClose }: { x: TermSession; cwd: string | null; pr: BranchPr | null; footer?: ReactNode; onClose: () => void }) {
+function SessionBody({ x, cwd, pr }: { x: TermSession; cwd: string | null; pr: BranchPr | null }) {
   const rows: [string, string | null][] = [
     ["Folder", cwd?.replace(/^\/home\/[^/]+|^\/Users\/[^/]+/, "~") ?? null],
     ["Branch", pr?.head ?? null],
@@ -692,15 +751,173 @@ export function SessionPanel({ x, cwd, pr, footer, onClose }: { x: TermSession; 
     ["Started", x.started_at ? `${clock(x.started_at)} · ${ago(x.started_at)} ago` : null],
   ];
   return (
+    <div className="flex flex-col gap-1.5">
+      {rows.filter(([, v]) => v).map(([k, v]) => (
+        <div key={k} className="flex flex-row items-baseline gap-2 px-1 text-[11.5px]">
+          <span className="w-16 shrink-0 text-ink-faint">{k}</span>
+          <span className="min-w-0 flex-1 font-mono text-[11px] text-ink-soft [overflow-wrap:anywhere]">{v}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// where and how the agent runs: folder, branch, model, account, context, memory, start
+export function SessionPanel({ x, cwd, pr, footer, onClose }: { x: TermSession; cwd: string | null; pr: BranchPr | null; footer?: ReactNode; onClose: () => void }) {
+  return (
     <ToolWindow label="Session" title="Session" x={x} footer={footer} onClose={onClose}>
-      <div className="flex flex-col gap-1.5">
-        {rows.filter(([, v]) => v).map(([k, v]) => (
-          <div key={k} className="flex flex-row items-baseline gap-2 px-1 text-[11.5px]">
-            <span className="w-16 shrink-0 text-ink-faint">{k}</span>
-            <span className="min-w-0 flex-1 font-mono text-[11px] text-ink-soft [overflow-wrap:anywhere]">{v}</span>
-          </div>
-        ))}
+      <SessionBody x={x} cwd={cwd} pr={pr} />
+    </ToolWindow>
+  );
+}
+
+type AllSectionId = "followups" | "runs" | "pr" | "session";
+const WORK_SECTIONS = ["followups", "runs", "pr"] as const;
+
+// one collapsible section inside AllPanel: active ones open by default, empty ones fold to one muted header line
+function AllSection({ id, title, icon, active, open, onToggle, count, inlineExtra, actions, first, children }: {
+  id: AllSectionId;
+  title: string;
+  icon: ReactNode;
+  active: boolean;
+  open: boolean;
+  onToggle: () => void;
+  count?: ReactNode;
+  inlineExtra?: ReactNode;
+  actions?: ReactNode;
+  first: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className={`flex flex-col ${first ? "" : "mt-1 border-t border-line pt-1"}`}>
+      <div className={`flex flex-row items-center gap-1 ${active ? "py-1" : "py-0.5"}`}>
+        <button
+          type="button"
+          id={`all-section-${id}`}
+          aria-expanded={open}
+          onClick={onToggle}
+          className={`flex flex-row items-center gap-1.5 rounded px-1 py-0.5 text-left hover:bg-hover ${
+            inlineExtra ? "" : "min-w-0 flex-1"
+          } ${active ? "text-ink-soft hover:text-ink" : "text-ink-faint hover:text-ink-muted"}`}
+        >
+          <span className="w-[10px] shrink-0 text-[9px] text-ink-faint">{open ? "▾" : "▸"}</span>
+          {icon}
+          <span className={`text-[11px] font-medium ${active ? "text-ink-soft" : "text-ink-faint"}`}>{title}</span>
+          {count}
+        </button>
+        {inlineExtra}
+        {inlineExtra && <button type="button" aria-label={`Toggle ${title}`} onClick={onToggle} className="h-5 min-w-0 flex-1" />}
+        {actions}
       </div>
+      {open && <div className="flex flex-col pb-1 pt-1">{children}</div>}
+    </div>
+  );
+}
+
+// Follow-ups, Runs, PR & CI and Session in one view: active sections open on top, empty ones folded to one muted line
+export function AllPanel({ x, cwd, pr, waiting, onClose }: {
+  x: TermSession; cwd: string | null; pr: BranchPr | null; waiting: (s: TermSession) => boolean; onClose: () => void;
+}) {
+  const fu = useFollowUpData(x, waiting);
+  const runs = useRunsData(x);
+  const prs = usePrData(x, pr);
+  const [compact, setCompact] = useLocalStorage("trame:allPrCompact", true, BOOL_CODEC);
+  const [filter, setFilter] = useLocalStorage<PrFilter>("trame:prFilter", "all", PR_FILTER_CODEC);
+  const [toggled, setToggled] = useState<Partial<Record<AllSectionId, boolean>>>({});
+
+  const active = {
+    followups: fu.open.length > 0,
+    runs: runs.runs.length > 0,
+    pr: prs.all.length > 0,
+    session: true,
+  };
+  const order: AllSectionId[] = [
+    ...WORK_SECTIONS.filter((s) => active[s]),
+    "session",
+    ...WORK_SECTIONS.filter((s) => !active[s]),
+  ];
+  const isOpen = (id: AllSectionId) => toggled[id] ?? active[id];
+  const toggle = (id: AllSectionId) => setToggled((prev) => ({ ...prev, [id]: !(prev[id] ?? active[id]) }));
+
+  const section = (id: AllSectionId, first: boolean) => {
+    const open = isOpen(id);
+    if (id === "followups") {
+      const hasAny = fu.done.length + fu.open.length > 0;
+      return (
+        <AllSection
+          key={id}
+          id={id}
+          title="Follow-ups"
+          icon={<ChecklistIcon size={12} />}
+          active={active.followups}
+          open={open}
+          onToggle={() => toggle(id)}
+          count={!hasAny && <span className="font-mono text-[10px] text-ink-faint">0</span>}
+          inlineExtra={hasAny && <FollowProgress done={fu.done} open={fu.open} />}
+          first={first}
+        >
+          <FollowUpsBody x={x} done={fu.done} open={fu.open} from={fu.from} fork={fu.fork} />
+        </AllSection>
+      );
+    }
+    if (id === "runs") {
+      return (
+        <AllSection
+          key={id}
+          id={id}
+          title="Runs"
+          icon={<RunsIcon size={12} />}
+          active={active.runs}
+          open={open}
+          onToggle={() => toggle(id)}
+          count={runs.live.length > 0
+            ? <Pill tone="live">{runs.live.length} live</Pill>
+            : <span className="font-mono text-[10px] text-ink-faint">{runs.runs.length}</span>}
+          first={first}
+        >
+          <RunsBody runs={runs.runs} live={runs.live} ended={runs.ended} />
+        </AllSection>
+      );
+    }
+    if (id === "pr") {
+      return (
+        <AllSection
+          key={id}
+          id={id}
+          title="PR & CI"
+          icon={<PrIcon size={12} />}
+          active={active.pr}
+          open={open}
+          onToggle={() => toggle(id)}
+          count={pr && pr.checks.length > 0
+            ? <Pill tone={prs.tone}>{`CI ${prs.passed}/${pr.checks.length}`}</Pill>
+            : <span className="font-mono text-[10px] text-ink-faint">{prs.all.length}</span>}
+          actions={open && prs.all.length > 0 && <PrCompactToggle id="all-pr-compact" compact={compact} onToggle={() => setCompact(!compact)} />}
+          first={first}
+        >
+          <PrBody pr={pr} linked={prs.linked} all={prs.all} compact={compact} filter={filter} onFilter={setFilter} hideMissingBranch />
+        </AllSection>
+      );
+    }
+    return (
+      <AllSection
+        key={id}
+        id={id}
+        title="Session"
+        icon={<FolderIcon size={12} />}
+        active={active.session}
+        open={open}
+        onToggle={() => toggle(id)}
+        first={first}
+      >
+        <SessionBody x={x} cwd={cwd} pr={pr} />
+      </AllSection>
+    );
+  };
+
+  return (
+    <ToolWindow label="All" title="All" x={x} onClose={onClose}>
+      <div className="flex flex-col">{order.map((id, i) => section(id, i === 0))}</div>
     </ToolWindow>
   );
 }
