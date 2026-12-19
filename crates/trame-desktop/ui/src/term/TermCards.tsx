@@ -1643,8 +1643,9 @@ function AgentLine({ l, x, fu = [], repo }: { l?: Live; x?: TermSession; fu?: Fo
       <span className="flex w-full flex-row items-center gap-1.5 text-ink-faint">
         <AccountDot dir={x?.account}><AgentIcon a={l?.a ?? { harness: x!.agent, icon: null }} /></AccountDot>
         <span className="flex min-w-0 flex-1 flex-row items-center overflow-hidden whitespace-nowrap" title={l?.a.model ?? undefined}>
-          {repo && `${repo} · `}
-          {model && `${model} · `}
+          {/* the state stays whole: the folder and model give way first */}
+          {(repo || model) && <span className="min-w-0 shrink truncate">{[repo, model].filter(Boolean).join(" · ") + " ·"}</span>}
+          <span className={`flex shrink-0 flex-row items-center ${repo || model ? "ml-1" : ""}`}>
           {waiting
             ? <span className="text-wait">needs you</span>
             : x?.asleep && !fu.length
@@ -1667,6 +1668,7 @@ function AgentLine({ l, x, fu = [], repo }: { l?: Live; x?: TermSession; fu?: Fo
               </span>
             )
             : "idle"}
+          </span>
         </span>
         <span className="shrink-0 font-mono text-[10px] tabular-nums">
           {l ? <Elapsed since={l.a.since} state={l.state} /> : x && seen(x) > 0 && <TermAge since={seen(x)} />}
