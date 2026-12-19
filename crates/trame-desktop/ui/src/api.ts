@@ -1019,9 +1019,11 @@ export const importPage = (parentId: string | null = null) =>
       r.json() as Promise<{ id?: string; cancelled?: boolean; error?: string }>
     );
 
-// Claude Code + Codex import
+export type SessionSource = "claude" | "codex" | "agy" | "vibe";
+
+// Claude Code + Codex + Gemini import
 export type ClaudeSession = {
-  source: "claude" | "codex";
+  source: SessionSource;
   claudeId: string;
   title: string;
   repoPath: string | null;
@@ -1052,7 +1054,7 @@ export type ClaudeScan = {
   node: string;
 };
 export type ClaudeImportItem = {
-  source: "claude" | "codex";
+  source: SessionSource;
   claudeId: string;
   title: string;
   repoPath: string | null;
@@ -1098,12 +1100,12 @@ export const runClaudeImport = (items: ClaudeImportItem[]) =>
   post("/api/import/claude", { items }).then((r) =>
     r.json() as Promise<{ imported: number; skipped: number }>
   );
-export const setClaudeStarred = (claudeId: string, starred: boolean, source: "claude" | "codex" = "claude") =>
+export const setClaudeStarred = (claudeId: string, starred: boolean, source: SessionSource = "claude") =>
   post("/api/import/claude/star", { claudeId, starred, source });
 export const setClaudeIgnored = (
   claudeId: string,
   ignored: boolean,
-  source: "claude" | "codex" = "claude",
+  source: SessionSource = "claude",
 ) => post("/api/import/claude/ignore", { claudeId, ignored, source });
 
 // Plugins — first-party panels, compile-time registered (web/src/plugins/),

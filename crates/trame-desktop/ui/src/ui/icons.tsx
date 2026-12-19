@@ -58,6 +58,7 @@ export const MoonIcon = dock([p("M13 9.5A5.5 5.5 0 1 1 6.5 3a4.5 4.5 0 0 0 6.5 6
 export const PlayIcon = dock([p("M5 3.5v9l7-4.5z")]);
 export const RestartIcon = dock([p("M12.5 8A4.5 4.5 0 1 1 11 4.6"), p("M11.5 2v3h-3")]);
 export const StopIcon = dock([circle(8, 8, 5.5), rect(6, 6, 4, 4, 0.5)]);
+export const ArchiveIcon = dock([rect(2, 2.5, 12, 3, 0.75), p("M3 5.5v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7M6.5 8.5h3")]);
 export const CloseIcon = dock([p("M4 4l8 8M12 4l-8 8")]);
 export const AgentViewIcon = dock([p("M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5v-2.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z"), p("M5 6.5h6M5 8.5h4")]);
 

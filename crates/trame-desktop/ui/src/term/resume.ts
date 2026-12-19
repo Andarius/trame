@@ -10,6 +10,7 @@ export const claudeEnv = (account?: string | null) => account ? `CLAUDE_CONFIG_D
 
 export function agentCmd(session: ClaudeSession) {
   if (session.source === "codex") return `codex resume ${shellWord(session.claudeId)}`;
+  if (session.source === "agy") return `agy --resume ${shellWord(session.claudeId)}`;
   if (session.live?.kind === "bg" && session.live.job) return `${claudeEnv(session.account)}claude attach ${shellWord(session.live.job)}`;
   return `${claudeEnv(session.account)}claude --resume ${shellWord(session.claudeId)}`;
 }

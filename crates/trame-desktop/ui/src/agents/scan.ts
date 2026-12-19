@@ -4,7 +4,7 @@
 // Adapted from Trame app/web/src/agents/scan.ts (licenses/trame-MIT.txt).
 
 import { useEffect, useSyncExternalStore } from "react";
-import { type ClaudeScan, type ClaudeSession, scanClaudeImport, setClaudeStarred } from "../api";
+import { type ClaudeScan, type ClaudeSession, scanClaudeImport, type SessionSource, setClaudeIgnored, setClaudeStarred } from "../api";
 
 // the transcript scan per day range, shared by All sessions, Recent and the New terminal dialog
 const scans = new Map<number, ClaudeScan>();
@@ -56,4 +56,31 @@ export function starSession(s: ClaudeSession, starred: boolean) {
   notify();
   // a failed save comes back with the next scan
   void setClaudeStarred(s.claudeId, starred, s.source).catch(() => {});
+}
+
+// archives or unarchives a session across cached scans and persists natively (or in sessionIgnored)
+export async function archiveSession(s: { claudeId: string; source: SessionSource }, archived: boolean) {
+  let matched = false;
+  for (const [days, scan] of scans) {
+    const groups = scan.groups.map((g) => ({
+      ...g,
+      sessions: g.sessions.map((x) => {
+        if (x.claudeId !== s.claudeId || x.source !== s.source) return x;
+        matched = true;
+        return { ...x, ignored: archived };
+      }),
+    }));
+    scans.set(days, { ...scan, groups });
+  }
+  if (matched) notify();
+  try {
+    const r = await setClaudeIgnored(s.claudeId, archived, s.source);
+    if (!r.ok) throw new Error(`archive: ${r.status}`);
+    if (!matched) {
+      for (const days of scans.keys()) void loadScan(days).catch(() => {});
+    }
+  } catch (e) {
+    for (const days of scans.keys()) void loadScan(days).catch(() => {});
+    throw e;
+  }
 }

@@ -16,7 +16,8 @@ import { agentCmd, resumeCmd } from "../term/resume";
 import { openTerminal, revealTerminal, runningAgents, TermError, useTermDock } from "../term/term-api";
 import { AccountDot, AccountTag } from "./claude-accounts";
 import { agentLabel, notLaunched, RESUME_DONE, RESUME_MODES, useResumeMode } from "./resume-modes";
-import { cachedScan, loadScan, starSession, subscribeScans } from "./scan";
+import { archiveSession, cachedScan, loadScan, starSession, subscribeScans } from "./scan";
+import { ArchiveIcon } from "../ui/icons";
 
 const COPIED_MS = 60_000; // how long a copied row stays highlighted
 const RUNNING_POLL_MS = 10_000;
@@ -76,7 +77,7 @@ function SessionRow(
   },
 ) {
   return (
-    <div id={`all-session-${s.claudeId}`} className={`flex shrink-0 flex-col ${copied ? "rounded-md bg-copper/10 py-1 pr-1 ring-1 ring-copper/40" : ""}`}>
+    <div id={`all-session-${s.claudeId}`} className={`group/row flex shrink-0 flex-col ${copied ? "rounded-md bg-copper/10 py-1 pr-1 ring-1 ring-copper/40" : ""}`}>
       <div className="flex flex-row items-center gap-2 pl-2 text-[12px]">
         <button
           type="button"
@@ -141,6 +142,17 @@ function SessionRow(
             tracked ↗
           </button>
         )}
+        <button
+          type="button"
+          title={s.ignored ? "Unarchive session" : "Archive session"}
+          aria-label={s.ignored ? "Unarchive session" : "Archive session"}
+          onClick={() => void archiveSession(s, !s.ignored).catch(() => {})}
+          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-muted hover:bg-active-row hover:text-ink ${
+            s.ignored ? "text-copper" : "opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100"
+          }`}
+        >
+          {s.ignored ? <span className="text-[11px] leading-none">↩</span> : <ArchiveIcon size={12} />}
+        </button>
         <ResumeButton session={s} card={card?.id} onCopied={onCopied} onResumed={onResumed} modePick={modePick} />
       </div>
       {copied && (
@@ -165,7 +177,7 @@ export function AgentSessions(
 ) {
   const [days, setDays] = useState(7);
   const scan = useSyncExternalStore(subscribeScans, () => cachedScan(days));
-  const [statusFilter, setStatusFilter] = useState<"active" | "paused" | "starred" | "parked" | "all">("all");
+  const [statusFilter, setStatusFilter] = useState<"active" | "paused" | "starred" | "parked" | "archived" | "all">("all");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [sortBy, setSortBy] = useState<"date" | "repo">("date");
   // persisted so a `-term` hide sticks across visits
@@ -212,12 +224,15 @@ export function AgentSessions(
   // board query syntax: bare words hit repo/title/branch, `-word` hides, repo:/title:/branch: scope
   const { terms } = parseQuery(q);
   const isVisible = (s: ClaudeSession, repoName: string) =>
-    (statusFilter === "all" ||
-      (statusFilter === "starred"
-        ? !!s.starred
-        : statusFilter === "parked"
-        ? isParked(s)
-        : s.suggestedStatus === statusFilter)) &&
+    (statusFilter === "archived"
+      ? !!s.ignored
+      : !s.ignored &&
+        (statusFilter === "all" ||
+          (statusFilter === "starred"
+            ? !!s.starred
+            : statusFilter === "parked"
+            ? isParked(s)
+            : s.suggestedStatus === statusFilter))) &&
     (sourceFilter === "all" || s.source === sourceFilter) &&
     matchQuery(terms, (key) => {
       const repo = repoName.toLowerCase(), title = s.title.toLowerCase(), branch = (s.branch ?? "").toLowerCase();
@@ -301,7 +316,7 @@ export function AgentSessions(
           </button>
         ))}
         <div className="ml-1 flex flex-row rounded-[7px] bg-panel p-[3px]">
-          {(["all", "starred", "active", "paused", "parked"] as const).map((f) => (
+          {(["all", "starred", "active", "paused", "parked", "archived"] as const).map((f) => (
             <button
               type="button"
               key={f}
@@ -315,12 +330,14 @@ export function AgentSessions(
                 ? "Sessions idle for more than 48 h"
                 : f === "parked"
                 ? "Sessions whose card is parked (tag:parked), to resume them"
+                : f === "archived"
+                ? "Archived sessions, hidden from Recent"
                 : undefined}
               className={`rounded-[5px] px-2.5 py-[3px] text-[11px] ${
                 statusFilter === f ? "bg-tab-active font-medium text-ink" : "text-ink-muted hover:text-ink-soft"
               }`}
             >
-              {f === "all" ? "all" : f === "starred" ? "★ starred" : f === "active" ? "current" : f === "paused" ? "past" : "parked"}
+              {f === "all" ? "all" : f === "starred" ? "★ starred" : f === "active" ? "current" : f === "paused" ? "past" : f}
             </button>
           ))}
         </div>
@@ -468,7 +485,8 @@ export function ResumeButton(
     setMode(m);
     try {
       if (m === "embedded") {
-        const title = `${agentLabel(local.agent)} · ${session.title}`;
+        if (session.source === "codex" && session.ignored) await archiveSession(session, false);
+        const title = `${agentLabel(session.source)} · ${session.title}`;
         const info = await openTerminal({ cwd: local.repoPath, command: agentCmd(session), title, card });
         flash(RESUME_DONE.embedded);
         onResumed?.(info.id);

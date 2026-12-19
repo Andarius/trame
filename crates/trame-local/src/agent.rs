@@ -682,6 +682,15 @@ async fn start_run(
         launch.account = crate::claude_accounts::holding(session)
             .and_then(|a| a.config_dir().map(Path::to_path_buf));
     }
+    if provider == Provider::Codex
+        && let Some(session) = resume.clone()
+    {
+        let _ = with_db(native, move |db| {
+            crate::imports::ensure_codex_unarchived(db, &session);
+            Ok(())
+        })
+        .await;
+    }
     launch.agy_mode = if matches!(provider, Provider::Acp(p) if p.name == "agy") {
         crate::settings::agy_mode(&native.root)
     } else {
