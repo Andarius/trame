@@ -115,6 +115,62 @@ export const deleteBotImage = (id: string) => call<{ ok: boolean }>(`/api/agent/
 export const botImageUrl = (id: string, token: string, v = 0) =>
   `/api/agent/bots/${id}/image?token=${encodeURIComponent(token)}&v=${v}`;
 
+export type ConfigImportResult = {
+  dryRun: boolean;
+  settings: { updated: string[] };
+  rules: { created: string[]; updated: string[] };
+  bots: { created: string[]; updated: string[]; workspaceFiles: number };
+  warnings: string[];
+};
+
+export const exportConfig = (opts?: { scope?: string; bot?: string }) => {
+  const q = new URLSearchParams();
+  if (opts?.scope) q.set("scope", opts.scope);
+  if (opts?.bot) q.set("bot", opts.bot);
+  const qs = q.toString();
+  return call<Record<string, unknown>>(`/api/config/export${qs ? `?${qs}` : ""}`);
+};
+
+export const importConfig = (bundle: unknown, opts?: { dryRun?: boolean; replace?: boolean; bot?: string }) => {
+  const q = new URLSearchParams();
+  if (opts?.dryRun) q.set("dryRun", "1");
+  if (opts?.replace) q.set("replace", "1");
+  if (opts?.bot) q.set("bot", opts.bot);
+  const qs = q.toString();
+  return call<ConfigImportResult>(`/api/config/import${qs ? `?${qs}` : ""}`, {
+    method: "POST",
+    body: JSON.stringify(bundle),
+  });
+};
+
+export async function downloadConfig(name: string, opts?: { scope?: string; bot?: string }) {
+  const bundle = await exportConfig(opts);
+  const blob = new Blob([`${JSON.stringify(bundle, null, 2)}\n`], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function readJsonFile(file: Blob): Promise<unknown> {
+  return JSON.parse(await file.text());
+}
+
+export function formatImportSummary(res: ConfigImportResult) {
+  const parts: string[] = [];
+  if (res.settings.updated.length) parts.push(`${res.settings.updated.length} settings`);
+  const rulesN = res.rules.created.length + res.rules.updated.length;
+  if (rulesN) parts.push(`${rulesN} rule${rulesN === 1 ? "" : "s"}`);
+  const botsN = res.bots.created.length + res.bots.updated.length;
+  if (botsN) {
+    const ws = res.bots.workspaceFiles ? ` (${res.bots.workspaceFiles} workspace file${res.bots.workspaceFiles === 1 ? "" : "s"})` : "";
+    parts.push(`${botsN} bot${botsN === 1 ? "" : "s"}${ws}`);
+  }
+  return parts.length ? `Imported ${parts.join(", ")}.` : "Nothing to import.";
+}
+
 // Polls `load` every `ms` while mounted and the window is visible; a new `key` restarts it.
 export function usePoll<T>(load: () => Promise<T>, ms: number, key: string) {
   const [data, setData] = useState<T | null>(null);

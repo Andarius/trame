@@ -206,6 +206,13 @@ pub(crate) enum Command {
         size: u32,
         file_name: String,
     },
+    /// Asks where to save raw UTF-8 text (e.g. an exported config JSON) and writes it.
+    #[serde(rename_all = "camelCase")]
+    SaveFile {
+        request: u64,
+        data: String,
+        file_name: String,
+    },
     Activate,
     /// Recreates the JS engine and re-renders; the backend and the shells stay up.
     Reload,

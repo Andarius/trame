@@ -24,7 +24,8 @@ Commands:
   move       reparent a page under another page (or --top)
   open       show a page or card in the desktop app (or its trame:// link)
   agent      list or message the agent-view runs (hooks, run to run)
-  bot        list the bots; give one its own Slack app
+  bot        list, export/import bots; give one its own Slack app
+  config     export or import portable Trame config (settings, rules, bots; no secrets)
   setup      install the agent skills embedded in this binary
   plugins    build Trame with native plugins from their GitHub repos
   <plugin>   a plugin's own commands (`tramecli k8s` lists them); needs the app

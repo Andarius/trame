@@ -84,10 +84,14 @@ impl Bot {
         })
     }
 
-    fn from_row(r: &Value) -> Option<Self> {
+    fn from_row(r: &Value, root: &Path) -> Option<Self> {
         let text = |k: &str| r[k].as_str().map(str::to_owned);
+        let id = text("id")?;
+        let hook = crate::secrets::bot_hook(root, &id)
+            .or_else(|| text("hook").filter(|h| !h.is_empty()))
+            .unwrap_or_default();
         Some(Self {
-            id: text("id")?,
+            id,
             name: text("name")?,
             provider: provider(r["provider"].as_str()?)?,
             cwd: Some(r["cwd"].as_str()?)
@@ -98,7 +102,7 @@ impl Bot {
             effort: text("effort"),
             slack: r["slack"] == true,
             sandbox: r["sandbox"] == true,
-            hook: text("hook")?,
+            hook,
             role: text("role"),
             face: text("face"),
             hue: r["hue"].as_i64(),
@@ -148,22 +152,27 @@ fn new_secret() -> String {
 }
 
 pub(crate) fn list(db: &mut Db) -> Result<Vec<Bot>> {
+    let root = db.root_path()?.to_path_buf();
     let rows = db.query(
         &format!("select {COLUMNS} from agent_bots order by name"),
         &[],
     )?;
-    Ok(rows.iter().filter_map(Bot::from_row).collect())
+    Ok(rows
+        .iter()
+        .filter_map(|r| Bot::from_row(r, &root))
+        .collect())
 }
 
 pub(crate) fn get(db: &mut Db, id: &str) -> Result<Option<Bot>> {
     if !valid_id(id) {
         return Ok(None);
     }
+    let root = db.root_path()?.to_path_buf();
     let rows = db.query(
         &format!("select {COLUMNS} from agent_bots where id = $1::uuid"),
         &[json!(id)],
     )?;
-    Ok(rows.first().and_then(Bot::from_row))
+    Ok(rows.first().and_then(|r| Bot::from_row(r, &root)))
 }
 
 /// Why a create or update was refused: the user's mistake, or the database's.
@@ -336,26 +345,36 @@ pub(crate) fn upsert(
         {
             return Err(invalid("too many bots"));
         }
-        db.query(
+        let rows = db.query(
             &format!(
                 "insert into agent_bots (name, provider, cwd, mode, model, effort, slack, role, face, hue, sandbox,
                                          project_id, hook)
-                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::int, $11, $12::uuid, $13) returning {COLUMNS}"
+                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::int, $11, $12::uuid, '') returning {COLUMNS}"
             ),
-            &[values.as_slice(), &[json!(new_secret())]].concat(),
-        )?
+            &values,
+        )?;
+        if let Some(id) = rows.first().and_then(|r| r["id"].as_str()) {
+            crate::secrets::set_bot_hook(root, id, &new_secret())?;
+        }
+        rows
     };
-    rows.first().and_then(Bot::from_row).ok_or(Refused::Missing)
+    rows.first()
+        .and_then(|r| Bot::from_row(r, root))
+        .ok_or(Refused::Missing)
 }
 
 pub(crate) fn remove(db: &mut Db, id: &str) -> Result<bool> {
     if !valid_id(id) {
         return Ok(false);
     }
+    let root = db.root_path()?.to_path_buf();
     let rows = db.query(
         "delete from agent_bots where id = $1::uuid returning id",
         &[json!(id)],
     )?;
+    if !rows.is_empty() {
+        crate::secrets::remove_bot(&root, id)?;
+    }
     Ok(!rows.is_empty())
 }
 
@@ -364,14 +383,17 @@ pub(crate) fn rotate_hook(db: &mut Db, id: &str) -> Result<Option<String>> {
     if !valid_id(id) {
         return Ok(None);
     }
+    let root = db.root_path()?.to_path_buf();
     let rows = db.query(
-        "update agent_bots set hook = $1 where id = $2::uuid returning hook",
-        &[json!(new_secret()), json!(id)],
+        "update agent_bots set hook = '' where id = $1::uuid returning id",
+        &[json!(id)],
     )?;
-    Ok(rows
-        .first()
-        .and_then(|r| r["hook"].as_str())
-        .map(str::to_owned))
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let secret = new_secret();
+    crate::secrets::set_bot_hook(&root, id, &secret)?;
+    Ok(Some(secret))
 }
 
 pub(crate) fn offered_to_slack(db: &mut Db) -> Result<Vec<Bot>> {

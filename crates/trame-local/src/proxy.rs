@@ -145,6 +145,14 @@ async fn route(state: &Proxy, req: Request<Body>) -> Response {
     if crate::agent::owns(req.uri().path()) {
         return crate::agent::serve(native.clone(), req).await;
     }
+    if crate::config_io::owns(req.method().as_str(), req.uri().path()) {
+        let mutating = req.method() != axum::http::Method::GET;
+        let response = crate::config_io::serve(native.clone(), req).await;
+        if mutating && response.status().is_success() {
+            native.sync.dirty.notify_one();
+        }
+        return response;
+    }
     if crate::pty::owns(req.uri().path()) {
         return crate::pty::serve(&native.root, req).await;
     }

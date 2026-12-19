@@ -25,6 +25,7 @@ import {
   createBot,
   deleteBot,
   deleteBotImage,
+  downloadConfig,
   type Face,
   fitBotImage,
   hookCommand,
@@ -1230,6 +1231,14 @@ function Settings(
       </div>
       <div className="flex flex-row items-center gap-2">
         <Button id="bot-delete" variant="danger" className="border border-blocked/40 text-blocked" onClick={() => void remove()}>Delete bot</Button>
+        <Button
+          id="bot-export"
+          onClick={() =>
+            void downloadConfig(`${bot.name}.bot.json`, { bot: bot.id })
+              .then((saved) => (setError(null), saved && setNotice("Exported")), onError)}
+        >
+          Export
+        </Button>
         {error && <ErrorNote className="min-w-0 flex-1">{error}</ErrorNote>}
         <span className="ml-auto text-[11.5px] text-ink-muted">{dirty ? "unsaved changes" : notice}</span>
         <Button id="bot-save" variant="primary" disabled={!valid || busy || !dirty} onClick={() => void save()}>

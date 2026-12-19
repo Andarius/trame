@@ -48,10 +48,18 @@ pub(in crate::agent) struct Stored {
 }
 
 impl Stored {
-    fn from_row(r: &Value) -> Option<Self> {
+    fn from_row(r: &Value, root: &std::path::Path) -> Option<Self> {
         let text = |k: &str| r[k].as_str().map(str::to_owned);
+        let bot = text("bot")?;
+        let (app_token, bot_token) =
+            crate::secrets::bot_slack_tokens(root, &bot).or_else(|| {
+                Some((
+                    text("app_token").filter(|s| !s.is_empty())?,
+                    text("bot_token").filter(|s| !s.is_empty())?,
+                ))
+            })?;
         Some(Self {
-            bot: text("bot")?,
+            bot,
             name: text("name")?,
             slack: r["slack"] == true,
             team: text("team_id")?,
@@ -60,8 +68,8 @@ impl Stored {
             bot_user: text("bot_user_id")?,
             bot_name: text("bot_user_name")?,
             bot_slack: text("bot_id_slack")?,
-            app_token: text("app_token")?,
-            bot_token: text("bot_token")?,
+            app_token,
+            bot_token,
             allowed: r["allowed"]
                 .as_array()
                 .map(|a| {
@@ -76,17 +84,22 @@ impl Stored {
 }
 
 fn all(db: &mut Db) -> Result<Vec<Stored>> {
+    let root = db.root_path()?.to_path_buf();
     let rows = db.query(
         &format!("select {COLUMNS} from agent_bot_slack s join agent_bots b on b.id = s.bot_id"),
         &[],
     )?;
-    Ok(rows.iter().filter_map(Stored::from_row).collect())
+    Ok(rows
+        .iter()
+        .filter_map(|r| Stored::from_row(r, &root))
+        .collect())
 }
 
 fn get(db: &mut Db, bot: &str) -> Result<Option<Stored>> {
     if !bots::valid_id(bot) {
         return Ok(None);
     }
+    let root = db.root_path()?.to_path_buf();
     let rows = db.query(
         &format!(
             "select {COLUMNS} from agent_bot_slack s join agent_bots b on b.id = s.bot_id
@@ -94,7 +107,7 @@ fn get(db: &mut Db, bot: &str) -> Result<Option<Stored>> {
         ),
         &[json!(bot)],
     )?;
-    Ok(rows.first().and_then(Stored::from_row))
+    Ok(rows.first().and_then(|r| Stored::from_row(r, &root)))
 }
 
 /// The bot already holding Slack bot user `user`, other than `bot`.
@@ -117,15 +130,17 @@ fn save(
     (app_token, bot_token): (&str, &str),
     (allowed, anyone): &(Vec<String>, bool),
 ) -> Result<()> {
+    let root = db.root_path()?.to_path_buf();
+    crate::secrets::set_bot_slack_tokens(&root, bot, app_token, bot_token)?;
     db.query(
         "insert into agent_bot_slack (bot_id, team_id, team_name, app_id, bot_user_id, bot_id_slack,
                                       app_token, bot_token, allowed, anyone, bot_user_name)
-         values ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)
+         values ($1::uuid, $2, $3, $4, $5, $6, '', '', $7::jsonb, $8, $9)
          on conflict (bot_id) do update set team_id = excluded.team_id,
            team_name = excluded.team_name, app_id = excluded.app_id,
            bot_user_id = excluded.bot_user_id, bot_user_name = excluded.bot_user_name,
            bot_id_slack = excluded.bot_id_slack,
-           app_token = excluded.app_token, bot_token = excluded.bot_token,
+           app_token = '', bot_token = '',
            allowed = excluded.allowed, anyone = excluded.anyone",
         &[
             json!(bot),
@@ -134,8 +149,6 @@ fn save(
             json!(app_id(app_token)),
             json!(identity.user),
             json!(identity.bot),
-            json!(app_token),
-            json!(bot_token),
             json!(json!(allowed).to_string()),
             json!(anyone),
             json!(identity.user_name),
@@ -437,10 +450,12 @@ pub(in crate::agent) async fn route(
         Method::DELETE => {
             let owned = bot.id.clone();
             let removed = with_db(native, move |db| {
+                let root = db.root_path()?.to_path_buf();
                 db.query(
                     "delete from agent_bot_slack where bot_id = $1::uuid",
                     &[json!(owned)],
-                )
+                )?;
+                crate::secrets::clear_bot_slack_tokens(&root, &owned)
             })
             .await;
             if removed.is_err() {
