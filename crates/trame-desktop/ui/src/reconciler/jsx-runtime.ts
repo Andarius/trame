@@ -120,6 +120,8 @@ export namespace JSX {
       onExit?: (event: { code: number | null }) => void;
       // a selection ended where the mouse let go (`paste`: the program takes a paste safely), or went away (no x)
       onSelection?: (event: { x?: number; y?: number; paste?: boolean }) => void;
+      // its agent was suspended (`since`: epoch seconds, null when restored at launch) or woke
+      onSleep?: (event: { asleep: boolean; since?: number | null }) => void;
       onConnection?: (event: {
         state: "connected" | "reconnecting" | "superseded" | "gone" | "stopping";
       }) => void;

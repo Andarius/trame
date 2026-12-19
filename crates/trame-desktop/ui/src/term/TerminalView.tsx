@@ -14,6 +14,7 @@ import { CopyIcon, FolderIcon, PasteIcon, PopOutIcon, SplitDownIcon, SplitRightI
 import { Popover } from "./controls";
 import { closeTerminal, liveCwd, popOut, setTermTitle, splitTerminal, termImage, type TermTheme, termTheme } from "./term-api";
 import { useSelectionBubble } from "./selection-bubble";
+import { SleepIsland } from "./SleepIsland";
 import { Floating, LinkPreview, type LinkHover, previewable } from "./LinkPreview";
 import { BOOL_CODEC, FONT_STEPS, FONT_STEP_CODEC, HINTING_CODEC, useClickLinks, useLocalStorage } from "./preferences";
 
@@ -126,6 +127,8 @@ export function TerminalView({ id, visible, focused, fontSize, theme, glyphHinti
   const [clickLinks] = useClickLinks();
   const [connection, setConnection] = useState<TermConnection>("connected");
   const [skipped, setSkipped] = useState(0);
+  // its agent suspended: the screen stays as it left it (`since`: epoch s, null when restored at launch)
+  const [sleep, setSleep] = useState<{ since: number | null } | null>(null);
   // a selection's Copy / Reply bubble, where the mouse let go (px in the pane); `paste`: Reply is safe
   const [bubble, setBubble] = useState<{ x: number; y: number; paste: boolean } | null>(null);
   const [bubbleWidth, setBubbleWidth] = useState(0);
@@ -212,7 +215,9 @@ export function TerminalView({ id, visible, focused, fontSize, theme, glyphHinti
           setSelected(x !== undefined);
           if (bubbleOn) setBubble(x === undefined ? null : { x, y: y ?? 0, paste: !!paste });
         }}
+        onSleep={({ asleep, since }) => setSleep(asleep ? { since: since ?? null } : null)}
         onConnection={({ state }) => setConnection(state)} />
+      {sleep && connection === "connected" && <SleepIsland id={id} since={sleep.since} />}
       {bubble && bubbleOn && (
         <div
           className={`absolute z-20 flex flex-row items-center overflow-hidden rounded-md border border-chipline bg-panel-modal text-[11.5px] text-ink-soft shadow-lg ${bubbleWidth ? "" : "opacity-0"}`}

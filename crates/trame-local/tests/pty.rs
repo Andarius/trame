@@ -196,7 +196,7 @@ fn terminal_requires_token_and_streams_reattaches_and_closes() {
 }
 
 #[test]
-fn restored_agent_resumes_only_once_its_shell_is_shown() {
+fn restored_agent_stays_asleep_when_shown_and_resumes_on_enter() {
     let (term, session) = (
         "6f0a2c1e-0000-4000-8000-000000000001",
         "6f0a2c1e-0000-4000-8000-0000000000aa",
@@ -296,6 +296,24 @@ printf 'resumed:%s:%s\n' "$1" "$2"
             (codex_term, format!("resumed:resume:{session}")),
         ] {
             let mut ws = attach(&base, id, &token, None).await;
+            // shown, it stays asleep: the pane is told to keep its screen, and Enter wakes it
+            let shown = read_until(&mut ws, |f| !f.control.is_empty()).await;
+            assert!(
+                shown.control[0]["sleep"]["since"].is_null(),
+                "{}",
+                shown.control[0]
+            );
+            assert!(
+                sessions()
+                    .await
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["term"] == id && r["asleep"] == true)
+            );
+            ws.send(Message::Binary(b"\r".to_vec().into()))
+                .await
+                .unwrap();
             if id == codex_term {
                 let updating = read_until(&mut ws, |f| has(f, "Updating Codex via")).await;
                 assert!(has(&updating, "Updating Codex via"));
@@ -313,7 +331,7 @@ printf 'resumed:%s:%s\n' "$1" "$2"
 }
 
 #[test]
-fn suspended_agent_stops_and_resumes_on_a_key() {
+fn suspended_agent_stops_and_resumes_on_enter() {
     let session = "6f0a2c1e-0000-4000-8000-0000000000bb";
     let dir = std::env::temp_dir().join(format!("trame-suspend-{}", uuid::Uuid::new_v4().simple()));
     let (bin, claude) = (dir.join("bin"), dir.join("claude"));
@@ -418,18 +436,39 @@ fn suspended_agent_stops_and_resumes_on_a_key() {
             .await
             .unwrap();
         assert_eq!(again.status(), 409);
-        let note = read_until(&mut ws, |f| has(f, "suspended to free memory")).await;
-        assert!(
-            has(&note, "\x1b[?1003l"),
-            "the stopped program's mouse tracking is turned off"
-        );
+        let note = read_until(&mut ws, |f| has(f, "\x1b[?1003l")).await;
+        let at = note
+            .control
+            .iter()
+            .find(|c| c["type"] == "sleep")
+            .expect("panes are told where the frozen screen ends")["sleep"]["at"]
+            .as_u64()
+            .unwrap();
 
-        // a typed key resumes the same conversation instead of reaching the shell
+        // a pane opened on it (here taking it over) stays asleep and freezes at the same point
+        let mut ws = attach(&base, &term, &token, None).await;
+        let opened = read_until(&mut ws, |f| !f.control.is_empty()).await;
+        assert_eq!(opened.control[0]["sleep"]["at"], at);
+        assert_eq!(sessions().await[0]["asleep"], true);
+
+        // keys but Enter are dropped; Enter resumes the same conversation instead of reaching the shell
         ws.send(Message::Binary(b"x".to_vec().into()))
             .await
             .unwrap();
+        ws.send(Message::Binary(b"\r".to_vec().into()))
+            .await
+            .unwrap();
         let resumed = format!("resumed:--resume:{session}");
-        read_until(&mut ws, |f| has(f, &resumed)).await;
+        let woke = read_until(&mut ws, |f| has(f, &resumed)).await;
+        let wake = woke
+            .control
+            .iter()
+            .find(|c| c["type"] == "sleep" && c["sleep"].is_null())
+            .expect("panes are told it woke");
+        assert!(
+            wake["skip"].as_u64().unwrap() > at,
+            "panes skip the shell's noise up to the restart"
+        );
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -579,7 +618,7 @@ exec sleep 600
             }
 
             if mode == "key" {
-                ws.send(Message::Binary(b"x".to_vec().into()))
+                ws.send(Message::Binary(b"\r".to_vec().into()))
                     .await
                     .unwrap();
                 let resumed = read_until(&mut ws, |f| has(f, "osc-resumed\r\n")).await;
