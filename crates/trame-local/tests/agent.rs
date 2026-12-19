@@ -1998,7 +1998,7 @@ fn a_bot_gets_its_own_slack_app_without_its_tokens_leaking() {
         });
         assert_eq!(stored[0]["bot_token"], "");
         let secrets = trame_local::secrets::read(&t.root.join("secrets.json"));
-        assert_eq!(secrets["bots"][&ids[0]]["slack"]["botToken"], "xoxb-good");
+        assert_eq!(secrets["bots"]["ada"]["slack"]["botToken"], "xoxb-good");
 
         // one Slack app answers for one bot
         let taken = app(http.put(format!("{bots}/{}/slack", ids[1])).json(&good))

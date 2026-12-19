@@ -115,7 +115,7 @@ export function AllBots({ onOpenBot, onOpenRun, onNew }: {
           <div className="text-right text-[10px] text-ink-faint" style={{ width: OK_W }}>ok</div>
         </div>
         {groups.map(({ project, bots: grouped }) => [
-          groups.length > 1 && (
+          (groups.length > 1 || project !== null) && (
             <ProjectHeading key={`project-${project?.id ?? "none"}`} project={project} className="pt-2 text-[11px] font-medium text-ink-muted" />
           ),
           ...grouped.map((b) => {

@@ -87,12 +87,13 @@ impl Bot {
     fn from_row(r: &Value, root: &Path) -> Option<Self> {
         let text = |k: &str| r[k].as_str().map(str::to_owned);
         let id = text("id")?;
-        let hook = crate::secrets::bot_hook(root, &id)
+        let name = text("name")?;
+        let hook = crate::secrets::bot_hook(root, &name, &id)
             .or_else(|| text("hook").filter(|h| !h.is_empty()))
             .unwrap_or_default();
         Some(Self {
             id,
-            name: text("name")?,
+            name,
             provider: provider(r["provider"].as_str()?)?,
             cwd: Some(r["cwd"].as_str()?)
                 .filter(|c| !c.is_empty())
@@ -326,7 +327,7 @@ pub(crate) fn upsert(
         json!(project),
     ];
     let rows = if let Some(bot) = &current {
-        db.query(
+        let rows = db.query(
             &format!(
                 "update agent_bots set name = $1, provider = $2, cwd = $3, mode = $4, model = $5,
                         effort = $6, slack = $7, role = $8, face = $9, hue = $10::int, sandbox = $11,
@@ -334,7 +335,11 @@ pub(crate) fn upsert(
                   where id = $13::uuid returning {COLUMNS}"
             ),
             &[values.as_slice(), &[json!(bot.id)]].concat(),
-        )?
+        )?;
+        if bot.name != name {
+            crate::secrets::rename_bot(root, &bot.name, &name)?;
+        }
+        rows
     } else {
         let count = db.query("select count(*) as n from agent_bots", &[])?;
         if count
@@ -353,8 +358,10 @@ pub(crate) fn upsert(
             ),
             &values,
         )?;
-        if let Some(id) = rows.first().and_then(|r| r["id"].as_str()) {
-            crate::secrets::set_bot_hook(root, id, &new_secret())?;
+        if let Some(id) = rows.first().and_then(|r| r["id"].as_str())
+            && crate::secrets::bot_hook(root, &name, id).is_none()
+        {
+            crate::secrets::set_bot_hook(root, &name, id, &new_secret())?;
         }
         rows
     };
@@ -369,11 +376,11 @@ pub(crate) fn remove(db: &mut Db, id: &str) -> Result<bool> {
     }
     let root = db.root_path()?.to_path_buf();
     let rows = db.query(
-        "delete from agent_bots where id = $1::uuid returning id",
+        "delete from agent_bots where id = $1::uuid returning name",
         &[json!(id)],
     )?;
-    if !rows.is_empty() {
-        crate::secrets::remove_bot(&root, id)?;
+    if let Some(name) = rows.first().and_then(|r| r["name"].as_str()) {
+        crate::secrets::remove_bot(&root, name, id)?;
     }
     Ok(!rows.is_empty())
 }
@@ -385,14 +392,14 @@ pub(crate) fn rotate_hook(db: &mut Db, id: &str) -> Result<Option<String>> {
     }
     let root = db.root_path()?.to_path_buf();
     let rows = db.query(
-        "update agent_bots set hook = '' where id = $1::uuid returning id",
+        "update agent_bots set hook = '' where id = $1::uuid returning name",
         &[json!(id)],
     )?;
-    if rows.is_empty() {
+    let Some(name) = rows.first().and_then(|r| r["name"].as_str()) else {
         return Ok(None);
-    }
+    };
     let secret = new_secret();
-    crate::secrets::set_bot_hook(&root, id, &secret)?;
+    crate::secrets::set_bot_hook(&root, name, id, &secret)?;
     Ok(Some(secret))
 }
 

@@ -51,8 +51,9 @@ impl Stored {
     fn from_row(r: &Value, root: &std::path::Path) -> Option<Self> {
         let text = |k: &str| r[k].as_str().map(str::to_owned);
         let bot = text("bot")?;
+        let name = text("name")?;
         let (app_token, bot_token) =
-            crate::secrets::bot_slack_tokens(root, &bot).or_else(|| {
+            crate::secrets::bot_slack_tokens(root, &name, &bot).or_else(|| {
                 Some((
                     text("app_token").filter(|s| !s.is_empty())?,
                     text("bot_token").filter(|s| !s.is_empty())?,
@@ -60,7 +61,7 @@ impl Stored {
             })?;
         Some(Self {
             bot,
-            name: text("name")?,
+            name,
             slack: r["slack"] == true,
             team: text("team_id")?,
             team_name: text("team_name")?,
@@ -126,12 +127,13 @@ fn holder(db: &mut Db, bot: &str, user: &str) -> Result<Option<String>> {
 fn save(
     db: &mut Db,
     bot: &str,
+    bot_name: &str,
     identity: &Identity,
     (app_token, bot_token): (&str, &str),
     (allowed, anyone): &(Vec<String>, bool),
 ) -> Result<()> {
     let root = db.root_path()?.to_path_buf();
-    crate::secrets::set_bot_slack_tokens(&root, bot, app_token, bot_token)?;
+    crate::secrets::set_bot_slack_tokens(&root, bot_name, bot, app_token, bot_token)?;
     db.query(
         "insert into agent_bot_slack (bot_id, team_id, team_name, app_id, bot_user_id, bot_id_slack,
                                       app_token, bot_token, allowed, anyone, bot_user_name)
@@ -372,12 +374,16 @@ pub(in crate::agent) async fn route(
                 Ok(identity) => identity,
                 Err(e) => return bad(e),
             };
-            let (owned, tokens) = (bot.id.clone(), (app_token.to_owned(), bot_token.to_owned()));
+            let (owned, name, tokens) = (
+                bot.id.clone(),
+                bot.name.clone(),
+                (app_token.to_owned(), bot_token.to_owned()),
+            );
             let saved = with_db(native, move |db| {
                 if let Some(other) = holder(db, &owned, &identity.user)? {
                     return Ok(Err(other));
                 }
-                save(db, &owned, &identity, (&tokens.0, &tokens.1), &who)?;
+                save(db, &owned, &name, &identity, (&tokens.0, &tokens.1), &who)?;
                 // connecting is asking for Slack: the bot's switch turns on with it
                 db.query(
                     "update agent_bots set slack = true where id = $1::uuid",
@@ -408,13 +414,14 @@ pub(in crate::agent) async fn route(
                     Ok(identity) => identity,
                     Err(e) => return bad(e),
                 };
-                let (owned, tokens) = (
+                let (owned, name, tokens) = (
                     bot.id.clone(),
+                    bot.name.clone(),
                     (held.app_token.clone(), held.bot_token.clone()),
                 );
                 let who = (held.allowed.clone(), held.anyone);
                 let saved = with_db(native, move |db| {
-                    save(db, &owned, &identity, (&tokens.0, &tokens.1), &who)?;
+                    save(db, &owned, &name, &identity, (&tokens.0, &tokens.1), &who)?;
                     get(db, &owned)
                 })
                 .await;
@@ -448,14 +455,14 @@ pub(in crate::agent) async fn route(
             }
         }
         Method::DELETE => {
-            let owned = bot.id.clone();
+            let (owned, name) = (bot.id.clone(), bot.name.clone());
             let removed = with_db(native, move |db| {
                 let root = db.root_path()?.to_path_buf();
                 db.query(
                     "delete from agent_bot_slack where bot_id = $1::uuid",
                     &[json!(owned)],
                 )?;
-                crate::secrets::clear_bot_slack_tokens(&root, &owned)
+                crate::secrets::clear_bot_slack_tokens(&root, &name, &owned)
             })
             .await;
             if removed.is_err() {
@@ -472,7 +479,7 @@ pub(in crate::agent) async fn route(
 pub(in crate::agent) static APPS: OnceLock<Arc<Apps>> = OnceLock::new();
 
 /// Bring the listeners in line with the bots: after a bot or its app changed.
-pub(in crate::agent) async fn reconcile() {
+pub(crate) async fn reconcile() {
     if let Some(apps) = APPS.get() {
         apps.reconcile().await;
     }

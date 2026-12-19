@@ -116,34 +116,50 @@ pub fn set_hub_api_token(settings_path: &Path, token: Option<&str>) -> Result<()
     Ok(())
 }
 
-pub fn bot_hook(root: &Path, bot_id: &str) -> Option<String> {
-    non_empty(&read(&file(root))["bots"][bot_id]["hook"])
+pub fn bot_hook(root: &Path, name: &str, bot_id: &str) -> Option<String> {
+    let all = read(&file(root));
+    non_empty(&all["bots"][name]["hook"]).or_else(|| non_empty(&all["bots"][bot_id]["hook"]))
 }
 
-pub fn set_bot_hook(root: &Path, bot_id: &str, secret: &str) -> Result<()> {
+pub fn set_bot_hook(root: &Path, name: &str, bot_id: &str, secret: &str) -> Result<()> {
     update(&file(root), |s| {
         if !s["bots"].is_object() {
             s["bots"] = json!({});
         }
-        if !s["bots"][bot_id].is_object() {
-            s["bots"][bot_id] = json!({});
+        if !s["bots"][name].is_object() {
+            s["bots"][name] = json!({});
         }
-        s["bots"][bot_id]["hook"] = json!(secret);
+        s["bots"][name]["hook"] = json!(secret);
+        if bot_id != name
+            && let Some(old) = s["bots"].get_mut(bot_id).and_then(Value::as_object_mut)
+        {
+            old.remove("hook");
+            if old.is_empty()
+                && let Some(bots) = s["bots"].as_object_mut()
+            {
+                bots.remove(bot_id);
+            }
+        }
         Ok(())
     })?;
     Ok(())
 }
 
-pub fn bot_slack_tokens(root: &Path, bot_id: &str) -> Option<(String, String)> {
-    let slack = &read(&file(root))["bots"][bot_id]["slack"];
-    Some((
-        non_empty(&slack["appToken"])?,
-        non_empty(&slack["botToken"])?,
-    ))
+pub fn bot_slack_tokens(root: &Path, name: &str, bot_id: &str) -> Option<(String, String)> {
+    let all = read(&file(root));
+    let pair = |key: &str| {
+        let slack = &all["bots"][key]["slack"];
+        Some((
+            non_empty(&slack["appToken"])?,
+            non_empty(&slack["botToken"])?,
+        ))
+    };
+    pair(name).or_else(|| pair(bot_id))
 }
 
 pub fn set_bot_slack_tokens(
     root: &Path,
+    name: &str,
     bot_id: &str,
     app_token: &str,
     bot_token: &str,
@@ -152,39 +168,71 @@ pub fn set_bot_slack_tokens(
         if !s["bots"].is_object() {
             s["bots"] = json!({});
         }
-        if !s["bots"][bot_id].is_object() {
-            s["bots"][bot_id] = json!({});
+        if !s["bots"][name].is_object() {
+            s["bots"][name] = json!({});
         }
-        s["bots"][bot_id]["slack"] = json!({
+        s["bots"][name]["slack"] = json!({
             "appToken": app_token,
             "botToken": bot_token,
         });
+        if bot_id != name
+            && let Some(old) = s["bots"].get_mut(bot_id).and_then(Value::as_object_mut)
+        {
+            old.remove("slack");
+            if old.is_empty()
+                && let Some(bots) = s["bots"].as_object_mut()
+            {
+                bots.remove(bot_id);
+            }
+        }
         Ok(())
     })?;
     Ok(())
 }
 
-pub fn clear_bot_slack_tokens(root: &Path, bot_id: &str) -> Result<()> {
+pub fn clear_bot_slack_tokens(root: &Path, name: &str, bot_id: &str) -> Result<()> {
     let path = file(root);
     if !path.exists() {
         return Ok(());
     }
     update(&path, |s| {
-        if let Some(bot) = s["bots"].get_mut(bot_id).and_then(Value::as_object_mut) {
-            bot.remove("slack");
+        for key in [name, bot_id] {
+            if let Some(bot) = s["bots"].get_mut(key).and_then(Value::as_object_mut) {
+                bot.remove("slack");
+            }
         }
         Ok(())
     })?;
     Ok(())
 }
 
-pub fn remove_bot(root: &Path, bot_id: &str) -> Result<()> {
+pub fn rename_bot(root: &Path, old_name: &str, new_name: &str) -> Result<()> {
+    if old_name == new_name {
+        return Ok(());
+    }
+    let path = file(root);
+    if !path.exists() {
+        return Ok(());
+    }
+    update(&path, |s| {
+        if let Some(bots) = s["bots"].as_object_mut()
+            && let Some(entry) = bots.remove(old_name)
+        {
+            bots.insert(new_name.to_owned(), entry);
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+pub fn remove_bot(root: &Path, name: &str, bot_id: &str) -> Result<()> {
     let path = file(root);
     if !path.exists() {
         return Ok(());
     }
     update(&path, |s| {
         if let Some(bots) = s["bots"].as_object_mut() {
+            bots.remove(name);
             bots.remove(bot_id);
         }
         Ok(())
@@ -251,36 +299,50 @@ pub fn migrate(root: &Path, settings_path: &Path, db: &mut Db) -> Result<()> {
         })?;
     }
 
-    let hooks = db.query(
-        "select id::text as id, hook from agent_bots where hook <> ''",
-        &[],
-    )?;
-    for row in hooks {
-        if let (Some(id), Some(hook)) = (row["id"].as_str(), non_empty(&row["hook"])) {
-            if bot_hook(root, id).is_none() {
-                set_bot_hook(root, id, &hook)?;
+    let bots = db.query("select id::text as id, name, hook from agent_bots", &[])?;
+    for row in bots {
+        let (Some(id), Some(name)) = (row["id"].as_str(), row["name"].as_str()) else {
+            continue;
+        };
+        if let Some(hook) = non_empty(&row["hook"]) {
+            if bot_hook(root, name, id).is_none() {
+                set_bot_hook(root, name, id, &hook)?;
             }
             db.query(
                 "update agent_bots set hook = '' where id = $1::uuid",
                 &[json!(id)],
             )?;
         }
+        // re-key any legacy UUID entry in secrets.json under the bot's name
+        if id != name && read(&file(root))["bots"].get(id).is_some() {
+            if let Some(hook) = non_empty(&read(&file(root))["bots"][id]["hook"]) {
+                set_bot_hook(root, name, id, &hook)?;
+            }
+            if let Some((app, bot)) = {
+                let s = &read(&file(root))["bots"][id]["slack"];
+                non_empty(&s["appToken"]).zip(non_empty(&s["botToken"]))
+            } {
+                set_bot_slack_tokens(root, name, id, &app, &bot)?;
+            }
+        }
     }
 
     let slack_bots = db.query(
-        "select bot_id::text as bot_id, app_token, bot_token
-           from agent_bot_slack
-          where app_token <> '' or bot_token <> ''",
+        "select b.id::text as bot_id, b.name, s.app_token, s.bot_token
+           from agent_bot_slack s
+           join agent_bots b on b.id = s.bot_id
+          where s.app_token <> '' or s.bot_token <> ''",
         &[],
     )?;
     for row in slack_bots {
-        if let (Some(id), Some(app), Some(bot)) = (
+        if let (Some(id), Some(name), Some(app), Some(bot)) = (
             row["bot_id"].as_str(),
+            row["name"].as_str(),
             non_empty(&row["app_token"]),
             non_empty(&row["bot_token"]),
         ) {
-            if bot_slack_tokens(root, id).is_none() {
-                set_bot_slack_tokens(root, id, &app, &bot)?;
+            if bot_slack_tokens(root, name, id).is_none() {
+                set_bot_slack_tokens(root, name, id, &app, &bot)?;
             }
             db.query(
                 "update agent_bot_slack set app_token = '', bot_token = '' where bot_id = $1::uuid",
@@ -335,13 +397,13 @@ mod tests {
             0o600
         );
 
-        set_bot_hook(&root, "b1", "hook-1").unwrap();
-        set_bot_slack_tokens(&root, "b1", "xapp-1", "xoxb-1").unwrap();
+        set_bot_hook(&root, "ada", "b1", "hook-1").unwrap();
+        set_bot_slack_tokens(&root, "ada", "b1", "xapp-1", "xoxb-1").unwrap();
         set_slack_config_tokens(&root, "T1", "xoxe-1", "xoxe.xoxp-1").unwrap();
 
-        assert_eq!(bot_hook(&root, "b1").as_deref(), Some("hook-1"));
+        assert_eq!(bot_hook(&root, "ada", "b1").as_deref(), Some("hook-1"));
         assert_eq!(
-            bot_slack_tokens(&root, "b1"),
+            bot_slack_tokens(&root, "ada", "b1"),
             Some(("xapp-1".into(), "xoxb-1".into()))
         );
         assert_eq!(
@@ -349,12 +411,19 @@ mod tests {
             Some(("xoxe-1".into(), "xoxe.xoxp-1".into()))
         );
 
-        clear_bot_slack_tokens(&root, "b1").unwrap();
-        assert_eq!(bot_slack_tokens(&root, "b1"), None);
-        assert_eq!(bot_hook(&root, "b1").as_deref(), Some("hook-1"));
+        rename_bot(&root, "ada", "grace").unwrap();
+        assert_eq!(bot_hook(&root, "grace", "b1").as_deref(), Some("hook-1"));
+        assert_eq!(
+            bot_slack_tokens(&root, "grace", "b1"),
+            Some(("xapp-1".into(), "xoxb-1".into()))
+        );
 
-        remove_bot(&root, "b1").unwrap();
-        assert_eq!(bot_hook(&root, "b1"), None);
+        clear_bot_slack_tokens(&root, "grace", "b1").unwrap();
+        assert_eq!(bot_slack_tokens(&root, "grace", "b1"), None);
+        assert_eq!(bot_hook(&root, "grace", "b1").as_deref(), Some("hook-1"));
+
+        remove_bot(&root, "grace", "b1").unwrap();
+        assert_eq!(bot_hook(&root, "grace", "b1"), None);
 
         remove_slack_config_tokens(&root, "T1").unwrap();
         assert_eq!(slack_config_tokens(&root, "T1"), None);
