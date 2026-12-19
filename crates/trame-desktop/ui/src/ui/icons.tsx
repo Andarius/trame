@@ -49,6 +49,7 @@ export const CloseIcon = dock([p("M4 4l8 8M12 4l-8 8")]);
 export const AgentViewIcon = dock([p("M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5v-2.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z"), p("M5 6.5h6M5 8.5h4")]);
 
 // tool windows on the right stripe of the Terminals view
+export const AllToolsIcon = dock([rect(2, 2, 5, 5, 1), rect(9, 2, 5, 5, 1), rect(2, 9, 5, 5, 1), rect(9, 9, 5, 5, 1)]);
 export const CardIcon = dock([rect(2.5, 3, 11, 10, 1.5), p("M5 6.5h6M5 9.5h4")]);
 export const ChecklistIcon = dock([p("M2.5 4.5l1 1 2-2M2.5 10.5l1 1 2-2M8 4.5h5.5M8 10.5h5.5")]);
 // an agent's runs (subagents, forks, workers, /advices): a small tree
