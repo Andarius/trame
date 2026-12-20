@@ -2,7 +2,7 @@
 //! (with avatars and own-workspace files).
 
 use crate::{
-    agent::bots,
+    agent::{bots, schedule, webhook},
     db::Db,
     routes::{Native, json_response},
     rules, settings,
@@ -272,6 +272,48 @@ fn export_bundle(
             if let Some(slack_cfg) = slack_configs.get(&bot.id) {
                 item.insert("slackConfig".into(), slack_cfg.clone());
             }
+            let scheds = schedule::list(db, &bot.id)?;
+            if !scheds.is_empty() {
+                item.insert(
+                    "schedules".into(),
+                    Value::Array(
+                        scheds
+                            .into_iter()
+                            .map(|s| {
+                                json!({
+                                    "name": s.name,
+                                    "cron": s.cron,
+                                    "prompt": s.prompt,
+                                    "enabled": s.enabled,
+                                })
+                            })
+                            .collect(),
+                    ),
+                );
+            }
+            let hooks = webhook::list(db, &bot.id)?;
+            if !hooks.is_empty() {
+                item.insert(
+                    "webhooks".into(),
+                    Value::Array(
+                        hooks
+                            .into_iter()
+                            .map(|w| {
+                                json!({
+                                    "name": w.name,
+                                    "provider": w.provider,
+                                    "events": w.events,
+                                    "authorFilter": w.author_filter,
+                                    "branchFilter": w.branch_filter,
+                                    "failingOnly": w.failing_only,
+                                    "promptPrefix": w.prompt_prefix,
+                                    "enabled": w.enabled,
+                                })
+                            })
+                            .collect(),
+                    ),
+                );
+            }
             if let Some((ct, bytes)) = bots::image(db, &bot.id)? {
                 item.insert(
                     "avatar".into(),
@@ -477,6 +519,8 @@ struct PlannedBot {
     avatar: Option<(String, Vec<u8>)>,
     workspace: Option<PlannedWorkspace>,
     slack: Option<PlannedSlack>,
+    schedules: Vec<Value>,
+    webhooks: Vec<Value>,
 }
 
 fn parse_slack_config(raw: &Value) -> Result<PlannedSlack, String> {
@@ -837,6 +881,26 @@ fn import_bundle(
                     Err(e) => return Ok((400, json!({"error": format!("bot {name}: {e}")}))),
                 },
             };
+            let schedules = match entry.get("schedules") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(list)) => list.clone(),
+                Some(_) => {
+                    return Ok((
+                        400,
+                        json!({"error": format!("bot {name}: schedules must be an array")}),
+                    ));
+                }
+            };
+            let webhooks = match entry.get("webhooks") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(list)) => list.clone(),
+                Some(_) => {
+                    return Ok((
+                        400,
+                        json!({"error": format!("bot {name}: webhooks must be an array")}),
+                    ));
+                }
+            };
             let mut body = Map::new();
             body.insert("name".into(), json!(name));
             body.insert("provider".into(), json!(provider.name()));
@@ -875,6 +939,8 @@ fn import_bundle(
                 avatar,
                 workspace,
                 slack,
+                schedules,
+                webhooks,
             });
         }
 
@@ -904,6 +970,42 @@ fn import_bundle(
                 }
                 if let Some(slack) = &item.slack {
                     apply_slack_config(db, root, &saved, slack, &mut warnings)?;
+                }
+                if !item.schedules.is_empty() {
+                    let existing_scheds: HashMap<String, String> = schedule::list(db, &saved.id)?
+                        .into_iter()
+                        .map(|s| (s.name, s.id))
+                        .collect();
+                    for s in &item.schedules {
+                        let sname = s["name"].as_str().unwrap_or_default();
+                        let sid = existing_scheds.get(sname).map(String::as_str);
+                        if let Err(bots::Refused::Invalid(e)) =
+                            schedule::upsert(db, &saved.id, sid, s)
+                        {
+                            return Ok((
+                                400,
+                                json!({"error": format!("bot {} schedule: {e}", item.name)}),
+                            ));
+                        }
+                    }
+                }
+                if !item.webhooks.is_empty() {
+                    let existing_hooks: HashMap<String, String> = webhook::list(db, &saved.id)?
+                        .into_iter()
+                        .map(|w| (w.name, w.id))
+                        .collect();
+                    for w in &item.webhooks {
+                        let wname = w["name"].as_str().unwrap_or_default();
+                        let wid = existing_hooks.get(wname).map(String::as_str);
+                        if let Err(bots::Refused::Invalid(e)) =
+                            webhook::upsert(db, root, &saved.id, wid, w)
+                        {
+                            return Ok((
+                                400,
+                                json!({"error": format!("bot {} webhook: {e}", item.name)}),
+                            ));
+                        }
+                    }
                 }
             }
             if existed {

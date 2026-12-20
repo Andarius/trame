@@ -132,7 +132,7 @@ export function BotInstructions(
   };
 
   return (
-    <div id="bot-instructions" className="flex flex-col gap-4 px-7 py-[18px]">
+    <div id="bot-instructions" className="flex shrink-0 flex-col gap-4 px-7 py-[18px]">
       <div className={`flex gap-4 ${wide ? "flex-row items-start" : "flex-col"}`}>
         {/* Left: Markdown prompt editor */}
         <div className="flex min-w-0 flex-col gap-3" style={wide ? GROW : undefined}>

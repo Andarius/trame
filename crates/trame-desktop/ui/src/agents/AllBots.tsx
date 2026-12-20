@@ -97,7 +97,7 @@ export function AllBots({ onOpenBot, onOpenRun, onNew }: {
   const cell = Math.max(8, Math.floor((width - 48 - NAME_W - OK_W - GAP * (DAYS + 1)) / DAYS));
 
   return (
-    <div id="all-bots" className="min-h-full bg-canvas px-6 py-5" onLayout={(box) => setWidth(box.width)}>
+    <div id="all-bots" className="flex min-h-full w-full shrink-0 flex-col bg-canvas px-6 py-5" onLayout={(box) => setWidth(box.width)}>
       <div className="mb-3.5 flex flex-row items-center gap-2">
         <span className="text-[18px] font-semibold text-ink">Bots · last 4 weeks</span>
         <Button id="bots-import" size="sm" className="ml-auto" onClick={() => file.current?.click()}>Import…</Button>

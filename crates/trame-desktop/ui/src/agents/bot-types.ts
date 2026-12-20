@@ -2,8 +2,55 @@
 // SPDX-License-Identifier: MIT
 
 // Adapted from Trame app/web/src/agents/bot-types.ts (licenses/trame-MIT.txt).
-export type RunSource = "slack" | "hook" | "app" | "relay";
+export type RunSource = "slack" | "hook" | "app" | "relay" | "schedule";
 export type Outcome = "success" | "error" | "interrupted";
+export type WebhookProvider = "github" | "gitlab" | "generic";
+export type BotSchedule = {
+  id: string;
+  botId: string;
+  name: string;
+  cron: string;
+  prompt: string;
+  enabled: boolean;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastRunId: string | null;
+  lastError: string | null;
+};
+export type BotWebhook = {
+  id: string;
+  botId: string;
+  name: string;
+  provider: WebhookProvider;
+  events: string[];
+  authorFilter: string;
+  branchFilter: string;
+  failingOnly: boolean;
+  promptPrefix: string;
+  enabled: boolean;
+  localUrl: string;
+  hubRelayId: string | null;
+  hubUrl: string | null;
+  lastEventAt: string | null;
+  lastStatus: string | null;
+  lastError: string | null;
+};
+export type BotWebhookDelivery = {
+  id: string;
+  via: "local" | "hub";
+  event: string;
+  deliveryId: string | null;
+  status: "started" | "ignored" | "pong" | "rejected" | "duplicate" | "disabled" | "error";
+  reason: string | null;
+  runId: string | null;
+  receivedAt: string;
+};
+export type WebhookRelayStatus = {
+  configured: boolean;
+  lastFetchAt: string | null;
+  lastFetchCount: number;
+  lastError: string | null;
+};
 // the agents a bot can run
 export const AGENTS = ["claude", "codex", "agy", "vibe", "pi"] as const;
 export type Agent = (typeof AGENTS)[number];

@@ -64,11 +64,12 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "wiring", label: "Wiring" },
   { value: "settings", label: "Settings" },
 ];
-export const SOURCE: Record<RunSource, { glyph: "slack" | "hook" | "relay" | "hand"; label: string }> = {
+export const SOURCE: Record<RunSource, { glyph: "slack" | "hook" | "relay" | "hand" | "clock"; label: string }> = {
   slack: { glyph: "slack", label: "Slack" },
   hook: { glyph: "hook", label: "Hook" },
   app: { glyph: "hand", label: "Trame" },
   relay: { glyph: "relay", label: "Relay" },
+  schedule: { glyph: "clock", label: "Schedule" },
 };
 // what Recent runs is narrowed to, from a Wiring node
 export type RunFilter = { source: RunSource } | { outcome: "success" | "error" } | null;
@@ -154,7 +155,7 @@ function QuickCreate({ onCreated }: { onCreated: (b: Bot) => void }) {
       .then(onCreated, (e) => (setBusy(false), fail(setError)(e)));
   };
   return (
-    <div id="bot-create" className="flex min-h-full flex-col items-center justify-center bg-canvas px-7 py-10" style={hueWash(shownHue, 0.1)}>
+    <div id="bot-create" className="flex min-h-full w-full shrink-0 flex-col items-center justify-center bg-canvas px-7 py-10" style={hueWash(shownHue, 0.1)}>
       <div className="flex w-full max-w-[460px] flex-col gap-[18px]">
         <div className="flex flex-col items-center gap-2.5">
           <Dropdown
@@ -612,7 +613,7 @@ function BotView(
   const [width, setWidth] = useState(Infinity);
   const state = botState(bot, runs.data);
   return (
-    <div id="bot-page" className="min-h-full bg-canvas" onLayout={(box) => setWidth(box.width)}>
+    <div id="bot-page" className="flex min-h-full w-full shrink-0 flex-col bg-canvas" onLayout={(box) => setWidth(box.width)}>
       <div className="border-b border-line px-7 pb-[18px] pt-[26px]" style={hueWash(bot.hue)}>
         <div className="flex flex-row items-center gap-[18px]">
           <AvatarMenu bot={bot} state={state} reload={reload} />
@@ -700,7 +701,9 @@ function BotView(
           stats={stats.data}
           reload={reload}
           onShow={(f) => (setFilter(f), setTab("overview"))}
+          onOpenRun={onOpenRun}
           onSettings={() => setTab("settings")}
+          width={width}
         />
       )}
       {tab === "settings" && <Settings key={[bot.name, bot.role, bot.provider, bot.mode, bot.cwd, bot.project].join("|")} bot={bot} onSaved={reload} onDeleted={onDeleted} reload={reload} width={width} />}

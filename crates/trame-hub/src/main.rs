@@ -11,6 +11,7 @@ mod testing;
 mod tls;
 mod usage;
 mod validate;
+mod webhooks;
 
 use anyhow::{Result, bail};
 use postgres::{Client, Config, NoTls};
@@ -25,7 +26,8 @@ fn ensure_schema(client: &mut Client) -> Result<()> {
     auth::ensure_schema(client)?;
     trame_local::artifact_links::ensure_schema(client)?;
     usage::ensure_schema(client)?;
-    comment_links::ensure_schema(client)
+    comment_links::ensure_schema(client)?;
+    webhooks::ensure_schema(client)
 }
 
 // TRACKER_LINK_WEB_DIR, else `link-web` beside the binary

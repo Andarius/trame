@@ -29,7 +29,9 @@ pub mod relay;
 pub mod run;
 pub(crate) mod runner;
 pub(crate) mod sandbox;
+pub(crate) mod schedule;
 pub(crate) mod slack;
+pub(crate) mod webhook;
 
 use claude::Launch;
 use run::{Provider, Run, valid_choice as valid};
@@ -83,7 +85,7 @@ fn write_runs(db: &mut Db, records: &[Value]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn start_writer(native: &Native) {
+pub fn start_writer(native: &Native) {
     let (tx, rx) = std::sync::mpsc::channel::<Write>();
     let native = native.clone();
     std::thread::spawn(move || {
@@ -369,17 +371,33 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
             Err(e) => e.into_response(),
         };
     }
-    let (token, hook, query) = {
+    let (token, hook, query, wh_headers) = {
         let header = |name: &str| {
             req.headers()
                 .get(name)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned)
         };
+        let mut wh = HashMap::new();
+        for name in [
+            "x-hub-signature-256",
+            "x-github-event",
+            "x-github-delivery",
+            "x-gitlab-token",
+            "x-gitlab-event",
+            "x-gitlab-event-uuid",
+            "x-gitlab-webhook-uuid",
+            HOOK_HEADER,
+        ] {
+            if let Some(val) = header(name) {
+                wh.insert(name.to_owned(), val);
+            }
+        }
         (
             header(TOKEN_HEADER),
             header(HOOK_HEADER),
             req.uri().query().unwrap_or_default().to_owned(),
+            wh,
         )
     };
     let method = req.method().clone();
@@ -457,6 +475,7 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
             rest,
             app,
             hook,
+            headers: &wh_headers,
             body: &body,
             query: &query,
             content_type: content_type.as_deref(),
@@ -762,6 +781,7 @@ struct BotRequest<'a> {
     rest: &'a [&'a str],
     app: bool,
     hook: Option<String>,
+    headers: &'a HashMap<String, String>,
     body: &'a Value,
     query: &'a str,
     content_type: Option<&'a str>,
@@ -784,6 +804,7 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
         rest,
         app,
         hook,
+        headers,
         body,
         query,
         content_type,
@@ -837,6 +858,31 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
             }
             Err(e) => json_response(500, json!({"error":e})),
         };
+    }
+    if let (&Method::POST, [id, "webhooks", wid, "receive"]) = (method, rest) {
+        let (bid, wid) = ((*id).to_owned(), (*wid).to_owned());
+        let headers = headers.clone();
+        let raw = raw.to_vec();
+        let native_bg = native.clone();
+        let Ok(outcome) = with_db(native, move |db| {
+            let Some(bot) = bots::get(db, &bid)? else {
+                return Ok(None);
+            };
+            let Some(wh) = webhook::get(db, &bot.id, &wid)? else {
+                return Ok(None);
+            };
+            Ok(Some(webhook::receive(
+                db, &native_bg, &bot, &wh, &headers, &raw, "local",
+            )))
+        })
+        .await
+        else {
+            return db_failed();
+        };
+        let Some((status, payload)) = outcome else {
+            return json_response(404, json!({"error":"no such webhook"}));
+        };
+        return json_response(status, payload);
     }
     if !app {
         return json_response(401, json!({"error":"terminal token required"}));
@@ -927,6 +973,215 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
             slack::own::route(native, method, id, &body).await
         }
         (&Method::POST, [id, "slack", "app"]) => slack::config::app(native, id, &body).await,
+        (&Method::GET, [id, "schedules"]) => {
+            let owned = (*id).to_owned();
+            match with_db(native, move |db| schedule::list(db, &owned)).await {
+                Ok(list) => json_response(
+                    200,
+                    Value::Array(list.iter().map(schedule::Schedule::summary).collect()),
+                ),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::POST, [id, "schedules"]) => {
+            let owned = (*id).to_owned();
+            match with_db(native, move |db| {
+                Ok(schedule::upsert(db, &owned, None, &body))
+            })
+            .await
+            {
+                Ok(Ok(s)) => json_response(201, s.summary()),
+                Ok(Err(r)) => refused(r),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::PATCH, [id, "schedules", sid]) => {
+            let (bid, sid) = ((*id).to_owned(), (*sid).to_owned());
+            match with_db(native, move |db| {
+                Ok(schedule::upsert(db, &bid, Some(&sid), &body))
+            })
+            .await
+            {
+                Ok(Ok(s)) => json_response(200, s.summary()),
+                Ok(Err(r)) => refused(r),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::DELETE, [id, "schedules", sid]) => {
+            let (bid, sid) = ((*id).to_owned(), (*sid).to_owned());
+            match with_db(native, move |db| schedule::remove(db, &bid, &sid)).await {
+                Ok(true) => json_response(200, json!({"ok":true})),
+                Ok(false) => json_response(404, json!({"error":"no such schedule"})),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::POST, [id, "schedules", sid, "run"]) => {
+            let (bid, sid) = ((*id).to_owned(), (*sid).to_owned());
+            let Ok(found) = with_db(native, move |db| {
+                let Some(bot) = bots::get(db, &bid)? else {
+                    return Ok(None);
+                };
+                let Some(s) = schedule::get(db, &bot.id, &sid)? else {
+                    return Ok(None);
+                };
+                Ok(Some((bot, s)))
+            })
+            .await
+            else {
+                return db_failed();
+            };
+            let Some((bot, sched)) = found else {
+                return json_response(404, json!({"error":"no such schedule"}));
+            };
+            match schedule::fire(native, &bot, &sched) {
+                Ok(run) => json_response(201, run),
+                Err(e @ "this bot already has as many runs as it may") => {
+                    json_response(429, json!({"error":e}))
+                }
+                Err(e) => json_response(500, json!({"error":e})),
+            }
+        }
+        (&Method::GET, [id, "webhooks"]) => {
+            let owned = (*id).to_owned();
+            let port = native.port;
+            match with_db(native, move |db| webhook::list(db, &owned)).await {
+                Ok(list) => json_response(
+                    200,
+                    Value::Array(list.iter().map(|w| w.summary(port)).collect()),
+                ),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::GET, [_id, "webhooks", "relay"]) => {
+            json_response(200, webhook::relay_status(native))
+        }
+        (&Method::POST, [_id, "webhooks", "fetch"]) => {
+            json_response(200, webhook::fetch_once(native).await)
+        }
+        (&Method::GET, [id, "webhooks", wid, "deliveries"]) => {
+            let (bid, wid, limit) = (
+                (*id).to_owned(),
+                (*wid).to_owned(),
+                query_int(query, "limit", 30, 1..=100),
+            );
+            match with_db(native, move |db| {
+                flush(Duration::from_secs(2));
+                webhook::deliveries(db, &bid, &wid, limit)
+            })
+            .await
+            {
+                Ok(Some(list)) => json_response(200, Value::Array(list)),
+                Ok(None) => json_response(404, json!({"error":"no such webhook"})),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::POST, [id, "webhooks"]) => {
+            let owned = (*id).to_owned();
+            let root = native.root.clone();
+            let port = native.port;
+            match with_db(native, move |db| {
+                Ok(webhook::upsert(db, &root, &owned, None, &body))
+            })
+            .await
+            {
+                Ok(Ok(wh)) => json_response(201, wh.summary(port)),
+                Ok(Err(r)) => refused(r),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::PATCH, [id, "webhooks", wid]) => {
+            let (bid, wid) = ((*id).to_owned(), (*wid).to_owned());
+            let root = native.root.clone();
+            let port = native.port;
+            match with_db(native, move |db| {
+                Ok(webhook::upsert(db, &root, &bid, Some(&wid), &body))
+            })
+            .await
+            {
+                Ok(Ok(wh)) => json_response(200, wh.summary(port)),
+                Ok(Err(r)) => refused(r),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::DELETE, [id, "webhooks", wid]) => {
+            let (bid, wid) = ((*id).to_owned(), (*wid).to_owned());
+            let root = native.root.clone();
+            match with_db(native, move |db| webhook::remove(db, &root, &bid, &wid)).await {
+                Ok(Some(wh)) => {
+                    if let Some(relay_id) = wh.hub_relay_id.as_deref() {
+                        let _ = webhook::revoke_hub_relay(native, relay_id).await;
+                    }
+                    json_response(200, json!({"ok":true}))
+                }
+                Ok(None) => json_response(404, json!({"error":"no such webhook"})),
+                Err(_) => db_failed(),
+            }
+        }
+        (&(Method::GET | Method::POST), [id, "webhooks", wid, "secret"]) => {
+            let (bid, wid, rotate) = ((*id).to_owned(), (*wid).to_owned(), *method == Method::POST);
+            let root = native.root.clone();
+            match with_db(native, move |db| {
+                webhook::secret(db, &root, &bid, &wid, rotate)
+            })
+            .await
+            {
+                Ok(Some(secret)) => json_response(200, json!({"secret":secret})),
+                Ok(None) => json_response(404, json!({"error":"no such webhook"})),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::POST, [id, "webhooks", wid, "hub"]) => {
+            let (bid, wid) = ((*id).to_owned(), (*wid).to_owned());
+            let exists = with_db(native, {
+                let (bid, wid) = (bid.clone(), wid.clone());
+                move |db| webhook::get(db, &bid, &wid)
+            })
+            .await;
+            let Ok(Some(prev)) = exists else {
+                return json_response(404, json!({"error":"no such webhook"}));
+            };
+            if let Some(old_id) = prev.hub_relay_id.as_deref() {
+                let _ = webhook::revoke_hub_relay(native, old_id).await;
+            }
+            match webhook::enable_hub_relay(native, &bid, &wid).await {
+                Ok((relay_id, hub_url)) => {
+                    let port = native.port;
+                    match with_db(native, move |db| {
+                        webhook::set_hub_relay(db, &bid, &wid, Some(&relay_id), Some(&hub_url))
+                    })
+                    .await
+                    {
+                        Ok(Some(wh)) => json_response(200, wh.summary(port)),
+                        Ok(None) => json_response(404, json!({"error":"no such webhook"})),
+                        Err(_) => db_failed(),
+                    }
+                }
+                Err(e) => json_response(502, json!({"error":e.to_string()})),
+            }
+        }
+        (&Method::DELETE, [id, "webhooks", wid, "hub"]) => {
+            let (bid, wid) = ((*id).to_owned(), (*wid).to_owned());
+            let prev = with_db(native, {
+                let (bid, wid) = (bid.clone(), wid.clone());
+                move |db| webhook::get(db, &bid, &wid)
+            })
+            .await;
+            if let Ok(Some(wh)) = prev
+                && let Some(relay_id) = wh.hub_relay_id.as_deref()
+            {
+                let _ = webhook::revoke_hub_relay(native, relay_id).await;
+            }
+            let port = native.port;
+            match with_db(native, move |db| {
+                webhook::set_hub_relay(db, &bid, &wid, None, None)
+            })
+            .await
+            {
+                Ok(Some(wh)) => json_response(200, wh.summary(port)),
+                Ok(None) => json_response(404, json!({"error":"no such webhook"})),
+                Err(_) => db_failed(),
+            }
+        }
         (&Method::GET, ["activity"]) => {
             let days = query_int(query, "days", 28, 1..=90);
             match with_db(native, move |db| bots::stats(db, None, days)).await {
