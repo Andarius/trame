@@ -8,6 +8,7 @@ export type KeyAction = { id: string; label: string; group: "App" | "Tabs" | "Te
 export const ACTIONS: readonly KeyAction[] = [
   { id: "app.find", label: "Find anything", group: "App", keys: ["Mod+P"] },
   { id: "app.findTerminal", label: "Find a terminal", group: "App", keys: ["Mod+Shift+P"] },
+  { id: "page.find", label: "Find in the page", group: "App", keys: ["Mod+F"] },
   { id: "app.sidebar", label: "Hide or show the sidebar", group: "App", keys: ["Mod+\\"] },
   { id: "app.details", label: "Hide or show the side panel", group: "App", keys: ["Mod+]", "Mod+Shift+\\"] },
   { id: "app.agents", label: "Show the terminals", group: "App", keys: ["Ctrl+`"] },

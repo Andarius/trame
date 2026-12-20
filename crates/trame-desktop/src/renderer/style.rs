@@ -23,7 +23,7 @@ mod utility;
 
 pub(crate) use color::ink_and_block;
 pub(super) use gradient::layer as gradient_layer;
-pub(super) use tracking::{Tracking, Wrap, text};
+pub(super) use tracking::{Tracking, Wrap, plain_text, text};
 
 pub(super) fn parse_color(value: &str, dark: bool) -> Option<gpui::Hsla> {
     color::parse(value, dark)?.fixed()

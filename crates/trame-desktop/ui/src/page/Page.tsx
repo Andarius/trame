@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 // Adapted from Trame app/web/src/page/Page.tsx and page/page-hooks.ts (licenses/trame-MIT.txt).
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Bookmark, FileText } from "lucide-react";
 import { createPage, getSettings, openInBrowser, openPath, pageToSession, pageToStory, type BoardData, type Group, type PageDetail } from "../api";
 import { RichBlockContext } from "../md/RichBlock";
 import { PageActivityChip } from "../md/md-activity";
 import type { HostRef } from "../reconciler";
+import { pressed } from "../app/keymap";
+import { PageFind, type FindState } from "./PageFind";
 import { EditorViewport } from "../editor/BlockWindow";
 import { PANE_SPAN, SpanContext, spanStyle, useSpanBox } from "../editor/span";
 import { DocumentEditor, useAuthor } from "./DocumentEditor";
@@ -57,6 +59,18 @@ function Document({page: mountedPage, board, onRoute, onOpenSession, onChanged =
   const [linkError, setLinkError] = useState("");
   const [idCopied, setIdCopied] = useState(false);
   const [markdownOpen, setMarkdownOpen] = useState(false);
+  const [find, setFind] = useState<FindState | null>(null);
+  const [findCount, setFindCount] = useState(0);
+  useEffect(() => {
+    const open = (event: KeyboardEvent) => {
+      if (!pressed("page.find", event)) return;
+      event.preventDefault();
+      setFind((current) => ({ query: current?.query ?? "", current: current?.current ?? 0, opened: (current?.opened ?? 0) + 1 }));
+    };
+    window.addEventListener("keydown", open);
+    return () => window.removeEventListener("keydown", open);
+  }, []);
+  const findQuery = find?.query.trim() ? find.query : undefined;
   const onOpenPage = useCallback((id: string) => onRoute("page:" + id), [onRoute]);
   const follow = useCallback(async (href: string) => {
     const target = trameScheme(href);
@@ -175,7 +189,10 @@ function Document({page: mountedPage, board, onRoute, onOpenSession, onChanged =
   return <RichBlockContext.Provider value={`/?page=${encodeURIComponent(page.id)}`}>
     <div id={"page-view-" + page.id} className="relative flex min-h-0 flex-1 flex-row">
       {/* the pane scrolls and is the web's @container; wide blocks span out of the text column into it */}
+      {find && <PageFind find={find} count={findQuery ? findCount : 0} onChange={setFind}
+        onClose={() => { setFind(null); viewport.current?.focus(); }} />}
       <div id="page-scroll" ref={viewport} tabIndex={0} onLayout={span.onContainer}
+        findQuery={findQuery} findCurrent={find?.current} onFind={({ count }) => setFindCount(count)}
         className={`flex min-h-0 min-w-0 flex-1 flex-col items-center overflow-y-auto ${waveFull ? "hidden" : ""}`}
         onMouseDown={() => setSelected(false)} onKeyDown={(e) => {
           if (editing || e.defaultPrevented) return;

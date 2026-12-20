@@ -55,6 +55,15 @@ pub(crate) enum Wrap {
     Anywhere,
 }
 
+/// Whether such text draws as GPUI's own text (no tracking, wrap or clamp of the renderer's).
+pub(crate) fn plain_text(tracking: Option<Tracking>, wrap: Wrap, clamped: bool) -> bool {
+    matches!(
+        tracking,
+        None | Some(Tracking::Pixels(0.0) | Tracking::Em(0.0) | Tracking::Rem(0.0))
+    ) && wrap == Wrap::Normal
+        && !clamped
+}
+
 /// `clamped`: under a line clamp, whose last line this element ends in an ellipsis.
 pub(crate) fn text(
     value: SharedString,
@@ -63,11 +72,7 @@ pub(crate) fn text(
     clamped: bool,
 ) -> AnyElement {
     match tracking {
-        None | Some(Tracking::Pixels(0.0) | Tracking::Em(0.0) | Tracking::Rem(0.0))
-            if wrap == Wrap::Normal && !clamped =>
-        {
-            value.into_any_element()
-        }
+        _ if plain_text(tracking, wrap, clamped) => value.into_any_element(),
         tracking => TrackedText {
             value,
             tracking: tracking.unwrap_or(Tracking::Pixels(0.0)),
