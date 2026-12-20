@@ -27,6 +27,7 @@ import { useWave, WavePanel, WaveToggle } from "./WavePanel";
 import { blocksToMarkdown } from "./page-serialize";
 import { trameScheme } from "./page-links";
 import { useBlockDoc } from "./useBlockDoc";
+import { useTrackSubView } from "../app/view-usage";
 
 type Props = { pageId: string; board: BoardData; onRoute: (view: string) => void; onOpenSession: (id: string) => void; onChanged?: () => void };
 
@@ -49,6 +50,7 @@ function Document({page: mountedPage, board, onRoute, onOpenSession, onChanged =
   // a database attached to this page that is a wave opens beside it
   const wave = useWave(page.id, page.databases.map((db) => db.id));
   const waveFull = Boolean(wave.udb && wave.mode.open && wave.mode.full);
+  useTrackSubView("page:wave", Boolean(wave.udb && wave.mode.open));
   const [selected, setSelected] = useState(false);
   const [editing, setEditing] = useState(true);
   const titleRef = useRef<HostRef>(null);

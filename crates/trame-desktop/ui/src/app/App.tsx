@@ -50,6 +50,7 @@ import { pressed } from "./keymap";
 import { buildClock, reloadWindow, takeReloadState } from "./reload";
 import { useWelcomeHidden } from "./stored";
 import { onOpenReport } from "./explore-link";
+import { touchViewActivity, useTrackPrimaryViews } from "./view-usage";
 
 // the Bots window, open at quit: reopened at launch
 const BOTS_OPEN = "trame:termBotsWindow";
@@ -289,6 +290,7 @@ function Workspace() {
   const toggleTool = useRef(() => {});
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
+      touchViewActivity();
       if (event.defaultPrevented) return;
       if (pressed("app.agents", event)) {
         if (view !== "agents") {
@@ -347,13 +349,18 @@ function Workspace() {
   toggleTool.current = tools.toggle;
   const selectScope = (card: string | null, project: string | null) =>
     setTermSel(card ?? (project ? `project:${project}` : "plain"));
+  const pageKind = view.startsWith("page:") ? (byPage.get(view.slice(5))?.kind ?? null) : null;
+  useTrackPrimaryViews({ view, termSel, botSel, botsWindow, dueOpen, pageKind }, !!status);
   const title = settings ? "Settings" : screenTitle(view, board, pages, dbs, plugins);
   return (
     <LiveTodos.Provider value={liveTodos}>
     <BotsBoard.Provider value={board ?? null}>
     <div
       systemTheme={theme === "system"}
-      onMouseMove={takeHandoff}
+      onMouseMove={() => {
+        touchViewActivity();
+        takeHandoff();
+      }}
       uiScale={scale}
       className={`flex h-full w-full flex-row bg-canvas text-ink ${theme === "dark" ? "dark" : ""}`}
     >

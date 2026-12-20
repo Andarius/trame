@@ -1,10 +1,25 @@
 // Adapted from Trame app/web/src/app/Diagnostics.tsx (licenses/trame-MIT.txt).
-import { useEffect, useMemo, useRef, useState } from "react";
-import { type DiagProcess, type Diagnostics as Snapshot, getDiagnostics } from "../api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type BoardView,
+  type DiagProcess,
+  type Diagnostics as Snapshot,
+  type PluginManifest,
+  type ViewUsageStore,
+  getDiagnostics,
+  getPlugins,
+  getSettings,
+  getViewUsage,
+  resetViewUsage,
+} from "../api";
+import { flushViewUsage } from "../app/view-usage";
+import { buildUsageRows, formatDwell, type UsageRow } from "../app/view-usage-model";
+import { registry } from "../plugins";
 import { CanvasPlot } from "../charts/CanvasPlot";
 import { label as SECTION_LABEL } from "../modals/modal-ui";
 import type { CanvasShape, Point } from "../reconciler/canvas";
-import { timeAgo } from "../screens/controls";
+import { SegToggle, timeAgo } from "../screens/controls";
+import { appConfirm } from "../term/controls";
 import { useScale } from "./preferences";
 
 
@@ -128,6 +143,180 @@ const ROLE_HINT: Record<string, string> = {
   "postgres worker": "a PostgreSQL connection or helper",
   "terminal shell": "a shell opened from Terminals",
 };
+
+type UsageFilter = "all" | "used" | "unused";
+type UsageSort = "visits" | "dwell" | "last";
+type UsageScope = "all" | "top";
+
+const USAGE_FILTERS = [
+  { value: "all", label: "All" },
+  { value: "used", label: "Used" },
+  { value: "unused", label: "Never used" },
+];
+const USAGE_SCOPES = [
+  { value: "all", label: "With sub-views" },
+  { value: "top", label: "Top-level only" },
+];
+const USAGE_SORTS = [
+  { value: "visits", label: "Visits" },
+  { value: "dwell", label: "Time" },
+  { value: "last", label: "Last used" },
+];
+
+function formatSince(iso: string | null): string {
+  if (!iso) return "not started yet";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  return `since ${d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}`;
+}
+
+function sortUsage(rows: UsageRow[], sort: UsageSort): UsageRow[] {
+  return [...rows].sort((a, b) => {
+    if (sort === "dwell") {
+      return (b.dwellMs - a.dwellMs) || (b.visits - a.visits) || a.label.localeCompare(b.label);
+    }
+    if (sort === "last") {
+      const al = a.lastSeen ?? "";
+      const bl = b.lastSeen ?? "";
+      if (al !== bl) return bl.localeCompare(al);
+      return (b.visits - a.visits) || a.label.localeCompare(b.label);
+    }
+    return (b.visits - a.visits) || (b.dwellMs - a.dwellMs) || a.label.localeCompare(b.label);
+  });
+}
+
+function ViewUsageSection() {
+  const [store, setStore] = useState<ViewUsageStore | null>(null);
+  const [plugins, setPlugins] = useState<PluginManifest[]>([]);
+  const [boardViews, setBoardViews] = useState<BoardView[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<UsageFilter>("all");
+  const [scope, setScope] = useState<UsageScope>("all");
+  const [sort, setSort] = useState<UsageSort>("visits");
+
+  const load = useCallback(async () => {
+    try {
+      await flushViewUsage();
+      const [usage, pluginList, settings] = await Promise.all([
+        getViewUsage(),
+        getPlugins().catch(() => [] as PluginManifest[]),
+        getSettings().catch(() => null),
+      ]);
+      setStore(usage);
+      setPlugins(pluginList);
+      setBoardViews(settings?.boardViews ?? []);
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const allRows = useMemo(
+    () => buildUsageRows(
+      store?.views ?? {},
+      plugins.filter((p) => p.enabled && (registry.find(p.id)?.Panel || registry.failures.has(p.id))),
+      boardViews,
+    ),
+    [store, plugins, boardViews],
+  );
+  const scopedRows = useMemo(
+    () => (scope === "top" ? allRows.filter((r) => !r.sub) : allRows),
+    [allRows, scope],
+  );
+  const usedCount = useMemo(() => scopedRows.filter((r) => r.visits > 0).length, [scopedRows]);
+  const unusedCount = scopedRows.length - usedCount;
+  const visibleRows = useMemo(() => {
+    const filtered = filter === "used"
+      ? scopedRows.filter((r) => r.visits > 0)
+      : filter === "unused"
+      ? scopedRows.filter((r) => r.visits === 0)
+      : scopedRows;
+    return sortUsage(filtered, sort);
+  }, [scopedRows, filter, sort]);
+
+  const onReset = async () => {
+    const ok = await appConfirm("Reset local view usage history on this machine?", "Reset");
+    if (!ok) return;
+    try {
+      const fresh = await resetViewUsage();
+      setStore(fresh);
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  return (
+    <div id="diagnostics-view-usage" className="overflow-x-auto rounded-lg border border-line bg-panel">
+      <div className="flex flex-row flex-wrap items-center gap-2 border-b border-line-soft px-4 py-2.5">
+        <span className={SECTION_LABEL}>VIEW USAGE</span>
+        <span className="text-[11.5px] text-ink-faint">
+          {`${formatSince(store?.since ?? null)} · ${usedCount} used · ${unusedCount} never used`}
+        </span>
+        {error && <span className="text-[11.5px] text-blocked">{`· ${error}`}</span>}
+        <span className="flex-1" />
+        <SegToggle options={USAGE_FILTERS} value={filter} onChange={(v) => setFilter(v as UsageFilter)} />
+        <SegToggle options={USAGE_SCOPES} value={scope} onChange={(v) => setScope(v as UsageScope)} />
+        <SegToggle options={USAGE_SORTS} value={sort} onChange={(v) => setSort(v as UsageSort)} />
+        <button
+          id="view-usage-refresh"
+          type="button"
+          className="rounded-md border border-chipline px-2 py-1 text-[11px] text-ink-muted hover:text-ink-soft"
+          onClick={() => void load()}
+        >
+          Refresh
+        </button>
+        <button
+          id="view-usage-reset"
+          type="button"
+          className="rounded-md border border-chipline px-2 py-1 text-[11px] text-ink-muted hover:text-blocked"
+          onClick={() => void onReset()}
+        >
+          Reset
+        </button>
+      </div>
+      <div className="flex min-w-[680px] flex-col text-[12px]">
+        <div className={`flex flex-row items-center gap-2 px-4 py-2 ${SECTION_LABEL}`}>
+          <span className="min-w-[240px] flex-1">VIEW</span>
+          <span className="w-28 shrink-0">GROUP</span>
+          <span className="w-16 shrink-0 text-right">VISITS</span>
+          <span className="w-20 shrink-0 text-right">TIME</span>
+          <span className="w-14 shrink-0 text-right">DAYS</span>
+          <span className="w-24 shrink-0 text-right">LAST USED</span>
+        </div>
+        {visibleRows.length === 0 ? (
+          <span className="border-t border-line-soft px-4 py-3 text-[12px] text-ink-faint">
+            {filter === "unused" ? "Every tracked view has been visited at least once." : "No matching views."}
+          </span>
+        ) : visibleRows.map((row) => {
+          const unused = row.visits === 0;
+          return (
+            <div
+              key={row.id}
+              className={`flex flex-row items-center gap-2 border-t border-line-soft px-4 py-1.5 ${unused ? "opacity-55" : ""}`}
+            >
+              <div className="flex min-w-[240px] flex-1 flex-row items-baseline gap-2 overflow-hidden">
+                <span className={`shrink-0 ${row.sub ? "pl-3 text-ink-soft" : "text-ink"}`}>{row.label}</span>
+                <span className="min-w-0 truncate text-[10.5px] text-ink-faint">{row.id}</span>
+              </div>
+              <span className="w-28 shrink-0 truncate text-[11px] text-ink-muted">{row.group}</span>
+              <span className="w-16 shrink-0 text-right tabular-nums text-ink-soft">{formatCount(row.visits)}</span>
+              <span className="w-20 shrink-0 text-right tabular-nums text-ink-soft">{formatDwell(row.dwellMs)}</span>
+              <span className="w-14 shrink-0 text-right tabular-nums text-ink-soft">{row.days > 0 ? formatCount(row.days) : "—"}</span>
+              <span className="w-24 shrink-0 text-right text-[11.5px] text-ink-muted">
+                {row.lastSeen ? timeAgo(row.lastSeen) : "never"}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 export function Diagnostics() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
@@ -283,6 +472,8 @@ export function Diagnostics() {
             <Row label="Load (1 · 5 · 15 min)" value={sys.load ? sys.load.map((l) => l.toFixed(2)).join(" · ") : "—"} />
           </Card>
         </div>
+
+        <ViewUsageSection />
       </div>
     </div>
   );

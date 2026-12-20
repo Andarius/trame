@@ -4,6 +4,7 @@ import type { BoardData, getStats } from "../../api";
 import { Select } from "../../modals/modal-ui";
 import { pagesById, projectOf, sessionTagKeys, storyOf } from "../../tree";
 import { usePreference } from "../controls";
+import { useTrackSubView } from "../../app/view-usage";
 import { DeepDive } from "./DeepDive";
 import { Note, Seg, shortLabel } from "./kit";
 import { type CardMeta, kindOf, timeModel } from "./model";
@@ -16,6 +17,7 @@ export function TimeTab({ data, board, from, through, onOpenSession, width, proj
   data: Stats; board: BoardData | null; from: string; through: string; onOpenSession: (id: string) => void; width: number; projectId?: string;
 }) {
   const [view, setView] = usePreference<"overview" | "deep">("trame:insightsTimeView", "overview", (saved) => saved === "deep" ? "deep" : "overview");
+  useTrackSubView(`time:${view}`);
   const [project, setProject] = usePreference<string>("trame:insightsTimeProject", "all", (saved) => saved);
   const [main, setMain] = useState<string | null>(null);
   const { cards, projects } = useMemo(() => {

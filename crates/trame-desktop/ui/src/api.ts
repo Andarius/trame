@@ -121,6 +121,41 @@ export const getDiagnostics = () =>
     return r.json() as Promise<Diagnostics>;
   });
 
+export type ViewUsageEntry = {
+  visits: number;
+  dwellMs: number;
+  firstSeen?: string;
+  lastSeen?: string;
+  days: string[];
+};
+export type ViewUsageStore = {
+  version?: number;
+  since: string | null;
+  views: Record<string, ViewUsageEntry>;
+};
+export type ViewUsageEvent =
+  | { view: string; kind: "visit"; at: string; day: string }
+  | { view: string; kind: "dwell"; ms: number; at: string; day: string };
+
+export const getViewUsage = () =>
+  fetch("/api/view-usage").then((r) => {
+    if (!r.ok) throw new Error(`view-usage: ${r.status}`);
+    return r.json() as Promise<ViewUsageStore>;
+  });
+export const postViewUsage = (events: ViewUsageEvent[]) =>
+  fetch("/api/view-usage", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ events }),
+  }).then((r) => {
+    if (!r.ok) throw new Error(`view-usage: ${r.status}`);
+  });
+export const resetViewUsage = () =>
+  fetch("/api/view-usage/reset", { method: "POST" }).then((r) => {
+    if (!r.ok) throw new Error(`view-usage reset: ${r.status}`);
+    return r.json() as Promise<ViewUsageStore>;
+  });
+
 export type DemoState = {
   available: boolean; // desktop app: the backend can switch to the demo root
   active: boolean;

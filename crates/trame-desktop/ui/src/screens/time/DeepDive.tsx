@@ -1,6 +1,7 @@
 // Insights → Time → Deep dive: five telemetry sub-tabs over the same time model.
 import { useMemo } from "react";
 import { usePreference } from "../controls";
+import { useTrackSubView } from "../../app/view-usage";
 import { Fragmentation } from "./deep-frag";
 import { Lifecycles } from "./deep-life";
 import { MainVsInterruptions } from "./deep-main";
@@ -20,6 +21,7 @@ const TABS: { value: Tab; label: string }[] = [
 
 export function DeepDive(props: ViewProps) {
   const [tab, setTab] = usePreference<Tab>("trame:insightsTimeDeepTab", "portfolio", (saved) => TABS.find((t) => t.value === saved)?.value ?? "portfolio");
+  useTrackSubView(`time:deep:${tab}`);
   const d = useMemo(() => derive(props.model), [props.model]);
   const p = { ...props, d };
   return <div className="flex flex-col gap-4">

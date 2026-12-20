@@ -12,6 +12,7 @@ import {
 } from "../api";
 import { AgentIcon } from "../term/controls";
 import { EmptyState, EntityIcon, SECTION_LABEL, SegToggle, usePreference } from "./controls";
+import { useTrackSubView } from "../app/view-usage";
 
 const TABS = [
   { value: "gantt", label: "Gantt" },
@@ -53,6 +54,7 @@ export function Timeline({
 }) {
   const [tabRaw, setTab] = usePreference("trame:timelineTab", "gantt", String);
   const tab = tabRaw === "journal" ? "journal" : "gantt";
+  useTrackSubView(`timeline:${tab}`, !embedded);
   const [range, setRange] = usePreference("trame:timelineRange", "42", String);
   const [groupRaw, setGroup] = usePreference("trame:timelineGroup", "project", String);
   const group = embedded ? "status" : groupRaw === "status" ? "status" : "project";
