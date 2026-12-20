@@ -76,17 +76,14 @@ pub(crate) fn thread(
     instructions: Option<&str>,
 ) -> (&'static str, Value) {
     let mut params = json!({"cwd":cwd,"approvalPolicy":"on-request","sandbox":"workspace-write"});
-    match resume {
-        Some(id) => {
-            params["threadId"] = id.into();
-            ("thread/resume", params)
+    if let Some(id) = resume {
+        params["threadId"] = id.into();
+        ("thread/resume", params)
+    } else {
+        if let Some(text) = instructions.filter(|s| !s.trim().is_empty()) {
+            params["developerInstructions"] = text.into();
         }
-        None => {
-            if let Some(text) = instructions.filter(|s| !s.trim().is_empty()) {
-                params["developerInstructions"] = text.into();
-            }
-            ("thread/start", params)
-        }
+        ("thread/start", params)
     }
 }
 
