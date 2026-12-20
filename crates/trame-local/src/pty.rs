@@ -60,6 +60,22 @@ struct Exited {
 enum Event {
     Data(u64, Bytes),
     Exit(Exited),
+    /// The agent fell asleep.
+    Sleep(Sleep),
+    /// It woke; `Some`: panes drop the output before this offset (the shell's noise up to the agent's restart).
+    Wake(Option<u64>),
+}
+
+/// Printed by the resume command right before the agent starts again: the end of what panes skip.
+const RESUME_MARK: &[u8] = b"\x1b]7579;resumed\x07";
+// a resume whose mark never shows: panes show the shell after this
+const RESUME_MARK_WAIT: Duration = Duration::from_secs(10);
+
+/// Where a suspended agent's screen ends in the output, and when it was suspended (`None`: restored at launch).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+struct Sleep {
+    at: u64,
+    since: Option<u64>,
 }
 
 struct Buf {
@@ -68,6 +84,10 @@ struct Buf {
     /// Byte offset just past the last output byte.
     end: u64,
     exit: Option<Exited>,
+    /// Set while its agent sleeps: panes keep the screen up to `at` and hold back what follows.
+    sleep: Option<Sleep>,
+    /// Its resume command was typed: the agent wakes in panes at the [`RESUME_MARK`].
+    waking: bool,
 }
 
 pub struct Term {
@@ -127,6 +147,7 @@ struct Attach {
     reset: bool,
     replay: Bytes,
     exit: Option<Exited>,
+    sleep: Option<Sleep>,
     rx: broadcast::Receiver<Event>,
 }
 
@@ -147,6 +168,36 @@ impl Term {
         let _ = self
             .tx
             .send(Event::Data(offset, Bytes::copy_from_slice(chunk)));
+        if buf.waking
+            && let Some(skip) = mark_end(&buf.data, buf.end, chunk.len())
+        {
+            buf.waking = false;
+            buf.sleep = None;
+            let _ = self.tx.send(Event::Wake(Some(skip)));
+        }
+    }
+
+    /// Marks the end of the agent's screen, under the output lock so panes split the output exactly there.
+    fn mark_asleep(&self, since: Option<u64>) {
+        let mut buf = self.buf.lock().unwrap();
+        let sleep = Sleep { at: buf.end, since };
+        buf.sleep = Some(sleep);
+        buf.waking = false;
+        let _ = self.tx.send(Event::Sleep(sleep));
+    }
+
+    fn mark_awake(&self) {
+        let mut buf = self.buf.lock().unwrap();
+        buf.waking = false;
+        if buf.sleep.take().is_some() {
+            let _ = self.tx.send(Event::Wake(None));
+        }
+    }
+
+    /// The resume command is typed: panes keep the frozen screen until the agent is back.
+    fn mark_waking(&self) {
+        let mut buf = self.buf.lock().unwrap();
+        buf.waking = buf.sleep.is_some();
     }
 
     fn finish(&self, code: Option<u32>) {
@@ -227,6 +278,7 @@ impl Term {
             reset,
             replay: replay.into(),
             exit: buf.exit,
+            sleep: buf.sleep,
             rx,
         }
     }
@@ -289,6 +341,9 @@ impl Term {
             let cleared_asleep = state
                 .asleep
                 .take_if(|a| a.osc.as_ref().is_some_and(|osc| osc.record.pid == pid));
+            if cleared_asleep.is_some() {
+                self.mark_awake();
+            }
             cleared_live.is_some() || cleared_asleep.is_some()
         }
     }
@@ -309,9 +364,19 @@ impl Term {
             return false;
         }
         let term = self.clone();
-        crate::blocking::spawn(move || term.wake_blocking())
+        let woke = crate::blocking::spawn(move || term.wake_blocking())
             .await
-            .unwrap_or(false)
+            .unwrap_or(false);
+        if woke {
+            let term = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(RESUME_MARK_WAIT).await;
+                if term.buf.lock().unwrap().waking {
+                    term.mark_awake();
+                }
+            });
+        }
+        woke
     }
 
     fn shell_in_foreground(&self) -> bool {
@@ -358,15 +423,20 @@ impl Term {
         if agent.osc.is_some() {
             save_now(false);
         }
-        if let Some(mut command) = command {
-            let keep = self.keep_shell_arg();
-            self.buf.lock().unwrap().codex_startup =
-                resume::CodexStartup::guard(&mut command, agent.osc.as_ref(), &keep);
-            self.task.store(true, Ordering::SeqCst);
-            self.write(
-                format!(" rm -f {keep}; {command} && test ! -e {keep} && exit\r").as_bytes(),
-            );
-        }
+        let Some(mut command) = command else {
+            self.mark_awake();
+            return true;
+        };
+        let keep = self.keep_shell_arg();
+        self.buf.lock().unwrap().codex_startup =
+            resume::CodexStartup::guard(&mut command, agent.osc.as_ref(), &keep);
+        self.task.store(true, Ordering::SeqCst);
+        self.mark_waking();
+        // the mark, printed after the shell echoes the line: panes skip the exit notice, prompt and command
+        self.write(
+            format!(" rm -f {keep}; printf '\\033]7579;resumed\\007'; {command} && test ! -e {keep} && exit\r")
+                .as_bytes(),
+        );
         true
     }
 
@@ -487,6 +557,8 @@ pub fn spawn(
             codex_startup,
             end: 0,
             exit: None,
+            sleep: None,
+            waking: false,
         }),
         tx,
         kick: Mutex::new(None),
@@ -1148,22 +1220,29 @@ fn suspend(
     }
     state.suspending = true;
     drop(state);
+    // the screen as the agent left it: its exit output and the shell prompt are held back in panes
+    if restart.is_none() {
+        term.mark_asleep(Some(idle::now()));
+    }
     let stopped = stop_process(pid);
     let mut state = term.resume.lock().unwrap();
     state.suspending = false;
+    let failed = |e| {
+        term.mark_awake();
+        Err(e)
+    };
     if !stopped {
         term.release_keep_shell();
-        return Err("the agent did not stop");
+        return failed("the agent did not stop");
     }
     if term.exited() {
         term.release_keep_shell();
-        return Err("the shell has exited");
+        return failed("the shell has exited");
     }
     if let Some(osc) = &mut agent.osc {
-        let latest = state
-            .live
-            .take_if(|l| l.record.pid == osc.record.pid)
-            .ok_or("the program withdrew its resume record")?;
+        let Some(latest) = state.live.take_if(|l| l.record.pid == osc.record.pid) else {
+            return failed("the program withdrew its resume record");
+        };
         osc.record = latest.record;
     }
     if let Some(flags) = restart {
@@ -1172,10 +1251,11 @@ fn suspend(
     agent.suspended = restart.is_none();
     state.asleep = Some(agent);
     drop(state);
+    // a suspended agent's pane says so over its frozen screen
     let note: &[u8] = if restart.is_some() {
         b"\r\n\x1b[2m[trame] restarting Gemini with the flags picked\x1b[0m\r\n"
     } else {
-        b"\r\n\x1b[2m[trame] suspended to free memory: press any key here, or choose Resume, to bring it back\x1b[0m\r\n"
+        b""
     };
     // the stopped program can't undo its mouse and key modes: left on, mouse moves type reports into the shell
     term.push(&[PROGRAM_MODES_OFF, note].concat());
@@ -3607,6 +3687,9 @@ pub fn restore(root: &Path) -> usize {
             let t = spawn(id, &cwd, None, &title, card, project).ok()?;
             let mut state = t.resume.lock().unwrap();
             state.agy = agent.as_ref().and_then(|a| a.agy);
+            if agent.is_some() {
+                t.mark_asleep(None);
+            }
             state.asleep = agent;
             Some(())
         })
@@ -3731,6 +3814,34 @@ async fn close(ws: &mut WebSocket, code: u16, reason: &'static str) {
         .await;
 }
 
+/// The output offset just past the [`RESUME_MARK`] when the last `fresh` bytes of `data` (ending at `end`) complete it.
+fn mark_end(data: &VecDeque<u8>, end: u64, fresh: usize) -> Option<u64> {
+    let window = (fresh + RESUME_MARK.len() - 1).min(data.len());
+    let tail: Vec<u8> = data.range(data.len() - window..).copied().collect();
+    let at = tail
+        .windows(RESUME_MARK.len())
+        .position(|w| w == RESUME_MARK)?;
+    Some(end - (tail.len() - at - RESUME_MARK.len()) as u64)
+}
+
+/// Input to a suspended agent's tab: Enter resumes it and the rest is dropped, mouse reports and scroll keys from
+/// its frozen screen included; another job in the foreground still gets it all. `Some`: what to write to the shell.
+async fn asleep_input<'a>(term: &Arc<Term>, data: &'a [u8]) -> Option<&'a [u8]> {
+    if term.resume.lock().unwrap().asleep.is_none() || !term.shell_in_foreground() {
+        return Some(data);
+    }
+    if !sleep_key(data) {
+        return None;
+    }
+    // another job holds the foreground: the key goes to it
+    (!term.wake().await).then_some(data)
+}
+
+/// Enter, the one key that wakes a suspended agent.
+fn sleep_key(data: &[u8]) -> bool {
+    data == b"\r" || data == b"\n" || data == b"\r\n"
+}
+
 async fn send_json(ws: &mut WebSocket, value: &Value) -> bool {
     ws.send(Message::Text(value.to_string().into()))
         .await
@@ -3767,7 +3878,6 @@ async fn session(mut ws: WebSocket, id: String) {
             .unwrap_or(0)
     };
     term.resize(dim("cols"), dim("rows"));
-    term.wake().await;
     let (kick_tx, mut kicked) = oneshot::channel();
     if let Some(previous) = term.kick.lock().unwrap().replace(kick_tx) {
         let _ = previous.send(());
@@ -3777,12 +3887,13 @@ async fn session(mut ws: WebSocket, id: String) {
         reset,
         replay,
         exit,
+        sleep,
         mut rx,
     } = term.attach(auth["from"].as_u64());
     let mut pos = offset + replay.len() as u64;
     if !send_json(
         &mut ws,
-        &json!({"type":"attach","offset":offset,"reset":reset}),
+        &json!({"type":"attach","offset":offset,"reset":reset,"sleep":sleep}),
     )
     .await
         || ws.send(Message::Binary(replay)).await.is_err()
@@ -3808,16 +3919,24 @@ async fn session(mut ws: WebSocket, id: String) {
                     }
                 }
                 Ok(Event::Exit(Exited { code })) => return ended(&mut ws, code).await,
+                Ok(Event::Sleep(sleep)) => {
+                    if !send_json(&mut ws, &json!({"type":"sleep","sleep":sleep})).await {
+                        return;
+                    }
+                }
+                Ok(Event::Wake(skip)) => {
+                    if !send_json(&mut ws, &json!({"type":"sleep","sleep":null,"skip":skip})).await {
+                        return;
+                    }
+                }
                 // the client re-attaches from its offset and catches up from the ring
                 Err(broadcast::error::RecvError::Lagged(_)) => return close(&mut ws, CLOSE_LAGGED, "lagged").await,
                 Err(broadcast::error::RecvError::Closed) => return,
             },
             message = ws.recv() => match message {
                 Some(Ok(Message::Binary(data))) => {
-                    // a key typed into a suspended agent's tab resumes it (terminal replies start with ESC)
-                    let woke = data.first().is_some_and(|b| *b != 0x1b) && term.wake().await;
-                    if !woke {
-                        term.write(&data);
+                    if let Some(data) = asleep_input(&term, &data).await {
+                        term.write(data);
                     }
                 }
                 Some(Ok(Message::Text(text))) => {
@@ -4816,6 +4935,24 @@ mod tests {
             (file(12, json!({"sessionId":"other"})), "not_running"),
         ] {
             assert_eq!(found(f.clone()), Err(err), "{f}");
+        }
+    }
+
+    #[test]
+    fn mark_end_finds_the_resume_mark_even_split_across_reads() {
+        let mark = String::from_utf8_lossy(super::RESUME_MARK).into_owned();
+        // (output so far, bytes just read, expected offset past the mark)
+        for (data, fresh, want) in [
+            (format!("prompt{mark}agent"), 15, Some(21)),
+            (format!("prompt{mark}"), 3, Some(21)),
+            (format!("prompt{mark}"), 17, Some(21)),
+            ("prompt \\033]7579;resumed".to_owned(), 10, None),
+            (format!("{mark}old"), 3, None),
+        ] {
+            let bytes: std::collections::VecDeque<u8> = data.bytes().collect();
+            let end = 100 + bytes.len() as u64;
+            let got = super::mark_end(&bytes, end, fresh).map(|at| at - 100);
+            assert_eq!(got, want, "{data:?} with {fresh} fresh");
         }
     }
 

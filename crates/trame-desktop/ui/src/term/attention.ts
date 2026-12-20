@@ -35,7 +35,7 @@ export type TermSession = {
   context?: number; // tokens its latest reply was written with (prompt, cached or not), Claude only
   account?: string; // the config dir of its Claude account, when not the default
   workers?: Worker[]; // headless runs it started (`codex exec`)
-  asleep?: boolean; // restored at launch, resumes when its shell is first shown
+  asleep?: boolean; // suspended or restored at launch: Enter in its tab, or Resume, wakes it
   suspended?: boolean; // asleep because the user suspended it to free memory
   rss?: number; // bytes of memory the agent and its processes hold: what suspending frees
 };

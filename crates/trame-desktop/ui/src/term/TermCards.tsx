@@ -363,7 +363,7 @@ export function TermCards(
   const closeAgentsMenu = (xs: TermSession[], where = "") => {
     const sleeping = xs.filter((x) => x.asleep).map((x) => x.term);
     const engaged = xs.filter((x) => x.busy || x.waiting).length;
-    // awake agents not working nor waiting on you: stopped to free memory, each resumes when its tab is opened
+    // awake agents not working nor waiting on you: stopped to free memory, each resumes on Enter in its tab
     const idle = xs.filter((x) => !isRun(x.term) && !x.asleep && !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working");
     const rss = idle.reduce((sum, x) => sum + (x.rss ?? 0), 0);
     const items: ActionItem[] = [
@@ -374,7 +374,7 @@ export function TermCards(
         run: idle.length ? () => void suspendAll(idle.map((x) => x.term)) : undefined,
         saves: rss > 0 ? `−${fmtMem(rss)}` : undefined,
         group: 0,
-        title: "stop the agents not working nor waiting on you to free their memory; each resumes when its tab is opened",
+        title: "stop the agents not working nor waiting on you to free their memory; each resumes on Enter in its tab",
       },
       {
         id: "close-sleeping",
@@ -1678,7 +1678,7 @@ export function LeftOverMenu({ xs, done, onSuspend, onResume, keys }: {
           run: awake.length ? () => onSuspend(awake.map((x) => x.term)) : undefined,
           saves: rss > 0 ? `−${fmtMem(rss)}` : undefined,
           group: 0,
-          title: "stop every idle left-over agent to free its memory; each resumes when its tab is opened",
+          title: "stop every idle left-over agent to free its memory; each resumes on Enter in its tab",
         },
         {
           id: "resume",
@@ -1694,7 +1694,7 @@ export function LeftOverMenu({ xs, done, onSuspend, onResume, keys }: {
 }
 
 const asleepTitle = (x: TermSession) =>
-  x.suspended ? "suspended to free memory: opening its tab or typing in it resumes it" : "restored at launch: opening its tab resumes it";
+  x.suspended ? "suspended to free memory: press Enter in its tab, or Resume, to wake it" : "restored at launch: press Enter in its tab, or Resume, to wake it";
 const asleepLabel = (x: TermSession) =>
   x.suspended
     ? <span className="flex flex-row items-center gap-1" title={asleepTitle(x)}><MoonIcon size={10} />suspended</span>
