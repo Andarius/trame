@@ -95,6 +95,7 @@ Exports produce a versioned JSON object (`version: 1`) containing zero secrets:
       "provider": "agy",
       "cwd": null,
       "role": "Creates other bots in Trame",
+      "instructions": "Ask for slug, provider, folder, and concise rules before emitting a bundle.",
       "projectName": "Trame",
       "slackConfig": {
         "teamId": "T01234567",

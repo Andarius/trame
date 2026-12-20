@@ -638,6 +638,7 @@ mod tests {
             face: None,
             hue,
             project: None,
+            instructions: None,
             has_image: false,
             slack_app: None,
         }

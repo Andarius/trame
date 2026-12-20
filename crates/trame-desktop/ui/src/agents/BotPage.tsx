@@ -53,12 +53,14 @@ import {
 } from "./bot-stats.ts";
 import { Button, Chevron, Dropdown, EmptyState, ErrorNote, Field, HueSlider, MenuRow, SegToggle, TextArea, TextInput, timeAgo } from "./bot-ui.tsx";
 import { useBotsBoard } from "./Bots.tsx";
+import { BotInstructions, approxTokens } from "./BotInstructions.tsx";
 import { BotSlackSetup } from "./BotSlack.tsx";
 import { BotWiring } from "./BotWiring.tsx";
 
-type Tab = "overview" | "wiring" | "settings";
+type Tab = "overview" | "instructions" | "wiring" | "settings";
 const TABS: { value: Tab; label: string }[] = [
   { value: "overview", label: "Overview" },
+  { value: "instructions", label: "Instructions" },
   { value: "wiring", label: "Wiring" },
   { value: "settings", label: "Settings" },
 ];
@@ -616,6 +618,17 @@ function BotView(
           <AvatarMenu bot={bot} state={state} reload={reload} />
           <div className="min-w-0 flex-1">
             <HeroIdentity bot={bot} reload={reload}>
+              {bot.instructions && (
+                <button
+                  id="bot-prompt-chip"
+                  type="button"
+                  title="Edit system instructions"
+                  className={`${CHIP_SHAPE} border-copper/55 bg-copper/10 text-copper hover:border-copper`}
+                  onClick={() => setTab("instructions")}
+                >
+                  ~{approxTokens(bot.instructions)} tok prompt
+                </button>
+              )}
               {state !== "idle" && (
                 <span className={CHIP}>
                   <Dot label={state === "working" ? "working" : "needs you"} />
@@ -654,6 +667,7 @@ function BotView(
           >
             {t.label}
             {t.value === "overview" && stats.data ? <span className="ml-1.5 text-ink-faint">{stats.data.runs}</span> : null}
+            {t.value === "instructions" && bot.instructions ? <span className="ml-1.5 h-1.5 w-1.5 rounded-full bg-copper" /> : null}
           </button>
         ))}
       </div>
@@ -667,6 +681,14 @@ function BotView(
           onOpenRun={onOpenRun}
           filter={filter}
           onFilter={setFilter}
+          width={width}
+        />
+      )}
+      {tab === "instructions" && (
+        <BotInstructions
+          key={`${bot.id}:${bot.instructions ?? ""}`}
+          bot={bot}
+          onSaved={reload}
           width={width}
         />
       )}

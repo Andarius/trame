@@ -227,6 +227,7 @@ pub async fn restore(native: &Native) -> usize {
             } else {
                 crate::settings::AgyLaunchMode::Default
             },
+            instructions: None,
         };
         let run = Run::new(
             id.to_owned(),
@@ -660,6 +661,7 @@ async fn start(native: &Native, body: &Value) -> Response {
         effort: effort.map(str::to_owned),
         account,
         agy_mode: crate::settings::AgyLaunchMode::Default,
+        instructions: None,
     };
     if let Some(taken) = resume.as_deref().and_then(|s| owner(provider, s)) {
         return json_response(409, taken);

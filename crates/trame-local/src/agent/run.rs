@@ -260,6 +260,7 @@ struct State {
     can_load: Option<bool>,
     terminal_resume: bool,
     agy_mode: crate::settings::AgyLaunchMode,
+    pub(super) instructions: Option<String>,
     queued: u64,
     relay: bool,
     relay_error: Option<String>,
@@ -382,6 +383,7 @@ impl Run {
                     effort: launch.effort,
                     account: launch.account,
                     agy_mode: launch.agy_mode,
+                    instructions: launch.instructions,
                     items,
                     ..State::default()
                 },
@@ -456,6 +458,7 @@ impl Run {
                 effort: st.effort.clone(),
                 account: st.account.clone(),
                 agy_mode: st.agy_mode,
+                instructions: st.instructions.clone(),
             };
             (st.session.clone(), launch)
         };
@@ -684,10 +687,16 @@ impl Run {
             Provider::Acp(_) => {
                 inner.rpc_next += 1;
                 inner.rpc.insert(inner.rpc_next, Rpc::Turn);
+                let prompt_text = match inner.acp.pending_instructions.take() {
+                    Some(extra) => {
+                        format!("<bot-instructions>\n{extra}\n</bot-instructions>\n\n{said}")
+                    }
+                    None => said,
+                };
                 acp::request(
                     inner.rpc_next,
                     "session/prompt",
-                    json!({"sessionId":inner.state.session,"prompt":[{"type":"text","text":said}]}),
+                    json!({"sessionId":inner.state.session,"prompt":[{"type":"text","text":prompt_text}]}),
                 )
             }
             Provider::Codex => {
@@ -1508,14 +1517,16 @@ impl Run {
                 match (purpose, error) {
                     (Some(Rpc::Initialize), None) => {
                         self.send(&codex::notify("initialized"));
-                        let (cwd, resume) = {
+                        let (cwd, resume, instructions) = {
                             let inner = self.inner.lock().unwrap();
                             (
                                 inner.state.cwd.clone(),
                                 inner.resuming.then(|| inner.state.session.clone()),
+                                inner.state.instructions.clone(),
                             )
                         };
-                        let (method, params) = codex::thread(&cwd, resume.as_deref());
+                        let (method, params) =
+                            codex::thread(&cwd, resume.as_deref(), instructions.as_deref());
                         self.send(&codex::request(self.rpc(Rpc::Thread), method, &params));
                     }
                     (Some(Rpc::Thread), None) => {

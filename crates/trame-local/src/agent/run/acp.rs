@@ -93,6 +93,8 @@ pub(super) struct Stream {
     pub(super) previous: Option<(VecDeque<Value>, u64)>,
     pub(super) desired_mode: Option<String>,
     pub(super) desired_model: Option<String>,
+    /// Fallback bot instructions for ACP servers without native systemPrompt.append.
+    pub(super) pending_instructions: Option<String>,
     chunk: Option<(&'static str, Option<String>)>,
     text: String,
     tool_output: HashMap<String, String>,
@@ -383,6 +385,21 @@ impl Run {
                     params["sessionId"] = inner.state.session.clone().into();
                     "session/load"
                 } else {
+                    if let Some(text) = inner
+                        .state
+                        .instructions
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        if result["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"]
+                            == true
+                        {
+                            params["_meta"] =
+                                json!({"antigravity":{"systemPrompt":{"append":text}}});
+                        } else {
+                            inner.acp.pending_instructions = Some(text.to_owned());
+                        }
+                    }
                     "session/new"
                 };
                 if send_request(inner, Rpc::Thread, method, params).is_err() {
