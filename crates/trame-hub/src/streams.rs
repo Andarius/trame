@@ -88,6 +88,10 @@ impl Streams {
         }
     }
 
+    pub(crate) fn notify(&self, node: &str, message: &Value) -> bool {
+        self.deliver(node, message)
+    }
+
     fn deliver(&self, node: &str, message: &Value) -> bool {
         let tx = self.peers.lock().unwrap().get(node).map(|p| p.tx.clone());
         tx.is_some_and(|tx| tx.try_send(text(message)).is_ok())

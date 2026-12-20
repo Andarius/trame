@@ -63,6 +63,7 @@ pub(crate) fn routers(hub: &Arc<Hub>) -> (Router, Router) {
         .route("/l/a/{token}", get(shared_artifact).post(unlock_artifact))
         .route("/l/assets/{*path}", get(asset))
         .route("/l/c/{*rest}", any(comment_link))
+        .route("/l/w/{token}", post(webhook_receive))
         .route("/l/{token}", get(link_page))
         .route("/l/{token}/p/{page}", get(link_page))
         .fallback(async || (StatusCode::NOT_FOUND, "not found"))
@@ -197,6 +198,10 @@ fn dispatch(db: &mut Db, token: &str, request: &Parts, body: Payload) -> Result<
     if let Some(reply) = trame_local::artifact_links::api(db, method, path, &member, &body)? {
         return Ok(reply);
     }
+    let node = db.origin.clone();
+    if let Some(reply) = crate::webhooks::api(db, method, path, &node, &member, &body)? {
+        return Ok(reply);
+    }
     // the fleet is per user: a device only ever sees its own user's other devices
     if path == "/api/fleet" {
         return Ok(match method {
@@ -249,7 +254,8 @@ async fn api(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Response {
             .await
             .map(|b| json_or_null(&b));
         Payload::Link(route, body)
-    } else if trame_local::artifact_links::is_route(method, path) {
+    } else if trame_local::artifact_links::is_route(method, path) || crate::webhooks::is_route(path)
+    {
         // older apps post no body: the defaults
         Payload::Core(
             read_body(body, API_BODY_LIMIT)
@@ -424,6 +430,59 @@ async fn asset(State(hub): State<Arc<Hub>>, Path(path): Path<String>) -> Respons
         )
             .into_response(),
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+/// Public webhook receiver under `/l/w/{token}`: queues raw payloads for the target node.
+async fn webhook_receive(
+    State(hub): State<Arc<Hub>>,
+    Path(raw_token): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if raw_token.len() < 16 || raw_token.len() > 128 {
+        return respond(error(404, "not found"));
+    }
+    let raw = match read_body(body, crate::webhooks::MAX_WEBHOOK_BODY).await {
+        Ok(bytes) => bytes,
+        Err(reply) => return respond(reply),
+    };
+    let mut forwarded = serde_json::Map::new();
+    for name in [
+        "x-hub-signature-256",
+        "x-github-event",
+        "x-github-delivery",
+        "x-gitlab-token",
+        "x-gitlab-event",
+        "x-gitlab-event-uuid",
+        "x-gitlab-webhook-uuid",
+        "x-trame-hook",
+        "content-type",
+    ] {
+        if let Some(val) = header(&headers, name) {
+            forwarded.insert(name.to_owned(), json!(val));
+        }
+    }
+    let headers_json = Value::Object(forwarded);
+    let key = format!("wh:{raw_token}");
+    if !hub.limiter.allow(&key) {
+        return respond(error(429, "too many webhook deliveries, slow down"));
+    }
+    let notify_hub = Arc::clone(&hub);
+    let outcome = with_db(hub, move |db| {
+        crate::webhooks::enqueue(db, &raw_token, &headers_json, &raw)
+    })
+    .await;
+    match outcome {
+        Ok((reply, Some(node))) => {
+            notify_hub
+                .realtime
+                .streams
+                .notify(&node, &json!({"type": "webhook.pending"}));
+            respond(reply)
+        }
+        Ok((reply, None)) => respond(reply),
+        Err(e) => respond(failed_public(&e)),
     }
 }
 

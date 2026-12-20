@@ -450,7 +450,7 @@ create table if not exists agent_bot_images (
 create table if not exists agent_bot_runs (
   run_id text primary key,
   bot_id uuid not null references agent_bots (id) on delete cascade,
-  source text not null,                   -- slack | hook | app | relay
+  source text not null,                   -- slack | hook | app | relay | schedule
   requester text not null,
   summary text not null,                  -- the task's first 200 characters
   started_at timestamptz not null default now(),
@@ -460,6 +460,54 @@ create table if not exists agent_bot_runs (
 create index if not exists agent_bot_runs_bot on agent_bot_runs (bot_id, started_at);
 alter table agent_bot_runs add column if not exists cwd text;      -- the folder the run worked in
 alter table agent_bot_runs add column if not exists provider text; -- claude | codex; null = before it was kept
+-- local cron schedules for bots (NOT synced)
+create table if not exists agent_bot_schedules (
+  id uuid primary key default uuidv7(),
+  bot_id uuid not null references agent_bots (id) on delete cascade,
+  name text not null,
+  cron text not null,                     -- 5-field cron (min hour dom month dow) or @hourly/@daily/@weekly
+  prompt text not null,
+  enabled boolean not null default true,
+  last_run_at timestamptz,
+  last_run_id text,
+  last_error text,
+  created_at timestamptz not null default now(),
+  unique (bot_id, name)
+);
+-- local and hub-relayed webhooks for bots (NOT synced; signing secrets live in secrets.json)
+create table if not exists agent_bot_webhooks (
+  id uuid primary key default uuidv7(),
+  bot_id uuid not null references agent_bots (id) on delete cascade,
+  name text not null,
+  provider text not null,                 -- github | gitlab | generic
+  events jsonb not null default '[]'::jsonb,
+  author_filter text not null default '',
+  branch_filter text not null default '',
+  failing_only boolean not null default false,
+  prompt_prefix text not null default '',
+  enabled boolean not null default true,
+  hub_relay_id text,
+  hub_url text,
+  last_event_at timestamptz,
+  last_status text,
+  last_error text,
+  created_at timestamptz not null default now(),
+  unique (bot_id, name)
+);
+-- local log of recent incoming webhook deliveries (NOT synced; capped per webhook)
+create table if not exists agent_bot_webhook_deliveries (
+  id uuid primary key default uuidv7(),
+  webhook_id uuid not null references agent_bot_webhooks (id) on delete cascade,
+  via text not null,                      -- local | hub
+  event text not null default '',
+  delivery_id text,
+  status text not null,                   -- started | ignored | pong | rejected | duplicate | disabled | error
+  reason text,
+  run_id text,
+  received_at timestamptz not null default now()
+);
+create index if not exists agent_bot_webhook_deliveries_wh
+on agent_bot_webhook_deliveries (webhook_id, received_at desc);
 -- this machine's agent-view runs, listed stopped after a restart (NOT synced)
 create table if not exists agent_runs (
   id text primary key,

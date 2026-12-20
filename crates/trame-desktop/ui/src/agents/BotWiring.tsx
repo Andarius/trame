@@ -5,13 +5,22 @@
 import { type ReactNode, useMemo, useState } from "react";
 import type { CanvasShape, Point } from "../reconciler/canvas";
 import { modeOf, PROVIDER_NAME } from "./agent-run";
-import { type Bot, type BotRun, type BotStats, useTriggerActions } from "./bot-api.ts";
+import {
+  type Bot,
+  type BotRun,
+  type BotStats,
+  listBotSchedules,
+  listBotWebhooks,
+  usePoll,
+  useTriggerActions,
+} from "./bot-api.ts";
 import { BotAvatar, type BotState, Glyph, Switch, TRIGGER_TONE } from "./bot-faces.tsx";
 import { botFolder, folderName } from "./bot-stats.ts";
 import { timeAgo } from "./bot-ui.tsx";
 import type { RunFilter } from "./BotPage.tsx";
+import { BotTriggers } from "./BotTriggers.tsx";
 
-const TRIG_W = 190, BOT_W = 230, OUT_W = 200, NODE_H = 56, BOT_H = 100, PAD = 24, H = 470;
+const TRIG_W = 190, BOT_W = 230, OUT_W = 200, NODE_H = 56, BOT_H = 100, PAD = 24, H = 340;
 const NODE = "absolute flex flex-row items-center gap-2.5 rounded-xl border bg-panel px-3 py-2.5 text-left shadow-md";
 const CLICK = "cursor-pointer hover:border-copper/60 hover:bg-hover";
 
@@ -67,19 +76,25 @@ function dashes(points: Point[], on = 4, off = 4): Point[][] {
 
 // What starts the bot on the left, the bot, what its runs give back on the right: each node acts or shows its runs.
 export function BotWiring(
-  { bot, state, runs, stats, reload, onShow, onSettings }: {
+  { bot, state, runs, stats, reload, onShow, onOpenRun, onSettings, width: pageWidth = 860 }: {
     bot: Bot;
     state: BotState;
     runs: BotRun[] | null;
     stats: BotStats | null;
     reload: () => void;
     onShow: (f: RunFilter) => void;
+    onOpenRun: (run: string) => void;
     onSettings: () => void;
+    width?: number;
   },
 ) {
   const { notice, error, copy, toggleSlack } = useTriggerActions(bot, reload);
+  const schedules = usePoll(() => listBotSchedules(bot.id), 15_000, bot.id);
+  const webhooks = usePoll(() => listBotWebhooks(bot.id), 15_000, bot.id);
   const [width, setWidth] = useState(860);
   const w = Math.max(680, width);
+  const activeSchedules = (schedules.data ?? []).filter((s) => s.enabled);
+  const activeWebhooks = (webhooks.data ?? []).filter((wh) => wh.enabled);
 
   const count = (k: keyof BotStats["sources"]) => (stats?.sources[k] ? ` · ${stats.sources[k]} in 30 d` : "");
   const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
@@ -102,11 +117,15 @@ export function BotWiring(
     {
       key: "hook",
       glyph: "hook",
-      title: "Hook",
-      sub: lastHook ? `last call ${timeAgo(lastHook.startedAt)}${count("hook")}` : "never called",
+      title: activeWebhooks.length > 0 ? `Webhooks (${activeWebhooks.length})` : "Hook",
+      sub: activeWebhooks.length > 0
+        ? `${activeWebhooks.map((wh) => wh.provider).join(" · ")}${count("hook")}`
+        : lastHook
+        ? `last call ${timeAgo(lastHook.startedAt)}${count("hook")}`
+        : "never called",
       on: true,
       show: { source: "hook" },
-      hint: "show its hook runs",
+      hint: "show its hook & webhook runs",
       aside: (
         <button
           type="button"
@@ -119,7 +138,17 @@ export function BotWiring(
       ),
     },
     { key: "relay", glyph: "relay", title: "Relay", sub: "coming soon", on: false },
-    { key: "clock", glyph: "clock", title: "Schedule", sub: "coming soon", on: false },
+    {
+      key: "clock",
+      glyph: "clock",
+      title: activeSchedules.length > 0 ? `Schedule (${activeSchedules.length})` : "Schedule",
+      sub: activeSchedules.length > 0
+        ? `${activeSchedules[0].cron}${count("schedule")}`
+        : "no schedule yet",
+      on: activeSchedules.length > 0,
+      show: { source: "schedule" },
+      hint: "show its scheduled runs",
+    },
   ];
   const outcomes: Node[] = [
     {
@@ -145,9 +174,10 @@ export function BotWiring(
 
   const botX = (w - BOT_W) / 2, botY = (H - BOT_H) / 2, botMid = botY + BOT_H / 2;
   const outX = w - PAD - OUT_W;
-  const trigY = (i: number) => 40 + i * ((H - 80 - NODE_H) / (triggers.length - 1));
-  const outY = (i: number) => 70 + i * ((H - 140 - NODE_H) / (outcomes.length - 1));
+  const trigY = (i: number) => 22 + i * ((H - 44 - NODE_H) / (triggers.length - 1));
+  const outY = (i: number) => 44 + i * ((H - 88 - NODE_H) / (outcomes.length - 1));
   const mode = bot.provider === "claude" ? modeOf(bot.mode)?.label : null;
+  const hasSchedules = activeSchedules.length > 0;
 
   const lines = useMemo(() => {
     const shapes: CanvasShape[] = [];
@@ -157,16 +187,22 @@ export function BotWiring(
         shapes.push({ kind: "path", points: part, stroke: 1.6, color, opacity: on ? 1 : 0.6 });
       }
     };
-    triggers.forEach((t, i) => wire(curve(PAD + TRIG_W, trigY(i) + NODE_H / 2, botX, botMid - 9 + i * 6), t.on, "chipline"));
+    triggers.forEach((t, i) =>
+      wire(
+        curve(PAD + TRIG_W, trigY(i) + NODE_H / 2, botX, botMid - 9 + i * 6),
+        t.on,
+        t.key === "clock" && t.on ? "live" : "chipline",
+      )
+    );
     outcomes.forEach((o, i) => wire(curve(botX + BOT_W, botMid - 6 + i * 6, outX, outY(i) + NODE_H / 2), o.on, o.on ? "copper" : "chipline"));
     return shapes;
-  }, [w, bot.slack, stats === null]);
+  }, [w, bot.slack, stats === null, hasSchedules]);
 
   return (
-    <div className="overflow-x-auto px-7 py-[18px]">
+    <div className="flex shrink-0 flex-col px-7 py-[18px]">
       <div
         id="bot-wiring"
-        className="relative min-w-[680px] rounded-xl border border-line"
+        className="relative shrink-0 overflow-hidden rounded-xl border border-line"
         style={{ height: H }}
         onLayout={(box) => setWidth(box.width)}
       >
@@ -210,6 +246,14 @@ export function BotWiring(
         <div className={`mt-2 text-[11.5px] ${error ? "text-blocked" : "text-ink-muted"}`}>{error ?? notice}</div>
       )}
       <div className="mt-2 text-[11px] text-ink-faint">Click a node to see its runs; the bot opens its settings.</div>
+      <BotTriggers
+        bot={bot}
+        webhooks={webhooks.data ?? []}
+        schedules={schedules.data ?? []}
+        reloadTriggers={() => (webhooks.reload(), schedules.reload(), reload())}
+        onOpenRun={onOpenRun}
+        width={pageWidth}
+      />
     </div>
   );
 }

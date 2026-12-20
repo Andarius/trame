@@ -240,6 +240,70 @@ pub fn remove_bot(root: &Path, name: &str, bot_id: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn bot_webhook_secret(root: &Path, bot_name: &str, webhook_name: &str) -> Option<String> {
+    non_empty(&read(&file(root))["bots"][bot_name]["webhooks"][webhook_name])
+}
+
+pub fn set_bot_webhook_secret(
+    root: &Path,
+    bot_name: &str,
+    webhook_name: &str,
+    secret: &str,
+) -> Result<()> {
+    update(&file(root), |s| {
+        if !s["bots"].is_object() {
+            s["bots"] = json!({});
+        }
+        if !s["bots"][bot_name].is_object() {
+            s["bots"][bot_name] = json!({});
+        }
+        if !s["bots"][bot_name]["webhooks"].is_object() {
+            s["bots"][bot_name]["webhooks"] = json!({});
+        }
+        s["bots"][bot_name]["webhooks"][webhook_name] = json!(secret);
+        Ok(())
+    })?;
+    Ok(())
+}
+
+pub fn rename_bot_webhook_secret(
+    root: &Path,
+    bot_name: &str,
+    old_name: &str,
+    new_name: &str,
+) -> Result<()> {
+    if old_name == new_name {
+        return Ok(());
+    }
+    let path = file(root);
+    if !path.exists() {
+        return Ok(());
+    }
+    update(&path, |s| {
+        if let Some(hooks) = s["bots"][bot_name]["webhooks"].as_object_mut()
+            && let Some(val) = hooks.remove(old_name)
+        {
+            hooks.insert(new_name.to_owned(), val);
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+pub fn remove_bot_webhook_secret(root: &Path, bot_name: &str, webhook_name: &str) -> Result<()> {
+    let path = file(root);
+    if !path.exists() {
+        return Ok(());
+    }
+    update(&path, |s| {
+        if let Some(hooks) = s["bots"][bot_name]["webhooks"].as_object_mut() {
+            hooks.remove(webhook_name);
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
 pub fn slack_config_tokens(root: &Path, team_id: &str) -> Option<(String, String)> {
     let entry = &read(&file(root))["slackConfig"][team_id];
     Some((

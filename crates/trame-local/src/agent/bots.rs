@@ -654,6 +654,7 @@ pub(crate) fn stats(db: &mut Db, bot: Option<&str>, days: i64) -> Result<Vec<Val
                   count(r.run_id) filter (where r.source = 'hook') as hook,
                   count(r.run_id) filter (where r.source = 'app') as app,
                   count(r.run_id) filter (where r.source = 'relay') as relay,
+                  count(r.run_id) filter (where r.source = 'schedule') as schedule,
                   round(percentile_cont(0.5) within group
                         (order by extract(epoch from r.ended_at - r.started_at)::float8)
                         filter (where r.ended_at is not null))::bigint as median,
@@ -687,7 +688,7 @@ pub(crate) fn stats(db: &mut Db, bot: Option<&str>, days: i64) -> Result<Vec<Val
             json!({
                 "bot":t["bot"],"runs":n("runs"),"success":n("success"),"error":n("error"),
                 "interrupted":n("interrupted"),"medianSeconds":t["median"],"daily":days,
-                "sources":{"slack":n("slack"),"hook":n("hook"),"app":n("app"),"relay":n("relay")},
+                "sources":{"slack":n("slack"),"hook":n("hook"),"app":n("app"),"relay":n("relay"),"schedule":n("schedule")},
                 "lastStartedAt":t["last"],
             })
         })

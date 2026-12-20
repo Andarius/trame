@@ -423,6 +423,7 @@ impl Sync {
         // run streams to and from other machines share this socket while it lives
         let (out, mut outbox) = tokio::sync::mpsc::channel::<String>(256);
         let _streams = crate::remote::connected(out);
+        crate::agent::webhook::nudge();
         loop {
             tokio::select! {
                 _=heartbeat.tick()=>ws.send(Message::Text("{\"type\":\"ping\"}".into())).await?,
@@ -436,6 +437,7 @@ impl Sync {
                         let v=serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
                         match v["type"].as_str(){
                             Some("changed")=>self.nudge.notify_one(),
+                            Some("webhook.pending")=>crate::agent::webhook::nudge(),
                             Some(kind) if kind.starts_with("stream.")=>crate::remote::handle(&self.root,&v),
                             _=>{},
                         }
