@@ -1178,6 +1178,7 @@ fn suspend(
     let codex = codex_sessions_dir();
     let codex_names = codex_thread_names(codex.as_deref());
     let vibe = vibe_sessions_dir();
+    let pi = pi_agent_dir();
     let all = crate::diagnostics::processes();
     let mut running = running_agents(
         &all,
@@ -1187,6 +1188,7 @@ fn suspend(
         |p, parent| codex_live_session(codex.as_deref(), p, parent),
         |id| codex_names.get(id).cloned(),
         |p, run, children| vibe_live_session(vibe.as_deref(), p, run, children),
+        |p| pi_live_session(pi.as_deref(), p),
     );
     // a working Codex refuses, as a working Claude does
     codex_turns(&mut running, codex.as_deref());
@@ -2444,6 +2446,7 @@ async fn running_in_shells() -> Vec<Running> {
         let codex = codex_sessions_dir();
         let codex_names = codex_thread_names(codex.as_deref());
         let vibe = vibe_sessions_dir();
+        let pi = pi_agent_dir();
         let mut running = running_agents(
             &crate::diagnostics::processes(),
             &shells,
@@ -2452,6 +2455,7 @@ async fn running_in_shells() -> Vec<Running> {
             |p, parent| codex_live_session(codex.as_deref(), p, parent),
             |id| codex_names.get(id).cloned(),
             |p, run, children| vibe_live_session(vibe.as_deref(), p, run, children),
+            |p| pi_live_session(pi.as_deref(), p),
         );
         for term in terms {
             let state = term.resume.lock().unwrap();
@@ -3049,6 +3053,125 @@ fn codex_sessions_dir() -> Option<PathBuf> {
     Some(codex_home()?.join("sessions"))
 }
 
+/// Pi's agent folder: `$PI_CODING_AGENT_DIR`, else `~/.pi/agent`.
+fn pi_agent_dir() -> Option<PathBuf> {
+    std::env::var_os("PI_CODING_AGENT_DIR")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".pi/agent")))
+}
+
+fn is_pi_process(p: &crate::diagnostics::Process) -> bool {
+    let exe = p.name.rsplit('/').next().unwrap_or(&p.name);
+    let argv0 = p.args.first().and_then(|a| a.rsplit('/').next());
+    exe == "pi" || argv0 == Some("pi")
+}
+
+/// Where pi keeps the sessions it runs in `cwd`.
+fn pi_session_dir(agent_dir: &Path, cwd: &Path) -> PathBuf {
+    let cwd = cwd.to_string_lossy();
+    let cwd = cwd
+        .strip_prefix('/')
+        .unwrap_or(&cwd)
+        .replace(['/', '\\', ':'], "-");
+    agent_dir.join("sessions").join(format!("--{cwd}--"))
+}
+
+/// A running pi's session: the newest file of its folder written since it started (pi writes one at the first prompt).
+fn pi_live_session(agent_dir: Option<&Path>, p: &crate::diagnostics::Process) -> AgentSession {
+    let fallback = || AgentSession {
+        id: format!("pi-{}", p.pid),
+        ..AgentSession::default()
+    };
+    let Some(cwd) = agent_dir.and(std::fs::read_link(format!("/proc/{}/cwd", p.pid)).ok()) else {
+        return fallback();
+    };
+    let since = p.started_at.unwrap_or(0);
+    let newest = std::fs::read_dir(pi_session_dir(agent_dir.unwrap(), &cwd))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+        .filter_map(|e| {
+            let modified = e.metadata().ok()?.modified().ok()?;
+            let ms = u64::try_from(
+                modified
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()?
+                    .as_millis(),
+            )
+            .ok()?;
+            (ms >= since).then(|| (ms, e.path()))
+        })
+        .max_by_key(|(ms, _)| *ms);
+    let Some((updated_at, path)) = newest else {
+        return fallback();
+    };
+    let Some(id) = path
+        .file_stem()
+        .and_then(|s| s.to_str()?.rsplit_once('_'))
+        .map(|(_, id)| id.to_owned())
+    else {
+        return fallback();
+    };
+    let tail = crate::imports::transcript::read_tail(&path, 256 * 1024).unwrap_or_default();
+    let (busy, model, name) = pi_state(&tail);
+    AgentSession {
+        id,
+        named: name.is_some(),
+        name,
+        busy,
+        updated_at: Some(updated_at),
+        model,
+        ..AgentSession::default()
+    }
+}
+
+/// Busy, model and `/name` from a pi session's tail: it appends each message once it ends, so a turn is open while the last
+/// one is the user's, a tool result or a reply stopped for a tool.
+fn pi_state(tail: &str) -> (bool, Option<String>, Option<String>) {
+    let (mut busy, mut model, mut name) = (None, None, None);
+    for entry in tail
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+    {
+        let message = &entry["message"];
+        match entry["type"].as_str() {
+            Some("message") => {
+                if busy.is_none() {
+                    busy = Some(match message["role"].as_str() {
+                        Some("user" | "toolResult") => true,
+                        Some("assistant") => {
+                            matches!(
+                                message["stopReason"].as_str(),
+                                Some("toolUse" | "pending" | "deferred")
+                            )
+                        }
+                        _ => false,
+                    });
+                }
+                if model.is_none() && message["role"] == "assistant" {
+                    model = message["model"].as_str().map(str::to_owned);
+                }
+            }
+            Some("model_change") if model.is_none() => {
+                model = entry["modelId"].as_str().map(str::to_owned);
+            }
+            Some("session_info") if name.is_none() => {
+                name = entry["name"]
+                    .as_str()
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned);
+            }
+            _ => {}
+        }
+        if busy.is_some() && model.is_some() && name.is_some() {
+            break;
+        }
+    }
+    (busy.unwrap_or(false), model, name)
+}
+
 /// Vibe's session folder: `$VIBE_HOME/logs/session`, else `~/.vibe/logs/session`.
 fn vibe_sessions_dir() -> Option<PathBuf> {
     std::env::var_os("VIBE_HOME")
@@ -3257,7 +3380,7 @@ fn vibe_live_session(
     }
 }
 
-/// The Claude (by `session_of`), Codex (`codex_of` for a new one), `agy` and Vibe (`vibe_of`) runs under each
+/// The Claude (by `session_of`), Codex (`codex_of` for a new one), `agy`, Vibe (`vibe_of`) and pi (`pi_of`) runs under each
 /// shell; not what an agent started itself (Claude runs a `/fork` in a daemon below it): those are listed as its forks.
 fn running_agents(
     all: &[crate::diagnostics::Process],
@@ -3267,6 +3390,7 @@ fn running_agents(
     codex_of: impl Fn(&crate::diagnostics::Process, Option<&str>) -> Option<String>,
     codex_name: impl Fn(&str) -> Option<String>,
     vibe_of: impl Fn(&crate::diagnostics::Process, VibeRun<'_>, &[u32]) -> AgentSession,
+    pi_of: impl Fn(&crate::diagnostics::Process) -> AgentSession,
 ) -> Vec<Running> {
     let mut out: Vec<Running> = Vec::new();
     for (term, pid) in shells {
@@ -3307,11 +3431,13 @@ fn running_agents(
                     .collect();
                 Some(("vibe", vibe_of(&p, run, &children)))
             };
+            let pi = || is_pi_process(&p).then(|| ("pi", pi_of(&p)));
             let found = session_of(p.pid)
                 .map(|s| ("claude", s))
                 .or_else(|| codex().map(|s| ("codex", s)))
                 .or_else(|| agy().map(|s| ("agy", s)))
-                .or_else(vibe);
+                .or_else(vibe)
+                .or_else(pi);
             if let Some((agent, session)) = found {
                 below_agent.insert(p.pid, out.len());
                 out.push(Running {
@@ -3464,6 +3590,7 @@ fn snapshot() -> Vec<Saved> {
     let codex = codex_sessions_dir();
     let codex_names = codex_thread_names(codex.as_deref());
     let vibe = vibe_sessions_dir();
+    let pi = pi_agent_dir();
     let running = running_agents(
         &crate::diagnostics::processes(),
         &shells,
@@ -3472,6 +3599,7 @@ fn snapshot() -> Vec<Saved> {
         |p, parent| codex_live_session(codex.as_deref(), p, parent),
         |id| codex_names.get(id).cloned(),
         |p, run, children| vibe_live_session(vibe.as_deref(), p, run, children),
+        |p| pi_live_session(pi.as_deref(), p),
     );
     terms
         .iter()
@@ -4748,6 +4876,9 @@ mod tests {
             proc(121, 120, "vibe", &["--resume"]),
             proc(130, 1, "zsh", &[]),
             proc(131, 130, "vibe", &["-p", "check"]),
+            // pi runs under node with its title set to "pi"
+            proc(140, 1, "zsh", &[]),
+            proc(141, 140, "node", &["pi"]),
         ];
         let agy_id = "74a67752-48a8-4e2b-a787-19ad98d013a8";
         let agy_fresh = "3420149f-3b9f-48a4-9c71-8cba238b26bc";
@@ -4764,6 +4895,7 @@ mod tests {
             ("t10".into(), 110),
             ("t11".into(), 120),
             ("t12".into(), 130),
+            ("t13".into(), 140),
         ];
         let claude = |id: &str| AgentSession {
             id: id.into(),
@@ -4819,7 +4951,8 @@ mod tests {
                     _ => None,
                 },
                 |id| (id == "x-new").then(|| "compliance-review".to_owned()),
-                |p, run, children| vibe_live_session(None, p, run, children)
+                |p, run, children| vibe_live_session(None, p, run, children),
+                |p| super::pi_live_session(None, p)
             )),
             json!([
                 {"term":"t1","agent":"claude","id":"c-1","name":"test","named":true,"busy":true,"waiting":null,"started_at":1,"updated_at":2,"done":false,"follow_ups":null,
@@ -4838,7 +4971,50 @@ mod tests {
                 // once written, and a headless run is no agent
                 {"term":"t10","agent":"vibe","id":"9f34c311-f1f9-2f7c-d376-e46025e035fc","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":111_000},
                 {"term":"t11","agent":"vibe","id":"vibe-121","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":121_000},
+                {"term":"t13","agent":"pi","id":"pi-141","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":141_000},
             ])
+        );
+        // pi's state comes from its session's last message
+        let line = |v: Value| v.to_string();
+        let start = [
+            line(json!({"type":"session","id":"s"})),
+            line(json!({"type":"model_change","modelId":"glm-5.3"})),
+            line(json!({"type":"session_info","name":"triage"})),
+        ];
+        for (last, busy, model) in [
+            (json!({"role":"user","content":[]}), true, "glm-5.3"),
+            (
+                json!({"role":"assistant","stopReason":"toolUse","model":"glm-5.4"}),
+                true,
+                "glm-5.4",
+            ),
+            (json!({"role":"toolResult","content":[]}), true, "glm-5.3"),
+            (
+                json!({"role":"assistant","stopReason":"stop","model":"glm-5.4"}),
+                false,
+                "glm-5.4",
+            ),
+            (
+                json!({"role":"assistant","stopReason":"aborted","model":"glm-5.4"}),
+                false,
+                "glm-5.4",
+            ),
+        ] {
+            let tail = [
+                &start[..],
+                &[line(json!({"type":"message","message":last}))],
+            ]
+            .concat()
+            .join("\n");
+            assert_eq!(
+                super::pi_state(&tail),
+                (busy, Some(model.to_owned()), Some("triage".to_owned())),
+                "{last}"
+            );
+        }
+        assert_eq!(
+            super::pi_session_dir(Path::new("/a"), Path::new("/home/u/Projects/x")),
+            Path::new("/a/sessions/--home-u-Projects-x--")
         );
         // agy_live_session still reports a fresh agy process before any conversation file exists
         let fresh = super::agy_live_session(None, 999_999, None);
