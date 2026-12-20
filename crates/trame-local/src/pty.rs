@@ -1188,7 +1188,7 @@ fn suspend(
         |p, parent| codex_live_session(codex.as_deref(), p, parent),
         |id| codex_names.get(id).cloned(),
         |p, run, children| vibe_live_session(vibe.as_deref(), p, run, children),
-        |p| pi_live_session(pi.as_deref(), p),
+        |p, all| pi_live_session(pi.as_deref(), p, all),
     );
     // a working Codex refuses, as a working Claude does
     codex_turns(&mut running, codex.as_deref());
@@ -2455,7 +2455,7 @@ async fn running_in_shells() -> Vec<Running> {
             |p, parent| codex_live_session(codex.as_deref(), p, parent),
             |id| codex_names.get(id).cloned(),
             |p, run, children| vibe_live_session(vibe.as_deref(), p, run, children),
-            |p| pi_live_session(pi.as_deref(), p),
+            |p, all| pi_live_session(pi.as_deref(), p, all),
         );
         for term in terms {
             let state = term.resume.lock().unwrap();
@@ -3061,9 +3061,15 @@ fn pi_agent_dir() -> Option<PathBuf> {
 }
 
 fn is_pi_process(p: &crate::diagnostics::Process) -> bool {
-    let exe = p.name.rsplit('/').next().unwrap_or(&p.name);
-    let argv0 = p.args.first().and_then(|a| a.rsplit('/').next());
-    exe == "pi" || argv0 == Some("pi")
+    let base = |a: &str| a.rsplit('/').next().unwrap_or(a).to_owned();
+    // Linux shows pi's process title; macOS's ps shows `node …/.bin/pi` or `node …/dist/cli.js`
+    base(&p.name) == "pi"
+        || p.args.first().is_some_and(|a| base(a) == "pi")
+        || (base(&p.name) == "node"
+            && p.args
+                .iter()
+                .take(2)
+                .any(|a| base(a) == "pi" || a.ends_with("pi-coding-agent/dist/cli.js")))
 }
 
 /// Where pi keeps the sessions it runs in `cwd`.
@@ -3076,51 +3082,124 @@ fn pi_session_dir(agent_dir: &Path, cwd: &Path) -> PathBuf {
     agent_dir.join("sessions").join(format!("--{cwd}--"))
 }
 
-/// A running pi's session: the newest file of its folder written since it started (pi writes one at the first prompt).
-fn pi_live_session(agent_dir: Option<&Path>, p: &crate::diagnostics::Process) -> AgentSession {
+/// A pi session file, named `<creation time>_<id>.jsonl`.
+#[derive(Debug, PartialEq)]
+struct PiFile {
+    created: u64,
+    modified: u64,
+    id: String,
+    path: PathBuf,
+}
+
+fn pi_files(dir: &Path) -> Vec<PiFile> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let (stamp, id) = path.file_stem()?.to_str()?.rsplit_once('_')?;
+            let created =
+                chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%dT%H-%M-%S-%3fZ").ok()?;
+            let modified = e.metadata().ok()?.modified().ok()?;
+            Some(PiFile {
+                created: u64::try_from(created.and_utc().timestamp_millis()).ok()?,
+                modified: u64::try_from(
+                    modified
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()?
+                        .as_millis(),
+                )
+                .ok()?,
+                id: id.to_owned(),
+                path: path.clone(),
+            })
+            .filter(|_| path.extension().is_some_and(|x| x == "jsonl"))
+        })
+        .collect()
+}
+
+// process start times are rounded to the second (macOS) or the clock tick
+const PI_START_SLACK: u64 = 2_000;
+
+/// The file a pi started at `start` writes: the one its `--session` names; else the newest it created, before
+/// `next` (the next pi started in the same folder) did; else, for a resumed session, the older one it writes since.
+fn pi_pick<'a>(
+    files: &'a [PiFile],
+    start: u64,
+    next: Option<u64>,
+    session: Option<&str>,
+) -> Option<&'a PiFile> {
+    if let Some(arg) = session {
+        return files.iter().find(|f| {
+            f.id.starts_with(arg) || f.path.ends_with(arg) || f.path.to_str() == Some(arg)
+        });
+    }
+    let from = start.saturating_sub(PI_START_SLACK);
+    let until = next.map_or(u64::MAX, |n| n.saturating_sub(PI_START_SLACK));
+    files
+        .iter()
+        .filter(|f| (from..until).contains(&f.created))
+        .max_by_key(|f| f.created)
+        .or_else(|| {
+            files
+                .iter()
+                .filter(|f| f.created < from && f.modified >= from)
+                .max_by_key(|f| f.modified)
+        })
+}
+
+/// The session `--session` or `--session-id` names on a pi command line.
+fn pi_session_arg(p: &crate::diagnostics::Process) -> Option<&str> {
+    let mut args = p.args.iter();
+    while let Some(a) = args.next() {
+        if a == "--session" || a == "--session-id" {
+            return args.next().map(String::as_str);
+        }
+        if let Some(v) = a
+            .strip_prefix("--session=")
+            .or_else(|| a.strip_prefix("--session-id="))
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// A running pi's session, from its folder's session files (pi writes one at the first prompt).
+fn pi_live_session(
+    agent_dir: Option<&Path>,
+    p: &crate::diagnostics::Process,
+    all: &[crate::diagnostics::Process],
+) -> AgentSession {
     let fallback = || AgentSession {
         id: format!("pi-{}", p.pid),
         ..AgentSession::default()
     };
-    let Some(cwd) = agent_dir.and(std::fs::read_link(format!("/proc/{}/cwd", p.pid)).ok()) else {
+    let cwd_of = |pid: u32| i32::try_from(pid).ok().and_then(process_cwd);
+    let (Some(agent_dir), Some(cwd), Some(start)) = (agent_dir, cwd_of(p.pid), p.started_at) else {
         return fallback();
     };
-    let since = p.started_at.unwrap_or(0);
-    let newest = std::fs::read_dir(pi_session_dir(agent_dir.unwrap(), &cwd))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
-        .filter_map(|e| {
-            let modified = e.metadata().ok()?.modified().ok()?;
-            let ms = u64::try_from(
-                modified
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()?
-                    .as_millis(),
-            )
-            .ok()?;
-            (ms >= since).then(|| (ms, e.path()))
-        })
-        .max_by_key(|(ms, _)| *ms);
-    let Some((updated_at, path)) = newest else {
+    let next = all
+        .iter()
+        .filter(|o| o.pid != p.pid && is_pi_process(o))
+        .filter_map(|o| o.started_at.filter(|&s| s > start).map(|s| (s, o.pid)))
+        .filter(|&(_, pid)| cwd_of(pid).as_deref() == Some(cwd.as_str()))
+        .map(|(s, _)| s)
+        .min();
+    let files = pi_files(&pi_session_dir(agent_dir, Path::new(&cwd)));
+    let Some(file) = pi_pick(&files, start, next, pi_session_arg(p)) else {
         return fallback();
     };
-    let Some(id) = path
-        .file_stem()
-        .and_then(|s| s.to_str()?.rsplit_once('_'))
-        .map(|(_, id)| id.to_owned())
-    else {
-        return fallback();
-    };
-    let tail = crate::imports::transcript::read_tail(&path, 256 * 1024).unwrap_or_default();
+    let tail = crate::imports::transcript::read_tail(&file.path, 256 * 1024).unwrap_or_default();
     let (busy, model, name) = pi_state(&tail);
     AgentSession {
-        id,
+        id: file.id.clone(),
         named: name.is_some(),
         name,
         busy,
-        updated_at: Some(updated_at),
+        updated_at: Some(file.modified),
         model,
         ..AgentSession::default()
     }
@@ -3390,7 +3469,7 @@ fn running_agents(
     codex_of: impl Fn(&crate::diagnostics::Process, Option<&str>) -> Option<String>,
     codex_name: impl Fn(&str) -> Option<String>,
     vibe_of: impl Fn(&crate::diagnostics::Process, VibeRun<'_>, &[u32]) -> AgentSession,
-    pi_of: impl Fn(&crate::diagnostics::Process) -> AgentSession,
+    pi_of: impl Fn(&crate::diagnostics::Process, &[crate::diagnostics::Process]) -> AgentSession,
 ) -> Vec<Running> {
     let mut out: Vec<Running> = Vec::new();
     for (term, pid) in shells {
@@ -3431,7 +3510,7 @@ fn running_agents(
                     .collect();
                 Some(("vibe", vibe_of(&p, run, &children)))
             };
-            let pi = || is_pi_process(&p).then(|| ("pi", pi_of(&p)));
+            let pi = || is_pi_process(&p).then(|| ("pi", pi_of(&p, all)));
             let found = session_of(p.pid)
                 .map(|s| ("claude", s))
                 .or_else(|| codex().map(|s| ("codex", s)))
@@ -3599,7 +3678,7 @@ fn snapshot() -> Vec<Saved> {
         |p, parent| codex_live_session(codex.as_deref(), p, parent),
         |id| codex_names.get(id).cloned(),
         |p, run, children| vibe_live_session(vibe.as_deref(), p, run, children),
-        |p| pi_live_session(pi.as_deref(), p),
+        |p, all| pi_live_session(pi.as_deref(), p, all),
     );
     terms
         .iter()
@@ -4952,7 +5031,7 @@ mod tests {
                 },
                 |id| (id == "x-new").then(|| "compliance-review".to_owned()),
                 |p, run, children| vibe_live_session(None, p, run, children),
-                |p| super::pi_live_session(None, p)
+                |p, all| super::pi_live_session(None, p, all)
             )),
             json!([
                 {"term":"t1","agent":"claude","id":"c-1","name":"test","named":true,"busy":true,"waiting":null,"started_at":1,"updated_at":2,"done":false,"follow_ups":null,
@@ -5016,6 +5095,36 @@ mod tests {
             super::pi_session_dir(Path::new("/a"), Path::new("/home/u/Projects/x")),
             Path::new("/a/sessions/--home-u-Projects-x--")
         );
+        // pi's session file: its own new one, not the next pi's in the folder; a resumed one; the one --session names
+        let file = |created: u64, modified: u64, id: &str| super::PiFile {
+            created,
+            modified,
+            id: id.into(),
+            path: std::path::PathBuf::from(format!("/s/{created}_{id}.jsonl")),
+        };
+        let files = [
+            file(1_000_000, 1_100_000, "first"),
+            file(1_060_500, 1_100_000, "second"),
+            file(500_000, 1_150_000, "resumed"),
+            file(400_000, 450_000, "old"),
+        ];
+        let pick =
+            |start, next, arg| super::pi_pick(&files, start, next, arg).map(|f| f.id.as_str());
+        for (start, next, arg, want) in [
+            (999_500, Some(1_060_000), None, Some("first")),
+            (1_060_000, None, None, Some("second")),
+            // a /new later in the same run is its newest
+            (999_500, None, None, Some("second")),
+            (1_140_000, None, None, Some("resumed")),
+            (1_300_000, None, None, None),
+            (1_300_000, None, Some("old"), Some("old")),
+        ] {
+            assert_eq!(
+                pick(start, next, arg),
+                want,
+                "start {start} next {next:?} {arg:?}"
+            );
+        }
         // agy_live_session still reports a fresh agy process before any conversation file exists
         let fresh = super::agy_live_session(None, 999_999, None);
         assert_eq!(fresh.id, "agy-999999");
