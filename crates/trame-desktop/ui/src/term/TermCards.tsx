@@ -3,7 +3,7 @@
 
 // Adapted from Trame app/web/src/term/TermCards.tsx (licenses/trame-MIT.txt).
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type BoardData, type BoardPage, type ClaudeSession, moveCardToProject, type SessionSource } from "../api";
 import { PageIcon, pageGlyph } from "../sessions/session-chips";
 import { type HostRef, useView } from "../reconciler";
@@ -26,6 +26,8 @@ import { AdviceCard, ChildCard, ForkCard, SubagentCard, useChildHover, WorkerCar
 import { LinkCardDialog } from "./LinkCardDialog";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { RestartAgy } from "./RestartAgy";
+import { RelayAwaiting, RelayPeers } from "./RelayLines";
+import { relayLinks } from "./relay-model";
 import { ownWorkers } from "./attention";
 import { type ForkRun, runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
@@ -34,7 +36,7 @@ import { dismissHandoff, type Handoff, HandoffTo, handoffAgent, handoffTitle, us
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
 import { claudeEnv, forkCommand } from "./shell-quote";
-import { type Advice, ALL_AGENTS, closeTerminal, liveCwd, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, setTermProject, showGroupPopout, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRepoNames, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, ALL_AGENTS, closeTerminal, liveCwd, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, setTermProject, showGroupPopout, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRelayGraph, useRepoNames, useTermDock, useTermSessions } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), by story, by
 // project with a folder per story, or not at all
@@ -87,6 +89,8 @@ export function TermCards(
     onSelectHistory,
     agentRun,
     onSelectAgent,
+    relayShown,
+    onSelectRelay,
     popout,
   }: {
     board: BoardData | null;
@@ -105,11 +109,15 @@ export function TermCards(
     onSelectHistory: () => void;
     agentRun: string | null; // the agent-view run shown
     onSelectAgent: (run: string) => void;
+    relayShown?: boolean; // the relay map is shown
+    onSelectRelay?: (link: string | null) => void; // shows the relay map, on that link
     // an agents' window: only its agents, no main-window sections; + opens its dock's dialog
     popout?: { only: (x: TermSession) => boolean; onNew: () => void };
   },
 ) {
   const { terms: dockTerms, tabs, out, drag } = useTermDock();
+  const relay = useRelayGraph();
+  const links = useMemo(() => relayLinks(relay), [relay]);
   // the window this list is in: rows reveal and open shells there
   const win = useView();
   // projects whose agents are in a window of their own (TermGroupPopout)
@@ -602,6 +610,7 @@ export function TermCards(
             <AgentLine l={l} x={x} fu={fu} repo={flat || grouping === "project" || grouping === "story" || grouping === "storytree" || grouping === "none" ? repoOf(x) : null} />
           </>
         ))}
+        {onSelectRelay && <RelayPeers graph={relay} links={links} term={x.term} session={x.id} onOpen={onSelectRelay} />}
         {handoffs[x.term] && handoffRow(x, handoffs[x.term], waiting)}
         {(runs.get(x.id)?.forks ?? []).map((f) => forkRow(f, x))}
         {ownWorkers(x, runs.get(x.id)?.advices).map((w) => workerRow(w, x))}
@@ -1129,6 +1138,7 @@ export function TermCards(
           No agent running. Start one with + above (Ctrl+T), or resume one below.
         </span>
       )}
+      {onSelectRelay && <RelayAwaiting graph={relay} links={links} active={!!relayShown} onOpen={onSelectRelay} />}
       {pins.length > 0 && (
         <div className={`flex flex-col ${gap}`} aria-label="Pinned">
           <div className={`flex flex-row items-center gap-1.5 px-2 pb-1 ${SECTION_LABEL}`}>
@@ -1769,13 +1779,13 @@ function AgentLine({ l, x, fu = [], repo }: { l?: Live; x?: TermSession; fu?: Fo
 export const shortModel = (m?: string | null) => (m ? m.match(/opus|sonnet|haiku|fable/i)?.[0].toLowerCase() ?? m.replace(/^claude-/, "") : null);
 
 // how long ago, coarse: 4m, 2h, 3d
-const age = (since: number) => {
+export const age = (since: number) => {
   const m = Math.max(1, Math.round((Date.now() - since) / 60_000));
   return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
 };
 
 // `age`, kept current while shown
-function TermAge({ since }: { since: number }) {
+export function TermAge({ since }: { since: number }) {
   const minutes = Math.max(1, Math.round((Date.now() - since) / 60_000));
   const bucket = minutes < 60 ? 1 : minutes < 1440 ? 60 : 1440;
   useRefreshAt(since + ((Math.floor(minutes / bucket) + 1) * bucket - 0.5) * 60_000);

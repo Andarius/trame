@@ -1,0 +1,242 @@
+// Copyright (c) 2026 Julien Brayere
+// SPDX-License-Identifier: MIT
+
+//! Who talks to whom over the local agent relay, matched to the agents running in Trame shells.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::HashMap, path::PathBuf, process::Stdio, time::Duration};
+
+const WINDOW: &str = "24h";
+const LIMIT: &str = "500";
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// One agent running in a Trame shell: its terminal, process, harness and session id.
+pub(crate) struct Shell<'a> {
+    pub term: &'a str,
+    pub pid: u32,
+    pub agent: &'a str,
+    pub session: &'a str,
+}
+
+#[derive(Deserialize)]
+struct Log {
+    #[serde(default)]
+    peers: Vec<Peer>,
+    #[serde(default)]
+    messages: Vec<Message>,
+}
+
+#[derive(Deserialize)]
+struct Peer {
+    #[serde(default)]
+    id: String,
+    name: String,
+    #[serde(default)]
+    reachable: bool,
+    #[serde(default)]
+    client: String,
+    #[serde(default)]
+    pid: u32,
+    #[serde(default)]
+    cwd: String,
+}
+
+#[derive(Deserialize)]
+struct Message {
+    id: String,
+    from: String,
+    to: String,
+    #[serde(default)]
+    body: String,
+    created_at: String,
+    read_at: Option<String>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+struct Agent {
+    name: String,
+    client: Option<String>,
+    cwd: Option<String>,
+    online: bool,
+    /// the Trame terminal it runs in, and its session id there
+    term: Option<String>,
+    session: Option<String>,
+}
+
+/// The agent-relay binary: `$TRAME_AGENT_RELAY`, the one shipped next to Trame, else the one on `PATH`.
+fn binary() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("TRAME_AGENT_RELAY") {
+        return Some(path.into());
+    }
+    let name = if cfg!(windows) {
+        "agent-relay.exe"
+    } else {
+        "agent-relay"
+    };
+    crate::exe()
+        .ok()
+        .map(|p| p.with_file_name(name))
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            std::env::split_paths(&std::env::var_os("PATH")?)
+                .map(|dir| dir.join(name))
+                .find(|p| p.is_file())
+        })
+}
+
+/// The relay's local log as `{agents, messages}`, or `{error}` when it can't be read.
+pub(crate) async fn graph(shells: &[Shell<'_>]) -> Value {
+    let Some(bin) = binary() else {
+        return json!({"error": "agent-relay is not installed"});
+    };
+    let run = tokio::process::Command::new(bin)
+        .args([
+            "local", "log", "--json", "--since", WINDOW, "--limit", LIMIT,
+        ])
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = match tokio::time::timeout(TIMEOUT, run).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => return json!({"error": format!("agent-relay: {e}")}),
+        Err(_) => return json!({"error": "agent-relay took too long"}),
+    };
+    if !out.status.success() {
+        // releases before `local log` print the usage and exit 2
+        return json!({"error": "this agent-relay can't list messages: update it"});
+    }
+    match serde_json::from_slice::<Log>(&out.stdout) {
+        Ok(log) => shape(log, shells),
+        Err(e) => json!({"error": format!("agent-relay log: {e}")}),
+    }
+}
+
+fn shape(log: Log, shells: &[Shell<'_>]) -> Value {
+    let shell_of = |peer: &Peer| {
+        shells.iter().find(|s| {
+            (peer.pid != 0 && s.pid == peer.pid)
+                || (!peer.id.is_empty() && peer.id == format!("{}:{}", s.agent, s.session))
+        })
+    };
+    let mut agents: Vec<Agent> = Vec::new();
+    let mut index = HashMap::new();
+    for peer in &log.peers {
+        let shell = shell_of(peer);
+        index.insert(peer.name.clone(), agents.len());
+        agents.push(Agent {
+            name: peer.name.clone(),
+            client: Some(peer.client.clone()).filter(|c| !c.is_empty()),
+            cwd: Some(peer.cwd.clone()).filter(|c| !c.is_empty()),
+            online: peer.reachable,
+            term: shell.map(|s| s.term.to_owned()),
+            session: shell.map(|s| s.session.to_owned()),
+        });
+    }
+    let mut messages = Vec::new();
+    for m in log.messages {
+        for name in [&m.from, &m.to] {
+            if !index.contains_key(name) {
+                index.insert(name.clone(), agents.len());
+                agents.push(offline(name));
+            }
+        }
+        let Some(at) = epoch_ms(&m.created_at) else {
+            continue;
+        };
+        messages.push(json!({
+            "id": m.id, "from": m.from, "to": m.to, "at": at,
+            "read": m.read_at.is_some(), "body": m.body,
+        }));
+    }
+    // only the agents in a conversation, or running in Trame
+    agents.retain(|a| {
+        a.term.is_some()
+            || messages
+                .iter()
+                .any(|m| m["from"] == a.name || m["to"] == a.name)
+    });
+    json!({"agents": agents, "messages": messages})
+}
+
+/// A mailbox known only from history; `claude:<session>` keys and `agy-<folder>` names give its harness.
+fn offline(name: &str) -> Agent {
+    let client = ["claude", "codex", "agy", "vibe", "pi"]
+        .into_iter()
+        .find(|c| {
+            name.strip_prefix(c)
+                .is_some_and(|rest| rest.starts_with(':') || rest.starts_with('-'))
+        })
+        .map(str::to_owned);
+    Agent {
+        name: name.to_owned(),
+        client,
+        cwd: None,
+        online: false,
+        term: None,
+        session: None,
+    }
+}
+
+fn epoch_ms(at: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(at)
+        .ok()
+        .map(|t| t.timestamp_millis())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peers_match_trame_shells_by_pid_or_claude_session() {
+        let log: Log = serde_json::from_value(json!({
+            "peers": [
+                {"id": "agy:41:7", "name": "web-api-auth", "reachable": true, "client": "agy", "pid": 41, "cwd": "/w/api"},
+                {"id": "claude:s-1", "name": "trame-renderer", "reachable": false, "client": "claude"},
+                {"name": "idle-bystander", "reachable": true, "client": "codex", "pid": 99},
+            ],
+            "messages": [
+                {"id": "1", "from": "trame-renderer", "to": "web-api-auth", "body": "hi",
+                 "created_at": "2026-12-20T10:00:00Z", "read_at": null},
+                {"id": "2", "from": "web-api-auth", "to": "claude:gone", "body": "old",
+                 "created_at": "2026-12-20T10:01:00Z", "read_at": "2026-12-20T10:02:00Z"},
+            ],
+        }))
+        .unwrap();
+        let shells = [
+            Shell {
+                term: "t1",
+                pid: 41,
+                agent: "agy",
+                session: "agy-41",
+            },
+            Shell {
+                term: "t2",
+                pid: 7,
+                agent: "claude",
+                session: "s-1",
+            },
+        ];
+        let v = shape(log, &shells);
+        let row = |name: &str| {
+            v["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["name"] == name)
+                .cloned()
+        };
+        assert_eq!(row("web-api-auth").unwrap()["term"], "t1");
+        assert_eq!(row("trame-renderer").unwrap()["session"], "s-1");
+        assert_eq!(row("claude:gone").unwrap()["client"], "claude");
+        assert_eq!(offline("agy-polarsen").client.as_deref(), Some("agy"));
+        assert_eq!(offline("pixel-review").client, None);
+        assert!(
+            row("idle-bystander").is_none(),
+            "not in a conversation nor in Trame"
+        );
+        assert_eq!(v["messages"][0]["at"], 1_797_760_800_000_i64);
+        assert_eq!(v["messages"][0]["read"], false);
+    }
+}
