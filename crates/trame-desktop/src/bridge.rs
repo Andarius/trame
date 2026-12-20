@@ -99,6 +99,10 @@ pub(crate) struct Props {
     pub tab_index: Option<i32>,
     pub measure: bool,
     pub on_scroll: bool,
+    // find in this box: the text sought, which match is current, and whether it hears the count
+    pub find_query: Option<String>,
+    pub find_current: Option<usize>,
+    pub on_find: bool,
     pub virtual_row_height: Option<f32>,
     pub draggable: bool,
     pub drag_preview: Option<String>,
