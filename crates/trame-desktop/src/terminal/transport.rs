@@ -316,7 +316,7 @@ impl Stream {
                             }
                             match sleep {
                                 Some(sleep) if self.sleep != Some(sleep) => {
-                                    self.fall_asleep(sleep).await?
+                                    self.fall_asleep(sleep).await?;
                                 }
                                 Some(_) => {}
                                 None => self.wake(None).await?,
