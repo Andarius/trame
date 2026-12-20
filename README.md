@@ -53,6 +53,8 @@ Screens use demo data. An older full walkthrough: [GIF](docs/demo.gif) · [MP4](
 | [![page](docs/page.png)](docs/page.png) | [![database](docs/database.png)](docs/database.png) |
 | **Agent presence — who is on which todo, live** | **…and which agent needs you** |
 | [![agent presence](docs/presence.gif)](docs/presence.gif) | [![agent presence still](docs/presence.png)](docs/presence.png) |
+| **Agents — choose where each section goes** | **Rank the same sections in a follow-up question** |
+| [![Place sidebar sections](docs/agent-question-zones.png)](docs/agent-question-zones.png) | [![Rank sidebar sections](docs/agent-question-rank.png)](docs/agent-question-rank.png) |
 | **Page activity — every linked agent's worklog, one timeline** | **Card activity — worklog + presence events** |
 | [![page activity](docs/activity.png)](docs/activity.png) | [![card activity](docs/card-activity.png)](docs/card-activity.png) |
 | **Decision fence — an agent's question, answered in the page** | **…the answer stays as marks** |
