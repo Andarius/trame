@@ -23,9 +23,9 @@ const COLUMNS: &str = "id::text as id, bot_id::text as bot_id, name, provider, e
 
 #[derive(Default)]
 struct RelayStatus {
-    last_fetch_at: Option<String>,
-    last_fetch_count: usize,
-    last_error: Option<String>,
+    fetch_at: Option<String>,
+    fetch_count: usize,
+    error: Option<String>,
 }
 
 static SEEN: LazyLock<Mutex<VecDeque<String>>> = LazyLock::new(Mutex::default);
@@ -43,9 +43,9 @@ pub(crate) fn relay_status(native: &Native) -> Value {
     let s = RELAY_STATUS.lock().unwrap();
     json!({
         "configured": configured,
-        "lastFetchAt": s.last_fetch_at,
-        "lastFetchCount": s.last_fetch_count,
-        "lastError": s.last_error,
+        "lastFetchAt": s.fetch_at,
+        "lastFetchCount": s.fetch_count,
+        "lastError": s.error,
     })
 }
 
@@ -281,7 +281,7 @@ pub(crate) fn upsert(
         Some(v) => v
             .as_bool()
             .ok_or_else(|| invalid("enabled must be boolean"))?,
-        None => current.as_ref().map_or(true, |w| w.enabled),
+        None => current.as_ref().is_none_or(|w| w.enabled),
     };
     let taken = db.query(
         "select 1 from agent_bot_webhooks where bot_id = $1::uuid and name = $2 and id::text is distinct from $3",
@@ -511,16 +511,13 @@ fn normalize_event(raw: &str) -> String {
         .replace(' ', "_")
 }
 
-fn parse_github(
-    headers: &HashMap<String, String>,
-    body: &Value,
-) -> Result<Option<ParsedEvent>, &'static str> {
+fn parse_github(headers: &HashMap<String, String>, body: &Value) -> Option<ParsedEvent> {
     let event = headers
         .get("x-github-event")
         .map(String::as_str)
         .unwrap_or("unknown");
     if event == "ping" {
-        return Ok(None);
+        return None;
     }
     let delivery_id = headers.get("x-github-delivery").cloned();
     let repo = body["repository"]["full_name"]
@@ -539,9 +536,12 @@ fn parse_github(
         "pull_request" => {
             let pr = &body["pull_request"];
             if let Some(u) = pr["user"]["login"].as_str() {
-                author = u.to_owned();
+                u.clone_into(&mut author);
             }
-            branch = pr["head"]["ref"].as_str().unwrap_or("").to_owned();
+            pr["head"]["ref"]
+                .as_str()
+                .unwrap_or("")
+                .clone_into(&mut branch);
             let num = pr["number"].as_u64().unwrap_or(0);
             let title = pr["title"].as_str().unwrap_or("");
             let url = pr["html_url"].as_str().unwrap_or("");
@@ -563,12 +563,15 @@ fn parse_github(
             completed = action == "completed";
             let conclusion = wr["conclusion"].as_str().unwrap_or("");
             failing = matches!(conclusion, "failure" | "timed_out" | "action_required");
-            branch = wr["head_branch"].as_str().unwrap_or("").to_owned();
+            wr["head_branch"]
+                .as_str()
+                .unwrap_or("")
+                .clone_into(&mut branch);
             if let Some(u) = wr["triggering_actor"]["login"]
                 .as_str()
                 .or_else(|| wr["actor"]["login"].as_str())
             {
-                author = u.to_owned();
+                u.clone_into(&mut author);
             }
             let name = wr["name"].as_str().unwrap_or("workflow");
             let url = wr["html_url"].as_str().unwrap_or("");
@@ -591,11 +594,11 @@ fn parse_github(
             completed = action == "completed";
             let conclusion = obj["conclusion"].as_str().unwrap_or("");
             failing = matches!(conclusion, "failure" | "timed_out" | "action_required");
-            branch = obj["head_branch"]
+            obj["head_branch"]
                 .as_str()
                 .or_else(|| obj["check_suite"]["head_branch"].as_str())
                 .unwrap_or("")
-                .to_owned();
+                .clone_into(&mut branch);
             let name = obj["name"]
                 .as_str()
                 .or_else(|| obj["app"]["name"].as_str())
@@ -618,7 +621,7 @@ fn parse_github(
         "issue_comment" | "pull_request_review_comment" => {
             let comment = &body["comment"];
             if let Some(u) = comment["user"]["login"].as_str() {
-                author = u.to_owned();
+                u.clone_into(&mut author);
             }
             let url = comment["html_url"].as_str().unwrap_or("");
             let text = comment["body"].as_str().unwrap_or("");
@@ -629,7 +632,9 @@ fn parse_github(
         }
         _ => {
             if let Some(r) = body["ref"].as_str() {
-                branch = r.strip_prefix("refs/heads/").unwrap_or(r).to_owned();
+                r.strip_prefix("refs/heads/")
+                    .unwrap_or(r)
+                    .clone_into(&mut branch);
             }
             if !action.is_empty() {
                 lines.push(format!("Action: {action}"));
@@ -638,7 +643,7 @@ fn parse_github(
         }
     }
 
-    Ok(Some(ParsedEvent {
+    Some(ParsedEvent {
         event: normalize_event(event),
         delivery_id,
         author,
@@ -646,13 +651,10 @@ fn parse_github(
         failing,
         completed,
         summary_lines: lines,
-    }))
+    })
 }
 
-fn parse_gitlab(
-    headers: &HashMap<String, String>,
-    body: &Value,
-) -> Result<Option<ParsedEvent>, &'static str> {
+fn parse_gitlab(headers: &HashMap<String, String>, body: &Value) -> ParsedEvent {
     let event = headers
         .get("x-gitlab-event")
         .map(String::as_str)
@@ -684,7 +686,10 @@ fn parse_gitlab(
             let title = mr["title"].as_str().unwrap_or("");
             let url = mr["url"].as_str().unwrap_or("");
             let action = mr["action"].as_str().unwrap_or("");
-            branch = mr["source_branch"].as_str().unwrap_or("").to_owned();
+            mr["source_branch"]
+                .as_str()
+                .unwrap_or("")
+                .clone_into(&mut branch);
             let sha = mr["last_commit"]["id"].as_str().unwrap_or("");
             lines.push(format!("MR !{iid}: {title} ({action})"));
             if !url.is_empty() {
@@ -700,7 +705,7 @@ fn parse_gitlab(
             let status = attr["status"].as_str().unwrap_or("");
             completed = matches!(status, "success" | "failed" | "canceled");
             failing = status == "failed";
-            branch = attr["ref"].as_str().unwrap_or("").to_owned();
+            attr["ref"].as_str().unwrap_or("").clone_into(&mut branch);
             let sha = attr["sha"].as_str().unwrap_or("");
             let pid = attr["id"].as_u64().unwrap_or(0);
             let url = attr["url"]
@@ -731,7 +736,7 @@ fn parse_gitlab(
             let status = body["build_status"].as_str().unwrap_or("");
             completed = matches!(status, "success" | "failed" | "canceled");
             failing = status == "failed";
-            branch = body["ref"].as_str().unwrap_or("").to_owned();
+            body["ref"].as_str().unwrap_or("").clone_into(&mut branch);
             let name = body["build_name"].as_str().unwrap_or("job");
             let bid = body["build_id"].as_u64().unwrap_or(0);
             let url = body["repository"]["homepage"]
@@ -754,18 +759,20 @@ fn parse_gitlab(
         }
         _ => {
             if let Some(r) = body["ref"].as_str() {
-                branch = r.strip_prefix("refs/heads/").unwrap_or(r).to_owned();
+                r.strip_prefix("refs/heads/")
+                    .unwrap_or(r)
+                    .clone_into(&mut branch);
             }
             if author.is_empty()
                 && let Some(name) = body["user_name"].as_str()
             {
-                author = name.to_owned();
+                name.clone_into(&mut author);
             }
             lines.push(format!("Branch: `{branch}` · Author: `{author}`"));
         }
     }
 
-    Ok(Some(ParsedEvent {
+    ParsedEvent {
         event: norm,
         delivery_id,
         author,
@@ -773,7 +780,7 @@ fn parse_gitlab(
         failing,
         completed,
         summary_lines: lines,
-    }))
+    }
 }
 
 fn parse_generic(body: &Value) -> ParsedEvent {
@@ -909,45 +916,28 @@ pub(crate) fn receive(
         );
         return (401, json!({"error": "invalid webhook signature or token"}));
     }
-    let body: Value = match serde_json::from_slice(raw_body) {
-        Ok(v) => v,
-        Err(_) => {
-            record_delivery(
-                db,
-                &wh.id,
-                via,
-                &raw_event,
-                raw_did,
-                "error",
-                Some("invalid JSON payload"),
-                None,
-            );
-            return (400, json!({"error": "invalid JSON payload"}));
-        }
+    let Ok(body) = serde_json::from_slice::<Value>(raw_body) else {
+        record_delivery(
+            db,
+            &wh.id,
+            via,
+            &raw_event,
+            raw_did,
+            "error",
+            Some("invalid JSON payload"),
+            None,
+        );
+        return (400, json!({"error": "invalid JSON payload"}));
     };
     let parsed = match wh.provider.as_str() {
-        "github" => match parse_github(headers, &body) {
-            Ok(Some(ev)) => ev,
-            Ok(None) => {
+        "github" => {
+            let Some(ev) = parse_github(headers, &body) else {
                 record_delivery(db, &wh.id, via, "ping", raw_did, "pong", None, None);
                 return (200, json!({"ok": true, "pong": true}));
-            }
-            Err(e) => {
-                record_delivery(db, &wh.id, via, &raw_event, raw_did, "error", Some(e), None);
-                return (400, json!({"error": e}));
-            }
-        },
-        "gitlab" => match parse_gitlab(headers, &body) {
-            Ok(Some(ev)) => ev,
-            Ok(None) => {
-                record_delivery(db, &wh.id, via, "ping", raw_did, "pong", None, None);
-                return (200, json!({"ok": true, "pong": true}));
-            }
-            Err(e) => {
-                record_delivery(db, &wh.id, via, &raw_event, raw_did, "error", Some(e), None);
-                return (400, json!({"error": e}));
-            }
-        },
+            };
+            ev
+        }
+        "gitlab" => parse_gitlab(headers, &body),
         _ => parse_generic(&body),
     };
     if is_duplicate(&wh.id, parsed.delivery_id.as_deref()) {
@@ -1142,9 +1132,8 @@ pub(crate) async fn revoke_hub_relay(native: &Native, relay_id: &str) -> Result<
 /// Drain queued deliveries from `trame-hub` once and record fetch status.
 pub(crate) async fn fetch_once(native: &Native) -> Value {
     let now = chrono::Utc::now().to_rfc3339();
-    let (client, base, token) = match hub_client(native) {
-        Ok(v) => v,
-        Err(_) => return relay_status(native),
+    let Ok((client, base, token)) = hub_client(native) else {
+        return relay_status(native);
     };
     let res = match client
         .get(format!("{base}/api/webhooks/pending"))
@@ -1156,9 +1145,9 @@ pub(crate) async fn fetch_once(native: &Native) -> Value {
         Ok(r) => r,
         Err(e) => {
             let mut s = RELAY_STATUS.lock().unwrap();
-            s.last_fetch_at = Some(now);
-            s.last_fetch_count = 0;
-            s.last_error = Some(format!("hub unreachable: {e}"));
+            s.fetch_at = Some(now);
+            s.fetch_count = 0;
+            s.error = Some(format!("hub unreachable: {e}"));
             drop(s);
             return relay_status(native);
         }
@@ -1166,22 +1155,19 @@ pub(crate) async fn fetch_once(native: &Native) -> Value {
     let status = res.status();
     if !status.is_success() {
         let mut s = RELAY_STATUS.lock().unwrap();
-        s.last_fetch_at = Some(now);
-        s.last_fetch_count = 0;
-        s.last_error = Some(format!("hub returned HTTP {}", status.as_u16()));
+        s.fetch_at = Some(now);
+        s.fetch_count = 0;
+        s.error = Some(format!("hub returned HTTP {}", status.as_u16()));
         drop(s);
         return relay_status(native);
     }
-    let body = match res.json::<Value>().await {
-        Ok(b) => b,
-        Err(_) => {
-            let mut s = RELAY_STATUS.lock().unwrap();
-            s.last_fetch_at = Some(now);
-            s.last_fetch_count = 0;
-            s.last_error = Some("invalid JSON from hub".into());
-            drop(s);
-            return relay_status(native);
-        }
+    let Ok(body) = res.json::<Value>().await else {
+        let mut s = RELAY_STATUS.lock().unwrap();
+        s.fetch_at = Some(now);
+        s.fetch_count = 0;
+        s.error = Some("invalid JSON from hub".into());
+        drop(s);
+        return relay_status(native);
     };
     let deliveries = body["deliveries"].as_array().cloned().unwrap_or_default();
     let fetched = deliveries.len();
@@ -1243,9 +1229,9 @@ pub(crate) async fn fetch_once(native: &Native) -> Value {
     }
     {
         let mut s = RELAY_STATUS.lock().unwrap();
-        s.last_fetch_at = Some(now);
-        s.last_fetch_count = fetched;
-        s.last_error = None;
+        s.fetch_at = Some(now);
+        s.fetch_count = fetched;
+        s.error = None;
     }
     relay_status(native)
 }
@@ -1318,12 +1304,12 @@ mod tests {
                 "pull_requests": [{"number": 731}]
             }
         });
-        let ev = parse_github(&gh_headers, &gh_fail).unwrap().unwrap();
+        let ev = parse_github(&gh_headers, &gh_fail).unwrap();
         assert!(filter_event(&wh, &ev).is_ok());
 
         let mut gh_pass = gh_fail.clone();
         gh_pass["workflow_run"]["conclusion"] = json!("success");
-        let ev_ok = parse_github(&gh_headers, &gh_pass).unwrap().unwrap();
+        let ev_ok = parse_github(&gh_headers, &gh_pass).unwrap();
         assert!(filter_event(&wh, &ev_ok).is_err());
 
         let gl_headers = HashMap::from([("x-gitlab-event".into(), "Pipeline Hook".into())]);
@@ -1332,7 +1318,7 @@ mod tests {
             "user": {"username": "renovate-bot"},
             "object_attributes": {"id": 99, "status": "failed", "ref": "renovate/python", "sha": "1234567890"}
         });
-        let ev_gl = parse_gitlab(&gl_headers, &gl_fail).unwrap().unwrap();
+        let ev_gl = parse_gitlab(&gl_headers, &gl_fail);
         assert!(filter_event(&wh, &ev_gl).is_ok());
     }
 }

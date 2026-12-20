@@ -1134,7 +1134,7 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
             let (bid, wid) = ((*id).to_owned(), (*wid).to_owned());
             let exists = with_db(native, {
                 let (bid, wid) = (bid.clone(), wid.clone());
-                move |db| Ok(webhook::get(db, &bid, &wid)?)
+                move |db| webhook::get(db, &bid, &wid)
             })
             .await;
             let Ok(Some(prev)) = exists else {

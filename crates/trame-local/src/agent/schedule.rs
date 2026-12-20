@@ -291,7 +291,7 @@ pub(crate) fn upsert(
         Some(v) => v
             .as_bool()
             .ok_or_else(|| invalid("enabled must be boolean"))?,
-        None => current.as_ref().map_or(true, |s| s.enabled),
+        None => current.as_ref().is_none_or(|s| s.enabled),
     };
     let taken = db.query(
         "select 1 from agent_bot_schedules where bot_id = $1::uuid and name = $2 and id::text is distinct from $3",
