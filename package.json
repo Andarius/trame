@@ -1,7 +1,7 @@
 {
   "name": "trame",
   "license": "MIT OR Apache-2.0",
-  "version": "0.47.0",
+  "version": "0.48.0",
   "private": true,
   "type": "module",
   "scripts": {
