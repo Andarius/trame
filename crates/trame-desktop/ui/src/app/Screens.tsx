@@ -40,6 +40,7 @@ export function Screens({
   section,
   onSection,
   onOpenTerminals,
+  onOpenUntracked,
   onDatabaseActions,
   exploreTarget,
   onExploreConsumed,
@@ -63,6 +64,7 @@ export function Screens({
   section: string;
   onSection: (s: string) => void;
   onOpenTerminals?: (id: string) => void;
+  onOpenUntracked?: () => void;
 }) {
   const filter = useSessionFilter(board, onOpenTerminals);
   if (view.startsWith("client:"))
@@ -92,7 +94,15 @@ export function Screens({
     );
   switch (view) {
     case "insights":
-      return <Insights board={board} onOpenSession={onOpen} />;
+      return (
+        <Insights
+          board={board}
+          onOpenSession={onOpen}
+          onOpenProject={(id) => onRoute("page:" + id)}
+          onOpenBoard={(q) => onRoute("board?" + new URLSearchParams({ q, group: "none" }).toString())}
+          onOpenUntracked={onOpenUntracked}
+        />
+      );
     case "graph":
       return (
         <>

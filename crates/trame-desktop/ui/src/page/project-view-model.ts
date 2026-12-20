@@ -3,6 +3,7 @@
 
 import type {
   BoardData,
+  BoardPage,
   CardUsage,
   PageChild,
   PageDetail,
@@ -17,6 +18,7 @@ import type {
   StatusDef,
 } from "../api";
 import { burn, costOf, costParts, costSum, heatLevels, median, topModels, weekOf } from "../screens/insights-stats.ts";
+import { sessionTagKeys } from "../tree.ts";
 
 export type ProjectStatsPayload = {
   today: string;
@@ -24,6 +26,7 @@ export type ProjectStatsPayload = {
   rows: StatsRow[];
   cards: CardUsage[];
   closed: { s: string; p: string | null; d: string; days: number }[];
+  agent_time?: { d: string; p?: string | null; a: string; ms: number }[];
   prs: { pending: boolean; fetched: boolean };
 };
 
@@ -50,10 +53,12 @@ export const PROJECT_WIDGETS: readonly { id: ProjectWidgetId; label: string; gro
   { id: "notes-docs", label: "Notes & Docs", group: "Core" },
   { id: "graph", label: "Scoped Graph", group: "Core" },
   { id: "timeline", label: "Scoped Timeline", group: "Core" },
+  { id: "time", label: "Scoped Time", group: "Core" },
   { id: "insights.heatmap", label: "Activity heatmap", group: "Insights" },
   { id: "insights.spend", label: "Month spend & split", group: "Insights" },
   { id: "insights.models", label: "Agents & models", group: "Insights" },
   { id: "insights.top-cards", label: "Most costly cards", group: "Insights" },
+  { id: "insights.tags", label: "By tag", group: "Insights" },
 ];
 
 const SHELL_SET = new Set<string>(PROJECT_SHELLS.map((s) => s.id));
@@ -66,7 +71,7 @@ export const PRESET_SLOTS: Record<ProjectShell, Record<string, ProjectWidgetId[]
     deck: ["open-us", "open-tickets", "oldest"],
     main: ["in-progress"],
     side: ["insights.heatmap", "insights.models", "insights.top-cards"],
-    bottom: ["graph", "timeline"],
+    bottom: ["graph", "timeline", "time"],
   },
 };
 
@@ -169,6 +174,7 @@ const NATURAL_SLOT: Partial<Record<ProjectWidgetId, string>> = {
   repos: "top",
   "notes-docs": "main",
   "insights.spend": "side",
+  "insights.tags": "side",
 };
 
 /** Toggle one widget on/off inside its natural slot for the current shell. */
@@ -454,6 +460,8 @@ export type ProjectWindowMetrics = {
   prompts: number;
   entries: number;
   tokens: number;
+  agentMs: number;
+  byAgent: [string, number][];
   spendUsd: number;
   spendCovered: number;
   costCard: number | null;
@@ -484,10 +492,15 @@ function computeWindow(
   rows: StatsRow[],
   closed: { s: string; p: string | null; d: string; days: number }[],
   cards: CardUsage[],
+  agentTime: { d: string; p?: string | null; a: string; ms: number }[],
 ): { metrics: ProjectWindowMetrics; perCard: Map<string, { prompts: number; tokens: number; sub: number; cost: number | null }> } {
-  const local = rows.filter((r) => r.out > 0 || r.cached > 0);
+  const localTokens = (r: StatsRow) => r.local ?? (r.out > 0 || r.cached > 0 ? r.tokens : 0);
+  const local = rows.filter((r) => localTokens(r) > 0 || r.cached > 0);
   const cached = sumBy(local, (r) => r.cached);
-  const input = sumBy(local, (r) => r.tokens - r.out);
+  const input = sumBy(local, (r) => Math.max(0, localTokens(r) - r.out));
+  const byAgentMap = new Map<string, number>();
+  for (const r of agentTime) byAgentMap.set(r.a, (byAgentMap.get(r.a) ?? 0) + r.ms);
+  const byAgent = [...byAgentMap].sort((a, b) => b[1] - a[1]);
   const perCard = new Map<string, { prompts: number; tokens: number; sub: number; cost: number | null }>();
   for (const c of cards) {
     const cur = perCard.get(c.s) ?? { prompts: 0, tokens: 0, sub: 0, cost: null };
@@ -512,6 +525,8 @@ function computeWindow(
       prompts: sumBy(rows, (r) => r.prompts),
       entries: sumBy(rows, (r) => r.entries),
       tokens: sumBy(rows, (r) => r.tokens),
+      agentMs: sumBy(agentTime, (r) => r.ms),
+      byAgent,
       spendUsd: spend.usd,
       spendCovered: spend.covered,
       costCard: median(cardCosts),
@@ -531,6 +546,7 @@ export function sliceProjectStats(
   const projRows = data.rows.filter((r) => r.p === projectId);
   const projClosed = data.closed.filter((c) => c.p === projectId);
   const projCards = data.cards.filter((c) => projectSessionIds.has(c.s));
+  const projAgentTime = (data.agent_time ?? []).filter((r) => r.p === projectId);
 
   const from = shifted(data.today, 1 - rangeDays);
   const through = data.today;
@@ -543,14 +559,16 @@ export function sliceProjectStats(
   const curRows = within(projRows, from, through);
   const curClosed = within(projClosed, from, through);
   const curCards = within(projCards, from, through);
-  const cur = computeWindow(curRows, curClosed, curCards);
+  const curAgentTime = within(projAgentTime, from, through);
+  const cur = computeWindow(curRows, curClosed, curCards, curAgentTime);
 
-  const hasPrior = priorFrom >= data.from && projRows.some((r) => r.d < from);
+  const hasPrior = priorFrom >= data.from && (projRows.some((r) => r.d < from) || projAgentTime.some((r) => r.d < from));
   const previous = hasPrior
     ? computeWindow(
         within(projRows, priorFrom, priorThrough),
         within(projClosed, priorFrom, priorThrough),
         within(projCards, priorFrom, priorThrough),
+        within(projAgentTime, priorFrom, priorThrough),
       ).metrics
     : null;
 
@@ -638,4 +656,39 @@ export function sliceProjectStats(
       level: heatLevels(allDays),
     },
   };
+}
+
+export function projectRangePeriod(today: string, rangeDays: number): { from: string; through: string } {
+  return { from: shifted(today, 1 - rangeDays), through: today };
+}
+
+export type ProjectTagRow = { key: string; count: number; cost: number | null };
+
+/** Per-tag card count and spend (story tags inherited; multi-tag cards overlap) plus untagged count/spend. */
+export function projectTagBreakdown(
+  sessions: readonly Session[],
+  byId: Map<string, BoardPage>,
+  cardUsage?: Map<string, { cost: number | null; tokens: number; prompts: number }>,
+): { tags: ProjectTagRow[]; untagged: { count: number; cost: number | null } } {
+  const byTag = new Map<string, { count: number; cost: number | null }>();
+  const untagged = { count: 0, cost: null as number | null };
+  for (const s of sessions) {
+    const keys = sessionTagKeys(s, byId);
+    const cost = cardUsage?.get(s.id)?.cost ?? null;
+    if (keys.length === 0) {
+      untagged.count++;
+      if (cost !== null) untagged.cost = (untagged.cost ?? 0) + cost;
+      continue;
+    }
+    for (const key of keys) {
+      const cur = byTag.get(key) ?? { count: 0, cost: null };
+      cur.count++;
+      if (cost !== null) cur.cost = (cur.cost ?? 0) + cost;
+      byTag.set(key, cur);
+    }
+  }
+  const tags = [...byTag.entries()]
+    .map(([key, v]) => ({ key, ...v }))
+    .sort((a, b) => b.count - a.count || (b.cost ?? -1) - (a.cost ?? -1) || a.key.localeCompare(b.key));
+  return { tags, untagged };
 }

@@ -19,7 +19,7 @@ import type { HostRef } from "../reconciler";
 import { createPortal, overlayRoot } from "../reconciler/portal";
 import { SegToggle } from "../screens/controls";
 import { SECTION_LABEL } from "../term/controls";
-import { storyOf } from "../tree";
+import { sessionTagKeys, storyOf } from "../tree";
 import { pageSessions, useFinishedPrs } from "./PageSessions";
 import {
   AgingRule,
@@ -28,6 +28,7 @@ import {
   InsightsHeatmapWidget,
   InsightsModelsWidget,
   InsightsSpendWidget,
+  InsightsTagsWidget,
   InsightsTopCardsWidget,
   KpisStrip,
   NotesDocsWidget,
@@ -37,6 +38,7 @@ import {
   ReposWidget,
   TriageChip,
   TriageDrawer,
+  UntaggedChip,
   useTriageState,
   type WidgetCtx,
 } from "./project-widgets";
@@ -47,11 +49,11 @@ import {
   parseProjectViewJson,
   PROJECT_RANGES,
   PROJECT_WIDGETS,
+  projectRangePeriod,
   resolveProjectView,
   sliceProjectStats,
   toggleWidget,
   type AgeBucket,
-  type ProjectStatsPayload,
   type ResolvedProjectView,
 } from "./project-view-model";
 
@@ -62,6 +64,7 @@ type Props = {
   notesSlot: ReactNode;
   onOpenPage: (id: string) => void;
   onOpenSession: (id: string) => void;
+  onOpenBoard?: (q: string) => void;
   onChanged: () => void;
   onNewStory: () => void;
 };
@@ -370,6 +373,8 @@ function renderCellWidget(id: ProjectWidgetId, ctx: WidgetCtx): ReactNode {
       return <InsightsModelsWidget key={id} ctx={ctx} frameless />;
     case "insights.top-cards":
       return <InsightsTopCardsWidget key={id} ctx={ctx} frameless />;
+    case "insights.tags":
+      return <InsightsTagsWidget key={id} ctx={ctx} frameless />;
     default:
       return null;
   }
@@ -383,6 +388,7 @@ export function ProjectWorkspace({
   notesSlot,
   onOpenPage,
   onOpenSession,
+  onOpenBoard,
   onChanged,
   onNewStory,
 }: Props) {
@@ -391,7 +397,7 @@ export function ProjectWorkspace({
   const [jsonOpen, setJsonOpen] = useState(false);
   const [ageBucket, setAgeBucket] = useState<AgeBucket | "all">("all");
   const [layoutTier, setLayoutTier] = useState<"wide" | "medium" | "narrow">("wide");
-  const [rawStats, setRawStats] = useState<ProjectStatsPayload | null>(null);
+  const [rawStats, setRawStats] = useState<Awaited<ReturnType<typeof getStats>> | null>(null);
   const [statsLoading, setStatsLoading] = useState(true);
 
   useEffect(() => {
@@ -477,6 +483,14 @@ export function ProjectWorkspace({
     () => (rawStats ? sliceProjectStats(rawStats, page.id, projectSessionIds, Number(resolved.range)) : null),
     [rawStats, page.id, projectSessionIds, resolved.range],
   );
+  const rangePeriod = useMemo(
+    () => (rawStats ? projectRangePeriod(rawStats.today, Number(resolved.range)) : null),
+    [rawStats, resolved.range],
+  );
+  const untaggedCount = useMemo(
+    () => displayed.filter((s) => sessionTagKeys(s, byId).length === 0).length,
+    [displayed, byId],
+  );
 
   const workItems = useMemo(
     () =>
@@ -509,6 +523,8 @@ export function ProjectWorkspace({
     cards: workItems.cards,
     allItems: workItems.all,
     stats,
+    rawStats,
+    rangePeriod,
     statsLoading,
     stalledDays: resolved.stalledDays,
     range: resolved.range,
@@ -517,6 +533,7 @@ export function ProjectWorkspace({
     onAgeBucket: setAgeBucket,
     onOpenPage,
     onOpenSession,
+    onOpenBoard,
     onChanged,
     onNewStory,
     notesSlot,
@@ -534,8 +551,9 @@ export function ProjectWorkspace({
   const intelWidgets = resolved.slots.side ?? [];
   const showGraph = isWidgetEnabled(resolved, "graph");
   const showTimeline = isWidgetEnabled(resolved, "timeline");
+  const showTime = isWidgetEnabled(resolved, "time");
   const hasWorkSurface = deckWidgets.length > 0 || mainWidgets.length > 0;
-  const hasIntelSurface = intelWidgets.length > 0 || showGraph || showTimeline;
+  const hasIntelSurface = intelWidgets.length > 0 || showGraph || showTimeline || showTime;
 
   return (
     <div
@@ -552,13 +570,16 @@ export function ProjectWorkspace({
         <CommandToolbar
           resolved={resolved}
           triageChip={
-            showTriage ? (
-              <TriageChip
-                count={triage.visible.length}
-                expanded={triage.expanded}
-                onToggle={() => triage.setExpanded((v) => !v)}
-              />
-            ) : null
+            <>
+              {showTriage && (
+                <TriageChip
+                  count={triage.visible.length}
+                  expanded={triage.expanded}
+                  onToggle={() => triage.setExpanded((v) => !v)}
+                />
+              )}
+              <UntaggedChip count={untaggedCount} projectTitle={page.title} onOpenBoard={onOpenBoard} />
+            </>
           }
           scope={scope}
           onScope={setScope}
@@ -582,8 +603,8 @@ export function ProjectWorkspace({
         )}
       </div>
 
-      {/* 2. Borderless Typographic KPI Hairline Strip (Open right beside Done) */}
-      {showKpis && <KpisStrip ctx={ctx} cols={medium ? 5 : 2} />}
+      {/* 2. Borderless Typographic KPI Hairline Strip */}
+      {showKpis && <KpisStrip ctx={ctx} cols={wide ? 6 : medium ? 3 : 2} />}
 
       {/* 3. ONE Unified Work Surface (3 hairline preview columns + paginated In Progress) */}
       {hasWorkSurface && (
@@ -652,7 +673,7 @@ export function ProjectWorkspace({
               })}
             </div>
           )}
-          <DeepViewsStage ctx={ctx} showGraph={showGraph} showTimeline={showTimeline} />
+          <DeepViewsStage ctx={ctx} showGraph={showGraph} showTimeline={showTimeline} showTime={showTime} />
         </div>
       )}
 

@@ -3,21 +3,24 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Bookmark, ChevronDown, ChevronLeft, ChevronRight, FileText, GitPullRequest, Ticket } from "lucide-react";
-import { getDue, setStatus, type BoardData, type BoardPage, type DueTodo, type PageChild, type PageDetail, type Session, type StatusDef } from "../api";
+import { getDue, getStats, setStatus, type BoardData, type BoardPage, type DueTodo, type PageChild, type PageDetail, type Session, type StatusDef } from "../api";
 import { CanvasPlot, chartColor } from "../charts/CanvasPlot";
 import { useCardFaces } from "../plugins/card-faces";
 import { filterSessions, queryValues } from "../query";
 import type { CanvasShape } from "../reconciler/canvas";
 import { Timeline } from "../screens/Timeline";
 import { usd, type CostParts } from "../screens/insights-stats";
+import { TimeTab } from "../screens/time/TimeTab";
 import { Graph } from "../sessions/Graph";
 import { sortSessions } from "../sessions/board-model";
+import { TagChips } from "../sessions/session-chips";
 import { QueryBox } from "../sessions/SessionBar";
 import { SECTION_LABEL } from "../term/controls";
 import { CountProgress, SessionRow } from "./PageSessions";
 import { ProjectRepos } from "./ProjectRepos";
 import {
   ageBucketOf,
+  projectTagBreakdown,
   type AgeBucket,
   type ProjectStatsSlice,
   type ProjectWorkItem,
@@ -28,10 +31,17 @@ const PANEL = "flex min-w-0 flex-col gap-2.5 rounded-xl border border-line bg-pa
 const FRAMELESS = "flex min-w-0 flex-col gap-2";
 const LEVELS = [1, 0.35, 0.55, 0.75, 1];
 const FOLD = 3;
+const HOUR = 3_600_000;
 const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const fmt = (n: number) => (n < 10_000 ? n.toLocaleString() : compact.format(n));
 const percent = (n: number) => `${(n * 100).toFixed(n < 0.01 || n > 0.99 ? 1 : 0)}%`;
 const duration = (d: number) => (d < 1 ? `${Math.round(d * 24)}h` : `${d.toFixed(d < 10 ? 1 : 0)}d`);
+const fmtHours = (ms: number) => {
+  const h = ms / HOUR;
+  return `${h < 10 ? h.toFixed(1) : fmt(Math.round(h))}h`;
+};
+
+type RawStats = Awaited<ReturnType<typeof getStats>>;
 
 export type WidgetCtx = {
   page: PageDetail;
@@ -50,6 +60,8 @@ export type WidgetCtx = {
   cards: ProjectWorkItem[];
   allItems: ProjectWorkItem[];
   stats: ProjectStatsSlice | null;
+  rawStats: RawStats | null;
+  rangePeriod: { from: string; through: string } | null;
   statsLoading: boolean;
   stalledDays: number;
   range: string;
@@ -58,6 +70,7 @@ export type WidgetCtx = {
   onAgeBucket: (b: AgeBucket | "all") => void;
   onOpenPage: (id: string) => void;
   onOpenSession: (id: string) => void;
+  onOpenBoard?: (q: string) => void;
   onChanged: () => void;
   onNewStory: () => void;
   notesSlot: ReactNode;
@@ -271,27 +284,30 @@ function KpiTile({ label, value, prev, note, format = fmt, judge, loading, compa
   );
 }
 
-/** Borderless typographic 5-column KPI hairline strip (Open right beside Done). */
-export function KpisStrip({ ctx, cols = 5 }: { ctx: WidgetCtx; cols?: 2 | 5 }) {
+/** Borderless typographic 6-column KPI hairline strip (Open, Done, PRs, Cycle, Agent Hours, Spend). */
+export function KpisStrip({ ctx, cols = 6 }: { ctx: WidgetCtx; cols?: 2 | 3 | 6 }) {
   const cur = ctx.stats?.current;
   const prev = ctx.stats?.previous;
   const openParts = [
     `${ctx.stories.length} ${ctx.stories.length === 1 ? "story" : "stories"}`,
     ...(ctx.tickets.length > 0 ? [`${ctx.tickets.length} ${ctx.tickets.length === 1 ? "ticket" : "tickets"}`] : []),
   ].join(" · ");
+  const agentSplit = cur?.byAgent.slice(0, 2).map(([a, ms]) => `${a} ${fmtHours(ms)}`).join(" · ") || undefined;
   const tiles: { label: string; value: number | null; prev?: number | null; note?: string; format?: (n: number) => string; judge?: "up" | "down"; instant?: boolean }[] = [
     { label: "OPEN CARDS", value: ctx.openSessions.length, note: openParts, instant: true },
     { label: `CARDS DONE (${ctx.range}D)`, value: cur?.done ?? null, prev: prev?.done, judge: "up", note: cur ? `${cur.reopened} reopened` : undefined },
     { label: "PRS MERGED", value: cur?.merged ?? null, prev: prev?.merged, judge: "up", note: cur ? `${cur.prs} with PR` : undefined },
     { label: "MEDIAN CYCLE", value: cur?.cycle ?? null, prev: prev?.cycle, format: duration, judge: "down", note: cur?.closedCount ? `${cur.closedCount} closed` : undefined },
+    { label: "AGENT HOURS", value: cur ? (cur.agentMs > 0 ? cur.agentMs : null) : null, prev: prev && prev.agentMs > 0 ? prev.agentMs : null, format: fmtHours, note: agentSplit },
     { label: "EST. SPEND", value: cur ? cur.spendUsd : null, prev: prev?.spendUsd, format: usd, note: cur?.cache != null ? `${percent(cur.cache)} cache` : cur?.costCard != null ? `${usd(cur.costCard)}/card` : undefined },
   ];
+  const gridCls = cols === 6 ? "grid-cols-6" : cols === 3 ? "grid-cols-3" : "grid-cols-2";
   return (
-    <div id="project-kpi-strip" className={`grid border-y border-line ${cols === 5 ? "grid-cols-5" : "grid-cols-2"}`}>
+    <div id="project-kpi-strip" className={`grid border-y border-line ${gridCls}`}>
       {tiles.map((t, i) => {
         const delta = deltaInfo(t.value, t.prev, t.judge);
-        const rightLine = cols === 5 ? i < 4 : i % 2 === 0 && i < tiles.length - 1;
-        const bottomLine = cols === 2 && i < tiles.length - 1;
+        const rightLine = (i + 1) % cols !== 0 && i < tiles.length - 1;
+        const bottomLine = i + cols < tiles.length;
         return (
           <div
             key={t.label}
@@ -299,7 +315,7 @@ export function KpisStrip({ ctx, cols = 5 }: { ctx: WidgetCtx; cols?: 2 | 5 }) {
           >
             <span className={SECTION_LABEL}>{t.label}</span>
             <div className="flex flex-row items-baseline gap-2">
-              <span className={`font-mono text-[24px] font-semibold leading-tight ${t.value === null || (!t.value && !t.instant) ? "text-ink-faint" : "text-ink"}`}>
+              <span className={`font-mono text-[22px] font-semibold leading-tight ${t.value === null || (!t.value && !t.instant) ? "text-ink-faint" : "text-ink"}`}>
                 {!t.instant && ctx.statsLoading ? "…" : t.value === null ? "—" : (t.format ?? fmt)(t.value)}
               </span>
               {delta && <span className={`text-[11px] font-medium ${delta.tone}`}>{delta.text}</span>}
@@ -309,6 +325,26 @@ export function KpisStrip({ ctx, cols = 5 }: { ctx: WidgetCtx; cols?: 2 | 5 }) {
         );
       })}
     </div>
+  );
+}
+
+/** Compact header pill showing untagged cards in this project, jumping to Board with `project:"..." no:tags`. */
+export function UntaggedChip({ count, projectTitle, onOpenBoard }: {
+  count: number; projectTitle: string; onOpenBoard?: (q: string) => void;
+}) {
+  if (count === 0 || !onOpenBoard) return null;
+  const query = `project:"${projectTitle.replaceAll('"', "")}" no:tags`;
+  return (
+    <button
+      id="project-untagged-chip"
+      type="button"
+      onClick={() => onOpenBoard(query)}
+      title={`Open Board filtered to ${query}`}
+      className="flex flex-row items-center gap-1.5 rounded-md border border-copper/45 bg-copper/10 px-2.5 py-1 text-[11.5px] font-medium text-copper hover:border-copper"
+    >
+      <span>◌ {count} untagged</span>
+      <span className="opacity-80">Board ↗</span>
+    </button>
   );
 }
 
@@ -1053,6 +1089,55 @@ export function InsightsTopCardsWidget({ ctx, frameless = false }: { ctx: Widget
   );
 }
 
+/** Project-scoped By tag breakdown (optional widget) with pinned Untagged jump to Board. */
+export function InsightsTagsWidget({ ctx, frameless = false }: { ctx: WidgetCtx; frameless?: boolean }) {
+  const { tags, untagged } = useMemo(
+    () => projectTagBreakdown(ctx.displayed, ctx.byId, ctx.stats?.cardUsage),
+    [ctx.displayed, ctx.byId, ctx.stats?.cardUsage],
+  );
+  const projectFilter = `project:"${ctx.page.title.replaceAll('"', "")}"`;
+  return (
+    <div id="project-insights-tags" className={frameless ? FRAMELESS : PANEL}>
+      <div className="flex flex-row items-baseline justify-between gap-2">
+        <span className={SECTION_LABEL}>BY TAG ({ctx.range}D)</span>
+        <span className="text-[10.5px] text-ink-faint">story tags inherited</span>
+      </div>
+      {tags.length === 0 && untagged.count === 0 ? (
+        <span className="py-1 text-xs text-ink-faint">No cards in this project.</span>
+      ) : (
+        <div className="flex flex-col gap-1">
+          {tags.slice(0, 6).map((row) => (
+            <button
+              key={row.key}
+              type="button"
+              onClick={() => ctx.onOpenBoard?.(`${projectFilter} tag:${row.key}`)}
+              className="flex min-w-0 flex-row items-center gap-2 rounded-md px-1 py-0.5 text-left text-[11.5px] hover:bg-hover"
+            >
+              <TagChips keys={[row.key]} />
+              <span className="min-w-0 flex-1" />
+              <span className="shrink-0 tabular-nums text-ink-muted">{row.count} {row.count === 1 ? "card" : "cards"}</span>
+              {row.cost !== null && <span className="w-12 shrink-0 text-right tabular-nums text-ink-soft">{usd(row.cost)}</span>}
+            </button>
+          ))}
+          {untagged.count > 0 && (
+            <button
+              type="button"
+              onClick={() => ctx.onOpenBoard?.(`${projectFilter} no:tags`)}
+              className="mt-1 flex min-w-0 flex-row items-center gap-2 rounded-md border-t border-dashed border-line px-1 pt-1.5 text-left text-[11.5px] hover:bg-hover"
+            >
+              <span className="rounded-full border border-dashed border-copper/60 px-2 py-px text-[10px] font-medium text-copper">◌ Untagged</span>
+              <span className="min-w-0 flex-1" />
+              <span className="shrink-0 font-medium tabular-nums text-ink">{untagged.count} {untagged.count === 1 ? "card" : "cards"}</span>
+              {untagged.cost !== null && <span className="w-12 shrink-0 text-right tabular-nums text-ink-soft">{usd(untagged.cost)}</span>}
+              <span className="text-[11px] text-copper">↗</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Project repos wrapper widget. */
 export function ReposWidget({ ctx }: { ctx: WidgetCtx }) {
   if (!ctx.board) return null;
@@ -1138,18 +1223,21 @@ function useScopedBoard(ctx: WidgetCtx): BoardData | null {
   }, [ctx.board, ctx.page.id, ctx.page.children, ctx.displayed]);
 }
 
-/** Inline stage for lazy Scoped Graph or Scoped Timeline inside Command Sheet's intelligence footer. */
+/** Inline stage for lazy Scoped Graph, Scoped Timeline or Scoped Time inside Command Sheet's intelligence footer. */
 export function DeepViewsStage({
   ctx,
   showGraph,
   showTimeline,
+  showTime,
 }: {
   ctx: WidgetCtx;
   showGraph: boolean;
   showTimeline: boolean;
+  showTime: boolean;
 }) {
-  const [active, setActive] = useState<"graph" | "timeline" | null>(null);
+  const [active, setActive] = useState<"graph" | "timeline" | "time" | null>(null);
   const [tall, setTall] = useState(false);
+  const [stageWidth, setStageWidth] = useState(960);
   const [due, setDue] = useState<DueTodo[]>([]);
   const scopedBoard = useScopedBoard(ctx);
   const sessionKey = useMemo(() => ctx.displayed.map((s) => s.id).sort().join(","), [ctx.displayed]);
@@ -1166,10 +1254,10 @@ export function DeepViewsStage({
     return () => { alive = false; };
   }, [active, ctx.page.id, sessionKey]);
 
-  if ((!showGraph && !showTimeline) || !scopedBoard) return null;
+  if ((!showGraph && !showTimeline && !showTime) || !scopedBoard) return null;
 
   return (
-    <div id="project-deep-views" className="flex min-w-0 flex-col border-t border-line">
+    <div id="project-deep-views" className="flex min-w-0 flex-col border-t border-line" onLayout={(box) => setStageWidth(box.width)}>
       <div className="flex flex-row flex-wrap items-center gap-2 bg-panel px-4 py-2.5">
         <span className={SECTION_LABEL}>DEEP VIEWS</span>
         {showGraph && (
@@ -1196,6 +1284,19 @@ export function DeepViewsStage({
           >
             <span>◷ Scoped Timeline</span>
             {active === "timeline" ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+          </button>
+        )}
+        {showTime && (
+          <button
+            id="project-deep-time"
+            type="button"
+            onClick={() => setActive((cur) => (cur === "time" ? null : "time"))}
+            className={`flex flex-row items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium ${
+              active === "time" ? "border-copper text-copper bg-copper/10" : "border-line text-ink-soft hover:border-chipline hover:text-ink"
+            }`}
+          >
+            <span>◔ Scoped Time</span>
+            {active === "time" ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
           </button>
         )}
         <span className="min-w-0 flex-1" />
@@ -1229,6 +1330,23 @@ export function DeepViewsStage({
       {active === "timeline" && (
         <div className="border-t border-line-soft bg-canvas p-4">
           <Timeline board={scopedBoard} onOpenSession={ctx.onOpenSession} embedded />
+        </div>
+      )}
+      {active === "time" && (
+        <div className="border-t border-line-soft bg-canvas p-4">
+          {ctx.rawStats && ctx.rangePeriod ? (
+            <TimeTab
+              data={ctx.rawStats}
+              board={ctx.board ?? null}
+              from={ctx.rangePeriod.from}
+              through={ctx.rangePeriod.through}
+              onOpenSession={ctx.onOpenSession}
+              width={stageWidth}
+              projectId={ctx.page.id}
+            />
+          ) : (
+            <span className="text-xs text-ink-muted">Loading time data…</span>
+          )}
         </div>
       )}
     </div>

@@ -19,8 +19,10 @@ describe("costOf", () => {
   test.each([
     // 1M plain input, 0.2M cache writes, 0.1M output, 2M cache reads on Opus 5.5
     ["split row", { m: "claude-opus-5-5", tokens: 1_300_000, out: 100_000, written: 200_000, cached: 2_000_000 }, 4 + 1 + 2 + 0.4],
+    ["merged local + hub row prices only local tokens", { m: "claude-opus-5-5", tokens: 1_000_000, local: 500_000, out: 100_000, written: 0, cached: 0 }, 1.6 + 2],
     ["unpriced model", { m: "gpt-6.1-sol", tokens: 1000, out: 10, cached: 0, written: 0 }, null],
     ["another device's row (no split)", { m: "claude-opus-5-5", tokens: 1000, out: 0, cached: 0, written: 0 }, null],
+    ["remote-only row with local=0", { m: "claude-opus-5-5", tokens: 1000, local: 0, out: 0, cached: 0, written: 0 }, null],
   ])("%s", (_, row, want) => {
     const got = costOf(row);
     if (want === null) expect(got).toBeNull();
@@ -34,6 +36,12 @@ describe("costOf", () => {
     ]);
     expect(usd).toBeCloseTo(0.1, 6);
     expect(covered).toBe(0.25);
+
+    const merged = costSum([
+      { m: "claude-opus-5-5", tokens: 1_000_000, local: 500_000, out: 100_000, cached: 0, written: 0 },
+    ]);
+    expect(merged.usd).toBeCloseTo(3.6, 6);
+    expect(merged.covered).toBe(0.5);
   });
 });
 

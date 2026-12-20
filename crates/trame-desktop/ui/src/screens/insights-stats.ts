@@ -27,15 +27,18 @@ export function priceOf(model: string | null): Price | null {
   return PRICES.find(([id]) => m === id || m.startsWith(`${id}-`) || m.startsWith(`${id}[`))?.[1] ?? null;
 }
 
-// `tokens` is input + output with cache writes inside input and cache reads outside it
-export type Usage = { m: string | null; tokens: number; out?: number; cached?: number; written?: number };
+// `tokens` is input + output with cache writes inside input and cache reads outside it;
+// `local` holds this machine's share when a row merges local and hub usage.
+export type Usage = { m: string | null; tokens: number; local?: number; out?: number; cached?: number; written?: number };
 
 // estimated USD, or null for an unpriced model or a row without its token split (another device's)
 export function costOf(u: Usage): number | null {
   const p = priceOf(u.m);
-  if (!p || u.out === undefined || (u.tokens > 0 && !u.out && !u.cached)) return null;
+  if (!p || u.out === undefined) return null;
+  if (u.local !== undefined ? (u.local === 0 && !u.cached && u.tokens > 0) : (u.tokens > 0 && !u.out && !u.cached)) return null;
+  const local = u.local ?? u.tokens;
   const written = u.written ?? 0;
-  const input = u.tokens - u.out - written;
+  const input = Math.max(0, local - u.out - written);
   return (input * p.in + written * p.in * WRITE + u.out * p.out + (u.cached ?? 0) * p.read) / 1e6;
 }
 
@@ -47,8 +50,9 @@ export function costParts(rows: Usage[]): CostParts {
   for (const u of rows) {
     const p = priceOf(u.m);
     if (!p || costOf(u) === null) continue;
+    const local = u.local ?? u.tokens;
     const written = u.written ?? 0;
-    parts.input += ((u.tokens - (u.out ?? 0) - written) * p.in) / 1e6;
+    parts.input += (Math.max(0, local - (u.out ?? 0) - written) * p.in) / 1e6;
     parts.write += (written * p.in * WRITE) / 1e6;
     parts.read += ((u.cached ?? 0) * p.read) / 1e6;
     parts.out += ((u.out ?? 0) * p.out) / 1e6;
@@ -75,7 +79,7 @@ export function costSum(rows: Usage[]): { usd: number; covered: number } {
     const c = costOf(r);
     if (c === null) continue;
     usd += c;
-    priced += r.tokens;
+    priced += r.local ?? r.tokens;
   }
   return { usd, covered: all ? priced / all : 1 };
 }

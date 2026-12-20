@@ -4,6 +4,7 @@ import {
   buildProjectWorkItems,
   parseProjectViewJson,
   PRESET_SLOTS,
+  projectTagBreakdown,
   resolveProjectView,
   sliceProjectStats,
   toggleWidget,
@@ -96,6 +97,10 @@ test("sliceProjectStats isolates a single project's rows, closed cycle time, and
       { s: "s-1", p: "proj-1", d: "2026-12-18", days: 2.5 },
       { s: "s-other", p: "proj-2", d: "2026-12-18", days: 30 },
     ],
+    agent_time: [
+      { d: "2026-12-18", p: "proj-1", a: "claude", ms: 3_600_000 },
+      { d: "2026-12-18", p: "proj-2", a: "codex", ms: 9_000_000 },
+    ],
     prs: { pending: false, fetched: true },
   };
   const slice = sliceProjectStats(data, "proj-1", new Set(["s-1"]), 30);
@@ -103,8 +108,32 @@ test("sliceProjectStats isolates a single project's rows, closed cycle time, and
   assert.equal(slice.current.merged, 2);
   assert.equal(slice.current.prompts, 10);
   assert.equal(slice.current.cycle, 2.5);
+  assert.equal(slice.current.agentMs, 3_600_000);
+  assert.deepEqual(slice.current.byAgent, [["claude", 3_600_000]]);
   assert.equal(slice.topCards.length, 1);
   assert.equal(slice.topCards[0].id, "s-1");
+});
+
+test("projectTagBreakdown inherits story tags and isolates untagged cards", () => {
+  const byId = new Map([
+    ["story-1", { id: "story-1", parent_id: "proj-1", kind: "story", title: "Auth", icon: null, client_id: "proj-1", color: null, tags: ["backend"] }],
+  ]);
+  const sessions = [
+    { id: "s1", page_id: "story-1", client_id: "proj-1", tags: ["p1"] },
+    { id: "s2", page_id: "story-1", client_id: "proj-1", tags: [] },
+    { id: "s3", page_id: null, client_id: "proj-1", tags: [] },
+  ];
+  const usage = new Map([
+    ["s1", { cost: 10, tokens: 100, prompts: 2 }],
+    ["s2", { cost: 5, tokens: 50, prompts: 1 }],
+    ["s3", { cost: 3, tokens: 30, prompts: 1 }],
+  ]);
+  const res = projectTagBreakdown(sessions, byId, usage);
+  assert.deepEqual(res.tags, [
+    { key: "backend", count: 2, cost: 15 },
+    { key: "p1", count: 1, cost: 10 },
+  ]);
+  assert.deepEqual(res.untagged, { count: 1, cost: 3 });
 });
 
 test("buildProjectWorkItems separates US from tickets and orders all items oldest-idle first", () => {

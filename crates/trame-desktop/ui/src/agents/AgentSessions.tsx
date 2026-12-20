@@ -4,7 +4,7 @@
 // Adapted from Trame app/web/src/agents/AgentSessions.tsx (licenses/trame-MIT.txt).
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { Copy } from "lucide-react";
-import { probeResume, resumeSession, type AgentKind, type BoardData, type ClaudeSession, type ResumeInfo, type ResumeMode } from "../api";
+import { probeResume, resumeSession, runClaudeImport, type AgentKind, type BoardData, type ClaudeGroup, type ClaudeSession, type ResumeInfo, type ResumeMode } from "../api";
 import { clientColor } from "../components/client-color";
 import { Select } from "../modals/modal-ui";
 import { Popover } from "../plugins/web-api-overlays";
@@ -51,6 +51,8 @@ function SessionRow(
     card,
     term,
     copied,
+    tracking,
+    onTrack,
     onCopied,
     onResumed,
     modePick,
@@ -67,6 +69,8 @@ function SessionRow(
     // the Trame shell this session runs in right now
     term: string | undefined;
     copied: boolean;
+    tracking: boolean;
+    onTrack?: () => void;
     onCopied: () => void;
     onResumed?: (term: string) => void;
     modePick: ModePick; // one for the whole list, so a pick on any row drives every row
@@ -132,7 +136,7 @@ function SessionRow(
         <AccountTag dir={s.account} />
         {s.branch && <span className="shrink-0 text-[10.5px] text-ink-muted">⎇ {s.branch}</span>}
         <span className="w-14 shrink-0 text-right text-[10.5px] text-ink-muted/80">{timeAgo(s.lastActive)}</span>
-        {card && (
+        {card ? (
           <button
             type="button"
             title="Open the tracked card"
@@ -140,6 +144,16 @@ function SessionRow(
             className="shrink-0 whitespace-nowrap text-[10.5px] text-ink-muted hover:text-copper"
           >
             tracked ↗
+          </button>
+        ) : !s.ignored && onTrack && (
+          <button
+            type="button"
+            disabled={tracking}
+            title="Create a Trame card linked to this transcript"
+            onClick={onTrack}
+            className="shrink-0 whitespace-nowrap rounded border border-copper/50 bg-copper/10 px-1.5 py-px text-[10.5px] font-medium text-copper hover:border-copper disabled:opacity-50"
+          >
+            {tracking ? "Tracking…" : "＋ Track"}
           </button>
         )}
         <button
@@ -165,19 +179,33 @@ function SessionRow(
 // starred sessions before the others, the order within each kept
 const starFirst = (a: ClaudeSession, b: ClaudeSession) => Number(!!b.starred) - Number(!!a.starred);
 
+export type AgentSessionsFilter = {
+  status: "active" | "paused" | "starred" | "parked" | "untracked" | "archived" | "all";
+  days?: number;
+  seq: number;
+};
+
 // Browse Claude Code + Codex transcripts found on this machine, current and past, with the card drawer's resume
 // options (or a copy of the command), tracked as a card or not. Here it is always the Agents view's All sessions,
 // whose sidebar already shows who is live: the web's separate AI Sessions column is gone since v0.37.0.
 export function AgentSessions(
-  { board, onOpenSession, onResumed }: {
+  { board, onOpenSession, onResumed, initialFilter, onTracked }: {
     board: BoardData;
     onOpenSession: (id: string) => void;
     onResumed?: (term: string) => void; // a session resumed in a Trame terminal: show it
+    initialFilter?: AgentSessionsFilter | null;
+    onTracked?: () => void;
   },
 ) {
-  const [days, setDays] = useState(7);
+  const [days, setDays] = useState(initialFilter?.days ?? 7);
   const scan = useSyncExternalStore(subscribeScans, () => cachedScan(days));
-  const [statusFilter, setStatusFilter] = useState<"active" | "paused" | "starred" | "parked" | "archived" | "all">("all");
+  const [statusFilter, setStatusFilter] = useState<"active" | "paused" | "starred" | "parked" | "untracked" | "archived" | "all">(initialFilter?.status ?? "all");
+  const [trackingIds, setTrackingIds] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    if (!initialFilter) return;
+    setStatusFilter(initialFilter.status);
+    if (initialFilter.days) setDays(initialFilter.days);
+  }, [initialFilter?.seq]);
   const [sourceFilter, setSourceFilter] = useState("all");
   const [sortBy, setSortBy] = useState<"date" | "repo">("date");
   // persisted so a `-term` hide sticks across visits
@@ -232,6 +260,8 @@ export function AgentSessions(
             ? !!s.starred
             : statusFilter === "parked"
             ? isParked(s)
+            : statusFilter === "untracked"
+            ? !cardFor(s)
             : s.suggestedStatus === statusFilter))) &&
     (sourceFilter === "all" || s.source === sourceFilter) &&
     matchQuery(terms, (key) => {
@@ -242,6 +272,40 @@ export function AgentSessions(
   // an imported (or /trame:track-created) card carries this transcript's uuid as
   // its own id, or in the claude_id column — either way, jump straight to it
   const cardFor = (s: ClaudeSession) => board.sessions.find((row) => row.id === s.claudeId || row.claude_id === s.claudeId);
+
+  const untrackedCount = (scan?.groups ?? []).reduce(
+    (sum, g) => sum + g.sessions.filter((s) => !s.ignored && !cardFor(s)).length,
+    0,
+  );
+
+  const trackOne = async (s: ClaudeSession, group: ClaudeGroup) => {
+    setTrackingIds((prev) => new Set(prev).add(s.claudeId));
+    try {
+      const matched = board.projects.find(
+        (p) => p.name.toLowerCase() === (group.suggestedClient || group.repoName).toLowerCase(),
+      );
+      await runClaudeImport([{
+        source: s.source,
+        claudeId: s.claudeId,
+        title: s.title,
+        repoPath: s.repoPath ?? group.repoPath ?? null,
+        branch: s.branch,
+        client: matched?.name ?? group.suggestedClient ?? "",
+        project: matched?.id ?? null,
+        status: s.suggestedStatus,
+        lastActive: s.lastActive,
+      }]);
+      onTracked?.();
+    } catch {
+      // keep row available to retry
+    } finally {
+      setTrackingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(s.claudeId);
+        return next;
+      });
+    }
+  };
 
   // its card carries the `parked` tag (set by /park) and is not done
   const isParked = (s: ClaudeSession) => {
@@ -277,27 +341,29 @@ export function AgentSessions(
     clearTimeout(allTimer.current);
     allTimer.current = setTimeout(() => setAllMsg(null), 2500);
   };
-  const row = (s: ClaudeSession, repoName: string, showRepo: boolean) => (
+  const row = (s: ClaudeSession, group: ClaudeGroup, showRepo: boolean) => (
     <SessionRow
       key={s.claudeId}
       s={s}
-      repoName={repoName}
-      repoColor={repoColor(repoName)}
+      repoName={group.repoName}
+      repoColor={repoColor(group.repoName)}
       showRepo={showRepo}
       card={cardFor(s)}
       term={inTrame[s.claudeId]}
       copied={s.claudeId in copiedAt}
+      tracking={trackingIds.has(s.claudeId)}
+      onTrack={() => void trackOne(s, group)}
       onCopied={() => markCopied(s.claudeId)}
       modePick={modePick}
       onResumed={onResumed}
       onOpenSession={onOpenSession}
-      onFilterRepo={() => toggleRepoFilter(repoName)}
+      onFilterRepo={() => toggleRepoFilter(group.repoName)}
       onFilterStatus={() => toggleStatusFilter(s.suggestedStatus)}
       onFilterSource={() => toggleSourceFilter(s.source)}
     />
   );
   const flat = (scan?.groups ?? [])
-    .flatMap((g) => g.sessions.filter((s) => isVisible(s, g.repoName)).map((s) => ({ s, repoName: g.repoName })))
+    .flatMap((g) => g.sessions.filter((s) => isVisible(s, g.repoName)).map((s) => ({ s, group: g })))
     .sort((a, b) => starFirst(a.s, b.s) || b.s.lastActive.localeCompare(a.s.lastActive));
 
   return (
@@ -316,7 +382,7 @@ export function AgentSessions(
           </button>
         ))}
         <div className="ml-1 flex flex-row rounded-[7px] bg-panel p-[3px]">
-          {(["all", "starred", "active", "paused", "parked", "archived"] as const).map((f) => (
+          {(["all", "starred", "active", "paused", "parked", "untracked", "archived"] as const).map((f) => (
             <button
               type="button"
               key={f}
@@ -330,14 +396,30 @@ export function AgentSessions(
                 ? "Sessions idle for more than 48 h"
                 : f === "parked"
                 ? "Sessions whose card is parked (tag:parked), to resume them"
+                : f === "untracked"
+                ? "Transcripts not linked to any Trame card"
                 : f === "archived"
                 ? "Archived sessions, hidden from Recent"
                 : undefined}
               className={`rounded-[5px] px-2.5 py-[3px] text-[11px] ${
-                statusFilter === f ? "bg-tab-active font-medium text-ink" : "text-ink-muted hover:text-ink-soft"
+                statusFilter === f
+                  ? f === "untracked"
+                    ? "bg-tab-active font-medium text-copper"
+                    : "bg-tab-active font-medium text-ink"
+                  : "text-ink-muted hover:text-ink-soft"
               }`}
             >
-              {f === "all" ? "all" : f === "starred" ? "★ starred" : f === "active" ? "current" : f === "paused" ? "past" : f}
+              {f === "all"
+                ? "all"
+                : f === "starred"
+                ? "★ starred"
+                : f === "active"
+                ? "current"
+                : f === "paused"
+                ? "past"
+                : f === "untracked" && untrackedCount > 0
+                ? `untracked (${untrackedCount})`
+                : f}
             </button>
           ))}
         </div>
@@ -414,14 +496,14 @@ export function AgentSessions(
                 </button>
                 <span className="min-w-0 truncate text-[10.5px] text-ink-muted">{g.repoPath}</span>
               </div>
-              {visible.map((s) => row(s, g.repoName, false))}
+              {visible.map((s) => row(s, g, false))}
             </div>
           );
         })}
         {scan && sortBy === "date" && (flat.length
           ? (
             <div className="flex shrink-0 flex-col gap-1 rounded-lg border border-line bg-well p-2.5">
-              {flat.map(({ s, repoName }) => row(s, repoName, true))}
+              {flat.map(({ s, group }) => row(s, group, true))}
             </div>
           )
           // no groups at all already says so above
