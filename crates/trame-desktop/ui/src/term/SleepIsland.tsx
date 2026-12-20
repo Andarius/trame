@@ -18,7 +18,7 @@ const named = (agent: string) => {
   return name.charAt(0).toUpperCase() + name.slice(1);
 };
 
-// a suspended agent's pane: its screen stays as it left it, framed, with a badge and a floating island; Enter resumes
+// a suspended agent's pane: its screen stays as it left it, dimmed and framed, with a badge and a floating island; Enter resumes
 export function SleepIsland({ id, since }: { id: string; since: number | null }) {
   const cwd = useTermDock().terms[id]?.cwd ?? null;
   const agent = useTermSessions().find((x) => x.term === id);
@@ -34,6 +34,7 @@ export function SleepIsland({ id, since }: { id: string; since: number | null })
   const resume = () => void resumeTerminal(id).then(() => setError(null), (e: Error) => setError(e.message));
   return (
     <>
+      <div id={`term-dim-${id}`} className="pointer-events-none absolute inset-0 bg-canvas/45" />
       <div className="pointer-events-none absolute inset-1 rounded-md border border-dashed border-chipline" />
       <span id={`term-sleeping-${id}`} className="pointer-events-none absolute right-3 top-2 flex flex-row items-center gap-1 rounded-full border border-chipline bg-panel px-2 py-0.5 text-[11px] text-ink-soft">
         <MoonIcon size={11} />
