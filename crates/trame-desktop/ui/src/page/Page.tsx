@@ -194,6 +194,7 @@ function Document({page: mountedPage, board, onRoute, onOpenSession, onChanged =
                 notesSlot={notesBlock}
                 onOpenPage={onOpenPage}
                 onOpenSession={onOpenSession}
+                onOpenBoard={(q) => onRoute("board?" + new URLSearchParams({ q, group: "none" }).toString())}
                 onChanged={onChanged}
                 onNewStory={newChild}
               />

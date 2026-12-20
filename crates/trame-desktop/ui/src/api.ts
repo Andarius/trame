@@ -234,10 +234,12 @@ export type ProjectWidgetId =
   | "notes-docs"
   | "graph"
   | "timeline"
+  | "time"
   | "insights.heatmap"
   | "insights.spend"
   | "insights.models"
-  | "insights.top-cards";
+  | "insights.top-cards"
+  | "insights.tags";
 export type ProjectViewConfig = {
   shell: ProjectShell;
   range: ProjectRange;
@@ -1181,7 +1183,8 @@ export type StatsRow = {
   prs: number;
   merged: number;
   reopened: number; // cards moved out of a done column
-  // this machine's split of `tokens` (zero on other devices' rows): output, cache reads, cache writes
+  // this machine's split of `tokens` (zero on other devices' rows): local input+output, output, cache reads, cache writes
+  local?: number;
   out: number;
   cached: number;
   written: number;
@@ -1209,7 +1212,7 @@ export const getStats = () =>
       cards: CardUsage[]; // this machine's transcripts, by the card they link to
       hours: { d: string; h: number; n: number }[]; // prompts per day and local hour
       closed: { s: string; p: string | null; d: string; days: number }[]; // closed cards and how long they were open
-      agent_time: { d: string; a: string; ms: number }[]; // agent time on cards, from presence
+      agent_time: { d: string; p?: string | null; a: string; ms: number }[]; // agent time on cards, from presence
       parallel: { d: string; peak: number; ms: number }[]; // most agents at once, and time with two or more
       sittings: Sitting[]; // estimated work on cards: worklog entries and agent joins clustered into sittings
       scan: { files: number; parsed: number; ms: number };

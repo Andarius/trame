@@ -12,8 +12,8 @@ import { Overview } from "./Overview";
 type Stats = Awaited<ReturnType<typeof getStats>>;
 const VIEWS = [{ value: "overview", label: "Overview", id: "time-view-overview" }, { value: "deep", label: "Deep dive", id: "time-view-deep" }] as const;
 
-export function TimeTab({ data, board, from, through, onOpenSession, width }: {
-  data: Stats; board: BoardData | null; from: string; through: string; onOpenSession: (id: string) => void; width: number;
+export function TimeTab({ data, board, from, through, onOpenSession, width, projectId }: {
+  data: Stats; board: BoardData | null; from: string; through: string; onOpenSession: (id: string) => void; width: number; projectId?: string;
 }) {
   const [view, setView] = usePreference<"overview" | "deep">("trame:insightsTimeView", "overview", (saved) => saved === "deep" ? "deep" : "overview");
   const [project, setProject] = usePreference<string>("trame:insightsTimeProject", "all", (saved) => saved);
@@ -45,7 +45,7 @@ export function TimeTab({ data, board, from, through, onOpenSession, width }: {
     return [...per].sort((x, y) => y[1] - x[1]).slice(0, 4).map(([id]) => id);
   }, [data, cards]);
   const options = [{ value: "all", label: "All" }, ...ranked.map((id) => ({ value: id, label: projects.get(id) ?? "Project" }))];
-  const chosen = options.some((o) => o.value === project) ? project : "all";
+  const chosen = projectId ?? (options.some((o) => o.value === project) ? project : "all");
   const model = useMemo(() => {
     const scoped = chosen === "all" ? cards : new Map([...cards].filter(([, c]) => c.project === chosen));
     return timeModel({ sittings: data.sittings, cards: scoped, tokens, from, through, main });
@@ -56,7 +56,7 @@ export function TimeTab({ data, board, from, through, onOpenSession, width }: {
     <div className="flex flex-col gap-4">
       <div className="flex flex-row flex-wrap items-center gap-2">
         <Seg options={[...VIEWS]} value={view} onChange={setView} />
-        {options.length > 2 && <Seg options={options} value={chosen} onChange={(p) => { setProject(p); setMain(null); }} />}
+        {!projectId && options.length > 2 && <Seg options={options} value={chosen} onChange={(p) => { setProject(p); setMain(null); }} />}
         {model.stories.length > 0 && <div className="flex flex-row items-center gap-1.5 text-[11.5px] text-ink-muted">
           <span>Main story</span>
           <Select value={model.main?.id ?? ""} onChange={setMain} className="w-[240px] rounded-md border border-chipline px-2 py-1 text-[11.5px] text-ink"

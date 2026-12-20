@@ -81,10 +81,12 @@ const PROJECT_WIDGETS: &[&str] = &[
     "notes-docs",
     "graph",
     "timeline",
+    "time",
     "insights.heatmap",
     "insights.spend",
     "insights.models",
     "insights.top-cards",
+    "insights.tags",
 ];
 
 fn normalize_project_slots(raw: &Value) -> Option<serde_json::Map<String, Value>> {

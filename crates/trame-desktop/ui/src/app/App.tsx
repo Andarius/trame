@@ -7,7 +7,7 @@ import type { HostRef } from "../reconciler";
 import { Page } from "../page/Page";
 import { ExpandIcon } from "../ui/icons";
 import { type ComponentProps, useCallback, useEffect, useMemo, useState, useRef } from "react";
-import { AgentSessions } from "../agents/AgentSessions";
+import { AgentSessions, type AgentSessionsFilter } from "../agents/AgentSessions";
 import { AgentView } from "../agents/AgentView";
 import { RecentSession } from "../agents/RecentSession";
 import { openInBrowser, resolveBoardView, type ClaudeSession, type Group } from "../api";
@@ -113,6 +113,7 @@ function Workspace() {
   const settingsId = view.startsWith("settings:plugin:") ? view.slice("settings:plugin:".length) : undefined;
   const bare = !!pluginId && !plugin?.column;
   const [termSel, setTermSel] = useState(reloaded?.termSel ?? "all");
+  const [agentsFilter, setAgentsFilter] = useState<AgentSessionsFilter | null>(null);
   const [recent, setRecent] = useState<ClaudeSession | null>(null);
   // the Bots view's selection: null for All bots, "new", "run:<id>", else a bot id
   const [botSel, setBotSel] = useState<string | null>(null);
@@ -235,6 +236,11 @@ function Workspace() {
   const openTerminals = useCallback((id: string) => {
     navigate("agents");
     setTermSel(id);
+  }, [navigate]);
+  const openUntracked = useCallback(() => {
+    setAgentsFilter((prev) => ({ status: "untracked", days: 30, seq: (prev?.seq ?? 0) + 1 }));
+    navigate("agents");
+    setTermSel("history");
   }, [navigate]);
   const showTerm = useCallback((id: string) => {
     navigate("agents");
@@ -531,6 +537,7 @@ function Workspace() {
             onProject={(id) => setProject((current) => (id === current ? null : id))}
             refresh={refresh}
             onOpenTerminals={openTerminals}
+            onOpenUntracked={openUntracked}
             section={section}
             onSection={setSection}
           />
@@ -585,7 +592,7 @@ function Workspace() {
                   </div>
                 </div>
               ))}
-              cover={scope && termHistory ? <AgentSessions board={board} onOpenSession={setOpen} onResumed={showTerm} />
+              cover={scope && termHistory ? <AgentSessions board={board} onOpenSession={setOpen} onResumed={showTerm} initialFilter={agentsFilter} onTracked={refresh} />
                 : scope && termRecent ? <RecentSession key={termRecent.claudeId} session={termRecent} board={board}
                     onOpenSession={setOpen} onResumed={showTerm} onAgent={(id) => setTermSel(`agent:${id}`)}
                     onLink={openTerminalLink} /> : undefined} />
