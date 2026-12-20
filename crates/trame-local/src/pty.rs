@@ -3099,6 +3099,9 @@ fn pi_files(dir: &Path) -> Vec<PiFile> {
         .flatten()
         .filter_map(|e| {
             let path = e.path();
+            if path.extension().is_none_or(|x| x != "jsonl") {
+                return None;
+            }
             let (stamp, id) = path.file_stem()?.to_str()?.rsplit_once('_')?;
             let created =
                 chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%dT%H-%M-%S-%3fZ").ok()?;
@@ -3115,7 +3118,6 @@ fn pi_files(dir: &Path) -> Vec<PiFile> {
                 id: id.to_owned(),
                 path: path.clone(),
             })
-            .filter(|_| path.extension().is_some_and(|x| x == "jsonl"))
         })
         .collect()
 }
