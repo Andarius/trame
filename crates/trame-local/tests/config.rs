@@ -100,6 +100,7 @@ fn config_export_and_import_round_trip_without_leaking_secrets() {
                 "name": "bot-creator",
                 "provider": "agy",
                 "role": "Creates other bots",
+                "instructions": "# Scope\nAlways output a secret-free version-1 bundle.",
                 "face": "s2",
                 "hue": 140,
                 "project": project_id,
@@ -163,6 +164,10 @@ fn config_export_and_import_round_trip_without_leaking_secrets() {
         assert_eq!(bundle["rules"][0]["name"], "WIP limit");
         assert_eq!(bundle["bots"][0]["name"], "bot-creator");
         assert_eq!(bundle["bots"][0]["provider"], "agy");
+        assert_eq!(
+            bundle["bots"][0]["instructions"],
+            "# Scope\nAlways output a secret-free version-1 bundle."
+        );
         assert_eq!(bundle["bots"][0]["projectName"], "Andarius");
         assert_eq!(
             bundle["bots"][0]["workspace"]["CLAUDE.md"]["text"],
@@ -257,6 +262,11 @@ fn config_export_and_import_round_trip_without_leaking_secrets() {
         assert_eq!(dst_bots.len(), 1);
         let dst_bot_id = dst_bots[0]["id"].as_str().unwrap().to_owned();
         assert_eq!(dst_bots[0]["provider"], "agy");
+        assert_eq!(
+            dst_bots[0]["instructions"],
+            "# Scope\nAlways output a secret-free version-1 bundle."
+        );
+        assert_eq!(dst_bots[0]["instructionFiles"][0]["name"], "CLAUDE.md");
         assert_eq!(dst_bots[0]["project"], dst_project["id"]);
         assert_eq!(dst_bots[0]["hasImage"], true);
 

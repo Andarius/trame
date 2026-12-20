@@ -439,6 +439,7 @@ alter table agent_bots add column if not exists face text;   -- style f, s, c or
 alter table agent_bots add column if not exists hue integer; -- 0-359; null = derived from the name
 alter table agent_bots add column if not exists sandbox boolean not null default false; -- runs start sandboxed or not at all
 alter table agent_bots add column if not exists project_id uuid; -- a project page; no FK, pages sync and may vanish
+alter table agent_bots add column if not exists instructions text; -- system prompt appended at run start, up to 32 KiB
 -- a bot's uploaded avatar (NOT synced)
 create table if not exists agent_bot_images (
   bot_id uuid primary key references agent_bots (id) on delete cascade,

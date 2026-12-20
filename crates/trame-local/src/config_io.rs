@@ -260,6 +260,7 @@ fn export_bundle(
             item.insert("effort".into(), json!(bot.effort));
             item.insert("slack".into(), json!(bot.slack));
             item.insert("role".into(), json!(bot.role));
+            item.insert("instructions".into(), json!(bot.instructions));
             item.insert("face".into(), json!(bot.face));
             item.insert("hue".into(), json!(bot.hue));
             item.insert("sandbox".into(), json!(bot.sandbox));
@@ -854,6 +855,9 @@ fn import_bundle(
             }
             if let Some(r) = entry.get("role") {
                 body.insert("role".into(), r.clone());
+            }
+            if let Some(i) = entry.get("instructions") {
+                body.insert("instructions".into(), i.clone());
             }
             if let Some(f) = entry.get("face") {
                 body.insert("face".into(), f.clone());

@@ -12,6 +12,13 @@ pub(crate) fn args(session: &str, launch: &Launch) -> Vec<String> {
     if let Some(model) = &launch.model {
         out.extend(["--model".into(), model.clone()]);
     }
+    if let Some(instructions) = launch
+        .instructions
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        out.extend(["--append-system-prompt".into(), instructions.to_owned()]);
+    }
     out
 }
 
@@ -126,5 +133,17 @@ mod tests {
         assert_eq!(models(&listed)[0]["value"], "openrouter/x/y");
         assert_eq!(set_model("openrouter/x/y").unwrap()["modelId"], "x/y");
         assert_eq!(set_model("bare"), None);
+        let argv = args(
+            "s1",
+            &Launch {
+                instructions: Some("Be brief.".into()),
+                ..Launch::default()
+            },
+        );
+        let pos = argv
+            .iter()
+            .position(|a| a == "--append-system-prompt")
+            .unwrap();
+        assert_eq!(argv[pos + 1], "Be brief.");
     }
 }

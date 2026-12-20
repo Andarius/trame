@@ -20,11 +20,14 @@ use crate::db::Db;
 const MAX_LIVE: usize = 4;
 const MAX_BOTS: i64 = 64;
 const COLUMNS: &str =
-    "id, name, provider, cwd, mode, model, effort, slack, hook, role, face, hue, sandbox, project_id,
+    "id, name, provider, cwd, mode, model, effort, slack, hook, role, face, hue, sandbox, project_id, instructions,
     exists (select 1 from agent_bot_images i where i.bot_id = agent_bots.id) as has_image,
     (select json_build_object('botUser', s.bot_user_id, 'botName', s.bot_user_name,
                               'teamName', s.team_name)
        from agent_bot_slack s where s.bot_id = agent_bots.id) as slack_app";
+/// Largest system prompt a bot may keep.
+const MAX_INSTRUCTIONS: usize = 32 << 10;
+const INSTRUCTION_FILES: &[&str] = &["CLAUDE.md", "AGENTS.md", "GEMINI.md"];
 /// A style letter (flat face, sprite, chip, blot) and a variant.
 const FACES: &[&str] = &[
     "f1", "f2", "f3", "f4", "s1", "s2", "s3", "s4", "c1", "c2", "c3", "c4", "b1", "b2", "b3", "b4",
@@ -53,6 +56,8 @@ pub(crate) struct Bot {
     pub hue: Option<i64>,
     /// the project page it works for
     pub project: Option<String>,
+    /// appended to the agent's built-in system prompt on every run
+    pub instructions: Option<String>,
     pub has_image: bool,
     /// its own Slack app, `{botUser, teamName}`, when it has one
     pub slack_app: Option<Value>,
@@ -77,7 +82,9 @@ impl Bot {
             "sandboxProblem":super::sandbox::ready(self.provider).err(),
             "live":load.live,"working":load.working,"waiting":load.waiting,
             "role":self.role,"face":self.face,"hue":self.hue.unwrap_or_else(|| name_hue(&self.name)),
-            "project":self.project,"hasImage":self.has_image,
+            "project":self.project,"instructions":self.instructions,
+            "instructionFiles":instruction_files(root, &self.id, self.cwd.as_deref()),
+            "hasImage":self.has_image,
             "slackApp":self.slack_app.as_ref().map(|a| json!({
                 "connected":true,"botUser":a["botUser"],"botName":a["botName"],"teamName":a["teamName"],
             })),
@@ -108,6 +115,7 @@ impl Bot {
             face: text("face"),
             hue: r["hue"].as_i64(),
             project: text("project_id"),
+            instructions: text("instructions").filter(|s| !s.trim().is_empty()),
             has_image: r["has_image"] == true,
             slack_app: Some(r["slack_app"].clone()).filter(Value::is_object),
         })
@@ -118,6 +126,7 @@ impl Bot {
             mode: self.mode.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
+            instructions: self.instructions.clone(),
             ..Launch::default()
         }
     }
@@ -141,6 +150,22 @@ pub(crate) fn name_hue(name: &str) -> i64 {
 
 pub(crate) fn valid_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok()
+}
+
+/// Existing disk instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) in the bot's working folder.
+fn instruction_files(root: &Path, id: &str, cwd: Option<&Path>) -> Vec<Value> {
+    let dir = match cwd {
+        Some(c) => c.to_path_buf(),
+        None => workspace(root, id),
+    };
+    INSTRUCTION_FILES
+        .iter()
+        .filter_map(|name| {
+            let meta = std::fs::metadata(dir.join(name)).ok()?;
+            meta.is_file()
+                .then(|| json!({"name": name, "bytes": meta.len()}))
+        })
+        .collect()
 }
 
 /// Where the runs of bot `id` work when it has no folder.
@@ -305,6 +330,16 @@ pub(crate) fn upsert(
         }
         Some(_) => return Err(invalid("a project is a project page id")),
     };
+    let instructions = match body.get("instructions") {
+        None => current.as_ref().and_then(|b| b.instructions.clone()),
+        Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() => None,
+        Some(Value::String(s)) if s.len() <= MAX_INSTRUCTIONS => Some(s.clone()),
+        Some(Value::String(_)) => {
+            return Err(invalid("instructions can be at most 32 KiB"));
+        }
+        Some(_) => return Err(invalid("instructions must be text")),
+    };
     let taken = db.query(
         "select 1 from agent_bots where name = $1 and id::text is distinct from $2",
         &[json!(name), json!(current.as_ref().map(|b| &b.id))],
@@ -325,14 +360,15 @@ pub(crate) fn upsert(
         json!(hue),
         json!(sandbox),
         json!(project),
+        json!(instructions),
     ];
     let rows = if let Some(bot) = &current {
         let rows = db.query(
             &format!(
                 "update agent_bots set name = $1, provider = $2, cwd = $3, mode = $4, model = $5,
                         effort = $6, slack = $7, role = $8, face = $9, hue = $10::int, sandbox = $11,
-                        project_id = $12::uuid
-                  where id = $13::uuid returning {COLUMNS}"
+                        project_id = $12::uuid, instructions = $13
+                  where id = $14::uuid returning {COLUMNS}"
             ),
             &[values.as_slice(), &[json!(bot.id)]].concat(),
         )?;
@@ -353,8 +389,8 @@ pub(crate) fn upsert(
         let rows = db.query(
             &format!(
                 "insert into agent_bots (name, provider, cwd, mode, model, effort, slack, role, face, hue, sandbox,
-                                         project_id, hook)
-                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::int, $11, $12::uuid, '') returning {COLUMNS}"
+                                         project_id, instructions, hook)
+                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::int, $11, $12::uuid, $13, '') returning {COLUMNS}"
             ),
             &values,
         )?;
@@ -521,12 +557,14 @@ pub(crate) fn start(
     }
     let cwd = folder(bot, root, overrides.cwd)?;
     let provider = overrides.provider.unwrap_or(bot.provider);
-    // the bot's model and effort are its own agent's; another agent starts on its defaults
+    // the bot's model and effort are its own agent's; another agent starts on its defaults,
+    // while the bot's instructions always follow
     let mut launch = if provider == bot.provider {
         bot.launch()
     } else {
         Launch {
             mode: Some("auto".into()),
+            instructions: bot.instructions.clone(),
             ..Launch::default()
         }
     };

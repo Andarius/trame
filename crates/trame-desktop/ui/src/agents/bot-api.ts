@@ -29,6 +29,8 @@ export type Bot = {
   face: Face | null; // a style letter and a variant; null: f1
   hue: number; // the backend derives one from the name when unset
   project: string | null; // the project page it is assigned; null: its folder's, if any
+  instructions: string | null; // system prompt appended to the agent's default prompt
+  instructionFiles?: { name: string; bytes: number }[];
   hasImage: boolean;
   slackApp: BotSlackApp | null; // its own Slack app, when it has one
 };
@@ -36,7 +38,7 @@ export type Bot = {
 export type Face = `${"f" | "s" | "c" | "b"}${1 | 2 | 3 | 4}`;
 export type BotInput =
   & Partial<Pick<Bot, "name" | "provider" | "cwd" | "mode" | "model" | "effort" | "slack" | "sandbox" | "face" | "project">>
-  & { role?: string; hue?: number | null };
+  & { role?: string; hue?: number | null; instructions?: string | null };
 export type BotHook = { url: string; token: string; header: string };
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
