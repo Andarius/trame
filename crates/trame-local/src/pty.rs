@@ -1837,7 +1837,7 @@ struct AgentSession {
     /// tokens its latest reply was written with (prompt, cached or not), Claude only
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<u64>,
-    /// the background job a `claude attach` shows: the daemon runs it, so the shell can't suspend or resume it
+    /// the background job a `claude attach` shows: the daemon runs it, the shell only shows it
     #[serde(skip_serializing_if = "Option::is_none")]
     job: Option<String>,
 }
@@ -2164,8 +2164,12 @@ fn claude_attach_job(p: &crate::diagnostics::Process) -> Option<&str> {
     }
     let at = p.args.iter().position(|a| a == "attach")?;
     let job = p.args.get(at + 1)?;
-    (!job.is_empty() && job.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
-        .then_some(job.as_str())
+    valid_job(job).then_some(job.as_str())
+}
+
+fn valid_job(job: &str) -> bool {
+    job.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && job.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 /// The session `file` of account `dirs[at]` names, with its model, context and follow-ups from the transcript.
@@ -2436,7 +2440,9 @@ pub(crate) async fn agent_in_shell(term: &str) -> Option<ShellAgent> {
     let r = running_in_shells()
         .await
         .into_iter()
-        .find(|r| r.term == term && matches!(r.agent, "claude" | "agy") && !r.asleep)?;
+        .find(|r| r.term == term && matches!(r.agent, "claude" | "agy") && !r.asleep)
+        // its daemon would keep writing to the conversation
+        .filter(|r| r.session.job.is_none())?;
     let cwd = i32::try_from(r.pid)
         .ok()
         .and_then(process_cwd)
@@ -2725,7 +2731,7 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
             model: None,
             account: None,
             context: None,
-            job: None,
+            job: agent.job.clone(),
         },
         asleep: true,
         suspended: agent.suspended,
@@ -3748,6 +3754,9 @@ struct SavedAgent {
     /// Gemini's flags picked at a restart, in place of the settings' default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agy: Option<AgyFlags>,
+    /// The background job a `claude attach` showed: it attaches again, a second `--resume` would write beside the daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    job: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -3797,10 +3806,6 @@ fn active_agent<'a>(
                     && i32::try_from(r.pid).is_ok_and(|pid| unsafe { libc::getpgid(pid) == group })
             })
     });
-    // an attached background session belongs to the daemon: stopping the client would not free it
-    if known.is_some_and(|r| r.session.job.is_some()) {
-        return None;
-    }
     let (pid, kind) = match osc {
         Some(record) => (u32::try_from(record.pid).ok()?, record.program()?),
         None => (known?.pid, known?.agent),
@@ -3817,6 +3822,7 @@ fn active_agent<'a>(
         suspended: false,
         osc: osc.map(ResumeRecord::capture),
         agy: (kind == "agy").then_some(agy).flatten(),
+        job: known.and_then(|r| r.session.job.clone()),
     };
     if saved.osc.is_none() && resume_command(&saved).is_none() {
         return None;
@@ -3978,10 +3984,14 @@ fn resume_command(agent: &SavedAgent) -> Option<String> {
         return None;
     }
     match agent.kind.as_str() {
-        "claude" => Some(format!(
-            "{}claude --resume {id}",
-            crate::claude_accounts::resume_prefix(id)
-        )),
+        "claude" => {
+            let account = crate::claude_accounts::resume_prefix(id);
+            match agent.job.as_deref() {
+                // also starts a job that stopped, after a reboot
+                Some(job) => valid_job(job).then(|| format!("{account}claude attach {job}")),
+                None => Some(format!("{account}claude --resume {id}")),
+            }
+        }
         "codex" => Some(format!("codex resume {id}")),
         "vibe" => Some(format!("vibe --resume {id}")),
         "agy" => Some(format!(
@@ -5706,6 +5716,7 @@ mod tests {
                 suspended: false,
                 osc: None,
                 agy: None,
+                job: None,
             }),
         };
         let plan = reopen_plan(
@@ -5730,6 +5741,7 @@ mod tests {
                 suspended: false,
                 osc: None,
                 agy: None,
+                job: None,
             })
         };
         let shell = |id: Option<&str>, agent: Option<SavedAgent>, card: Option<&str>| {
@@ -6006,8 +6018,27 @@ mod tests {
                 suspended: false,
                 osc: None,
                 agy: Some(flags),
+                job: None,
             };
             assert_eq!(resume_command(&agent), Some(want));
+        }
+        // an attached background session attaches again, never a second `--resume` beside the daemon
+        for (job, want) in [
+            (Some("7fb29671"), Some("claude attach 7fb29671")),
+            (Some("x; rm -rf ~"), None),
+            (Some("--help"), None),
+        ] {
+            let agent: SavedAgent =
+                serde_json::from_value(json!({"kind":"claude","session":id,"job":job})).unwrap();
+            assert_eq!(resume_command(&agent).as_deref(), want);
+            assert_eq!(
+                super::asleep_agent("t1", &agent)
+                    .unwrap()
+                    .session
+                    .job
+                    .as_deref(),
+                job
+            );
         }
         let saved: SavedAgent = serde_json::from_value(json!({
             "kind":"agy","session":id,"agy":{"sandbox":true,"skipPermissions":false}
@@ -6109,6 +6140,7 @@ mod tests {
             suspended: false,
             osc: None,
             agy: Some(flags),
+            job: None,
         });
         assert!(term.wake_blocking());
         assert_eq!(term.resume.lock().unwrap().agy, Some(flags));
@@ -6134,6 +6166,7 @@ mod tests {
             suspended: false,
             osc: None,
             agy: Some(flags),
+            job: None,
         });
         assert!(term.wake_blocking());
         assert!(within(&|| term.exited()));

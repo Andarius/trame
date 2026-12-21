@@ -34,6 +34,7 @@ export type TermSession = {
   model?: string | null; // its latest reply's model (`claude-opus-5-5`), Claude only
   context?: number; // tokens its latest reply was written with (prompt, cached or not), Claude only
   account?: string; // the config dir of its Claude account, when not the default
+  job?: string; // the background job its shell shows (`claude attach <job>`): Claude's own service runs it
   workers?: Worker[]; // headless runs it started (`codex exec`)
   asleep?: boolean; // suspended or restored at launch: Enter in its tab, or Resume, wakes it
   suspended?: boolean; // asleep because the user suspended it to free memory
