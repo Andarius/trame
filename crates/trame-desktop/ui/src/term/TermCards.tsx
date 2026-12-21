@@ -24,6 +24,7 @@ import { AgentIcon, appConfirm, EntityIcon, MenuRow, Popover, PresenceDot, SECTI
 import { BOOL_CODEC, enumCodec, SET_CODEC, useLocalStorage } from "./preferences";
 import { AdviceCard, ChildCard, ForkCard, SubagentCard, useChildHover, WorkerCard } from "./ChildCard";
 import { LinkCardDialog } from "./LinkCardDialog";
+import { type RemoteAgent, useFleet } from "./fleet";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { RestartAgy } from "./RestartAgy";
 import { RelayAwaiting, RelayPeers } from "./RelayLines";
@@ -184,7 +185,7 @@ export function TermCards(
   const nav = useRef<HostRef>(null);
   const hover = useChildHover();
   const cards = new Map<string, () => React.ReactNode>();
-  const fleet = usePolledItems(termFleet, FLEET_POLL_MS);
+  const fleet = useFleet();
   // each agent's /fork jobs, /advices runs and subagents (polled with the Runs tool window)
   const runs = runsBySession(usePolledRuns(shellSessions.filter((x) => x.agent === "claude").map((x) => x.id)), shellSessions);
   // a fork attached in a shell is listed under the agent it was forked from, when that one runs in a shell too
@@ -1440,62 +1441,6 @@ const runSession = (r: RunSummary): TermSession => ({
   account: r.account ?? undefined,
 });
 const runInfo = (r: RunSummary): TermInfo => ({ id: `${RUN}${r.id}`, title: r.cwd.split("/").pop() || r.cwd, cwd: r.cwd, card: null, project: null, exited: false });
-
-const FLEET_POLL_MS = 5_000;
-type RemoteAgent = {
-  id: string;
-  // "run": an Agent View run; absent: an agent in a shell
-  kind?: "run";
-  agent?: string;
-  name?: string;
-  title?: string;
-  waiting?: string;
-  card?: string;
-  project?: string;
-  busy?: boolean;
-  done?: boolean;
-  asleep?: boolean;
-};
-type Device = { device: string; label: string; kind?: "laptop" | "desktop" | "server"; at: number; agents: RemoteAgent[] };
-let fleetUnavailable = false;
-async function termFleet(): Promise<Device[] | null> {
-  if (fleetUnavailable) return null;
-  const response = await fetch("/api/fleet");
-  if (response.status === 404) {
-    // The pinned backend predates the fleet route.
-    fleetUnavailable = true;
-    return null;
-  }
-  if (!response.ok) throw new Error(`fleet: ${response.status}`);
-  const devices: unknown = await response.json();
-  return Array.isArray(devices) ? devices : [];
-}
-
-function usePolledItems<T>(load: () => Promise<T[] | null>, interval: number, enabled = true) {
-  const [items, setItems] = useState<T[]>([]);
-  useEffect(() => {
-    if (!enabled) {
-      setItems((previous) => previous.length ? [] : previous);
-      return;
-    }
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      try {
-        const next = await load();
-        if (next === null) return;
-        if (active) {
-          const key = JSON.stringify(next);
-          setItems((previous) => JSON.stringify(previous) === key ? previous : next);
-        }
-      } catch { /* Keep the previous list until the next poll. */ }
-      if (active) timer = setTimeout(poll, interval);
-    };
-    void poll();
-    return () => { active = false; clearTimeout(timer); };
-  }, [load, interval, enabled]);
-  return items;
-}
 
 // the shell each fork was attached in from here, by job
 const attached = new Map<string, string>();

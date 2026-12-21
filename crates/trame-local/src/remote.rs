@@ -1,3 +1,6 @@
+mod folders;
+mod rpc;
+
 use crate::{
     agent::{
         CLOSE_AUTH, CLOSE_GONE,
@@ -5,7 +8,15 @@ use crate::{
     },
     sync::Sync,
 };
-use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use axum::{
+    body::{Body, to_bytes},
+    extract::{
+        FromRequest as _,
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
+    },
+    http::{Method, Request},
+    response::{IntoResponse as _, Response},
+};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -16,6 +27,7 @@ use tokio::{sync::mpsc, task::AbortHandle};
 
 // Watching and driving an Agent View run on another machine, through the hub's socket: as the target
 // this machine serves its runs' frames and takes their commands, as the viewer it relays both.
+// `rpc` starts new ones, in the folders `folders` allows.
 const QUEUE: usize = 256;
 const MAX_SERVED: usize = 16;
 // a remote snapshot keeps the latest items only: the rest stay in the transcript
@@ -56,8 +68,13 @@ pub fn mode(raw: &Value) -> &'static str {
     }
 }
 
-fn allowed(sync: &Sync) -> &'static str {
+pub(crate) fn allowed(sync: &Sync) -> &'static str {
     mode(&crate::settings::read(&sync.settings)["remoteControl"])
+}
+
+/// Whether agents other machines start here run sandboxed: settings' `remoteSandbox`.
+fn sandboxed(sync: &Sync) -> bool {
+    crate::settings::read(&sync.settings)["remoteSandbox"] == true
 }
 
 fn hub_send(message: &Value) -> bool {
@@ -97,17 +114,24 @@ pub fn changed() {
 fn disconnected() {
     *HUB.lock().unwrap() = None;
     SERVED.lock().unwrap().clear();
+    rpc::disconnected();
     // dropping a viewer's sender ends its window's socket, which then reconnects
     VIEWERS.lock().unwrap().clear();
 }
 
-/// Handles one `stream.*` message the hub sent this machine.
+/// Handles one `stream.*` or `rpc.*` message the hub sent this machine.
 pub fn handle(sync: &Sync, message: &Value) {
+    if message["type"]
+        .as_str()
+        .is_some_and(|t| t.starts_with("rpc."))
+    {
+        return rpc::handle(sync, message);
+    }
     let Some(stream) = message["streamId"].as_str() else {
         return;
     };
     match message["type"].as_str() {
-        Some("stream.open") => serve(sync, stream, message),
+        Some("stream.open") => open(sync, stream, message),
         Some("stream.cmd") => command(sync, stream, &message["cmd"]),
         Some("stream.frame") => {
             let viewer = VIEWERS.lock().unwrap().get(stream).cloned();
@@ -167,7 +191,7 @@ fn claim(allowed: &str, role: Option<&str>) -> (bool, Claim) {
 }
 
 /// The target side: attach to the run and push its frames until the stream closes.
-fn serve(sync: &Sync, stream: &str, message: &Value) {
+fn open(sync: &Sync, stream: &str, message: &Value) {
     let allowed = allowed(sync);
     if allowed == "off" {
         hub_send(&closed(stream, OFF));
@@ -288,8 +312,50 @@ fn command(sync: &Sync, stream: &str, cmd: &Value) {
     });
 }
 
+pub fn owns(path: &str) -> bool {
+    path.starts_with("/api/remote/")
+}
+
+/// `/api/remote/<node>`: what an agent may be started with there; `/runs` starts one; `/runs/<id>/ws` opens one.
+pub async fn serve(req: Request<Body>) -> Response {
+    use crate::routes::json_response;
+    let path = req.uri().path().to_owned();
+    if let Some((node, id)) = ws_path(&path) {
+        return match WebSocketUpgrade::from_request(req, &()).await {
+            Ok(upgrade) => upgrade.on_upgrade(move |ws| watch(ws, node, id)),
+            Err(e) => e.into_response(),
+        };
+    }
+    let token = req.headers().get(crate::pty::TOKEN_HEADER);
+    if token.and_then(|v| v.to_str().ok()) != Some(crate::pty::token()) {
+        return json_response(401, json!({"error":"terminal token required"}));
+    }
+    let method = req.method().clone();
+    let parts: Vec<&str> = path.split('/').collect();
+    let answer = match (method, parts.as_slice()) {
+        (Method::GET, ["", "api", "remote", node]) => {
+            rpc::call(node, "machine.info", "", Value::Null).await
+        }
+        (Method::POST, ["", "api", "remote", node, "runs"]) => {
+            let Ok(raw) = to_bytes(req.into_body(), 64 << 10).await else {
+                return json_response(413, json!({"error":"body too large"}));
+            };
+            let body: Value = serde_json::from_slice(&raw).unwrap_or_default();
+            let Some(cmd) = body["cmdId"].as_str() else {
+                return json_response(400, json!({"error":"cmdId required"}));
+            };
+            rpc::call(node, "run.start", cmd, body.clone()).await
+        }
+        _ => return json_response(404, json!({"error":"not found"})),
+    };
+    match answer {
+        Ok(result) => json_response(200, result),
+        Err(error) => json_response(502, json!({"error":error})),
+    }
+}
+
 /// `/api/remote/<node>/runs/<id>/ws` → (node, run id).
-pub fn ws_path(path: &str) -> Option<(String, String)> {
+fn ws_path(path: &str) -> Option<(String, String)> {
     let rest = path.strip_prefix("/api/remote/")?;
     let mut parts = rest.split('/');
     let (node, runs, id, ws) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
@@ -307,7 +373,7 @@ async fn close_with(ws: &mut WebSocket, code: u16, reason: &str) {
 }
 
 /// The viewer side: the same protocol as a local run's socket; the target decides what it may do.
-pub async fn watch(mut ws: WebSocket, node: String, run: String) {
+async fn watch(mut ws: WebSocket, node: String, run: String) {
     let first = tokio::time::timeout(Duration::from_secs(5), ws.recv()).await;
     let hello = match first {
         Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<Value>(&text).ok(),
@@ -324,7 +390,7 @@ pub async fn watch(mut ws: WebSocket, node: String, run: String) {
     if !hub_send(&open) {
         VIEWERS.lock().unwrap().remove(&stream);
         // not GONE: the window retries once the hub is back
-        return close_with(&mut ws, 1013, "not connected to the hub").await;
+        return close_with(&mut ws, 1013, rpc::NO_HUB).await;
     }
     loop {
         tokio::select! {
@@ -351,7 +417,7 @@ pub async fn watch(mut ws: WebSocket, node: String, run: String) {
                     if msg["type"] == "command"
                         && !hub_send(&json!({"type":"stream.cmd","streamId":stream,"cmd":msg}))
                     {
-                        let reply = json!({"type":"reply","commandId":msg["commandId"],"accepted":false,"reason":"not connected to the hub"});
+                        let reply = json!({"type":"reply","commandId":msg["commandId"],"accepted":false,"reason":rpc::NO_HUB});
                         if ws.send(Message::Text(reply.to_string().into())).await.is_err() {
                             break;
                         }

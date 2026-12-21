@@ -125,6 +125,16 @@ async fn answer(
                 None => true,
             }
         }
+        // and so are calls to another of the user's machines
+        Some(kind) if kind.starts_with("rpc.") => {
+            if !member {
+                return true;
+            }
+            match hub.realtime.streams.call(node, &message) {
+                Some(reply) => send(socket, Message::Text(reply.to_string().into())).await,
+                None => true,
+            }
+        }
         Some("ping") => send(socket, Message::Text("{\"type\":\"pong\"}".into())).await,
         // a client back from a gap catches up with one nudge
         Some("hello") => {

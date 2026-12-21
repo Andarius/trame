@@ -10,7 +10,9 @@ import { type BoardData, type ProjectAgent, projectAgents, saveProjectAgent } fr
 import type { HostRef } from "../reconciler";
 import { GitBranch as BranchIcon, Terminal as TerminalIcon } from "lucide-react";
 import { AgentIcon, EntityIcon, Modal, SECTION_LABEL, timeAgo } from "./controls";
+import { useFleet } from "./fleet";
 import { useLocalStorage } from "./preferences";
+import { MachineChips, RemoteStart } from "./RemoteStart";
 import { agentCmd } from "./resume";
 import { cachedScan, useScan } from "../agents/scan";
 import { repoOf, topic } from "../agents/RecentList";
@@ -83,6 +85,11 @@ export function NewTerminalDialog(
     share(project, command);
   };
   const [error, setError] = useState<string | null>(null);
+  // another machine the agent runs on, when one allows it and the agent view can show it here
+  const fleet = useFleet();
+  const [node, setNode] = useState<string | null>(null);
+  const machine = fleet.find((d) => d.device === node && d.control === "control") ?? null;
+  const elsewhere = !!onAgent && fleet.some((d) => d.control === "control" || d.control === "observe");
   const [opening, setOpening] = useState(false);
   const [picking, setPicking] = useState(false);
   // the folder last opened per project ("" = none), preselected the next time
@@ -316,105 +323,125 @@ export function NewTerminalDialog(
     </button>
   );
 
+  const projects = (
+    <div className="flex flex-col gap-1.5">
+      <div className={SECTION_LABEL}>PROJECT</div>
+      <div className="flex flex-row flex-wrap gap-1.5">
+        {projectChip(null, "None", null)}
+        {(board?.projects ?? []).map((p) =>
+          projectChip(p.id, p.name, p.icon ? <EntityIcon icon={p.icon} size={14} /> : null)
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <Modal label="New terminal" width={480} onClose={() => { if (!opening && !picking) onClose(); }}>
       <div className="flex flex-col gap-4 p-1">
         <span className="text-[15px] font-semibold">New terminal</span>
         {/* on top: below the folder and resume lists it falls out of view */}
         {error && <span className="text-[11.5px] text-blocked">{error}</span>}
-        <div className="flex flex-col gap-1.5">
-          <div className={SECTION_LABEL}>RUN</div>
-          <div className="flex flex-row flex-wrap gap-1.5">
-            {chip(SHELL, "Shell", <span className="text-ink-muted"><TerminalIcon size={14} /></span>)}
-            {availableAgents?.map((a) =>
-              chip(
-                a.command,
-                a.label,
-                <AccountDot dir={a.account}><AgentIcon a={{ harness: a.agentProvider ?? a.command, icon: null }} /></AccountDot>,
-                <AccountTag dir={a.account} />,
-              )
-            )}
-            {agents === null && <span className="px-1 py-1 text-[11px] text-ink-faint">looking for agents…</span>}
-          </div>
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <div className={SECTION_LABEL}>PROJECT</div>
-          <div className="flex flex-row flex-wrap gap-1.5">
-            {projectChip(null, "None", null)}
-            {(board?.projects ?? []).map((p) =>
-              projectChip(p.id, p.name, p.icon ? <EntityIcon icon={p.icon} size={14} /> : null)
-            )}
-          </div>
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <div className="flex flex-row items-center gap-2">
-            <div className={SECTION_LABEL}>IN</div>
-            <input
-              autoFocus
-              value={query}
-              onChange={(e) => (setQuery(e.target.value), setCursor(null))}
-              placeholder="type to search repos and sessions…"
-              aria-label="Search repos and sessions"
-              className="min-w-0 flex-1 rounded-md border border-line bg-transparent px-2 py-1 text-[12px] text-ink outline-none placeholder:text-ink-faint focus:border-copper/50"
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  if (opening || picking) return;
-                  acts[enterAt]?.();
-                } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                  e.preventDefault();
-                  const step = e.key === "ArrowDown" ? 1 : -1;
-                  // from the ↵ row on the first press
-                  setCursor((previous) => ((previous ?? enterAt) + step + acts.length) % acts.length);
-                }
-              }}
-            />
-          </div>
-          <div className="flex max-h-[320px] flex-col overflow-y-auto">
-            {query.trim() && found.length === 0 && <span className="px-2 py-1.5 text-[12px] text-ink-faint">{resumable.length ? "No repo matches — sessions below." : "No repo or session matches."}</span>}
-            {choices.map(({ key, label, act, icon, metadata, pill, folder }, i) => (
-              <Fragment key={key}>
-                {key === "other" && i > 0 && <div className="my-1 h-px bg-line" />}
-                <button id={key === "term-open-here" ? key : undefined} type="button" title={folder}
-                  ref={(el) => { buttons.current[i] = el; if (i === cursor) cursorRef.current = el; }} disabled={opening || picking}
-                  className={`${choice} ${rowState(i)}`} onClick={act}
-                  onKeyDown={(e) => {
-                    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-                    e.preventDefault();
-                    buttons.current[(i + (e.key === "ArrowDown" ? 1 : -1) + acts.length) % acts.length]?.focus();
-                  }}>
-                  {icon}
-                  <span className={metadata ? "min-w-0 truncate" : "min-w-0 flex-1 truncate"}>{label}</span>
-                  {pill && <span className="shrink-0 rounded border border-copper/40 px-1 text-[10.5px] text-copper">{pill}</span>}
-                  {i === lastAt && <span className="shrink-0 rounded border border-chipline px-1 text-[10.5px] text-ink-muted">last</span>}
-                  {metadata && <span className="ml-auto max-w-[45%] truncate text-[11px] text-ink-faint">{metadata}</span>}
-                  {i === enterAt && (
-                    <span className={`shrink-0 rounded border px-1 font-mono text-[10px] ${i === cursor ? "border-copper/40 text-copper" : "border-line bg-well text-ink-muted"}`}>↵</span>
-                  )}
-                </button>
-              </Fragment>
-            ))}
-          </div>
-        </div>
-        {resumable.length > 0 && (
-          <div className="flex flex-col gap-1.5">
-            <div className={SECTION_LABEL}>{needle ? "RESUME · MATCHES" : "RESUME"}</div>
-            <div className="flex flex-col">
-              {resumable.map((x, j) => (
-                <button key={x.claudeId} type="button" disabled={opening || picking} className={`${choice} ${rowState(choices.length + j)}`} title={x.repoPath ?? undefined} onClick={() => void resume(x)}
-                  ref={(el) => { buttons.current[choices.length + j] = el; if (choices.length + j === cursor) cursorRef.current = el; }}>
-                  <AccountDot dir={x.account}><AgentIcon a={{ harness: x.source, icon: null }} /></AccountDot>
-                  <span className="min-w-0 flex-1 truncate">{topic(x)}</span>
-                  {needle && repoOf(x) && <span className="max-w-[25%] shrink-0 truncate text-[11px] text-ink-muted">{repoOf(x)}</span>}
-                  {x.branch && <span className="max-w-[30%] truncate text-[11px] text-ink-faint">{x.branch}</span>}
-                  <span className="shrink-0 text-[11px] text-ink-faint">{timeAgo(x.lastActive)}</span>
-                  {choices.length + j === enterAt && (
-                    <span className={`shrink-0 rounded border px-1 font-mono text-[10px] ${choices.length + j === cursor ? "border-copper/40 text-copper" : "border-line bg-well text-ink-muted"}`}>↵</span>
-                  )}
-                </button>
-              ))}
+        {elsewhere && <MachineChips fleet={fleet} node={machine?.device ?? null} onPick={setNode} />}
+        {machine && onAgent ? (
+          <RemoteStart
+            device={machine}
+            repos={board?.projects.find((p) => p.id === project)?.repos ?? []}
+            names={new Map((board?.projects ?? []).flatMap((p) => (p.repos ?? []).map((r) => [r.remote, r.name])))}
+            projects={projects}
+            onStarted={(r) => {
+              onAgent(r);
+              onClose();
+            }}
+          />
+        ) : (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <div className={SECTION_LABEL}>RUN</div>
+              <div className="flex flex-row flex-wrap gap-1.5">
+                {chip(SHELL, "Shell", <span className="text-ink-muted"><TerminalIcon size={14} /></span>)}
+                {availableAgents?.map((a) =>
+                  chip(
+                    a.command,
+                    a.label,
+                    <AccountDot dir={a.account}><AgentIcon a={{ harness: a.agentProvider ?? a.command, icon: null }} /></AccountDot>,
+                    <AccountTag dir={a.account} />,
+                  )
+                )}
+                {agents === null && <span className="px-1 py-1 text-[11px] text-ink-faint">looking for agents…</span>}
+              </div>
             </div>
-          </div>
+            {projects}
+            <div className="flex flex-col gap-1.5">
+              <div className="flex flex-row items-center gap-2">
+                <div className={SECTION_LABEL}>IN</div>
+                <input
+                  autoFocus
+                  value={query}
+                  onChange={(e) => (setQuery(e.target.value), setCursor(null))}
+                  placeholder="type to search repos and sessions…"
+                  aria-label="Search repos and sessions"
+                  className="min-w-0 flex-1 rounded-md border border-line bg-transparent px-2 py-1 text-[12px] text-ink outline-none placeholder:text-ink-faint focus:border-copper/50"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      if (opening || picking) return;
+                      acts[enterAt]?.();
+                    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                      e.preventDefault();
+                      const step = e.key === "ArrowDown" ? 1 : -1;
+                      // from the ↵ row on the first press
+                      setCursor((previous) => ((previous ?? enterAt) + step + acts.length) % acts.length);
+                    }
+                  }}
+                />
+              </div>
+              <div className="flex max-h-[320px] flex-col overflow-y-auto">
+                {query.trim() && found.length === 0 && <span className="px-2 py-1.5 text-[12px] text-ink-faint">{resumable.length ? "No repo matches — sessions below." : "No repo or session matches."}</span>}
+                {choices.map(({ key, label, act, icon, metadata, pill, folder }, i) => (
+                  <Fragment key={key}>
+                    {key === "other" && i > 0 && <div className="my-1 h-px bg-line" />}
+                    <button id={key === "term-open-here" ? key : undefined} type="button" title={folder}
+                      ref={(el) => { buttons.current[i] = el; if (i === cursor) cursorRef.current = el; }} disabled={opening || picking}
+                      className={`${choice} ${rowState(i)}`} onClick={act}
+                      onKeyDown={(e) => {
+                        if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+                        e.preventDefault();
+                        buttons.current[(i + (e.key === "ArrowDown" ? 1 : -1) + acts.length) % acts.length]?.focus();
+                      }}>
+                      {icon}
+                      <span className={metadata ? "min-w-0 truncate" : "min-w-0 flex-1 truncate"}>{label}</span>
+                      {pill && <span className="shrink-0 rounded border border-copper/40 px-1 text-[10.5px] text-copper">{pill}</span>}
+                      {i === lastAt && <span className="shrink-0 rounded border border-chipline px-1 text-[10.5px] text-ink-muted">last</span>}
+                      {metadata && <span className="ml-auto max-w-[45%] truncate text-[11px] text-ink-faint">{metadata}</span>}
+                      {i === enterAt && (
+                        <span className={`shrink-0 rounded border px-1 font-mono text-[10px] ${i === cursor ? "border-copper/40 text-copper" : "border-line bg-well text-ink-muted"}`}>↵</span>
+                      )}
+                    </button>
+                  </Fragment>
+                ))}
+              </div>
+            </div>
+            {resumable.length > 0 && (
+              <div className="flex flex-col gap-1.5">
+                <div className={SECTION_LABEL}>{needle ? "RESUME · MATCHES" : "RESUME"}</div>
+                <div className="flex flex-col">
+                  {resumable.map((x, j) => (
+                    <button key={x.claudeId} type="button" disabled={opening || picking} className={`${choice} ${rowState(choices.length + j)}`} title={x.repoPath ?? undefined} onClick={() => void resume(x)}
+                      ref={(el) => { buttons.current[choices.length + j] = el; if (choices.length + j === cursor) cursorRef.current = el; }}>
+                      <AccountDot dir={x.account}><AgentIcon a={{ harness: x.source, icon: null }} /></AccountDot>
+                      <span className="min-w-0 flex-1 truncate">{topic(x)}</span>
+                      {needle && repoOf(x) && <span className="max-w-[25%] shrink-0 truncate text-[11px] text-ink-muted">{repoOf(x)}</span>}
+                      {x.branch && <span className="max-w-[30%] truncate text-[11px] text-ink-faint">{x.branch}</span>}
+                      <span className="shrink-0 text-[11px] text-ink-faint">{timeAgo(x.lastActive)}</span>
+                      {choices.length + j === enterAt && (
+                        <span className={`shrink-0 rounded border px-1 font-mono text-[10px] ${choices.length + j === cursor ? "border-copper/40 text-copper" : "border-line bg-well text-ink-muted"}`}>↵</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
     </Modal>

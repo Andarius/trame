@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CLOSE_AUTH, CLOSE_GONE, termToken } from "../term/term-api";
 import { enumCodec, useLocalStorage } from "../term/preferences";
 import { PendingCommands } from "./pending-commands";
+import type { MachineInfo } from "./remote-start";
 import { applyEvent, type P, type Provider, type Reply, type RunState, type RunSummary } from "./agent-run-state";
 
 export * from "./agent-run-state";
@@ -27,6 +28,10 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const listRuns = () => call<RunSummary[]>("/api/agent/runs");
 export const startRun = (body: { cwd: string; resume?: string; mode?: string; provider?: Provider; account?: string }) =>
   call<RunSummary>("/api/agent/runs", { method: "POST", body: JSON.stringify(body) });
+export const machineInfo = (node: string) => call<MachineInfo>(`/api/remote/${encodeURIComponent(node)}`);
+// the same `cmdId` on a retry never starts a second agent
+export const startRemoteRun = (node: string, body: { cmdId: string; cwd: string; provider: string; account?: string }) =>
+  call<RunSummary>(`/api/remote/${encodeURIComponent(node)}/runs`, { method: "POST", body: JSON.stringify(body) });
 export const restartRun = (id: string) => call<{ ok: boolean }>(`/api/agent/runs/${id}/restart`, { method: "POST" });
 // an idle run continues in a Trame shell, and an idle shell's Claude in the agent view
 export const runToTerminal = (id: string) => call<{ term: string }>(`/api/agent/runs/${id}/handoff`, { method: "POST" });
@@ -67,7 +72,7 @@ export type RunView = {
 
 // Hermes has no crypto.randomUUID; a command id only has to be unique per socket
 let commands = 0;
-const commandId = () => `${Date.now().toString(36)}-${(++commands).toString(36)}-${Math.random().toString(36).slice(2)}`;
+export const commandId = () => `${Date.now().toString(36)}-${(++commands).toString(36)}-${Math.random().toString(36).slice(2)}`;
 
 // a remote command this old is given up on rather than sent again
 const ANSWER_LIMIT = 15_000;

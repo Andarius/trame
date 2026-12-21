@@ -202,7 +202,7 @@ pub(crate) fn ready(provider: Provider) -> Result<(), &'static str> {
     host(provider, &provider.bin()).map(|_| ())
 }
 
-fn host_home() -> Option<PathBuf> {
+pub(crate) fn host_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|h| h.is_absolute())
@@ -222,7 +222,7 @@ fn folder(sandbox: &Sandbox, cwd: &Path, home: &Path) -> Result<(PathBuf, bool),
 }
 
 /// A folder the user chose for a sandboxed bot, refused unless it is a real project folder.
-fn chosen(root: &Path, cwd: &Path, home: &Path) -> Result<PathBuf, &'static str> {
+pub(crate) fn chosen(root: &Path, cwd: &Path, home: &Path) -> Result<PathBuf, &'static str> {
     let real = cwd
         .canonicalize()
         .map_err(|_| "the run's folder no longer exists")?;

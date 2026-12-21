@@ -308,6 +308,8 @@ export type Settings = {
   agyMode?: AgyMode; // default Gemini flags: none, --sandbox --mode auto, or --sandbox --dangerously-skip-permissions
   agySandboxSkipPermissions?: boolean; // legacy mirror of agyMode === "skip"
   remoteControl?: RemoteControl; // what this user's other machines may do with this machine's runs
+  remoteAllowedRoots?: string[]; // folders they may start agents in, besides the projects' checkouts
+  remoteSandbox?: boolean; // agents they start run sandboxed
   boardViews: BoardView[]; // saved session queries, this machine only
   projectViews?: ProjectViewsSettings; // configurable project page layouts + per-project overrides
 };
@@ -409,6 +411,8 @@ export const patchSettings = (
     agyMode?: AgyMode;
     agySandboxSkipPermissions?: boolean;
     remoteControl?: RemoteControl;
+    remoteAllowedRoots?: string[];
+    remoteSandbox?: boolean;
     boardViews?: BoardView[];
     projectViews?: ProjectViewsSettings;
   },

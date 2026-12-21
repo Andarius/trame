@@ -265,8 +265,8 @@ either→S→other   { type: "stream.close", streamId, reason }
   frames, names the machine that holds it, or is null for a window on the run's own machine.
 - Commands are the local socket's (`prompt`, `answer`, `interrupt`, `stop`, `setMode`, `setModel`, `setEffort`),
   plus `restart`, which resumes a stopped run. `setMode` never switches a remote run to a mode that approves
-  everything (`yolo`, `auto-approve`…): that is chosen on its own machine. A prompt sent from another machine carries its name in the
-  transcript; the agent isn't told.
+  everything (`yolo`, `auto-approve`…): that is chosen on its own machine. A prompt sent from another machine
+  carries its name in the transcript; the agent isn't told.
 - A command runs once: sent again under the same `commandId`, it gets its first answer. The window sends an
   unanswered command again when it reattaches, and gives up 15 s after it was first sent.
 - A remote snapshot keeps the latest 100 items; the rest count in `droppedItems`.
@@ -274,6 +274,48 @@ either→S→other   { type: "stream.close", streamId, reason }
   reattaches from a snapshot. A viewer holds at most 16 streams, a target serves at most 16.
 - A machine that disconnects closes its streams on the other side (`machine offline`); nothing is queued
   for a machine that is away.
+
+### Starting an agent on another machine
+
+The New terminal dialog's **On** row lists the user's other machines from the fleet push, which carries each
+machine's `control` setting. Picking one asks it what it offers, then starts the agent there and opens it here.
+The app's routes need the terminal token (`x-trame-term`):
+
+| Route | Answer |
+|---|---|
+| `GET /api/remote/<machine>` | `{ agents: [{ provider, label, account, refused }], folders: [{ path, remote, main? }], sandboxed }`; `main` is set on a worktree |
+| `POST /api/remote/<machine>/runs` `{ cmdId, cwd, provider?, mode?, model?, effort?, account? }` | the run, as `POST /api/agent/runs` returns it |
+
+A refusal is a `502` with `{ error }`. Both travel as one call over the hub sockets:
+
+```text
+caller→S→target  { type: "rpc.req", reqId, to, cmdId, op, params }   // op: machine.info, run.start; S adds "from"
+target→S→caller  { type: "rpc.res", reqId, result }                  // or error
+```
+
+- The hub answers `machine offline` at once for a machine that is away, belongs to another user, or leaves
+  before it answered. A machine has at most 16 unanswered calls; the app gives up on one after 20 s.
+- The target starts agents only under `remoteControl: "control"`, and only in a checkout of a project's repo, a
+  worktree of one, or anywhere inside a folder of `remoteAllowedRoots`. Symbolic links are resolved first. It
+  always refuses the home itself, a hidden folder of the home, a folder outside the home, and Trame's data.
+- An agent started this way runs in the real folder and asks for approvals like one started on that machine. A
+  mode that approves everything is refused, and Gemini's `skip` launch mode becomes `auto`.
+- `remoteSandbox: true` runs these agents in the bots' sandbox instead (Linux, Claude and Codex): the folder is
+  read-only for them. A machine that can't sandbox refuses the start.
+- The target keeps the result of a `cmdId` for 5 minutes: a retry returns the first run. A failed start is not
+  kept, so a retry tries again.
+
+#### A machine without a window
+
+`hub/deploy-node.sh` installs the headless app on a Linux x86_64 server as the systemd user service `trame-node`:
+
+```bash
+hub/deploy-node.sh <ssh-host> --allow-control --root '~/Projects'
+```
+
+It is a device of its own, with its data in `~/.local/share/trame-node`. The agents' CLIs must be installed and
+logged in there. Claude's interactive login expires: `claude setup-token` prints a long-lived token, to set as
+`CLAUDE_CODE_OAUTH_TOKEN` with `systemctl --user edit trame-node`.
 
 ## Identity & auth
 
