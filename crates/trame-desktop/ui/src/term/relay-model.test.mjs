@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { peerLines, relayLinks, unreadFor } from "./relay-model.ts";
+import { agentLabel, peerLines, relayLinks, unreadFor } from "./relay-model.ts";
 
 const MIN = 60_000;
 const msg = (id, from, to, at, read) => ({ id, from, to, at, read, body: id });
@@ -40,4 +40,20 @@ test("mail waiting for an agent counts only its unread messages, oldest first", 
   const g = { agents: [], messages: [...graph.messages, msg("again", "tests", "auth", 90 * MIN, false), msg("own", "auth", "tests", 95 * MIN, false)] };
   assert.deepEqual(unreadFor(g, "auth"), { count: 2, senders: ["tests"], since: 90 * MIN });
   assert.deepEqual(unreadFor(g, "docs"), { count: 0, senders: [], since: null });
+});
+
+test("a message to an ended process is lost, not waited on; a Claude session's waits for its resume", () => {
+  const peer = (name, online) => ({ name, client: null, cwd: null, online, term: null, session: null });
+  const to = "codex:3360183:4798";
+  for (const [recipient, online, want] of [
+    [to, false, { lost: true, unread: false, waiting: false }],
+    [to, true, { lost: false, unread: true, waiting: true }],
+    ["claude:da9c0309-1111", false, { lost: false, unread: true, waiting: true }],
+    ["codex-review", false, { lost: false, unread: true, waiting: true }],
+  ]) {
+    const [{ lost, unread, waiting }] = relayLinks({ agents: [peer(recipient, online)], messages: [msg("ack", "agy", recipient, 1, false)] });
+    assert.deepEqual({ lost, unread, waiting }, want, `${recipient} ${online}`);
+  }
+  assert.equal(agentLabel(to), "codex");
+  assert.equal(agentLabel("claude:da9c0309-1111"), "claude:da9c0309-1111");
 });

@@ -5,17 +5,17 @@
 import { AgentIcon, SECTION_LABEL } from "./controls";
 import { TermAge } from "./TermCards";
 import { useState } from "react";
-import { type PeerLine, type RelayGraph, type RelayLink, peerLines, relayAgentOf, unreadFor } from "./relay-model";
+import { type PeerLine, type RelayGraph, type RelayLink, agentLabel, peerLines, relayAgentOf, unreadFor } from "./relay-model";
 import { deliverRelay } from "./term-api";
 
 const RECENT_MS = 30 * 60_000;
-const STATE_TONE = { waiting: "text-wait", unread: "text-wait", sent: "text-ink-faint", read: "text-ink-faint" } as const;
+const STATE_TONE = { waiting: "text-wait", unread: "text-wait", sent: "text-ink-faint", read: "text-ink-faint", lost: "text-ink-faint" } as const;
 
 const clientOf = (graph: RelayGraph, name: string) => graph.agents.find((a) => a.name === name)?.client ?? "";
 
 // "↗ peer · waiting 40s": one link seen from the agent above it
 function PeerRow({ graph, line, onOpen }: { graph: RelayGraph; line: PeerLine; onOpen: (link: string) => void }) {
-  const verb = line.state === "read" ? `${line.link.messages.length} msg` : line.state;
+  const verb = line.state === "read" ? `${line.link.messages.length} msg` : line.state === "lost" ? "not read" : line.state;
   return (
     <button
       type="button"
@@ -26,7 +26,7 @@ function PeerRow({ graph, line, onOpen }: { graph: RelayGraph; line: PeerLine; o
     >
       <span className="w-3 shrink-0 text-center text-ink-faint">{line.dir === "out" ? "↗" : "↙"}</span>
       <AgentIcon a={{ harness: clientOf(graph, line.peer), icon: null }} size={11} />
-      <span className="min-w-0 flex-1 truncate">{line.peer}</span>
+      <span className="min-w-0 flex-1 truncate">{agentLabel(line.peer)}</span>
       <span className={`shrink-0 tabular-nums ${STATE_TONE[line.state]}`}>
         {verb} <TermAge since={line.link.last.at} />
       </span>
@@ -122,10 +122,10 @@ export function RelayAwaiting(
         >
           <span className="flex w-full flex-row items-center gap-1.5 text-[12px]">
             <AgentIcon a={{ harness: clientOf(graph, l.last.from), icon: null }} size={12} />
-            <span className="min-w-0 truncate">{l.last.from}</span>
+            <span className="min-w-0 truncate">{agentLabel(l.last.from)}</span>
             <span className="shrink-0 text-ink-faint">→</span>
             <AgentIcon a={{ harness: clientOf(graph, l.last.to), icon: null }} size={12} />
-            <span className="min-w-0 flex-1 truncate">{l.last.to}</span>
+            <span className="min-w-0 flex-1 truncate">{agentLabel(l.last.to)}</span>
             <span className="shrink-0 text-[11px] tabular-nums text-wait"><TermAge since={l.last.at} /></span>
           </span>
           <span className="w-full truncate pl-[18px] text-[11px] text-ink-muted">{l.last.body.split("\n")[0]}</span>

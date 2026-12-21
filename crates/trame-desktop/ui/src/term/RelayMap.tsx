@@ -24,7 +24,7 @@ const ACTIVE_MS = 30 * 60_000;
 type Card = { agent: RelayAgent; label: string; x: number; y: number };
 type Column = { project: string | null; label: string; icon: string | null; cards: Card[]; x: number };
 
-const linkTone = (l: RelayLink, now: number) => (l.unread ? "wait" : now - l.last.at <= FRESH_MS ? "live" : "chipline");
+const linkTone = (l: RelayLink, now: number) => (l.unread ? "wait" : !l.lost && now - l.last.at <= FRESH_MS ? "live" : "chipline");
 
 // a quadratic curve from a's edge to b's, bulging sideways when both sit in one column
 function curve(a: Card, b: Card): Point[] {
@@ -90,7 +90,7 @@ export function RelayMap(
   const links = activeOnly ? all.filter((l) => l.waiting || now - l.last.at <= ACTIVE_MS) : all;
 
   const { columns, byName, width, height } = useMemo(() => layout(graph, links, board, sessions, terms), [graph, links, board, sessions, terms]);
-  const shapes: CanvasShape[] = [];
+  const shapes: CanvasShape[] = [], labels: CanvasShape[] = [];
   for (const l of links) {
     const a = byName.get(l.last.from), b = byName.get(l.last.to);
     if (!a || !b) continue;
@@ -100,10 +100,16 @@ export function RelayMap(
     for (const d of l.waiting ? dashes(pts, 6, 4) : [pts]) shapes.push({ kind: "path", points: d, stroke, color });
     shapes.push({ kind: "path", points: arrow(pts, 7), stroke: 1.8, color });
     const [mx, my] = pts[8];
-    const label = `${l.waiting ? "waiting" : l.unread ? "unread" : l.messages.length > 1 ? `${l.messages.length} msgs` : "1 msg"} · ${age(l.last.at)}`;
-    // beside the curve's middle, on its outer side
-    const side = a.x === b.x || mx > (a.x + b.x) / 2 + CARD_W / 2 ? "start" : "center";
-    shapes.push({ kind: "text", x: side === "start" ? mx + 6 : mx, y: side === "start" ? my + 4 : my - 8, text: label, size: 10.5, align: side, color: l.unread ? "wait" : "ink-muted" });
+    const label = `${l.waiting ? "waiting" : l.unread ? "unread" : l.lost ? "not read" : l.messages.length > 1 ? `${l.messages.length} msgs` : "1 msg"} · ${age(l.last.at)}`;
+    const tone = l.unread ? "wait" : "ink-muted";
+    // beside a loop's middle, on its outer side; else on the line, over a background that cuts it
+    if (a.x === b.x || mx > (a.x + b.x) / 2 + CARD_W / 2) {
+      labels.push({ kind: "text", x: mx + 6, y: my + 4, text: label, size: 10.5, color: tone });
+    } else {
+      const w = label.length * 5.6 + 8;
+      labels.push({ kind: "rect", x: mx - w / 2, y: my - 8, width: w, height: 16, radius: 4, color: "canvas" });
+      labels.push({ kind: "text", x: mx, y: my - 7, text: label, size: 10.5, align: "center", color: tone });
+    }
   }
 
   const link = all.find((l) => l.key === selected) ?? null;
@@ -144,7 +150,7 @@ export function RelayMap(
                   </div>
                 </div>
               ))}
-              <canvas id="relay-edges" className="pointer-events-none absolute inset-0 size-full" draw={shapes} />
+              <canvas id="relay-edges" className="pointer-events-none absolute inset-0 size-full" draw={[...shapes, ...labels]} />
               {columns.flatMap((c) => c.cards).map((card) => {
                 const mine = links.filter((l) => l.a === card.agent.name || l.b === card.agent.name);
                 const asked = mine.find((l) => l.waiting && l.last.from === card.agent.name);
@@ -240,7 +246,7 @@ function Thread(
   },
 ) {
   const client = (name: string) => graph.agents.find((a) => a.name === name)?.client ?? "";
-  const label = (name: string) => byName.get(name)?.label ?? name;
+  const label = (name: string) => byName.get(name)?.label ?? agentLabel(name);
   const who = (name: string) => (
     <span className="flex min-w-0 flex-row items-center gap-1.5">
       <AgentIcon a={{ harness: client(name), icon: null }} size={12} />
@@ -258,6 +264,11 @@ function Thread(
             <span className="flex-1" />
             <button type="button" className="text-ink-faint hover:text-ink" title="back to every link" onClick={() => onSelect(null)}>✕</button>
           </div>
+          {link.lost && (
+            <div className="mx-3 mt-3 rounded-lg border border-line px-2.5 py-2 text-[12px] text-ink-muted">
+              {label(link.last.to)} ended before reading the last message
+            </div>
+          )}
           {link.unread && (
             <div className="mx-3 mt-3 rounded-lg border border-wait/40 bg-wait/10 px-2.5 py-2 text-[12px] text-wait">
               {link.waiting
@@ -302,7 +313,7 @@ function Thread(
                 <span className="shrink-0 text-ink-faint">→</span>
                 {who(l.last.to)}
                 <span className={`ml-auto shrink-0 text-[11px] tabular-nums ${l.unread ? "text-wait" : "text-ink-faint"}`}>
-                  {l.waiting ? "waiting " : l.unread ? "unread " : ""}<TermAge since={l.last.at} />
+                  {l.waiting ? "waiting " : l.unread ? "unread " : l.lost ? "not read " : ""}<TermAge since={l.last.at} />
                 </span>
               </span>
               <span className="w-full truncate text-[11px] text-ink-muted">{l.last.body.split("\n")[0]}</span>
