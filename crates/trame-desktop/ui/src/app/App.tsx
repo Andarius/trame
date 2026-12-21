@@ -7,6 +7,7 @@ import type { HostRef } from "../reconciler";
 import { Page } from "../page/Page";
 import { ExpandIcon } from "../ui/icons";
 import { type ComponentProps, useCallback, useEffect, useMemo, useState, useRef } from "react";
+import { RelayMap } from "../term/RelayMap";
 import { AgentSessions, type AgentSessionsFilter } from "../agents/AgentSessions";
 import { AgentView } from "../agents/AgentView";
 import { RecentSession } from "../agents/RecentSession";
@@ -327,6 +328,8 @@ function Workspace() {
   const term = termSel.startsWith("term:") ? termSel.slice(5) : null;
   const termProject = termSel.startsWith("project:") ? termSel.slice(8) : null;
   const termHistory = termSel === "history";
+  // the relay map, and the link it shows ("" for none)
+  const termRelay = termSel === "relay" ? "" : termSel.startsWith("relay:") ? termSel.slice(6) : null;
   // the Bots view's run, and the bot that started it (the column marks that bot)
   const botRunId = view === "bots" && botSel?.startsWith("run:") ? botSel.slice("run:".length) : null;
   const botOfRun = useRunBot(botRunId);
@@ -338,7 +341,7 @@ function Workspace() {
   const termCard = board?.sessions.find((s) => s.id === termSel) ?? null;
   const termAll = termSel === "all";
   const scope = view === "agents" ? {
-    all: termAll || termHistory || !!termRecent || !!termAgent,
+    all: termAll || termHistory || termRelay !== null || !!termRecent || !!termAgent,
     term,
     card: termCard?.id ?? null,
     project: termProject,
@@ -417,6 +420,7 @@ function Workspace() {
                     onSelectAll={() => setTermSel("all")} onSelectTerm={(id) => setTermSel(`term:${id}`)}
                     onSelect={(id) => selectScope(id, null)} onSelectProject={(id) => selectScope(null, id)}
                     agentRun={termAgent} onSelectAgent={(id) => setTermSel(`agent:${id}`)}
+                    relayShown={termRelay !== null} onSelectRelay={(link) => setTermSel(link ? `relay:${link}` : "relay")}
                     onSelectHistory={() => setTermSel("history")} onSelectRecent={(session) => {
                       setRecent(session);
                       setTermSel(`recent:${session.claudeId}`);
@@ -599,7 +603,9 @@ function Workspace() {
                   </div>
                 </div>
               ))}
-              cover={scope && termHistory ? <AgentSessions board={board} onOpenSession={setOpen} onResumed={showTerm} initialFilter={agentsFilter} onTracked={refresh} />
+              cover={scope && termRelay !== null ? <RelayMap board={board} selected={termRelay || null}
+                  onSelect={(link) => setTermSel(link ? `relay:${link}` : "relay")} onOpenTerm={(id) => setTermSel(`term:${id}`)} />
+                : scope && termHistory ? <AgentSessions board={board} onOpenSession={setOpen} onResumed={showTerm} initialFilter={agentsFilter} onTracked={refresh} />
                 : scope && termRecent ? <RecentSession key={termRecent.claudeId} session={termRecent} board={board}
                     onOpenSession={setOpen} onResumed={showTerm} onAgent={(id) => setTermSel(`agent:${id}`)}
                     onLink={openTerminalLink} /> : undefined} />

@@ -36,6 +36,7 @@ pub mod plugins;
 pub mod project_agents;
 pub mod proxy;
 pub mod pty;
+mod relay_graph;
 pub mod remote;
 pub mod repos;
 pub mod routes;

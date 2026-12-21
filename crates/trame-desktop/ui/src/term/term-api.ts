@@ -5,6 +5,7 @@
 
 // Embedded terminals: the backend owns the shells (crates/trame-local/src/pty.rs); this module
 // holds the per-launch token in memory and the dock's tab list.
+import type { RelayGraph } from "./relay-model";
 import { useEffect, useSyncExternalStore } from "react";
 import type { Provider } from "../agents/agent-run-state";
 import { activateWindow, useView } from "../reconciler";
@@ -872,3 +873,28 @@ export const pickFolder = (from: string) =>
   call("/api/term/folders", { method: "POST", body: JSON.stringify({ from }) }) as Promise<
     { from: string; to: string } | { cancelled: true } | { error: string }
   >;
+
+// who talks to whom over the local agent relay; polled while something shows it
+const RELAY_POLL_MS = 5000;
+const NO_RELAY: RelayGraph = { agents: [], messages: [] };
+let relay: RelayGraph = NO_RELAY;
+const relayListeners = new Set<() => void>();
+let relayTimer: ReturnType<typeof setTimeout> | undefined;
+const pollRelay = () => {
+  void (call("/api/term/relay") as Promise<RelayGraph>).then((next) => {
+    if (JSON.stringify(next) === JSON.stringify(relay)) return;
+    relay = next;
+    relayListeners.forEach((l) => l());
+  }, () => {}).finally(() => {
+    if (relayListeners.size) relayTimer = setTimeout(pollRelay, RELAY_POLL_MS);
+  });
+};
+const subscribeRelay = (l: () => void) => {
+  relayListeners.add(l);
+  if (relayListeners.size === 1) pollRelay();
+  return () => {
+    relayListeners.delete(l);
+    if (relayListeners.size === 0) clearTimeout(relayTimer);
+  };
+};
+export const useRelayGraph = () => useSyncExternalStore(subscribeRelay, () => relay);

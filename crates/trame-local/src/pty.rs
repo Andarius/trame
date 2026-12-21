@@ -784,6 +784,20 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
         (Method::GET, ["", "api", "term", "sessions"]) => {
             json_response(200, json!(running_in_shells().await))
         }
+        // who talks to whom over the local agent relay, matched to these shells' agents
+        (Method::GET, ["", "api", "term", "relay"]) => {
+            let running = running_in_shells().await;
+            let shells: Vec<_> = running
+                .iter()
+                .map(|r| crate::relay_graph::Shell {
+                    term: &r.term,
+                    pid: r.pid,
+                    agent: r.agent,
+                    session: &r.session.id,
+                })
+                .collect();
+            json_response(200, crate::relay_graph::graph(&shells).await)
+        }
         // the background sessions `/fork` started, by the session they were forked from
         (Method::GET, ["", "api", "term", "forks"]) => {
             let forks = crate::blocking::spawn(|| {

@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Julien Brayere
+// SPDX-License-Identifier: MIT
+
+// The agent relay in the agents list: who waits on whom, and each agent's recent peers.
+import { AgentIcon, SECTION_LABEL } from "./controls";
+import { TermAge } from "./TermCards";
+import { type PeerLine, type RelayGraph, type RelayLink, peerLines, relayAgentOf } from "./relay-model";
+
+const RECENT_MS = 30 * 60_000;
+const STATE_TONE = { waiting: "text-wait", unread: "text-wait", sent: "text-ink-faint", read: "text-ink-faint" } as const;
+
+const clientOf = (graph: RelayGraph, name: string) => graph.agents.find((a) => a.name === name)?.client ?? "";
+
+// "↗ peer · waiting 40s": one link seen from the agent above it
+function PeerRow({ graph, line, onOpen }: { graph: RelayGraph; line: PeerLine; onOpen: (link: string) => void }) {
+  const verb = line.state === "read" ? `${line.link.messages.length} msg` : line.state;
+  return (
+    <button
+      type="button"
+      id={`relay-peer-${line.link.key}`}
+      className="flex w-full flex-row items-center gap-1.5 rounded py-0.5 pl-6 pr-2 text-left text-[11px] text-ink-muted hover:bg-hover"
+      title={`${line.dir === "out" ? "sent to" : "from"} ${line.peer}: ${line.link.last.body.slice(0, 200)}`}
+      onClick={() => onOpen(line.link.key)}
+    >
+      <span className="w-3 shrink-0 text-center text-ink-faint">{line.dir === "out" ? "↗" : "↙"}</span>
+      <AgentIcon a={{ harness: clientOf(graph, line.peer), icon: null }} size={11} />
+      <span className="min-w-0 flex-1 truncate">{line.peer}</span>
+      <span className={`shrink-0 tabular-nums ${STATE_TONE[line.state]}`}>
+        {verb} <TermAge since={line.link.last.at} />
+      </span>
+    </button>
+  );
+}
+
+// under an agent's row: its links that need attention or moved in the last half hour
+export function RelayPeers(
+  { graph, links, term, session, onOpen }: {
+    graph: RelayGraph;
+    links: RelayLink[];
+    term: string;
+    session: string;
+    onOpen: (link: string) => void;
+  },
+) {
+  const me = relayAgentOf(graph, term, session);
+  if (!me) return null;
+  const lines = peerLines(links, me.name, Date.now(), RECENT_MS);
+  if (!lines.length) return null;
+  return (
+    <div className="flex flex-col pb-0.5" aria-label={`relay links of ${me.name}`}>
+      {lines.map((line) => <PeerRow key={line.link.key} graph={graph} line={line} onOpen={onOpen} />)}
+    </div>
+  );
+}
+
+// above the agents: every agent waiting on another's answer, and the way to the relay map
+export function RelayAwaiting(
+  { graph, links, active, onOpen }: {
+    graph: RelayGraph;
+    links: RelayLink[];
+    active: boolean; // the relay map is shown
+    onOpen: (link: string | null) => void;
+  },
+) {
+  const waiting = links.filter((l) => l.waiting);
+  const recent = links.filter((l) => Date.now() - l.last.at <= RECENT_MS).length;
+  if (!links.length) return null;
+  return (
+    <div className="flex flex-col gap-0.5" aria-label="Agent relay">
+      <button
+        type="button"
+        id="relay-open"
+        className={`flex flex-row items-center gap-1.5 rounded-md px-2 py-1 text-left hover:bg-hover ${SECTION_LABEL} ${active ? "bg-active-row" : ""}`}
+        title="show who talks to whom over the agent relay"
+        onClick={() => onOpen(null)}
+      >
+        <span>{waiting.length ? "AWAITING REPLY" : "RELAY"}</span>
+        {waiting.length > 0 && <span className="tracking-normal tabular-nums text-wait">{waiting.length}</span>}
+        <span className="ml-auto pr-1 tracking-normal text-ink-faint">{recent ? `${recent} active · map` : "map"}</span>
+      </button>
+      {waiting.slice(0, 4).map((l) => (
+        <button
+          key={l.key}
+          type="button"
+          id={`relay-waiting-${l.key}`}
+          className="flex flex-col gap-0.5 rounded-md bg-wait/[0.10] px-2 py-1.5 text-left hover:bg-wait/[0.16]"
+          title={l.last.body.slice(0, 300)}
+          onClick={() => onOpen(l.key)}
+        >
+          <span className="flex w-full flex-row items-center gap-1.5 text-[12px]">
+            <AgentIcon a={{ harness: clientOf(graph, l.last.from), icon: null }} size={12} />
+            <span className="min-w-0 truncate">{l.last.from}</span>
+            <span className="shrink-0 text-ink-faint">→</span>
+            <AgentIcon a={{ harness: clientOf(graph, l.last.to), icon: null }} size={12} />
+            <span className="min-w-0 flex-1 truncate">{l.last.to}</span>
+            <span className="shrink-0 text-[11px] tabular-nums text-wait"><TermAge since={l.last.at} /></span>
+          </span>
+          <span className="w-full truncate pl-[18px] text-[11px] text-ink-muted">{l.last.body.split("\n")[0]}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
