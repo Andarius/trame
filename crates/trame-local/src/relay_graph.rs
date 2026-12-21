@@ -86,18 +86,24 @@ fn binary() -> Option<PathBuf> {
         })
 }
 
-/// The relay's local log as `{agents, messages}`, or `{error}` when it can't be read.
+/// The relay's local log as `{agents, messages}`, both empty with an `error` when it can't be read.
 /// A demo or isolated instance (on `root`) only reads a relay home inside `.scratch`, never the user's mail.
 pub(crate) async fn graph(root: &std::path::Path, shells: &[Shell<'_>]) -> Value {
+    read(root, shells)
+        .await
+        .unwrap_or_else(|e| json!({"agents": [], "messages": [], "error": e}))
+}
+
+async fn read(root: &std::path::Path, shells: &[Shell<'_>]) -> Result<Value, String> {
     let demo = std::env::var("TRAME_DEMO").as_deref() == Ok("1");
     if demo || crate::managed_relay::isolated(root) {
         let home = crate::managed_relay::env_path("AGENT_RELAY_HOME");
         if let Err(e) = crate::managed_relay::require_scratch_home(home.as_deref()) {
-            return json!({ "error": e });
+            return Err(e.to_string());
         }
     }
     let Some(bin) = binary() else {
-        return json!({"error": "agent-relay is not installed"});
+        return Err("agent-relay is not installed".into());
     };
     // `--unread` (relay 0.3+) adds older unread mail; an older relay refuses the flag
     let mut out = None;
@@ -116,18 +122,17 @@ pub(crate) async fn graph(root: &std::path::Path, shells: &[Shell<'_>]) -> Value
                 break;
             }
             Ok(Ok(_)) => {}
-            Ok(Err(e)) => return json!({"error": format!("agent-relay: {e}")}),
-            Err(_) => return json!({"error": "agent-relay took too long"}),
+            Ok(Err(e)) => return Err(format!("agent-relay: {e}")),
+            Err(_) => return Err("agent-relay took too long".into()),
         }
     }
     // releases before `local log` print the usage and exit 2
     let Some(out) = out else {
-        return json!({"error": "this agent-relay can't list messages: update it"});
+        return Err("this agent-relay can't list messages: update it".into());
     };
-    match serde_json::from_slice::<Log>(&out.stdout) {
-        Ok(log) => shape(log, shells, chrono::Utc::now().timestamp_millis()),
-        Err(e) => json!({"error": format!("agent-relay log: {e}")}),
-    }
+    let log =
+        serde_json::from_slice::<Log>(&out.stdout).map_err(|e| format!("agent-relay log: {e}"))?;
+    Ok(shape(log, shells, chrono::Utc::now().timestamp_millis()))
 }
 
 /// The line to type into terminal `term` for the unread mail of the agent running there, and how many.
@@ -240,6 +245,21 @@ fn epoch_ms(at: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // the agents list reads both lists: an error must not leave them out
+    #[tokio::test]
+    async fn a_refused_relay_still_answers_with_empty_lists() {
+        if std::env::var_os("AGENT_RELAY_HOME").is_some() {
+            return;
+        }
+        let root = crate::workspace().join(".scratch/relay-graph-test");
+        let graph = graph(&root, &[]).await;
+        assert!(graph["error"].is_string(), "{graph}");
+        assert_eq!(
+            (graph["agents"].clone(), graph["messages"].clone()),
+            (json!([]), json!([]))
+        );
+    }
 
     #[test]
     fn peers_match_trame_shells_by_pid_or_claude_session() {
