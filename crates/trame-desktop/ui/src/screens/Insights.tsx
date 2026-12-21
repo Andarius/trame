@@ -669,9 +669,12 @@ export function Insights({ board, onOpenProject, onOpenBoard, onOpenUntracked }:
           </button>
           <div className="ml-auto flex flex-row flex-wrap items-center gap-2 text-[11.5px] text-ink-muted">
             <ScopeBadge>{monthShort} pace</ScopeBadge>
-            <span className="tabular-nums">
-              <span className="font-semibold text-ink">{usd(spending.mtd)}</span> so far · on pace <span className="font-semibold text-ink">{usd(spending.projected)}</span> · last mo {usd(spending.last)}
-            </span>
+            <div className="flex flex-row items-baseline gap-1 whitespace-nowrap tabular-nums">
+              <span className="font-semibold text-ink">{usd(spending.mtd)}</span>
+              <span>so far · on pace</span>
+              <span className="font-semibold text-ink">{usd(spending.projected)}</span>
+              <span>· last mo {usd(spending.last)}</span>
+            </div>
           </div>
         </div>
 
