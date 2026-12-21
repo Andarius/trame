@@ -699,7 +699,12 @@ export function TermCards(
               <span className="shrink-0 text-ink-faint" title="runs in the agent view"><AgentViewIcon size={11} /></span>
             </span>
             {moved
-              ? <span className="truncate text-[11px] text-ink-faint">{moved}</span>
+              ? (
+                <span className="flex w-full flex-row items-center gap-1.5 pl-[15px] pt-0.5 text-[11px] text-ink-faint">
+                  <AgentIcon a={{ harness: x.agent, icon: null }} />
+                  <span className="min-w-0 flex-1 truncate">{moved}</span>
+                </span>
+              )
               : <AgentLine x={x} repo={flat || grouping === "project" || grouping === "story" || grouping === "storytree" || grouping === "none" ? repoOf(x) : null} />}
           </>
         ))}
