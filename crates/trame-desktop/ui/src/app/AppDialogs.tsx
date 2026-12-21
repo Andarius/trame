@@ -107,7 +107,7 @@ export function AppDialogs({
       return <ShareModal pageId={view.slice(5)} onClose={onClose} />;
     case "Command palette":
     case "Find a terminal":
-      return <Palette terminals={name === "Find a terminal"} statuses={board.statuses} onClose={onClose} onOpen={onOpen}
+      return <Palette terminals={name === "Find a terminal"} statuses={board.statuses} projects={board.projects} onClose={onClose} onOpen={onOpen}
         onRoute={onRoute} onTerminal={(id) => { onClose(); onTerminal(id); }} />;
     default:
       return error ? (
