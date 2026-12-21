@@ -264,7 +264,8 @@ either→S→other   { type: "stream.close", streamId, reason }
   watches. A lease is free again as soon as its stream closes. `writerOn`, in `attached`, `snapshot` and `lease`
   frames, names the machine that holds it, or is null for a window on the run's own machine.
 - Commands are the local socket's (`prompt`, `answer`, `interrupt`, `stop`, `setMode`, `setModel`, `setEffort`),
-  plus `restart`, which resumes a stopped run. A prompt sent from another machine carries its name in the
+  plus `restart`, which resumes a stopped run. `setMode` never switches a remote run to a mode that approves
+  everything (`yolo`, `auto-approve`…): that is chosen on its own machine. A prompt sent from another machine carries its name in the
   transcript; the agent isn't told.
 - A command runs once: sent again under the same `commandId`, it gets its first answer. The window sends an
   unanswered command again when it reattaches, and gives up 15 s after it was first sent.

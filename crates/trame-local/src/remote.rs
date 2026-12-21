@@ -24,6 +24,7 @@ const REMOTE_ITEMS: usize = 100;
 const NO_SUCH_RUN: &str = "no such run";
 const OFF: &str = "remote control is off on that machine";
 const WATCHING: &str = "watching only";
+const BYPASS: &str = "bypassing permissions is chosen on that machine only";
 const FINAL: [&str; 2] = [NO_SUCH_RUN, OFF];
 
 static HUB: Mutex<Option<mpsc::Sender<String>>> = Mutex::new(None);
@@ -218,6 +219,25 @@ fn serve(sync: &Sync, stream: &str, message: &Value) {
     served.insert(stream.to_owned(), entry);
 }
 
+/// Whether an agent's own permission mode approves everything: Gemini's `yolo`, Vibe's `auto-approve`…
+fn bypasses(mode: &str) -> bool {
+    let name: String = mode
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_lowercase();
+    [
+        "yolo",
+        "bypass",
+        "autoapprove",
+        "dontask",
+        "fullaccess",
+        "skippermission",
+    ]
+    .iter()
+    .any(|b| name.contains(b))
+}
+
 /// The target side: run one command from the stream's viewer and answer it there.
 fn command(sync: &Sync, stream: &str, cmd: &Value) {
     let Some((run, lease, from)) = SERVED
@@ -245,6 +265,9 @@ fn command(sync: &Sync, stream: &str, cmd: &Value) {
     }
     let kind = cmd["kind"].as_str().unwrap_or_default();
     eprintln!("remote control: {from} sent {kind:?} to run {}", run.id);
+    if kind == "setMode" && bypasses(cmd["payload"]["mode"].as_str().unwrap_or_default()) {
+        return answer(stream, Err(BYPASS.to_owned()));
+    }
     if kind != "restart" {
         return answer(stream, run.command(lease, cmd).map_err(str::to_owned));
     }
@@ -390,6 +413,21 @@ mod tests {
             ("observe", Some("writer"), (false, Claim::Watch)),
         ] {
             assert_eq!(claim(allowed, role), want, "{allowed} {role:?}");
+        }
+    }
+
+    #[test]
+    fn a_mode_that_approves_everything_is_told_apart() {
+        for (mode, want) in [
+            ("yolo", true),
+            ("auto-approve", true),
+            ("bypassPermissions", true),
+            ("dontAsk", true),
+            ("auto", false),
+            ("acceptEdits", false),
+            ("plan", false),
+        ] {
+            assert_eq!(bypasses(mode), want, "{mode}");
         }
     }
 
