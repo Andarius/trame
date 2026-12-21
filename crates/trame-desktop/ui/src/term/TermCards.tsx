@@ -1028,6 +1028,26 @@ export function TermCards(
     );
   };
 
+  // the opened older list, newest first: the suspended ones apart, under their own label
+  const olderList = (xs: TermSession[]) => {
+    const sorted = [...xs].sort((a, b) => seen(b) - seen(a));
+    const rest = sorted.filter((x) => !x.suspended), suspended = sorted.filter((x) => x.suspended);
+    return (
+      <>
+        {rest.map((x) => agentRow(x, grouping !== "paths"))}
+        {suspended.length > 0 && (
+          <div className={`flex flex-row items-center gap-1.5 pl-2 pr-1 ${rest.length ? "mt-1.5" : ""} text-[10.5px] tracking-[0.6px] text-ink-faint`}>
+            <MoonIcon size={10} />
+            <span>SUSPENDED</span>
+            <span className="h-px flex-1 bg-line" />
+            <span className="tabular-nums">{suspended.length}</span>
+          </div>
+        )}
+        {suspended.map((x) => agentRow(x, grouping !== "paths"))}
+      </>
+    );
+  };
+
   return (
     <div ref={nav} aria-label="Running agents" className="flex flex-col gap-3">
       <div className="-mb-1 flex flex-row items-center px-2">
@@ -1275,8 +1295,7 @@ export function TermCards(
           {!folded.has(gkey(key)) && !poppedHere(project) && xs.some(older) && (
             <>
               {olderRow(key, xs.filter(older))}
-              {olderOpen.has(key) &&
-                xs.filter(older).sort((a, b) => seen(b) - seen(a)).map((x) => agentRow(x, grouping !== "paths"))}
+              {olderOpen.has(key) && olderList(xs.filter(older))}
             </>
           )}
         </div>
