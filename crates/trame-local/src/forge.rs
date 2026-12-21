@@ -1,7 +1,7 @@
 use chrono::NaiveDate;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     process::{Command, Stdio},
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
@@ -319,22 +319,122 @@ pub fn branch_pr(cwd: &str, offline: bool) -> Value {
     pr_view(&format!("branch:{cwd}"), None, Some(cwd))
 }
 
-/// The GitHub pull requests `text` links to, newest mention first, at most `max`.
-pub fn pr_links(text: &str, max: usize) -> Vec<String> {
-    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+")
-            .unwrap()
-    });
-    let mut out: Vec<String> = Vec::new();
-    for m in RE.find_iter(text).collect::<Vec<_>>().into_iter().rev() {
-        if out.len() == max {
-            break;
+/// Incremental scanner for GitHub PRs a Claude transcript opened or linked.
+#[derive(Default)]
+pub struct SessionPrScan {
+    pending_create: HashSet<String>,
+    urls: Vec<String>,
+}
+
+impl SessionPrScan {
+    /// Feed one JSONL line from a Claude transcript.
+    pub fn line(&mut self, raw: &[u8]) {
+        let Ok(s) = std::str::from_utf8(raw) else {
+            return;
+        };
+        let relevant = s.contains("\"pr-link\"")
+            || s.contains("gh pr create")
+            || (!self.pending_create.is_empty()
+                && s.contains("\"tool_result\"")
+                && s.contains("/pull/"));
+        if !relevant {
+            return;
         }
-        if !out.iter().any(|u| u == m.as_str()) {
-            out.push(m.as_str().to_owned());
+        let Ok(entry) = serde_json::from_str::<Value>(s) else {
+            return;
+        };
+        match entry["type"].as_str() {
+            Some("pr-link") => {
+                if let Some(url) = entry["prUrl"].as_str() {
+                    self.push(url.trim());
+                }
+            }
+            // Claude's `pr-link` only records the last PR of a multi-PR Bash call; track `gh pr create` too
+            Some("assistant") => {
+                for block in entry["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] == "tool_use"
+                        && block["name"] == "Bash"
+                        && block["input"]["command"]
+                            .as_str()
+                            .is_some_and(|c| c.contains("gh pr create"))
+                        && let Some(id) = block["id"].as_str()
+                    {
+                        self.pending_create.insert(id.to_owned());
+                    }
+                }
+            }
+            Some("user") if !self.pending_create.is_empty() => {
+                for block in entry["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] == "tool_result"
+                        && let Some(id) = block["tool_use_id"].as_str()
+                        && self.pending_create.remove(id)
+                    {
+                        self.push_tool_output(&block["content"]);
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    out
+
+    /// Distinct GitHub PR URLs seen so far, newest first, at most `max`.
+    #[must_use]
+    pub fn urls(&self, max: usize) -> Vec<String> {
+        self.urls.iter().rev().take(max).cloned().collect()
+    }
+
+    fn push(&mut self, url: &str) {
+        if is_github_pr(url) {
+            self.urls.retain(|u| u != url);
+            self.urls.push(url.to_owned());
+        }
+    }
+
+    fn push_tool_output(&mut self, content: &Value) {
+        if let Some(text) = content.as_str() {
+            for line in text.lines() {
+                self.push(line.trim());
+            }
+        } else if let Some(parts) = content.as_array() {
+            for part in parts {
+                if let Some(text) = part["text"].as_str() {
+                    for line in text.lines() {
+                        self.push(line.trim());
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn is_github_pr(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://github.com/") else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    let seg = |s: Option<&str>| {
+        s.is_some_and(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+        })
+    };
+    seg(parts.next())
+        && seg(parts.next())
+        && parts.next() == Some("pull")
+        && parts
+            .next()
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && parts.next().is_none()
+}
+
+/// The GitHub pull requests a Claude JSONL transcript opened or linked, newest first, at most `max`.
+pub fn pr_links(text: &str, max: usize) -> Vec<String> {
+    let mut scan = SessionPrScan::default();
+    for line in text.lines() {
+        scan.line(line.as_bytes());
+    }
+    scan.urls(max)
 }
 
 /// The pull requests at `urls` (see [`pr_links`]), with their CI checks; those `gh` can't read are left out.
@@ -501,20 +601,43 @@ mod tests {
     }
 
     #[test]
-    fn pr_links_are_the_newest_distinct_github_prs() {
-        let text = r#"opened https://github.com/acme/web/pull/12 then https://github.com/acme/api/pull/7,
-            see https://github.com/acme/web/pull/12 and issue https://github.com/acme/web/issues/3; "url":"https://github.com/acme/web/pull/40"}"#;
+    fn pr_links_read_pr_link_records_and_gh_pr_create_results() {
+        let lines = [
+            // mentions in prose and unrelated tool results are ignored
+            json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t0","content":"https://github.com/acme/web/pull/99\nhttps://github.com/acme/web/pull/100"}]}}),
+            json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"See https://github.com/acme/web/pull/101 and https://github.com/acme/web/issues/3"}]}}),
+            // structured pr-link records (GitLab MR ignored, GitHub PR kept)
+            json!({"type":"pr-link","prUrl":"https://gitlab.com/acme/web/-/merge_requests/5"}),
+            json!({"type":"pr-link","prUrl":"https://github.com/acme/web/pull/12"}),
+            // multi-PR gh pr create call where Claude only emits pr-link for the last one
+            json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"gh pr create --title a && gh pr create --title b"}}]}}),
+            json!({"type":"pr-link","prUrl":"https://github.com/acme/api/pull/8"}),
+            json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"see https://github.com/acme/web/pull/999\nhttps://github.com/acme/api/pull/7\nhttps://github.com/acme/api/pull/8\n"}]}}),
+            // array-shaped tool_result content + re-linking an earlier PR moves it to the top
+            json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"gh pr create --draft"}}]}}),
+            json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":[{"type":"text","text":"https://github.com/acme/web/pull/40"}]}]}}),
+            json!({"type":"pr-link","prUrl":"https://github.com/acme/web/pull/12"}),
+        ];
+        let transcript = lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
         assert_eq!(
-            super::pr_links(text, 6),
+            super::pr_links(&transcript, 6),
             [
-                "https://github.com/acme/web/pull/40",
                 "https://github.com/acme/web/pull/12",
-                "https://github.com/acme/api/pull/7"
+                "https://github.com/acme/web/pull/40",
+                "https://github.com/acme/api/pull/8",
+                "https://github.com/acme/api/pull/7",
             ]
         );
         assert_eq!(
-            super::pr_links(text, 1),
-            ["https://github.com/acme/web/pull/40"]
+            super::pr_links(&transcript, 2),
+            [
+                "https://github.com/acme/web/pull/12",
+                "https://github.com/acme/web/pull/40",
+            ]
         );
     }
 

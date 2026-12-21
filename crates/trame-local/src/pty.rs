@@ -2145,13 +2145,45 @@ fn account_at(dirs: &[PathBuf], at: usize) -> Option<String> {
     (at > 0).then(|| dirs[at].to_string_lossy().into_owned())
 }
 
-/// The text of the last assistant message in a Claude transcript, read from its tail.
-/// The last `bytes` of session `id`'s transcript.
-/// The last `bytes` of Claude session `id`'s transcript, in whichever account holds it.
-pub(crate) fn claude_transcript_tail(id: &str, bytes: u64) -> Option<String> {
-    crate::claude_accounts::dirs()
+/// The GitHub PRs Claude session `id` opened or linked, newest first, scanned incrementally from its transcript.
+pub(crate) fn claude_pr_links(id: &str, max: usize) -> Vec<String> {
+    use std::io::{BufRead, Seek, SeekFrom};
+    static SEEN: std::sync::LazyLock<Mutex<HashMap<PathBuf, (u64, crate::forge::SessionPrScan)>>> =
+        std::sync::LazyLock::new(Default::default);
+    let Some(path) = crate::claude_accounts::dirs()
         .iter()
-        .find_map(|dir| transcript_tail(dir, id, bytes))
+        .find_map(|dir| transcript_path(dir, id))
+    else {
+        return Vec::new();
+    };
+    let Ok(mut file) = std::fs::File::open(&path) else {
+        return Vec::new();
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return Vec::new();
+    };
+    let mut seen = SEEN.lock().unwrap();
+    let (read, scan) = seen.entry(path).or_default();
+    if len < *read {
+        (*read, *scan) = Default::default();
+    }
+    if *read < len && file.seek(SeekFrom::Start(*read)).is_ok() {
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let Ok(n) = reader.read_until(b'\n', &mut line) else {
+                break;
+            };
+            // a line still being written is read again whole next time
+            if n == 0 || line.last() != Some(&b'\n') {
+                break;
+            }
+            *read += n as u64;
+            scan.line(&line);
+        }
+    }
+    scan.urls(max)
 }
 
 fn transcript_tail(dir: &Path, id: &str, bytes: u64) -> Option<String> {

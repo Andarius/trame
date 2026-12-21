@@ -156,7 +156,7 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
         .unwrap_or(Value::Null);
         return json_response(200, value);
     }
-    // the pull requests a Claude session's recent transcript links to
+    // the pull requests a Claude session opened or linked
     if path == "/api/pr-session" {
         let Some(id) = body["session"]
             .as_str()
@@ -167,11 +167,8 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
         };
         let offline = state.sync.offline;
         let value = crate::blocking::spawn(move || {
-            let tail = crate::pty::claude_transcript_tail(&id, 2 << 20).unwrap_or_default();
-            Value::from(crate::forge::prs_at(
-                &crate::forge::pr_links(&tail, 6),
-                offline,
-            ))
+            let urls = crate::pty::claude_pr_links(&id, 6);
+            Value::from(crate::forge::prs_at(&urls, offline))
         })
         .await
         .unwrap_or_else(|_| json!([]));
