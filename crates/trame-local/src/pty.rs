@@ -2407,6 +2407,66 @@ pub(crate) async fn agent_in_shell(term: &str) -> Option<ShellAgent> {
     })
 }
 
+/// The agent kind of a live or asleep Trame shell running session `id`, when archiveable.
+pub(crate) async fn session_agent_kind(id: &str) -> Option<&'static str> {
+    running_in_shells()
+        .await
+        .into_iter()
+        .find(|r| r.session.id == id && matches!(r.agent, "claude" | "codex" | "agy" | "vibe"))
+        .map(|r| r.agent)
+}
+
+/// Closes Trame shells for session `id`: asleep or another session immediately, the caller's own once idle.
+pub(crate) async fn close_session(id: &str, is_self: bool) -> (usize, usize) {
+    let matches: Vec<(String, bool)> = running_in_shells()
+        .await
+        .into_iter()
+        .filter(|r| r.session.id == id)
+        .map(|r| (r.term, r.asleep))
+        .collect();
+    let (mut closed, mut deferred) = (0, 0);
+    for (term, asleep) in matches {
+        if asleep || !is_self {
+            if crate::blocking::spawn(move || kill(&term))
+                .await
+                .unwrap_or(false)
+            {
+                closed += 1;
+            }
+        } else {
+            deferred += 1;
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let mut idle_ticks = 0u8;
+                for _ in 0..300 {
+                    let Some(r) = running_in_shells()
+                        .await
+                        .into_iter()
+                        .find(|r| r.term == term)
+                    else {
+                        return;
+                    };
+                    if r.asleep {
+                        let _ = crate::blocking::spawn(move || kill(&term)).await;
+                        return;
+                    }
+                    if !r.session.busy && r.session.waiting.is_none() {
+                        idle_ticks += 1;
+                        if idle_ticks >= 2 {
+                            let _ = crate::blocking::spawn(move || kill(&term)).await;
+                            return;
+                        }
+                    } else {
+                        idle_ticks = 0;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            });
+        }
+    }
+    (closed, deferred)
+}
+
 /// A shell's `-c` script for `command`, then an interactive shell; an agent's clean exit (`/exit`) ends the
 /// shell and so its tab instead, while its crash or Trame stopping it (suspend, restart) keeps the shell.
 fn shell_script(command: &str, shell: &str, keep: &str) -> (String, Option<resume::CodexStartup>) {

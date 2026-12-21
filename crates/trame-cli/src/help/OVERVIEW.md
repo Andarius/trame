@@ -20,7 +20,7 @@ Commands:
   stories    open stories similar to a topic (pick one before tracking)
   rules      list, save or delete the status rules (WIP limits, no reopening)
   convert    turn a page into a session card whose specs are that page
-  archive    fold a page or user story away (--restore brings it back)
+  archive    fold a page, user story or agent session away (--restore brings it back)
   move       reparent a page under another page (or --top)
   open       show a page or card in the desktop app (or its trame:// link)
   agent      list or message the agent-view runs (hooks, run to run)

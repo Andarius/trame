@@ -915,3 +915,83 @@ fn native_archive_syncs_agy_pbtxt_codex_archived_sessions_and_claude_desktop() {
     assert_eq!(restored["isArchived"], false);
     assert_eq!(find(&mut t.db, claude_id)["ignored"], false);
 }
+
+#[test]
+fn archive_session_gates_on_open_cards_and_infers_source() {
+    use std::fs;
+    let mut t = TestDb::new();
+    let agy_id = "22222222-2222-4222-8222-222222222222";
+    let claude_id = "33333333-3333-4333-8333-333333333333";
+
+    // Untracked AGY session: source inferred from annotations/<id>.pbtxt, archives cleanly
+    let agy_dir = t.root.join("agy-sessions");
+    fs::create_dir_all(agy_dir.join("annotations")).unwrap();
+    let agy_pbtxt = agy_dir.join("annotations").join(format!("{agy_id}.pbtxt"));
+    fs::write(&agy_pbtxt, "title:\"Quick fix\"").unwrap();
+
+    let (st, res) = imports::archive_session(&mut t.db, &json!({"id": agy_id})).unwrap();
+    assert_eq!(st, 200);
+    assert_eq!(res["source"], "agy");
+    assert_eq!(res["archived"], true);
+    assert!(
+        fs::read_to_string(&agy_pbtxt)
+            .unwrap()
+            .contains("archived:true")
+    );
+
+    // Tracked Claude session with an active card: refused with 409 + open_cards
+    let card = trame_local::sessions::upsert(
+        &mut t.db,
+        &json!({
+            "title": "Finish PR",
+            "status": "active",
+            "repo_path": "/tmp/demo",
+            "branch": "feat/demo",
+            "agent": "claude",
+            "agent_id": claude_id
+        }),
+        None,
+    )
+    .unwrap();
+    let card_id = card.as_str().unwrap().to_owned();
+
+    let (st, conflict) = imports::archive_session(&mut t.db, &json!({"id": claude_id})).unwrap();
+    assert_eq!(st, 409);
+    assert_eq!(conflict["open_cards"][0]["id"], card_id);
+    assert_eq!(conflict["open_cards"][0]["status"], "active");
+    assert!(
+        trame_local::settings::read(&t.root.join("settings.json"))["sessionIgnored"].is_null(),
+        "refused archive must not mark session ignored"
+    );
+
+    // --force overrides the open-card gate
+    let (st, forced) =
+        imports::archive_session(&mut t.db, &json!({"id": claude_id, "force": true})).unwrap();
+    assert_eq!(st, 200);
+    assert_eq!(forced["source"], "claude");
+    assert_eq!(forced["archived"], true);
+    assert_eq!(
+        trame_local::settings::read(&t.root.join("settings.json"))["sessionIgnored"],
+        json!([format!("claude:{claude_id}")])
+    );
+
+    // --restore unarchives even while the linked card is still open
+    let (st, restored) =
+        imports::archive_session(&mut t.db, &json!({"id": claude_id, "restore": true})).unwrap();
+    assert_eq!(st, 200);
+    assert_eq!(restored["archived"], false);
+    assert_eq!(
+        trame_local::settings::read(&t.root.join("settings.json"))["sessionIgnored"],
+        json!([])
+    );
+
+    // Marking the linked card done (terminal) lets archive succeed without --force
+    trame_local::sessions::set_status(&mut t.db, &card_id, &json!("done")).unwrap();
+    let (st, done_res) = imports::archive_session(&mut t.db, &json!({"id": claude_id})).unwrap();
+    assert_eq!(st, 200);
+    assert_eq!(done_res["archived"], true);
+    assert_eq!(
+        trame_local::settings::read(&t.root.join("settings.json"))["sessionIgnored"],
+        json!([format!("claude:{claude_id}")])
+    );
+}

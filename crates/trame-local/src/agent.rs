@@ -775,6 +775,68 @@ fn db_failed() -> Response {
     json_response(500, json!({"error":"the bots could not be read or saved"}))
 }
 
+/// The archiveable provider name of an agent-view run matching session or run `id`.
+pub(crate) fn session_provider(id: &str) -> Option<&'static str> {
+    runs()
+        .lock()
+        .unwrap()
+        .values()
+        .find(|r| r.session() == id || r.id == id)
+        .map(|r| r.provider.name())
+        .filter(|name| matches!(*name, "claude" | "codex" | "agy" | "vibe"))
+}
+
+/// Closes agent-view runs for session `id`: stopped or another session immediately, the caller's own once idle.
+pub(crate) fn close_session(id: &str, is_self: bool) -> (usize, usize) {
+    let matching: Vec<Arc<Run>> = runs()
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|r| r.session() == id || r.id == id)
+        .cloned()
+        .collect();
+    let (mut closed, mut deferred) = (0, 0);
+    for run in matching {
+        if !run.running() || !is_self {
+            if runs().lock().unwrap().remove(&run.id).is_some() {
+                run.stop();
+                closed += 1;
+            }
+        } else {
+            deferred += 1;
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let mut idle_ticks = 0u8;
+                for _ in 0..600 {
+                    if !run.running() {
+                        if runs().lock().unwrap().remove(&run.id).is_some() {
+                            save();
+                        }
+                        return;
+                    }
+                    if run.idle() && !run.asking() {
+                        idle_ticks += 1;
+                        if idle_ticks >= 2 {
+                            if runs().lock().unwrap().remove(&run.id).is_some() {
+                                run.stop();
+                                save();
+                            }
+                            return;
+                        }
+                    } else {
+                        idle_ticks = 0;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+            });
+        }
+    }
+    if closed > 0 {
+        save();
+    }
+    (closed, deferred)
+}
+
 /// A request under `/api/agent/bots/`: `rest` is the path after it, `raw` the body as sent.
 struct BotRequest<'a> {
     method: &'a Method,
