@@ -12,7 +12,7 @@ import { useRelayGraph, useTermDock, useTermSessions } from "./term-api";
 import { TermAge, age } from "./TermCards";
 
 const COL_W = 210;
-const COL_GAP = 28;
+const COL_GAP = 96; // a same-column loop and its label sit in the gap
 const CARD_W = 178;
 const CARD_H = 52;
 const ROW_GAP = 46;
