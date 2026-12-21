@@ -69,6 +69,12 @@ export function peerLines(links: RelayLink[], name: string, now: number, recentM
 export const relayAgentOf = (graph: RelayGraph, term: string, session: string) =>
   graph.agents.find((a) => a.term === term && a.session === session) ?? null;
 
+// mail waiting for `name`: unread messages and their senders, oldest first
+export function unreadFor(graph: RelayGraph, name: string) {
+  const msgs = graph.messages.filter((m) => m.to === name && !m.read).sort((x, y) => x.at - y.at);
+  return { count: msgs.length, senders: [...new Set(msgs.map((m) => m.from))], since: msgs[0]?.at ?? null };
+}
+
 // a Trame session's own name when the user gave one, else the relay's
 export const agentLabel = (relayName: string, session?: { name: string | null; named: boolean }) =>
   session?.named && session.name ? session.name : relayName;

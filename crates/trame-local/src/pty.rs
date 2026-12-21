@@ -785,19 +785,7 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             json_response(200, json!(running_in_shells().await))
         }
         // who talks to whom over the local agent relay, matched to these shells' agents
-        (Method::GET, ["", "api", "term", "relay"]) => {
-            let running = running_in_shells().await;
-            let shells: Vec<_> = running
-                .iter()
-                .map(|r| crate::relay_graph::Shell {
-                    term: &r.term,
-                    pid: r.pid,
-                    agent: r.agent,
-                    session: &r.session.id,
-                })
-                .collect();
-            json_response(200, crate::relay_graph::graph(&shells).await)
-        }
+        (Method::GET, ["", "api", "term", "relay"]) => json_response(200, relay_graph(root).await),
         // the background sessions `/fork` started, by the session they were forked from
         (Method::GET, ["", "api", "term", "forks"]) => {
             let forks = crate::blocking::spawn(|| {
@@ -1098,6 +1086,24 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             }
         }
         // stop the agent's current turn: the Esc key it reads as an interrupt
+        // type the relay notice into this terminal's agent, on the user's click only
+        (Method::POST, ["", "api", "term", id, "relay-deliver"]) => {
+            let Some(term) = get(id) else {
+                return json_response(404, json!({"error":"not found"}));
+            };
+            let graph = relay_graph(root).await;
+            let Some((line, count)) = crate::relay_graph::notice(&graph, id) else {
+                return json_response(
+                    409,
+                    json!({"error":"no unread relay message for this agent"}),
+                );
+            };
+            term.write(line.as_bytes());
+            // a separate Enter, so the agent doesn't take it as part of a paste
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            term.write(b"\r");
+            json_response(200, json!({"delivered": count}))
+        }
         (Method::POST, ["", "api", "term", id, "interrupt"]) => {
             let Some(term) = registry().terms.lock().unwrap().get(*id).cloned() else {
                 return json_response(404, json!({"error":"not found"}));
@@ -2510,6 +2516,21 @@ impl Term {
         )
         .map(|_| ())
     }
+}
+
+/// The agent relay's graph, matched to the agents in these shells.
+async fn relay_graph(root: &Path) -> Value {
+    let running = running_in_shells().await;
+    let shells: Vec<_> = running
+        .iter()
+        .map(|r| crate::relay_graph::Shell {
+            term: &r.term,
+            pid: r.pid,
+            agent: r.agent,
+            session: &r.session.id,
+        })
+        .collect();
+    crate::relay_graph::graph(root, &shells).await
 }
 
 /// Type `data` into shell `term`, as its keyboard would.
