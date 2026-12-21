@@ -14,7 +14,7 @@ same args, and let it drive — don't redo its work here (if it isn't installed,
 |---|---|
 | ask a visual question in the desktop Agents view | use [Questions in the native Agents view](#questions-in-the-native-agents-view) below |
 | a bare card link (`?card=` / `?session=`) or card id | `trame-track` to adopt it, name the agent session after the card (a rename tool if your client has one, else end your first reply with `/rename <short-card-slug>` for the user), then **start working**: read its spec and next step (`tramecli show <id>`) and do the first open item, no confirmation. Scope is the card's open todos: do only what they ask, nothing beside them; anything else you spot (bug, refactor, follow-up) goes on the spec page as a new todo, not done, unless the user asks. Each todo you start: re-track with `links: [{"page_id": <specs_page_id>, "anchor": "<todo text>"}]` so the todo shows you live; tick it on the spec page (`tramecli page`) once its change is pushed with a PR open (ops steps: once applied), adding any leftover as a new todo. A code todo that builds on this card's still-open PR in the same repo goes on a stacked PR (`gh stack`, one layer per todo; `gh-stack` skill); independent todos branch off the default branch; ops todos need no PR |
-| track / log / pause / block / done / next step / list open sessions | `trame-track` |
+| track / log / pause / block / done / archive session / next step / list open sessions | `trame-track` |
 | watch / follow / answer comments on a page | `trame-watch` |
 | address the feedback on the current plan | `trame-plan-review` (if installed) |
 | mark the current plan done | `trame-plan-done` (if installed) |
@@ -139,7 +139,8 @@ curl -s http://127.0.0.1:$PORT/api/sessions/$ID/events
 
 Prefer the tracking writer over raw POSTs — it composes the payload correctly and queues
 to the offline outbox when the app is closed: `tramecli track` (see `tramecli track --help`,
-or route to `trame-track`).
+or route to `trame-track`). To close and archive an agent session once its card is done,
+use `tramecli archive session [id]` (`tramecli archive --help`).
 
 Raw endpoints exist (`POST /api/sessions` upserts the open card of the agent session + story, else
 repo + any of its branches,

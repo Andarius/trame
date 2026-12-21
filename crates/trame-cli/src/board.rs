@@ -1,6 +1,6 @@
 use crate::{
     refs::{RefKind, parse_session_ref},
-    target::Target,
+    target::{RequestFailure, Target},
 };
 use anyhow::{Result, bail};
 use reqwest::Method;
@@ -316,10 +316,13 @@ pub async fn convert(args: &[String], json_out: bool, target: &Target) -> Result
     Ok(())
 }
 pub async fn archive(args: &[String], json_out: bool, target: &Target) -> Result<()> {
+    if args.first().map(String::as_str) == Some("session") {
+        return archive_session(&args[1..], json_out, target).await;
+    }
     let restore = args.iter().any(|a| a == "--restore");
     let raw = args.iter().find(|a| !a.starts_with("--"));
     let reference = raw.and_then(|s| parse_session_ref(s)).ok_or_else(|| {
-        anyhow::anyhow!("usage: tramecli archive [--restore] <page id | page URL>")
+        anyhow::anyhow!("usage: tramecli archive [--restore] <page id | page URL>\n       tramecli archive session [id] [--source claude|codex|agy|vibe] [--restore] [--force]")
     })?;
     let id = reference.id;
     if target.get(&format!("/api/pages/{id}")).await.is_err() {
@@ -338,6 +341,144 @@ pub async fn archive(args: &[String], json_out: bool, target: &Target) -> Result
         );
     }
     Ok(())
+}
+
+async fn archive_session(args: &[String], json_out: bool, target: &Target) -> Result<()> {
+    if target.hub {
+        bail!("archiving an agent session needs the running Trame app");
+    }
+    let (mut restore, mut force) = (false, false);
+    let mut explicit_source: Option<String> = None;
+    let mut raw_id: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--restore" => restore = true,
+            "--force" => force = true,
+            "--source" => {
+                i += 1;
+                let Some(val) = args.get(i).filter(|s| !s.starts_with("--")) else {
+                    bail!("--source requires claude, codex, agy or vibe");
+                };
+                explicit_source = Some(val.clone());
+            }
+            s if s.starts_with("--source=") => {
+                explicit_source = Some(s.trim_start_matches("--source=").to_owned());
+            }
+            s if s.starts_with("--") => bail!("unknown flag: {s}"),
+            s if raw_id.is_none() => raw_id = Some(s.to_owned()),
+            extra => bail!("unexpected argument: {extra}"),
+        }
+        i += 1;
+    }
+    let own = crate::track::current_session();
+    let (id, source, is_self) = if let Some(raw) = raw_id {
+        let reference =
+            parse_session_ref(&raw).ok_or_else(|| anyhow::anyhow!("invalid session id: {raw}"))?;
+        let id = reference.id;
+        let is_self = own.as_ref().is_some_and(|(own_id, _)| own_id == &id);
+        let source =
+            explicit_source.or_else(|| is_self.then(|| own.as_ref().unwrap().1.to_owned()));
+        (id, source, is_self)
+    } else {
+        let Some((id, own_src)) = own else {
+            bail!(
+                "no current session detected — pass a session UUID: tramecli archive session <id>"
+            );
+        };
+        let source = explicit_source.or_else(|| Some(own_src.to_owned()));
+        (id, source, true)
+    };
+    let response = target
+        .post(
+            "/api/archive-session",
+            &json!({
+                "id": id,
+                "source": source,
+                "restore": restore,
+                "force": force,
+                "self": is_self,
+            }),
+        )
+        .await;
+    let result = match response {
+        Ok(value) => value,
+        Err(error) => {
+            if let Some(RequestFailure::Http {
+                status: 409, body, ..
+            }) = error.downcast_ref::<RequestFailure>()
+                && let Ok(parsed) = serde_json::from_str::<Value>(body)
+                && let Some(cards) = parsed["open_cards"].as_array()
+                && !cards.is_empty()
+            {
+                let list = cards
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "  - {} [{}] {}",
+                            string(c, "id"),
+                            string(c, "status"),
+                            string(c, "title")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                bail!(
+                    "cannot archive session {id} while linked card(s) are still open:\n{list}\ntrack the card done first, or pass --force"
+                );
+            }
+            return Err(error);
+        }
+    };
+    if result["source"] == "agy" {
+        sync_agy_ls(&id, !restore).await;
+    }
+    if json_out {
+        println!("{result}");
+    } else {
+        let state = if restore { "restored" } else { "archived" };
+        let src = string(&result, "source");
+        let closed = result["closed"].as_u64().unwrap_or(0);
+        let deferred = result["closing_on_idle"].as_u64().unwrap_or(0);
+        let mut suffix = String::new();
+        if closed > 0 {
+            use std::fmt::Write;
+            let _ = write!(suffix, ", closed {closed}");
+        }
+        if deferred > 0 {
+            suffix.push_str(", will close once idle");
+        }
+        println!("ok: session {id} ({src}) {state}{suffix}");
+    }
+    Ok(())
+}
+
+/// Best-effort sync to Antigravity's live `ConversationService` when called inside an AGY session.
+async fn sync_agy_ls(id: &str, archived: bool) {
+    let (Ok(addr), Ok(token)) = (
+        std::env::var("ANTIGRAVITY_LS_ADDRESS"),
+        std::env::var("ANTIGRAVITY_CSRF_TOKEN"),
+    ) else {
+        return;
+    };
+    if addr.is_empty() || token.is_empty() {
+        return;
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+    else {
+        return;
+    };
+    let _ = client
+        .post(format!(
+            "http://{addr}/product.v1.ConversationService/UpdateConversation"
+        ))
+        .header("Connect-Protocol-Version", "1")
+        .header("x-antigravity-csrf-token", token)
+        .json(&json!({"conversationId": id, "annotations": {"archived": archived}}))
+        .send()
+        .await;
 }
 pub async fn move_page(args: &[String], json_out: bool, target: &Target) -> Result<()> {
     let top = args.iter().any(|a| a == "--top");

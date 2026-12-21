@@ -978,6 +978,100 @@ fn set_archived(db: &mut Db, body: &Value) -> Result<Value> {
     }
     Ok(json!({ "ignored": archived }))
 }
+
+fn valid_source(source: &str) -> Option<&'static str> {
+    match source {
+        "claude" => Some("claude"),
+        "codex" => Some("codex"),
+        "agy" => Some("agy"),
+        "vibe" => Some("vibe"),
+        _ => None,
+    }
+}
+
+fn detect_source(db: &mut Db, id: &str) -> Result<Option<&'static str>> {
+    if let Some(row) = db
+        .query(
+            "select agent from sessions where (id=$1 or claude_id=$1) and not deleted and agent is not null order by last_touched desc limit 1",
+            &[json!(id)],
+        )?
+        .into_iter()
+        .next()
+        && let Some(src) = row["agent"].as_str().and_then(valid_source)
+    {
+        return Ok(Some(src));
+    }
+    for src in ["codex", "agy", "claude"] {
+        if transcript_path(db, src, id)?.is_some() {
+            return Ok(Some(src));
+        }
+    }
+    if let Ok(dir) = transcript_dir(db, "TRACKER_AGY_DIR", "agy-sessions")
+        && (dir
+            .join("annotations")
+            .join(format!("{id}.pbtxt"))
+            .is_file()
+            || dir.join("brain").join(id).is_dir())
+    {
+        return Ok(Some("agy"));
+    }
+    Ok(None)
+}
+
+/// Archives or restores an agent session, refusing while any linked card is still in a non-terminal status.
+pub fn archive_session(db: &mut Db, body: &Value) -> Result<(u16, Value)> {
+    let Some(id) = body["id"].as_str().filter(|s| valid_uuid(s)) else {
+        return Ok((400, json!({"error": "invalid session id"})));
+    };
+    let restore = trame_core::truthy(&body["restore"]);
+    let force = trame_core::truthy(&body["force"]);
+    let source = if let Some(raw) = body["source"].as_str().filter(|s| !s.is_empty()) {
+        let Some(src) = valid_source(raw) else {
+            return Ok((
+                400,
+                json!({"error": format!("unknown source {raw}; expected claude, codex, agy or vibe")}),
+            ));
+        };
+        src
+    } else {
+        let detected = if let Some(src) = body["detected_source"].as_str().and_then(valid_source) {
+            Some(src)
+        } else {
+            detect_source(db, id)?
+        };
+        let Some(src) = detected else {
+            return Ok((
+                400,
+                json!({"error": format!("could not determine agent source for session {id}; pass --source claude|codex|agy|vibe")}),
+            ));
+        };
+        src
+    };
+    if !restore && !force {
+        let open = db.query(
+            "select id, title, status from sessions
+              where (claude_id=$1 or id=$1)
+                and not deleted
+                and status not in (select key from statuses where terminal and not deleted)
+              order by last_touched desc",
+            &[json!(id)],
+        )?;
+        if !open.is_empty() {
+            return Ok((
+                409,
+                json!({"error": "linked card is not done", "open_cards": open}),
+            ));
+        }
+    }
+    set_archived(
+        db,
+        &json!({"claudeId": id, "source": source, "ignored": !restore}),
+    )?;
+    Ok((
+        200,
+        json!({"id": id, "source": source, "archived": !restore}),
+    ))
+}
 fn import(db: &mut Db, body: &Value) -> Result<Value> {
     let items = body["items"].as_array().cloned().unwrap_or_default();
     let (mut imported, mut skipped, mut ids) = (0, 0, Vec::new());
