@@ -36,7 +36,7 @@ import { dismissHandoff, type Handoff, HandoffTo, handoffAgent, handoffTitle, us
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
 import { claudeEnv, forkCommand } from "./shell-quote";
-import { type Advice, ALL_AGENTS, closeTerminal, liveCwd, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, setTermProject, showGroupPopout, interruptTerminal, leaves, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRelayGraph, useRepoNames, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, ALL_AGENTS, closeTerminal, liveCwd, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, setTermProject, showGroupPopout, interruptTerminal, leaves, openTerminal, restartTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRelayGraph, useRepoNames, useTermDock, useTermSessions } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), by story, by
 // project with a folder per story, or not at all
@@ -585,7 +585,8 @@ export function TermCards(
               onStop={() => void interruptTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
               onSuspend={() => void suspendTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
               onResume={() => void resumeTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
-              onRestart={x.agent === "agy" ? () => (setMenu(key), setRestartFor(key)) : undefined}
+              onRestart={x.job ? undefined : () => void restartTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
+              onRestartWith={x.agent === "agy" ? () => (setMenu(key), setRestartFor(key)) : undefined}
               onArchive={archiveSource(x.agent) && UUID_RE.test(x.id) ? () => void closeAndArchiveShell(x) : undefined}
               onClose={() => void closeShell(x.term)}
             />
@@ -1550,7 +1551,7 @@ const STATE_LABEL: Record<MenuState, string> = { idle: "Idle", working: "Working
 const STATE_DOT: Record<MenuState, string> = { idle: "bg-ink-faint", working: "bg-live", waiting: "bg-wait", suspended: "border border-dashed border-ink-faint", asleep: "border border-dashed border-ink-faint" };
 
 // an agent row's right-click menu: its state and memory, then workspace, conversation and process actions
-export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onHandoff, onAgentView, onStop, onSuspend, onResume, onRestart, onArchive, onClose, keys }: {
+export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onHandoff, onAgentView, onStop, onSuspend, onResume, onRestart, onRestartWith, onArchive, onClose, keys }: {
   x: Pick<TermSession, "rss">;
   state: MenuState;
   since: string | null;
@@ -1564,7 +1565,8 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
   onStop: () => void;
   onSuspend: () => void;
   onResume: () => void;
-  onRestart?: () => void; // Gemini: pick its flags, then stop it and start it again
+  onRestart?: () => void; // stop it and start it again on the same conversation
+  onRestartWith?: () => void; // Gemini: pick its flags, then stop it and start it again
   onArchive?: () => void;
   onClose: () => void;
   keys?: boolean;
@@ -1629,7 +1631,10 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
           : "stop the agent to free its memory; opening the tab or typing in it resumes the same conversation",
       },
     ...(onRestart && !asleep
-      ? [{ id: "restart", label: "Restart with…", icon: <RestartIcon />, combo: { key: "r", label: "R" }, run: onRestart, group: 2, title: "stop it, even mid-turn, and start it again on this conversation: sandbox, skip permissions" }]
+      ? [{ id: "restart", label: "Restart", icon: <RestartIcon />, combo: { key: "r", label: "R" }, run: onRestart, group: 2, title: "exit it, even mid-turn, and resume this conversation in the same shell" }]
+      : []),
+    ...(onRestartWith && !asleep
+      ? [{ id: "restart-with", label: "Restart with…", icon: <RestartIcon />, combo: { key: "r", shift: true, label: "⇧R" }, run: onRestartWith, group: 2, title: "stop it, even mid-turn, and start it again on this conversation: sandbox, skip permissions" }]
       : []),
     ...(onArchive
       ? [{

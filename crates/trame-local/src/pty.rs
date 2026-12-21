@@ -1122,7 +1122,7 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
                 Err(_) => json_response(500, json!({"error":"suspend failed"})),
             }
         }
-        // stop Gemini, even mid-turn, and start it again on the same conversation with the flags picked
+        // stop the agent, even mid-turn, and start it again on the same conversation; Gemini may pick other flags
         (Method::POST, ["", "api", "term", id, "restart"]) => {
             let Some(term) = get(id) else {
                 return json_response(404, json!({"error":"not found"}));
@@ -1130,21 +1130,28 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             let Ok(bytes) = axum::body::to_bytes(req.into_body(), 64 * 1024).await else {
                 return json_response(400, json!({"error":"body unavailable"}));
             };
-            let Ok(flags) = serde_json::from_slice::<AgyFlags>(&bytes) else {
-                return json_response(
-                    400,
-                    json!({"error":"expected {sandbox, mode?, skipPermissions?}"}),
-                );
+            let agy = if bytes.iter().all(u8::is_ascii_whitespace) {
+                None
+            } else {
+                let Ok(flags) = serde_json::from_slice::<AgyFlags>(&bytes) else {
+                    return json_response(
+                        400,
+                        json!({"error":"expected no body, or {sandbox, mode?, skipPermissions?}"}),
+                    );
+                };
+                Some(flags)
             };
             let stopping = term.clone();
-            match crate::blocking::spawn(move || suspend(&stopping, Some(flags), None)).await {
+            match crate::blocking::spawn(move || suspend(&stopping, Some(Restart { agy }), None))
+                .await
+            {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => return json_response(409, json!({"error":e})),
                 Err(_) => return json_response(500, json!({"error":"restart failed"})),
             }
             if !term.wake().await {
                 let error = if term.exited() {
-                    "the shell exited before Gemini could restart"
+                    "the shell exited before the agent could restart"
                 } else {
                     "stopped, but another job is in the foreground: choose Resume"
                 };
@@ -1182,11 +1189,17 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
     }
 }
 
-/// Stops the idle agent in `term` and leaves the tab asleep on its session; `restart`: Gemini, in any state, to wake with these
-/// flags; `idle`: only after that long without activity, and with nothing it started still running.
+/// A restart: the agent stops in any state and wakes on its session, Gemini with `agy` flags when given.
+#[derive(Clone, Copy)]
+struct Restart {
+    agy: Option<AgyFlags>,
+}
+
+/// Stops the idle agent in `term` and leaves the tab asleep on its session, or stops it to wake again on `restart`;
+/// `idle`: only after that long without activity, and with nothing it started still running.
 fn suspend(
     term: &Term,
-    restart: Option<AgyFlags>,
+    restart: Option<Restart>,
     idle: Option<Duration>,
 ) -> Result<(), &'static str> {
     let shell = term
@@ -1219,12 +1232,19 @@ fn suspend(
     let osc = term.foreground_record(&state);
     let (pid, mut agent, known) =
         active_agent(term, osc, state.agy, &running).ok_or("no agent to suspend in this shell")?;
-    if let Some(flags) = restart {
+    if restart.is_some() && known.is_some_and(|r| r.session.job.is_some()) {
+        return Err(
+            "a background session keeps running when its shell exits: restart it with claude respawn",
+        );
+    }
+    if let Some(flags) = restart.and_then(|r| r.agy) {
         if agent.kind != "agy" || agent.osc.is_some() {
             return Err("only Gemini restarts with other flags");
         }
         agent.agy = Some(flags);
-    } else if known.is_some_and(|r| r.session.busy || r.session.waiting.is_some()) {
+    } else if restart.is_none()
+        && known.is_some_and(|r| r.session.busy || r.session.waiting.is_some())
+    {
         return Err("the agent is working or waiting on you");
     }
     if let Some(after) = idle {
@@ -1267,17 +1287,19 @@ fn suspend(
         };
         osc.record = latest.record;
     }
-    if let Some(flags) = restart {
+    if let Some(flags) = restart.and_then(|r| r.agy) {
         state.agy = Some(flags);
     }
     agent.suspended = restart.is_none();
     state.asleep = Some(agent);
     drop(state);
     // a suspended agent's pane says so over its frozen screen
-    let note: &[u8] = if restart.is_some() {
-        b"\r\n\x1b[2m[trame] restarting Gemini with the flags picked\x1b[0m\r\n"
-    } else {
-        b""
+    let note: &[u8] = match restart {
+        Some(Restart { agy: Some(_) }) => {
+            b"\r\n\x1b[2m[trame] restarting Gemini with the flags picked\x1b[0m\r\n"
+        }
+        Some(Restart { agy: None }) => b"\r\n\x1b[2m[trame] restarting the agent\x1b[0m\r\n",
+        None => b"",
     };
     // the stopped program can't undo its mouse and key modes: left on, mouse moves type reports into the shell
     term.push(&[PROGRAM_MODES_OFF, note].concat());
