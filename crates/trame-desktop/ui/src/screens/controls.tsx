@@ -64,7 +64,7 @@ export function EntityIcon({
   const glyph = icon || fallback;
   if ((!icon || icon in KIND_ICONS) && glyph in KIND_ICONS) {
     const [Kind, tint] = KIND_ICONS[glyph as keyof typeof KIND_ICONS];
-    return <Kind size={size} className={`shrink-0 ${tint} ${className ?? ""}`.trim()} />;
+    return <Kind size={size} className={`shrink-0 ${tint || className || ""}`.trim()} />;
   }
   if (icon?.startsWith("data:image/") || icon?.startsWith("https://"))
     return <img src={icon} style={{ width: size, height: size }} />;
