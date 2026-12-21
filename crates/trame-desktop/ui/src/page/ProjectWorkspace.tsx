@@ -15,6 +15,7 @@ import {
   type ProjectWidgetId,
 } from "../api";
 import { CheckRow, Footer, IconButton, label as modalLabel, Modal } from "../modals/modal-ui";
+import { useTrackSubView } from "../app/view-usage";
 import type { HostRef } from "../reconciler";
 import { createPortal, overlayRoot } from "../reconciler/portal";
 import { SegToggle } from "../screens/controls";
@@ -23,7 +24,6 @@ import { sessionTagKeys, storyOf } from "../tree";
 import { pageSessions, useFinishedPrs } from "./PageSessions";
 import {
   AgingRule,
-  DeepViewsStage,
   InProgressWidget,
   InsightsHeatmapWidget,
   InsightsModelsWidget,
@@ -35,6 +35,9 @@ import {
   OldestWidget,
   OpenStoriesWidget,
   OpenTicketsWidget,
+  ProjectGraphView,
+  ProjectTimelineView,
+  ProjectTimeView,
   ReposWidget,
   TriageChip,
   TriageDrawer,
@@ -70,6 +73,8 @@ type Props = {
 };
 
 type SaveScope = "project" | "default";
+type ProjectTab = "overview" | "time" | "timeline" | "graph";
+type TabDef = { id: ProjectTab; label: string; count?: number };
 
 /** Modal to inspect and edit the declarative JSON layout config directly. */
 function EditJsonModal({
@@ -185,10 +190,13 @@ function EditJsonModal({
   );
 }
 
-/** Calm inline command toolbar: triage chip, range toggle, Display, JSON. */
+/** Header tab bar (Overview · Time · Timeline · Graph) + range, Display, JSON controls. */
 function CommandToolbar({
   resolved,
-  triageChip,
+  tabs,
+  activeTab,
+  onSelectTab,
+  showRange,
   scope,
   onScope,
   onSelectRange,
@@ -199,7 +207,10 @@ function CommandToolbar({
   onOpenJson,
 }: {
   resolved: ResolvedProjectView;
-  triageChip: ReactNode;
+  tabs: TabDef[];
+  activeTab: ProjectTab;
+  onSelectTab: (tab: ProjectTab) => void;
+  showRange: boolean;
   scope: SaveScope;
   onScope: (s: SaveScope) => void;
   onSelectRange: (range: ProjectRange) => void;
@@ -213,41 +224,68 @@ function CommandToolbar({
   const displayBtn = useRef<HostRef>(null);
 
   return (
-    <div className="flex min-w-0 flex-row flex-wrap items-center gap-2.5">
-      {triageChip}
-      <span className="min-w-0 flex-1" />
-      <SegToggle
-        value={resolved.range}
-        onChange={onSelectRange}
-        options={PROJECT_RANGES.map((r) => ({ value: r.value, label: r.label }))}
-      />
-      <button
-        id="project-display-btn"
-        ref={displayBtn}
-        type="button"
-        aria-haspopup="menu"
-        aria-expanded={Boolean(menuPos)}
-        onClick={() => {
-          const rect = displayBtn.current?.getBoundingClientRect();
-          setMenuPos(menuPos || !rect ? null : { left: Math.max(12, rect.right - 290), top: rect.bottom + 6 });
-        }}
-        className={`flex flex-row items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11.5px] ${
-          resolved.hasOverride ? "border-copper/60 bg-copper/10 text-copper" : "border-line text-ink-soft hover:border-chipline hover:text-ink"
-        }`}
-      >
-        <SlidersHorizontal size={12} />
-        <span>Display</span>
-      </button>
-      <button
-        id="project-json-btn"
-        type="button"
-        onClick={onOpenJson}
-        title="Edit layout JSON in settings.json"
-        className="flex flex-row items-center gap-1 rounded-md border border-line px-2 py-1 text-[11.5px] text-ink-muted hover:border-chipline hover:text-ink"
-      >
-        <Code2 size={12} />
-        <span>JSON</span>
-      </button>
+    <div className="flex min-w-0 flex-row flex-wrap items-end justify-between gap-x-4 gap-y-2">
+      <div id="project-view-tabs" role="tablist" className="flex flex-row items-center gap-4">
+        {tabs.map((t) => {
+          const selected = activeTab === t.id;
+          return (
+            <button
+              key={t.id}
+              id={`project-tab-${t.id}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              onClick={() => onSelectTab(t.id)}
+              className={`-mb-px flex flex-row items-center gap-1.5 border-b-2 pb-2.5 pt-1 text-[12.5px] font-medium ${
+                selected ? "border-copper text-ink" : "border-transparent text-ink-muted hover:text-ink-soft"
+              }`}
+            >
+              <span>{t.label}</span>
+              {t.count !== undefined && (
+                <span className={`font-mono text-[11px] ${selected ? "text-copper" : "text-ink-faint"}`}>
+                  {t.count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+      <div className="flex flex-row items-center gap-2 pb-2">
+        {showRange && (
+          <SegToggle
+            value={resolved.range}
+            onChange={onSelectRange}
+            options={PROJECT_RANGES.map((r) => ({ value: r.value, label: r.label }))}
+          />
+        )}
+        <button
+          id="project-display-btn"
+          ref={displayBtn}
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded={Boolean(menuPos)}
+          onClick={() => {
+            const rect = displayBtn.current?.getBoundingClientRect();
+            setMenuPos(menuPos || !rect ? null : { left: Math.max(12, rect.right - 290), top: rect.bottom + 6 });
+          }}
+          className={`flex flex-row items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11.5px] ${
+            resolved.hasOverride ? "border-copper/60 bg-copper/10 text-copper" : "border-line text-ink-soft hover:border-chipline hover:text-ink"
+          }`}
+        >
+          <SlidersHorizontal size={12} />
+          <span>Display</span>
+        </button>
+        <button
+          id="project-json-btn"
+          type="button"
+          onClick={onOpenJson}
+          title="Edit layout JSON in settings.json"
+          className="flex flex-row items-center gap-1 rounded-md border border-line px-2 py-1 text-[11.5px] text-ink-muted hover:border-chipline hover:text-ink"
+        >
+          <Code2 size={12} />
+          <span>JSON</span>
+        </button>
+      </div>
 
       {menuPos &&
         createPortal(
@@ -294,6 +332,18 @@ function CommandToolbar({
                 label="Collapse finished PRs by default"
                 onChange={onSetTriageCollapsed}
               />
+
+              <div className="flex flex-col gap-1 border-t border-line pt-2">
+                <span className={SECTION_LABEL}>VIEW TABS</span>
+                {PROJECT_WIDGETS.filter((w) => w.group === "Views").map((w) => (
+                  <CheckRow
+                    key={w.id}
+                    on={isWidgetEnabled(resolved, w.id)}
+                    label={w.label}
+                    onChange={() => onToggleWidget(w.id)}
+                  />
+                ))}
+              </div>
 
               <div className="flex flex-col gap-1 border-t border-line pt-2">
                 <span className={SECTION_LABEL}>CORE WIDGETS</span>
@@ -394,11 +444,16 @@ export function ProjectWorkspace({
 }: Props) {
   const [viewSettings, setViewSettings] = useState<ProjectViewsSettings>(DEFAULT_PROJECT_VIEWS);
   const [scope, setScope] = useState<SaveScope>("project");
+  const [activeTabRaw, setActiveTab] = useState<ProjectTab>("overview");
   const [jsonOpen, setJsonOpen] = useState(false);
   const [ageBucket, setAgeBucket] = useState<AgeBucket | "all">("all");
   const [layoutTier, setLayoutTier] = useState<"wide" | "medium" | "narrow">("wide");
   const [rawStats, setRawStats] = useState<Awaited<ReturnType<typeof getStats>> | null>(null);
   const [statsLoading, setStatsLoading] = useState(true);
+
+  useEffect(() => {
+    setActiveTab("overview");
+  }, [page.id]);
 
   useEffect(() => {
     let active = true;
@@ -553,7 +608,16 @@ export function ProjectWorkspace({
   const showTimeline = isWidgetEnabled(resolved, "timeline");
   const showTime = isWidgetEnabled(resolved, "time");
   const hasWorkSurface = deckWidgets.length > 0 || mainWidgets.length > 0;
-  const hasIntelSurface = intelWidgets.length > 0 || showGraph || showTimeline || showTime;
+  const hasIntelSurface = intelWidgets.length > 0;
+  const tabs: TabDef[] = [
+    { id: "overview", label: "Overview" },
+    ...(showTime ? [{ id: "time" as const, label: "Time" }] : []),
+    ...(showTimeline ? [{ id: "timeline" as const, label: "Timeline" }] : []),
+    ...(showGraph ? [{ id: "graph" as const, label: "Graph", count: openSessions.length }] : []),
+  ];
+  const activeTab: ProjectTab = tabs.some((t) => t.id === activeTabRaw) ? activeTabRaw : "overview";
+  useTrackSubView(activeTab !== "overview" ? `project:deep:${activeTab}` : null);
+  const hasStatusChips = (showTriage && triage.visible.length > 0) || (untaggedCount > 0 && Boolean(onOpenBoard));
 
   return (
     <div
@@ -562,120 +626,145 @@ export function ProjectWorkspace({
         const next = box.width >= 920 ? "wide" : box.width >= 620 ? "medium" : "narrow";
         setLayoutTier((prev) => (prev === next ? prev : next));
       }}
-      className="mx-auto flex w-full max-w-[1260px] shrink-0 flex-col gap-5 px-7 py-6"
+      className="flex min-h-0 w-full flex-1 flex-col"
     >
-      {/* 1. Calm Hero Header + Inline Counts + Triage Chip + 6px Aging Rule */}
-      <div className="flex min-w-0 flex-col gap-3">
-        {headerSlot}
-        <CommandToolbar
-          resolved={resolved}
-          triageChip={
-            <>
-              {showTriage && (
-                <TriageChip
-                  count={triage.visible.length}
-                  expanded={triage.expanded}
-                  onToggle={() => triage.setExpanded((v) => !v)}
-                />
-              )}
-              <UntaggedChip count={untaggedCount} projectTitle={page.title} onOpenBoard={onOpenBoard} />
-            </>
-          }
-          scope={scope}
-          onScope={setScope}
-          onSelectRange={(range) => void saveConfig({ ...resolved.editable, range })}
-          onToggleWidget={(widget) => void saveConfig(toggleWidget(resolved, widget))}
-          onSetStalled={(stalledDays) => void saveConfig({ ...resolved.editable, stalledDays })}
-          onSetTriageCollapsed={(triageCollapsed) => void saveConfig({ ...resolved.editable, triageCollapsed })}
-          onResetOverride={() => void resetOverride()}
-          onOpenJson={() => setJsonOpen(true)}
-        />
-        {showAging && <AgingRule ctx={ctx} />}
-        {showTriage && triage.expanded && (
-          <TriageDrawer
-            ctx={ctx}
-            visible={triage.visible}
-            busy={triage.busy}
-            onCloseOne={(id) => void triage.closeOne(id)}
-            onCloseAll={() => void triage.closeAll()}
-            onHide={() => triage.setExpanded(false)}
+      {/* Pinned Project Header + Top-Level View Tabs */}
+      <div className="shrink-0 border-b border-line">
+        <div className="mx-auto flex w-full max-w-[1260px] flex-col gap-2.5 px-7 pt-5">
+          {headerSlot}
+          <CommandToolbar
+            resolved={resolved}
+            tabs={tabs}
+            activeTab={activeTab}
+            onSelectTab={setActiveTab}
+            showRange={activeTab === "overview" || activeTab === "time"}
+            scope={scope}
+            onScope={setScope}
+            onSelectRange={(range) => void saveConfig({ ...resolved.editable, range })}
+            onToggleWidget={(widget) => void saveConfig(toggleWidget(resolved, widget))}
+            onSetStalled={(stalledDays) => void saveConfig({ ...resolved.editable, stalledDays })}
+            onSetTriageCollapsed={(triageCollapsed) => void saveConfig({ ...resolved.editable, triageCollapsed })}
+            onResetOverride={() => void resetOverride()}
+            onOpenJson={() => setJsonOpen(true)}
           />
-        )}
+        </div>
       </div>
 
-      {/* 2. Borderless Typographic KPI Hairline Strip */}
-      {showKpis && <KpisStrip ctx={ctx} cols={wide ? 6 : medium ? 3 : 2} />}
+      {/* Tab Body */}
+      {activeTab === "overview" && (
+        <div id="project-overview-scroll" className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto flex w-full max-w-[1260px] flex-col gap-5 px-7 py-5">
+            {(hasStatusChips || showAging || (showTriage && triage.expanded)) && (
+              <div className="flex min-w-0 flex-col gap-3">
+                {hasStatusChips && (
+                  <div className="flex min-w-0 flex-row flex-wrap items-center gap-2">
+                    {showTriage && (
+                      <TriageChip
+                        count={triage.visible.length}
+                        expanded={triage.expanded}
+                        onToggle={() => triage.setExpanded((v) => !v)}
+                      />
+                    )}
+                    <UntaggedChip count={untaggedCount} projectTitle={page.title} onOpenBoard={onOpenBoard} />
+                  </div>
+                )}
+                {showAging && <AgingRule ctx={ctx} />}
+                {showTriage && triage.expanded && (
+                  <TriageDrawer
+                    ctx={ctx}
+                    visible={triage.visible}
+                    busy={triage.busy}
+                    onCloseOne={(id) => void triage.closeOne(id)}
+                    onCloseAll={() => void triage.closeAll()}
+                    onHide={() => triage.setExpanded(false)}
+                  />
+                )}
+              </div>
+            )}
 
-      {/* 3. ONE Unified Work Surface (3 hairline preview columns + paginated In Progress) */}
-      {hasWorkSurface && (
-        <div id="project-work-surface" className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-panel">
-          {deckWidgets.length > 0 && (
-            <div
-              className={`grid ${mainWidgets.length > 0 ? "border-b border-line" : ""} ${
-                wide && deckWidgets.length === 3
-                  ? "grid-cols-3"
-                  : medium && deckWidgets.length >= 2
-                    ? "grid-cols-2"
-                    : "grid-cols-1"
-              }`}
-            >
-              {deckWidgets.map((w, i) => {
-                const isLastCol = wide
-                  ? i === deckWidgets.length - 1
-                  : medium
-                    ? i % 2 === 1 || i === deckWidgets.length - 1
-                    : true;
-                const needsBottom = !wide && i < deckWidgets.length - 1;
-                return (
+            {/* Borderless Typographic KPI Hairline Strip */}
+            {showKpis && (
+              <KpisStrip
+                ctx={ctx}
+                cols={wide ? 6 : medium ? 3 : 2}
+                onOpenTime={showTime ? () => setActiveTab("time") : undefined}
+              />
+            )}
+
+            {/* ONE Unified Work Surface (3 hairline preview columns + paginated In Progress) */}
+            {hasWorkSurface && (
+              <div id="project-work-surface" className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-panel">
+                {deckWidgets.length > 0 && (
                   <div
-                    key={w}
-                    className={`min-w-0 p-4 ${!isLastCol ? "border-r border-line-soft" : ""} ${needsBottom ? "border-b border-line-soft" : ""}`}
+                    className={`grid ${mainWidgets.length > 0 ? "border-b border-line" : ""} ${
+                      wide && deckWidgets.length === 3
+                        ? "grid-cols-3"
+                        : medium && deckWidgets.length >= 2
+                          ? "grid-cols-2"
+                          : "grid-cols-1"
+                    }`}
                   >
+                    {deckWidgets.map((w, i) => {
+                      const isLastCol = wide
+                        ? i === deckWidgets.length - 1
+                        : medium
+                          ? i % 2 === 1 || i === deckWidgets.length - 1
+                          : true;
+                      const needsBottom = !wide && i < deckWidgets.length - 1;
+                      return (
+                        <div
+                          key={w}
+                          className={`min-w-0 p-4 ${!isLastCol ? "border-r border-line-soft" : ""} ${needsBottom ? "border-b border-line-soft" : ""}`}
+                        >
+                          {renderCellWidget(w, ctx)}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                {mainWidgets.map((w, i) => (
+                  <div key={w} className={`min-w-0 p-4 ${i > 0 ? "border-t border-line-soft" : ""}`}>
                     {renderCellWidget(w, ctx)}
                   </div>
-                );
-              })}
-            </div>
-          )}
-          {mainWidgets.map((w, i) => (
-            <div key={w} className={`min-w-0 p-4 ${i > 0 ? "border-t border-line-soft" : ""}`}>
-              {renderCellWidget(w, ctx)}
-            </div>
-          ))}
+                ))}
+              </div>
+            )}
+
+            {/* ONE Unified Intelligence Footer Strip */}
+            {hasIntelSurface && (
+              <div id="project-intel-surface" className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-well">
+                <div
+                  className={`grid ${
+                    wide && intelWidgets.length >= 3
+                      ? "grid-cols-3"
+                      : medium && intelWidgets.length >= 2
+                        ? "grid-cols-2"
+                        : "grid-cols-1"
+                  }`}
+                >
+                  {intelWidgets.map((w, i) => {
+                    const cols = wide && intelWidgets.length >= 3 ? 3 : medium && intelWidgets.length >= 2 ? 2 : 1;
+                    const isLastInRow = (i + 1) % cols === 0 || i === intelWidgets.length - 1;
+                    const needsBottom = i + cols < intelWidgets.length;
+                    return (
+                      <div
+                        key={w}
+                        className={`min-w-0 p-4 ${!isLastInRow ? "border-r border-line-soft" : ""} ${needsBottom ? "border-b border-line-soft" : ""}`}
+                      >
+                        {renderCellWidget(w, ctx)}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
-      {/* 4. ONE Unified Intelligence Footer Strip + Lazy Deep Views (Graph / Timeline) */}
-      {hasIntelSurface && (
-        <div id="project-intel-surface" className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-well">
-          {intelWidgets.length > 0 && (
-            <div
-              className={`grid ${
-                wide && intelWidgets.length >= 3
-                  ? "grid-cols-3"
-                  : medium && intelWidgets.length >= 2
-                    ? "grid-cols-2"
-                    : "grid-cols-1"
-              }`}
-            >
-              {intelWidgets.map((w, i) => {
-                const cols = wide && intelWidgets.length >= 3 ? 3 : medium && intelWidgets.length >= 2 ? 2 : 1;
-                const isLastInRow = (i + 1) % cols === 0 || i === intelWidgets.length - 1;
-                const needsBottom = i + cols < intelWidgets.length;
-                return (
-                  <div
-                    key={w}
-                    className={`min-w-0 p-4 ${!isLastInRow ? "border-r border-line-soft" : ""} ${needsBottom ? "border-b border-line-soft" : ""}`}
-                  >
-                    {renderCellWidget(w, ctx)}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          <DeepViewsStage ctx={ctx} showGraph={showGraph} showTimeline={showTimeline} showTime={showTime} />
-        </div>
-      )}
+      {activeTab === "time" && <ProjectTimeView ctx={ctx} />}
+      {activeTab === "timeline" && <ProjectTimelineView ctx={ctx} />}
+      {activeTab === "graph" && <ProjectGraphView ctx={ctx} onClose={() => setActiveTab("overview")} />}
 
       {jsonOpen && (
         <EditJsonModal

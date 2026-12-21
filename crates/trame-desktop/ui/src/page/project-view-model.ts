@@ -41,7 +41,7 @@ export const PROJECT_RANGES: readonly { value: ProjectRange; label: string }[] =
   { value: "365", label: "1y" },
 ];
 
-export const PROJECT_WIDGETS: readonly { id: ProjectWidgetId; label: string; group: "Core" | "Insights" }[] = [
+export const PROJECT_WIDGETS: readonly { id: ProjectWidgetId; label: string; group: "Core" | "Insights" | "Views" }[] = [
   { id: "triage", label: "Recently finished PRs", group: "Core" },
   { id: "kpis", label: "KPI strip", group: "Insights" },
   { id: "open-us", label: "Open User Stories", group: "Core" },
@@ -51,9 +51,9 @@ export const PROJECT_WIDGETS: readonly { id: ProjectWidgetId; label: string; gro
   { id: "in-progress", label: "In-progress sessions", group: "Core" },
   { id: "repos", label: "Repos", group: "Core" },
   { id: "notes-docs", label: "Notes & Docs", group: "Core" },
-  { id: "graph", label: "Scoped Graph", group: "Core" },
-  { id: "timeline", label: "Scoped Timeline", group: "Core" },
-  { id: "time", label: "Scoped Time", group: "Core" },
+  { id: "time", label: "Time tab", group: "Views" },
+  { id: "timeline", label: "Timeline tab", group: "Views" },
+  { id: "graph", label: "Graph tab", group: "Views" },
   { id: "insights.heatmap", label: "Activity heatmap", group: "Insights" },
   { id: "insights.spend", label: "Month spend & split", group: "Insights" },
   { id: "insights.models", label: "Agents & models", group: "Insights" },

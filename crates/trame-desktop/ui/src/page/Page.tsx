@@ -195,7 +195,7 @@ function Document({page: mountedPage, board, onRoute, onOpenSession, onChanged =
         onClose={() => { setFind(null); viewport.current?.focus(); }} />}
       <div id="page-scroll" ref={viewport} tabIndex={0} onLayout={span.onContainer}
         findQuery={findQuery} findCurrent={find?.current} onFind={({ count }) => setFindCount(count)}
-        className={`flex min-h-0 min-w-0 flex-1 flex-col items-center overflow-y-auto ${waveFull ? "hidden" : ""}`}
+        className={`flex min-h-0 min-w-0 flex-1 flex-col ${page.kind === "project" ? "overflow-hidden" : "items-center overflow-y-auto"} ${waveFull ? "hidden" : ""}`}
         onMouseDown={() => setSelected(false)} onKeyDown={(e) => {
           if (editing || e.defaultPrevented) return;
           if (e.ctrlKey || e.metaKey) {
@@ -204,7 +204,7 @@ function Document({page: mountedPage, board, onRoute, onOpenSession, onChanged =
           } else if (e.key !== "Control" && e.key !== "Meta") setSelected(false);
         }}>
         {page.kind === "project" ? (
-          <div onLayout={span.onColumn} className="flex w-full shrink-0 flex-col">
+          <div onLayout={span.onColumn} className="flex min-h-0 w-full flex-1 flex-col">
             <SpanContext.Provider value={span.box}>
               <ProjectWorkspace
                 page={page}
