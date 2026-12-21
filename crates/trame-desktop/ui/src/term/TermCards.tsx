@@ -657,7 +657,8 @@ export function TermCards(
         group: 0,
         title: working ? "let it finish first" : "stop this run and resume the same conversation in a Trame shell",
       },
-      ...(archiveSource(x.agent) && UUID_RE.test(x.id)
+      // a conversation that moved is still in use there
+      ...(!moved && archiveSource(x.agent) && UUID_RE.test(x.id)
         ? [{
           id: "archive",
           label: "Close & archive",

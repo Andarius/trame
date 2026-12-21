@@ -9,7 +9,7 @@ use super::{
 use crate::{
     agent::{
         self,
-        run::{Move, Phase, Provider, Run},
+        run::{Leave, Move, Phase, Provider, Run},
     },
     blocking, repos, settings,
     sync::Sync,
@@ -31,6 +31,9 @@ const ARRIVE: Duration = Duration::from_mins(3);
 const RETRY: Duration = Duration::from_secs(3);
 const STOP: Duration = Duration::from_secs(10);
 const NOT_HERE: &str = "no such run on this computer";
+
+/// One worktree is made at a time: two runs of one folder must not settle on the same names.
+static UNPACKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -187,7 +190,8 @@ pub(super) async fn begin(sync: &Sync, node: &str, id: &str, body: &Value) -> An
     let owned = id.to_owned();
     let (run, remote) = off(move || leaving(&owned)).await?;
     let label = body["label"].as_str().filter(|l| !l.is_empty());
-    let mut to = Move {
+    let to = Move {
+        ticket: uuid::Uuid::new_v4(),
         to: node.to_owned(),
         label: label.unwrap_or(node).to_owned(),
         phase: Phase::Waiting,
@@ -195,25 +199,17 @@ pub(super) async fn begin(sync: &Sync, node: &str, id: &str, body: &Value) -> An
         run: None,
         error: None,
     };
-    match run.moving() {
-        Some(old) if old.phase == Phase::Unsure && old.to == node && old.handoff.is_some() => {
-            to.handoff = old.handoff;
-            to.phase = Phase::Starting;
-            run.set_move(Some(to.clone()));
-            tokio::spawn(arrive(sync.clone(), run, to, false));
-            return Ok(json!({"ok":true}));
-        }
-        Some(old) if matches!(old.phase, Phase::Waiting | Phase::Sending | Phase::Starting) => {
-            return Err(format!("already moving to {}", old.label));
-        }
-        _ => {}
+    if run.moving().is_some_and(|m| m.phase == Phase::Unsure) {
+        let to = run.claim_move(to)?;
+        tokio::spawn(arrive(sync.clone(), run, to, false));
+        return Ok(json!({"ok":true}));
     }
     // a refusal known now is told now, before the agent is touched
     ask(node, &run, &remote).await?;
     let cwd = run.cwd.clone();
     off(move || work::survey(&cwd).map(|_| ())).await?;
     let text = body["text"].as_str().unwrap_or_default().to_owned();
-    run.set_move(Some(to.clone()));
+    let to = run.claim_move(to)?;
     tokio::spawn(depart(sync.clone(), run, remote, to, text));
     Ok(json!({"ok":true}))
 }
@@ -237,14 +233,15 @@ async fn depart(sync: Sync, run: Arc<Run>, remote: String, mut to: Move, text: S
         if agent::get(&run.id).is_none() {
             return;
         }
-        let running = run.running();
-        match run.leave() {
-            None => return,
-            Some(true) => break running,
-            Some(false) => tokio::time::sleep(Duration::from_millis(300)).await,
+        match run.leave(to.ticket) {
+            Leave::CalledOff => return,
+            Leave::Gone { ran } => break ran,
+            Leave::NotYet => tokio::time::sleep(Duration::from_millis(300)).await,
         }
     };
     match send(&sync, &run, &remote, &to.to, text).await {
+        // closed on its way out: nothing was asked of the other machine yet
+        Ok(handoff) if agent::get(&run.id).is_none() => forget(&sync, &handoff).await,
         Ok(handoff) => {
             to.handoff = Some(handoff);
             to.phase = Phase::Starting;
@@ -368,7 +365,11 @@ async fn stay(sync: &Sync, run: &Arc<Run>, mut to: Move, error: String, ran: boo
     to.phase = Phase::Failed;
     to.error = Some(error);
     run.set_move(Some(to));
-    if ran && let Err(e) = agent::restart(sync, run).await {
+    // a run closed meanwhile stays closed
+    if ran
+        && agent::get(&run.id).is_some()
+        && let Err(e) = agent::restart(sync, run).await
+    {
         eprintln!("remote control: run {} did not resume: {e}", run.id);
     }
     agent::record_runs();
@@ -467,9 +468,10 @@ pub(super) async fn adopt(sync: &Sync, from: &str, params: &Value) -> Answer {
                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
         })
         .ok_or("the request names no package")?;
-    if let Some(run) = agent::adopted(handoff) {
+    if let Some(run) = agent::adopted(from, handoff) {
         return Ok(run.summary());
     }
+    rpc::permitted(sync)?;
     let got = hub(sync, reqwest::Method::GET, &format!("/{handoff}"), DOWNLOAD)?
         .send()
         .await
@@ -488,9 +490,9 @@ pub(super) async fn adopt(sync: &Sync, from: &str, params: &Value) -> Answer {
     if !provider.valid_session(&package.head.session) {
         return Err("the package names no conversation".to_owned());
     }
-    if let Some(error) = agent::taken(provider, &package.head.session) {
-        return Err(error);
-    }
+    // until the agent runs here, nothing else may resume the conversation
+    let _arrival = agent::expect(provider, &package.head.session)?;
+    let unpacking = UNPACKING.lock().await;
     let (package, made) = off(move || {
         let tmp = Scratch::new()?;
         let made = work::unpack(
@@ -502,6 +504,7 @@ pub(super) async fn adopt(sync: &Sync, from: &str, params: &Value) -> Answer {
         Ok((package, made))
     })
     .await?;
+    drop(unpacking);
     match settle(sync, from, handoff, package, &made).await {
         Ok(run) => Ok(run.summary()),
         Err(error) => {
@@ -549,6 +552,14 @@ async fn settle(
         })
         .await
         .map_err(|e| format!("{e:#}"))?;
+    let note = format!(
+        "[Trame moved this conversation to another machine. It works in {} now, on branch {}; it was {} before, \
+         so earlier paths are out of date. Uncommitted changes came along. Ignored files, such as .env or \
+         installed packages, did not.]",
+        cwd.display(),
+        made.branch,
+        head.cwd
+    );
     let run = match agent::adopt(
         sync,
         from,
@@ -557,6 +568,7 @@ async fn settle(
         &head.session,
         &head.provider,
         &head.launch,
+        note,
     )
     .await
     {
@@ -573,18 +585,7 @@ async fn settle(
         run.provider.name(),
         run.cwd.display()
     );
-    let note = format!(
-        "[Trame moved this conversation to another machine. It works in {} now, on branch {}; it was {} before, \
-         so earlier paths are out of date. Uncommitted changes came along. Ignored files, such as .env or \
-         installed packages, did not.]",
-        run.cwd.display(),
-        made.branch,
-        head.cwd
-    );
-    // it is here either way: a prompt that didn't go out can be typed again
-    if let Err(error) = run.carry_on(note, &head.text) {
-        eprintln!("remote control: the first prompt was not sent: {error}");
-    }
+    run.say(from, &head.text);
     Ok(run)
 }
 

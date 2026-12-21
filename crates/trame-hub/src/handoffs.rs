@@ -20,7 +20,7 @@ struct Package {
     at: Instant,
 }
 
-/// What waits to be picked up, by id; a machine's new package replaces its previous one.
+/// What waits to be picked up, by id.
 #[derive(Default)]
 pub(crate) struct Handoffs(Mutex<HashMap<String, Package>>);
 
@@ -34,7 +34,6 @@ impl Handoffs {
     /// Keeps `bytes` for the machine `to` of the same member, or `None` when the hub holds too much.
     pub(crate) fn put(&self, member: &str, from: &str, to: &str, bytes: Bytes) -> Option<String> {
         let mut held = self.lock();
-        held.retain(|_, p| p.from != from);
         if held.values().map(|p| p.bytes.len()).sum::<usize>() + bytes.len() > MAX_TOTAL {
             return None;
         }
@@ -99,12 +98,12 @@ mod tests {
                 "{member} {node}"
             );
         }
-        // another machine or member can't drop it; its sender's next move replaces it
+        // another machine or member can't drop it, and its sender's next move leaves it
         held.remove("ju", "mac", &first);
         held.remove("other", "server", &first);
         assert!(held.get("ju", "server", &first).is_some());
         let second = put("laptop", "server");
-        assert!(held.get("ju", "server", &first).is_none());
+        assert!(held.get("ju", "server", &first).is_some());
         held.remove("ju", "server", &second);
         assert!(held.get("ju", "server", &second).is_none());
         let big = Bytes::from(vec![0; MAX_TOTAL / 2 + 1]);

@@ -281,9 +281,22 @@ impl Phase {
     }
 }
 
+/// What asking a waiting move to go came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leave {
+    CalledOff,
+    NotYet,
+    /// it is on its way; `ran` tells whether the agent was running
+    Gone {
+        ran: bool,
+    },
+}
+
 /// A run's move to the machine `to`, shown as `label`.
 #[derive(Clone, Debug)]
 pub struct Move {
+    /// tells this move from one called off just before
+    pub ticket: uuid::Uuid,
     pub to: String,
     pub label: String,
     pub phase: Phase,
@@ -308,6 +321,7 @@ impl Move {
             _ => return None,
         };
         Some(Self {
+            ticket: uuid::Uuid::new_v4(),
             to: text("to")?,
             label: text("label")?,
             phase,
@@ -558,6 +572,12 @@ impl Run {
         self.inner.lock().unwrap().state.moving.clone()
     }
 
+    /// Whether it went, or may have gone, to another machine.
+    pub fn away(&self) -> bool {
+        self.moving()
+            .is_some_and(|m| !matches!(m.phase, Phase::Waiting | Phase::Failed))
+    }
+
     /// Whether its work is on the way to another machine.
     pub fn leaving(&self) -> bool {
         self.inner.lock().unwrap().state.moving_away().is_err()
@@ -574,23 +594,46 @@ impl Run {
         self.emit(inner, "move.state", json!({"move":shown}));
     }
 
-    /// Takes a waiting move to `Sending` once nothing runs or waits here; `None` when it was called off.
-    pub fn leave(&self) -> Option<bool> {
+    /// Makes `to` this run's one move, in one step so two requests can't both start one.
+    /// After an unsure end the same machine is asked again; until then no other may get the run.
+    pub fn claim_move(&self, mut to: Move) -> Result<Move, String> {
         let mut inner = self.inner.lock().unwrap();
-        let mut to = inner
-            .state
-            .moving
-            .clone()
-            .filter(|m| m.phase == Phase::Waiting)?;
-        let still = inner.stdin.is_none()
-            || (inner.state.status == "ready"
-                && inner.pending.is_empty()
-                && inner.inbox.is_empty());
-        if still {
-            to.phase = Phase::Sending;
-            self.show_move(&mut inner, Some(to));
+        if let Some(old) = &inner.state.moving {
+            match old.phase {
+                Phase::Failed => {}
+                Phase::Waiting | Phase::Sending | Phase::Starting => {
+                    return Err(format!("already moving to {}", old.label));
+                }
+                Phase::Unsure if old.to == to.to && old.handoff.is_some() => {
+                    to.handoff.clone_from(&old.handoff);
+                    to.phase = Phase::Starting;
+                }
+                Phase::Unsure | Phase::Moved => {
+                    return Err(format!("it went to {}: resume it here first", old.label));
+                }
+            }
         }
-        Some(still)
+        self.show_move(&mut inner, Some(to.clone()));
+        Ok(to)
+    }
+
+    /// Takes the waiting move `ticket` to `Sending` once nothing runs or waits here.
+    pub fn leave(&self, ticket: uuid::Uuid) -> Leave {
+        let mut inner = self.inner.lock().unwrap();
+        let waiting = |m: &Move| m.phase == Phase::Waiting && m.ticket == ticket;
+        let Some(mut to) = inner.state.moving.clone().filter(waiting) else {
+            return Leave::CalledOff;
+        };
+        let quiet = inner.pending.is_empty() && inner.inbox.is_empty() && inner.relay_slots == 0;
+        if inner.stdin.is_some() && !(inner.state.status == "ready" && quiet) {
+            return Leave::NotYet;
+        }
+        to.phase = Phase::Sending;
+        self.show_move(&mut inner, Some(to));
+        // a child still being reaped, say to change its effort, was running too
+        Leave::Gone {
+            ran: inner.stdin.is_some() || inner.child_pid.is_some(),
+        }
     }
 
     /// Waits, up to `limit`, for a just started agent to take prompts.
@@ -600,7 +643,8 @@ impl Run {
             {
                 let inner = self.inner.lock().unwrap();
                 match inner.state.status {
-                    "ready" => return Ok(()),
+                    // a message can reach it before this looks: working is started too
+                    "ready" | "busy" | "interrupting" => return Ok(()),
                     "failed" | "stopped" => {
                         return Err(inner
                             .state
@@ -618,14 +662,22 @@ impl Run {
         }
     }
 
-    /// Tells the agent `note` with its next prompt, and sends `text` as that prompt if there is one.
-    pub fn carry_on(&self, note: String, text: &str) -> Reply {
+    /// Told to the agent with its next prompt.
+    pub fn set_note(&self, note: String) {
+        self.inner.lock().unwrap().note = Some(note);
+    }
+
+    /// Sends `text`, typed on the machine `from`, now or once the agent is free.
+    pub fn say(&self, from: &str, text: &str) {
         let mut inner = self.inner.lock().unwrap();
-        inner.note = Some(note);
-        if text.trim().is_empty() {
-            return Ok(());
+        if !text.trim().is_empty() && self.send_prompt(&mut inner, text, None).is_err() {
+            inner.inbox.push_back((from.to_owned(), text.to_owned()));
+            self.emit(&mut inner, "inbox.queued", json!({"from":from,"text":text}));
         }
-        self.send_prompt(&mut inner, text, None)
+    }
+
+    pub fn started_from(&self) -> Option<String> {
+        self.inner.lock().unwrap().started_from.clone()
     }
 
     pub fn handoff(&self) -> Option<String> {
@@ -650,6 +702,7 @@ impl Run {
     fn spawn(self: &Arc<Self>, resume: bool) -> std::io::Result<()> {
         let (session, launch) = {
             let inner = self.inner.lock().unwrap();
+            inner.state.moving_away().map_err(std::io::Error::other)?;
             let st = &inner.state;
             let launch = Launch {
                 mode: st.mode.clone(),
@@ -940,6 +993,11 @@ impl Run {
         sender: Option<&str>,
     ) -> Result<usize, &'static str> {
         let mut inner = self.inner.lock().unwrap();
+        // accepted here it would never be read: the sender must know
+        let away = |m: &Move| !matches!(m.phase, Phase::Waiting | Phase::Failed);
+        if inner.state.moving.as_ref().is_some_and(away) {
+            return Err("this run went to another machine");
+        }
         if sender.is_some() && inner.inbox.len() + inner.relay_slots >= INBOX {
             return Err("inbox full");
         }

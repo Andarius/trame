@@ -94,13 +94,9 @@ pub(super) fn handle(sync: &Sync, message: &Value) {
     }
 }
 
-/// The target side: this machine's setting decides, on every request.
+/// The target side: this machine's setting decides on every request, but a repeated one first learns
+/// what came of it: refused instead, its sender would take a started agent for one that never was.
 async fn answer(sync: &Sync, message: &Value) -> Answer {
-    match super::allowed(sync) {
-        "control" => {}
-        "observe" => return Err("that machine only lets others watch its agents".to_owned()),
-        _ => return Err(super::OFF.to_owned()),
-    }
     let from = message["from"].as_str().unwrap_or("another machine");
     let params = &message["params"];
     let cmd = || {
@@ -110,11 +106,26 @@ async fn answer(sync: &Sync, message: &Value) -> Answer {
             .ok_or("the request has no command id")
     };
     match message["op"].as_str() {
-        Some("machine.info") => info(sync).await,
+        Some("machine.info") => {
+            permitted(sync)?;
+            info(sync).await
+        }
         Some("run.start") => once(from, cmd()?, start(sync, from, params)).await,
-        Some("move.offer") => handoff::offer(sync, params).await,
+        Some("move.offer") => {
+            permitted(sync)?;
+            handoff::offer(sync, params).await
+        }
         Some("run.adopt") => once(from, cmd()?, handoff::adopt(sync, from, params)).await,
         _ => Err("that machine's Trame doesn't know this request: update it".to_owned()),
+    }
+}
+
+/// Whether other machines may start agents here now.
+pub(super) fn permitted(sync: &Sync) -> Result<(), String> {
+    match super::allowed(sync) {
+        "control" => Ok(()),
+        "observe" => Err("that machine only lets others watch its agents".to_owned()),
+        _ => Err(super::OFF.to_owned()),
     }
 }
 
@@ -156,6 +167,7 @@ async fn info(sync: &Sync) -> Answer {
 
 #[allow(clippy::print_stderr, reason = "stderr is the app log")]
 async fn start(sync: &Sync, from: &str, params: &Value) -> Answer {
+    permitted(sync)?;
     let cwd = Places::read(sync)
         .await?
         .vet(params["cwd"].as_str().unwrap_or_default())?;

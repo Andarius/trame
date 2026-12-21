@@ -135,8 +135,8 @@ export function MoveBanner({ runId, move, onOpen, onResume, onError }: {
     unsure: `${on} stopped answering. The run may already be going there, so it is stopped here.`,
     failed: `Not moved to ${on}: ${move.error ?? "it didn't work"}.`,
   };
-  const button = (id: string, label: string, run: () => void, main = false) => (
-    <button type="button" id={id} disabled={busy} className={`shrink-0 hover:text-ink disabled:opacity-50 ${main ? "text-copper" : "text-ink-muted"}`} onClick={run}>{label}</button>
+  const button = (id: string, label: string, run: () => void, main = false, title?: string) => (
+    <button type="button" id={id} title={title} disabled={busy} className={`shrink-0 hover:text-ink disabled:opacity-50 ${main ? "text-copper" : "text-ink-muted"}`} onClick={run}>{label}</button>
   );
   return (
     <div id="agent-move-banner" className={`flex shrink-0 flex-row items-center gap-3 border-b px-6 py-1.5 text-[12px] ${
@@ -146,7 +146,9 @@ export function MoveBanner({ runId, move, onOpen, onResume, onError }: {
       {phase === "waiting" && button("agent-move-stay", "Stay here", () => act(() => callOffMove(move.to, runId)), true)}
       {phase === "moved" && there && onOpen && button("agent-move-open", `Open on ${on}`, () => onOpen(`${move.to}/${there}`), true)}
       {phase === "unsure" && button("agent-move-retry", "Ask again", () => act(() => startMove(move.to, runId, { label: on, text: "" })), true)}
-      {(phase === "moved" || phase === "unsure") && button("agent-move-resume", "Resume here", onResume)}
+      {phase === "moved" && button("agent-move-resume", "Resume here too", onResume, false,
+        `Starts a second agent from where this one stopped. The one on ${on} keeps going, and the two conversations part ways.`)}
+      {phase === "unsure" && button("agent-move-resume", "Resume here", onResume, false, `If it did start on ${on}, two agents will work on this.`)}
       {phase === "failed" && button("agent-move-dismiss", "Dismiss", () => act(() => callOffMove(move.to, runId)))}
     </div>
   );

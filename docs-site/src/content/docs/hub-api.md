@@ -334,18 +334,18 @@ The run's `move` state says how far it is:
 - **Where it lands:** in a new worktree beside the checkout, on a branch of the same name (`-2`, `-3`… when taken),
   with the uncommitted changes uncommitted again. The agent is told its new folder with its next prompt.
 - **Limits:** 50 MB of git work and 120 MB in all. A folder in the middle of a merge or a rebase is refused. So is
-  a bot's run, and a machine that sandboxes remote agents. Git LFS files and submodule changes that were never
-  pushed don't travel.
+  a bot's run, and a machine that sandboxes remote agents. Git LFS files that were never pushed, changes inside a
+  submodule and other repos nested in the folder don't travel.
 - **Never twice:** the package's id is the `cmdId` of `run.adopt`, and is saved with the run it became, so a
-  repeated request finds that run. A conversation that went on separately on both machines is refused rather than
-  overwritten.
+  repeated request finds that run. A run on its way can't be closed, prompted or resumed. Resuming one that moved
+  starts a second agent here; its conversation is then refused by the other machine rather than overwritten.
 
 The package passes through the hub's memory only, for an hour at most and never into its database. These routes
 take the machine's hub token:
 
 | Route | Answer |
 |---|---|
-| `POST /api/handoffs?to=<machine>` with the package as the body | `201 { id }`; it replaces the sender's previous package |
+| `POST /api/handoffs?to=<machine>` with the package as the body | `201 { id }`; the hub holds 512 MB of packages at most |
 | `GET /api/handoffs/<id>` | the package, for the machine it was sent to only |
 | `DELETE /api/handoffs/<id>` | forgets it, for either machine |
 

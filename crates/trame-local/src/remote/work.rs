@@ -163,12 +163,27 @@ pub(super) fn pack(top: &Path, have: &[&str], tmp: &Path) -> Result<Vec<u8>> {
     if current.exists() {
         std::fs::copy(&current, &index).map_err(|e| format!("could not read the index: {e}"))?;
     }
+    let tree = || {
+        let id = git(top, &["write-tree"], Some(&index))?;
+        Ok::<_, String>(String::from_utf8_lossy(&id).trim().to_owned())
+    };
+    // the index as a second parent, as a stash keeps it: what was staged stays staged
+    let staged = tree()?;
+    let staged = text(top, &["commit-tree", &staged, "-p", "HEAD", "-m", "staged"])?;
     git(top, &["add", "-A"], Some(&index))?;
-    let tree = git(top, &["write-tree"], Some(&index))?;
-    let tree = String::from_utf8_lossy(&tree).trim().to_owned();
+    let all = tree()?;
     let commit = text(
         top,
-        &["commit-tree", &tree, "-p", "HEAD", "-m", "work in progress"],
+        &[
+            "commit-tree",
+            &all,
+            "-p",
+            "HEAD",
+            "-p",
+            &staged,
+            "-m",
+            "work in progress",
+        ],
     )?;
     let known: Vec<&str> = have
         .iter()
@@ -270,9 +285,9 @@ fn worktree(repo: &Path, work: &str, branch: &str) -> Result<Unpacked> {
         branch,
         repo: repo.to_owned(),
     };
-    // the files of the work commit, then the index of its parent: everything it added is uncommitted again
+    // the files of the work commit, then the index it left with: all of it is uncommitted again
     let filled = text(&path, &["read-tree", "-u", "-m", "HEAD", work])
-        .and_then(|_| text(&path, &["read-tree", "HEAD"]));
+        .and_then(|_| text(&path, &["read-tree", &format!("{work}^2")]));
     if let Err(e) = filled {
         made.discard();
         return Err(e);
@@ -368,6 +383,7 @@ mod tests {
             ("kept", "1\n"),
             ("staged", "1\n"),
             ("gone", "1\n"),
+            ("half", "1\n"),
             (".gitignore", ".env\n"),
         ] {
             fs::write(seed.join(name), body).unwrap();
@@ -393,7 +409,10 @@ mod tests {
         run(here, &["commit", "-q", "-am", "unpushed"]);
         fs::write(here.join("kept"), "3\n").unwrap();
         fs::write(here.join("staged"), "2\n").unwrap();
-        run(here, &["add", "staged"]);
+        fs::write(here.join("half"), "staged\n").unwrap();
+        run(here, &["add", "staged", "half"]);
+        // staged one way, and back as it was in the folder: only the index knows
+        fs::write(here.join("half"), "1\n").unwrap();
         fs::remove_file(here.join("gone")).unwrap();
         fs::write(here.join(".env"), "SECRET=1\n").unwrap();
         fs::create_dir_all(here.join("sub/sp ace")).unwrap();
@@ -408,7 +427,7 @@ mod tests {
         let before = state();
 
         let found = survey(&here.join("sub")).unwrap();
-        assert_eq!((found.commits, found.changed, found.added), (1, 3, 3));
+        assert_eq!((found.commits, found.changed, found.added), (1, 4, 3));
         assert_eq!(
             (found.branch.as_deref(), found.sub.as_path()),
             (Some("feat/x"), Path::new("sub"))
@@ -437,14 +456,8 @@ mod tests {
         // ignored files stay home
         want.remove(Path::new(".env")).unwrap();
         assert_eq!(got, want);
-        let status = run(
-            &first.path,
-            &["status", "--porcelain", "--untracked-files=all"],
-        );
-        assert_eq!(
-            (status.lines().count(), status.contains("staged")),
-            (6, true)
-        );
+        let status = |dir| run(dir, &["status", "--porcelain=v2", "--untracked-files=all"]);
+        assert_eq!(status(&first.path), status(here));
         assert_eq!(run(&r.there, &["for-each-ref", REF]), "");
 
         // the same move again gets names of its own, and leaves nothing once discarded
