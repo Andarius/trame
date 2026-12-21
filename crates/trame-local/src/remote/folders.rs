@@ -129,14 +129,23 @@ fn find(dir: &Path, depth: usize, out: &mut BTreeSet<PathBuf>) {
     }
 }
 
-/// The worktrees git keeps for the main checkout `repo`, as real paths.
+/// The worktrees of the main checkout `repo`, as real paths. Git keeps the entry of a deleted one, whose
+/// folder may be something else by now: it must still point back at its entry.
 fn worktrees(repo: &Path) -> Vec<PathBuf> {
+    let tree = |entry: PathBuf| {
+        let gitdir = std::fs::read_to_string(entry.join("gitdir")).ok()?;
+        // relative to the entry with `worktree.useRelativePaths`
+        let file = entry.join(gitdir.trim());
+        let dir = file.parent()?.canonicalize().ok()?;
+        let back = std::fs::read_to_string(dir.join(".git")).ok()?;
+        let back = dir.join(back.strip_prefix("gitdir:")?.trim());
+        (back.canonicalize().ok()? == entry.canonicalize().ok()?).then_some(dir)
+    };
     std::fs::read_dir(repo.join(".git/worktrees"))
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| std::fs::read_to_string(e.path().join("gitdir")).ok())
-        .filter_map(|p| Path::new(p.trim()).parent()?.canonicalize().ok())
+        .filter_map(|e| tree(e.path()))
         .collect()
 }
 
@@ -176,6 +185,10 @@ mod tests {
             git(repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
         }
         git(&app, &["worktree", "add", "-q", "../app-fix"]);
+        // deleted by hand, and its folder reused
+        git(&app, &["worktree", "add", "-q", "../app-old"]);
+        std::fs::remove_dir_all(home.join("work/app-old")).unwrap();
+        std::fs::create_dir(home.join("work/app-old")).unwrap();
         std::os::unix::fs::symlink(home.join(".ssh"), home.join("code/keys")).unwrap();
         let s = |p: &Path| p.to_string_lossy().into_owned();
         let (known, root) = (s(&app), s(&home.join("code")));
@@ -198,6 +211,7 @@ mod tests {
             ("home/code/lib/src", true),
             ("home/code", true),
             ("home/work", false),
+            ("home/work/app-old", false),
             ("home/other", false),
             ("home/work/app/../../other", false),
             ("home", false),
