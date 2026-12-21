@@ -9,7 +9,7 @@ import { AgentIcon, EntityIcon } from "./controls";
 import { shellProject } from "./project-for";
 import { agentLabel, type RelayAgent, type RelayGraph, type RelayLink, relayLinks } from "./relay-model";
 import { useRelayGraph, useTermDock, useTermSessions } from "./term-api";
-import { TermAge } from "./TermCards";
+import { TermAge, age } from "./TermCards";
 
 const COL_W = 210;
 const COL_GAP = 28;
@@ -100,7 +100,7 @@ export function RelayMap(
     for (const d of l.waiting ? dashes(pts, 6, 4) : [pts]) shapes.push({ kind: "path", points: d, stroke, color });
     shapes.push({ kind: "path", points: arrow(pts, 7), stroke: 1.8, color });
     const [mx, my] = pts[8];
-    const label = l.waiting ? "waiting" : l.unread ? "unread" : l.messages.length > 1 ? `${l.messages.length} msgs` : "1 msg";
+    const label = `${l.waiting ? "waiting" : l.unread ? "unread" : l.messages.length > 1 ? `${l.messages.length} msgs` : "1 msg"} · ${age(l.last.at)}`;
     // beside the curve's middle, on its outer side
     const side = a.x === b.x || mx > (a.x + b.x) / 2 + CARD_W / 2 ? "start" : "center";
     shapes.push({ kind: "text", x: side === "start" ? mx + 6 : mx, y: side === "start" ? my + 4 : my - 8, text: label, size: 10.5, align: side, color: l.unread ? "wait" : "ink-muted" });
@@ -147,8 +147,9 @@ export function RelayMap(
               <canvas id="relay-edges" className="pointer-events-none absolute inset-0 size-full" draw={shapes} />
               {columns.flatMap((c) => c.cards).map((card) => {
                 const mine = links.filter((l) => l.a === card.agent.name || l.b === card.agent.name);
-                const asked = mine.some((l) => l.waiting && l.last.from === card.agent.name);
-                const toRead = mine.some((l) => l.unread && l.last.to === card.agent.name);
+                const asked = mine.find((l) => l.waiting && l.last.from === card.agent.name);
+                const toRead = mine.find((l) => l.unread && l.last.to === card.agent.name);
+                const since = (asked ?? toRead)?.last.at ?? (mine.length ? Math.max(...mine.map((l) => l.last.at)) : undefined);
                 const on = link && (link.a === card.agent.name || link.b === card.agent.name);
                 return (
                   <button
@@ -171,6 +172,7 @@ export function RelayMap(
                       <span className="truncate">
                         {asked ? "waiting on a reply" : toRead ? "has an unread message" : card.agent.term ? "in Trame" : card.agent.online ? "running" : "ended"}
                       </span>
+                      {since !== undefined && <span className="ml-auto shrink-0"><TermAge since={since} /></span>}
                     </span>
                   </button>
                 );
@@ -221,7 +223,7 @@ function layout(
   return {
     columns,
     byName,
-    width: PAD * 2 + columns.length * (COL_W + COL_GAP),
+    width: PAD * 2 + columns.length * (COL_W + COL_GAP) + 80, // room for the last column's edge labels
     height: PAD * 2 + HEAD + rows * (CARD_H + ROW_GAP),
   };
 }
