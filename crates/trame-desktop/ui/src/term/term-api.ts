@@ -542,6 +542,8 @@ export const suspendTerminal = (id: string) => call(`/api/term/${id}/suspend`, {
 export const exitAgent = (id: string) => call(`/api/term/${id}/exit`, { method: "POST" });
 export const handoffTerminal = (id: string) => call(`/api/term/${id}/handoff`, { method: "POST" }) as Promise<{ file: string; prompt: string }>;
 export const resumeTerminal = (id: string) => call(`/api/term/${id}/resume`, { method: "POST" });
+// the agent stopped, in any state, and started again on its conversation
+export const restartTerminal = (id: string) => call(`/api/term/${id}/restart`, { method: "POST" });
 // Gemini stopped, in any state, and started again on its conversation with these flags
 export type AgyFlags = { sandbox: boolean; mode: import("../api").AgyMode; skipPermissions?: boolean };
 export const restartAgy = (id: string, flags: AgyFlags) =>
