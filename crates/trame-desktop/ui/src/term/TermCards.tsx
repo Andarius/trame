@@ -215,6 +215,8 @@ export function TermCards(
   const older = (x: TermSession) =>
     !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && !sectionPinned.has(x.id) && seen(x) > 0 &&
     Date.now() - seen(x) > foldAfterMs(foldOlder);
+  // in its folder or story: neither folded away nor suspended
+  const inPlace = (x: TermSession) => !older(x) && !x.suspended;
   const leftOver = running.filter((x) => !pinned.has(x.id) && left(x));
   // the next time an agent with follow-ups turns left over
   const now = Date.now();
@@ -1038,15 +1040,18 @@ export function TermCards(
     );
   };
 
-  // the opened older list, newest first: the suspended ones apart, under their own label
-  const olderList = (xs: TermSession[]) => {
-    const sorted = [...xs].sort((a, b) => seen(b) - seen(a));
-    const rest = sorted.filter((x) => !x.suspended), suspended = sorted.filter((x) => x.suspended);
+  // the end of a section: its older agents under their fold, then the suspended ones apart (an old one only once opened)
+  const sectionEnd = (key: string, xs: TermSession[]) => {
+    const open = olderOpen.has(key);
+    const olds = xs.filter(older);
+    const ended = xs.filter((x) => open ? !inPlace(x) : x.suspended && !older(x)).sort((a, b) => seen(b) - seen(a));
+    const rest = ended.filter((x) => !x.suspended), suspended = ended.filter((x) => x.suspended);
     return (
       <>
+        {olds.length > 0 && olderRow(key, olds)}
         {rest.map((x) => agentRow(x, grouping !== "paths"))}
         {suspended.length > 0 && (
-          <div className={`flex flex-row items-center gap-1.5 pl-2 pr-1 ${rest.length ? "mt-1.5" : ""} text-[10.5px] tracking-[0.6px] text-ink-faint`}>
+          <div className="mt-1.5 flex flex-row items-center gap-1.5 pl-2 pr-1 text-[10.5px] tracking-[0.6px] text-ink-faint">
             <MoonIcon size={10} />
             <span>SUSPENDED</span>
             <span className="h-px flex-1 bg-line" />
@@ -1268,7 +1273,7 @@ export function TermCards(
             <PoppedLink n={windowed(project)} onShow={() => showGroupPopout(project)} title="show the window holding this project's agents" />
           )}
           {!folded.has(gkey(key)) && !poppedHere(project) && (grouping === "tree"
-            ? byRepo(xs.filter((x) => !older(x))).map(([r, rs]) =>
+            ? byRepo(xs.filter(inPlace)).map(([r, rs]) =>
               r === null ? rs.map((x) => agentRow(x)) : (() => {
                 const fold = gkey(`${key}~${r}`);
                 return (
@@ -1292,7 +1297,7 @@ export function TermCards(
               })()
             )
             : grouping === "storytree"
-            ? byStory(xs.filter((x) => !older(x))).map(([id, rs]) => {
+            ? byStory(xs.filter(inPlace)).map(([id, rs]) => {
               const page = id ? pageOf.get(id) : undefined;
               const fold = gkey(`${key}~${id ?? ""}`);
               return (
@@ -1313,14 +1318,8 @@ export function TermCards(
                 </div>
               );
             })
-            : xs.filter((x) => !older(x)).map((x) => agentRow(x)))}
-          {/* the older ones in one list, newest first, each with its repo */}
-          {!folded.has(gkey(key)) && !poppedHere(project) && xs.some(older) && (
-            <>
-              {olderRow(key, xs.filter(older))}
-              {olderOpen.has(key) && olderList(xs.filter(older))}
-            </>
-          )}
+            : xs.filter(inPlace).map((x) => agentRow(x)))}
+          {!folded.has(gkey(key)) && !poppedHere(project) && sectionEnd(key, xs)}
         </div>
       ))}
       {outside.length > 0 && (
