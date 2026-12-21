@@ -643,6 +643,58 @@ pub(crate) fn transcript_path(db: &Db, source: &str, id: &str) -> Result<Option<
     }
     Ok(None)
 }
+/// Puts the transcript of a conversation from another machine where `source`'s CLI resumes it in `cwd`.
+/// An older copy of the same conversation is replaced, one that went its own way is refused; tells the
+/// new file's path when nothing was there before.
+pub(crate) fn place_transcript(
+    db: &Db,
+    source: &str,
+    id: &str,
+    name: &str,
+    cwd: &Path,
+    content: &[u8],
+) -> Result<Option<PathBuf>> {
+    let plain = !name.contains(['/', '\\']) && name.ends_with(&format!("{id}.jsonl"));
+    if !valid_uuid(id) || !plain {
+        anyhow::bail!("the package names no conversation");
+    }
+    let old = transcript_path(db, source, id)?;
+    if let Some(old) = &old
+        && !content.starts_with(&fs::read(old)?)
+    {
+        anyhow::bail!("this conversation went on separately there: continue it there instead");
+    }
+    let path = match (source, &old) {
+        ("claude", _) => claude_dirs(db)?
+            .first()
+            .context("no Claude folder")?
+            .0
+            .join(claude_folder(cwd))
+            .join(format!("{id}.jsonl")),
+        ("codex", Some(old)) => old.clone(),
+        ("codex", None) => transcript_dir(db, "TRACKER_CODEX_DIR", "codex-sessions")?
+            .join(chrono::Local::now().format("%Y/%m/%d").to_string())
+            .join(name),
+        _ => anyhow::bail!("this agent's conversations can't move"),
+    };
+    write_atomic(&path, content)?;
+    if let Some(old) = old.as_ref().filter(|old| **old != path) {
+        fs::remove_file(old)?;
+    }
+    Ok(old.is_none().then_some(path))
+}
+
+/// The folder Claude Code keeps `cwd`'s transcripts in: every character but letters and digits as `-`.
+fn claude_folder(cwd: &Path) -> String {
+    cwd.to_string_lossy()
+        .encode_utf16()
+        .map(|unit| match u8::try_from(unit) {
+            Ok(b) if b.is_ascii_alphanumeric() => char::from(b),
+            _ => '-',
+        })
+        .collect()
+}
+
 pub fn transcript_is_local(db: &Db, source: &str, id: &str) -> Result<bool> {
     Ok(transcript_path(db, source, id)?.is_some())
 }

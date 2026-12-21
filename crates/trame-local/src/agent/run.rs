@@ -68,7 +68,7 @@ impl Provider {
         }
     }
 
-    pub(super) fn valid_session(self, id: &str) -> bool {
+    pub(crate) fn valid_session(self, id: &str) -> bool {
         match self {
             Self::Acp(_) => acp::valid_session(id),
             _ => uuid::Uuid::parse_str(id).is_ok(),
@@ -231,6 +231,10 @@ struct Inner {
     bot: Option<String>,
     /// The machine that started this run from afar.
     started_from: Option<String>,
+    /// The move that brought this run here, so a repeated one finds it.
+    handoff: Option<String>,
+    /// Told to the agent with its next prompt, once; the transcript shows the prompt alone.
+    note: Option<String>,
     /// Outgoing JSON-RPC requests shared by Codex and ACP
     rpc: HashMap<u64, Rpc>,
     rpc_next: u64,
@@ -244,6 +248,74 @@ struct Inner {
     /// set: the agent runs in this sandbox, behind `guard`'s proxy while it lives
     sandbox: Option<Sandbox>,
     guard: Option<sandbox::Guard>,
+}
+
+/// How far a run's move to another machine is; from `Sending` to `Starting` nothing may run it here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// for the turn to end
+    Waiting,
+    Sending,
+    Starting,
+    Moved,
+    /// that machine stopped answering: it may run there
+    Unsure,
+    Failed,
+}
+
+impl Phase {
+    const ALL: [(Self, &'static str); 6] = [
+        (Self::Waiting, "waiting"),
+        (Self::Sending, "sending"),
+        (Self::Starting, "starting"),
+        (Self::Moved, "moved"),
+        (Self::Unsure, "unsure"),
+        (Self::Failed, "failed"),
+    ];
+
+    fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(p, _)| *p == self)
+            .map_or("", |(_, n)| n)
+    }
+}
+
+/// A run's move to the machine `to`, shown as `label`.
+#[derive(Clone, Debug)]
+pub struct Move {
+    pub to: String,
+    pub label: String,
+    pub phase: Phase,
+    /// its package on the hub, once sent
+    pub handoff: Option<String>,
+    /// the run it became there
+    pub run: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Move {
+    fn to_json(&self) -> Value {
+        json!({"to":self.to,"label":self.label,"phase":self.phase.name(),"handoff":self.handoff,"runId":self.run,"error":self.error})
+    }
+
+    /// A saved move after a restart of Trame: one cut off before it reached the other machine never happened.
+    fn restored(v: &Value) -> Option<Self> {
+        let text = |k: &str| v[k].as_str().map(str::to_owned);
+        let phase = match v["phase"].as_str()? {
+            "moved" => Phase::Moved,
+            "starting" | "unsure" => Phase::Unsure,
+            _ => return None,
+        };
+        Some(Self {
+            to: text("to")?,
+            label: text("label")?,
+            phase,
+            handoff: text("handoff"),
+            run: text("runId"),
+            error: text("error"),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -277,9 +349,18 @@ struct State {
     stderr: VecDeque<String>,
     interactions: Vec<Value>,
     sandboxed: bool,
+    moving: Option<Move>,
 }
 
 impl State {
+    /// Why nothing may run here now: its work is on the way to another machine.
+    fn moving_away(&self) -> Reply {
+        match self.moving.as_ref().map(|m| m.phase) {
+            Some(Phase::Sending | Phase::Starting) => Err("moving to another machine"),
+            _ => Ok(()),
+        }
+    }
+
     fn capabilities(&self) -> Value {
         let claude = self.provider == "claude";
         json!({"modes": claude || !self.modes.is_empty(), "effortRestarts": claude,
@@ -311,6 +392,7 @@ impl State {
             "error": self.error,
             "interactions": self.interactions,
             "sandboxed": self.sandboxed,
+            "move": self.moving.as_ref().map(Move::to_json),
         })
     }
 }
@@ -420,6 +502,8 @@ impl Run {
                 relay: false,
                 bot: None,
                 started_from: None,
+                handoff: None,
+                note: None,
                 rpc: HashMap::new(),
                 rpc_next: 0,
                 codex_turn: None,
@@ -449,6 +533,7 @@ impl Run {
     pub fn restart(self: &Arc<Self>) -> Result<(), &'static str> {
         let resume = {
             let inner = self.inner.lock().unwrap();
+            inner.state.moving_away()?;
             if inner.stdin.is_some() {
                 return Err("still running");
             }
@@ -461,7 +546,105 @@ impl Run {
             }
             !inner.state.session.is_empty()
         };
-        self.spawn(resume).map_err(|_| "spawn failed")
+        self.spawn(resume).map_err(|_| "spawn failed")?;
+        // it runs here again: where it had moved no longer matters
+        if self.moving().is_some_and(|m| m.phase != Phase::Failed) {
+            self.set_move(None);
+        }
+        Ok(())
+    }
+
+    pub fn moving(&self) -> Option<Move> {
+        self.inner.lock().unwrap().state.moving.clone()
+    }
+
+    /// Whether its work is on the way to another machine.
+    pub fn leaving(&self) -> bool {
+        self.inner.lock().unwrap().state.moving_away().is_err()
+    }
+
+    pub fn set_move(&self, to: Option<Move>) {
+        let mut inner = self.inner.lock().unwrap();
+        self.show_move(&mut inner, to);
+    }
+
+    fn show_move(&self, inner: &mut Inner, to: Option<Move>) {
+        let shown = to.as_ref().map(Move::to_json);
+        inner.state.moving = to;
+        self.emit(inner, "move.state", json!({"move":shown}));
+    }
+
+    /// Takes a waiting move to `Sending` once nothing runs or waits here; `None` when it was called off.
+    pub fn leave(&self) -> Option<bool> {
+        let mut inner = self.inner.lock().unwrap();
+        let mut to = inner
+            .state
+            .moving
+            .clone()
+            .filter(|m| m.phase == Phase::Waiting)?;
+        let still = inner.stdin.is_none()
+            || (inner.state.status == "ready"
+                && inner.pending.is_empty()
+                && inner.inbox.is_empty());
+        if still {
+            to.phase = Phase::Sending;
+            self.show_move(&mut inner, Some(to));
+        }
+        Some(still)
+    }
+
+    /// Waits, up to `limit`, for a just started agent to take prompts.
+    pub async fn started(&self, limit: Duration) -> Result<(), String> {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            {
+                let inner = self.inner.lock().unwrap();
+                match inner.state.status {
+                    "ready" => return Ok(()),
+                    "failed" | "stopped" => {
+                        return Err(inner
+                            .state
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "it stopped at once".into()));
+                    }
+                    _ => {}
+                }
+            }
+            if tokio::time::Instant::now() > deadline {
+                return Err("it did not get ready in time".into());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Tells the agent `note` with its next prompt, and sends `text` as that prompt if there is one.
+    pub fn carry_on(&self, note: String, text: &str) -> Reply {
+        let mut inner = self.inner.lock().unwrap();
+        inner.note = Some(note);
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        self.send_prompt(&mut inner, text, None)
+    }
+
+    pub fn handoff(&self) -> Option<String> {
+        self.inner.lock().unwrap().handoff.clone()
+    }
+
+    pub fn set_handoff(&self, id: Option<&str>) {
+        self.inner.lock().unwrap().handoff = id.map(str::to_owned);
+    }
+
+    /// The move a saved record holds, back after a restart of Trame.
+    pub(super) fn restore_move(&self, saved: &Value) {
+        self.inner.lock().unwrap().state.moving = Move::restored(saved);
+    }
+
+    /// How another machine starts this run the same way.
+    pub fn launch(&self) -> Value {
+        let inner = self.inner.lock().unwrap();
+        json!({"mode":inner.state.mode,"model":inner.state.model,"effort":inner.state.effort})
     }
 
     fn spawn(self: &Arc<Self>, resume: bool) -> std::io::Result<()> {
@@ -688,6 +871,7 @@ impl Run {
 
     /// Start a turn with `text`; `from` names who sent it when it came through the inbox.
     fn send_prompt(&self, inner: &mut Inner, text: &str, from: Option<&str>) -> Reply {
+        inner.state.moving_away()?;
         if inner.state.status != "ready" || !inner.pending.is_empty() || inner.stopping {
             return Err("busy");
         }
@@ -697,6 +881,10 @@ impl Run {
         let said = match from {
             Some(from) => format!("Message from {from}:\n\n{text}"),
             None => text.to_owned(),
+        };
+        let said = match inner.note.take() {
+            Some(note) => format!("{note}\n\n{said}"),
+            None => said,
         };
         let line = match self.provider {
             Provider::Claude => claude::user_message(&said),
@@ -1283,6 +1471,7 @@ impl Run {
             "canLoad":inner.state.can_load,
             "mode":inner.state.mode,"model":inner.state.model,"effort":inner.state.effort,"account":inner.state.account,"hook":inner.hook,"relay":inner.relay,"bot":inner.bot,
             "sandbox":inner.sandbox.as_ref().map(|s| &s.bot),"startedFrom":inner.started_from,
+            "handoff":inner.handoff,"move":inner.state.moving.as_ref().map(Move::to_json),
         })
     }
 
@@ -1348,7 +1537,7 @@ impl Run {
 
     pub fn summary(&self) -> Value {
         let inner = self.inner.lock().unwrap();
-        json!({"id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"epoch":inner.epoch,"status":inner.state.status,"sessionId":inner.state.session,"bot":inner.bot,"account":inner.state.account})
+        json!({"id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"epoch":inner.epoch,"status":inner.state.status,"sessionId":inner.state.session,"bot":inner.bot,"account":inner.state.account,"move":inner.state.moving.as_ref().map(Move::to_json)})
     }
 
     async fn supervise(

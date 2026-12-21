@@ -139,7 +139,7 @@ async fn route(state: &Proxy, req: Request<Body>) -> Response {
         return state.relay.serve(req).await;
     }
     if crate::remote::owns(req.uri().path()) {
-        return crate::remote::serve(req).await;
+        return crate::remote::serve(&native.sync, req).await;
     }
     if crate::agent::owns(req.uri().path()) {
         return crate::agent::serve(native.clone(), req).await;

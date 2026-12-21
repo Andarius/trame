@@ -1,6 +1,6 @@
 //! Calls between one user's machines, through the hub: what to ask another one, and what this one answers.
 
-use super::{folders::Places, hub_send};
+use super::{folders::Places, handoff, hub_send};
 use crate::{agent, sync::Sync};
 use serde_json::{Value, json};
 use std::{
@@ -20,6 +20,9 @@ const NO_ANSWER: &str = "no answer from that machine: try again, it won't start 
 // how long a repeated request gets its first result back, and how many are remembered
 const REMEMBER: Duration = Duration::from_mins(5);
 const REMEMBERED: usize = 256;
+
+// the hub's word for a machine that isn't connected, or left before it answered
+const OFFLINE: &str = "machine offline";
 
 static CALLS: LazyLock<Mutex<HashMap<String, oneshot::Sender<Answer>>>> =
     LazyLock::new(Mutex::default);
@@ -55,6 +58,11 @@ pub(super) async fn call(node: &str, op: &str, cmd: &str, params: Value) -> Answ
     };
     CALLS.lock().unwrap().remove(&req);
     answer
+}
+
+/// Whether a failed call says nothing about what the other machine did.
+pub(super) fn unanswered(error: &str) -> bool {
+    [NO_ANSWER, NO_HUB, OFFLINE].contains(&error)
 }
 
 /// Handles one `rpc.*` message the hub sent this machine.
@@ -95,15 +103,17 @@ async fn answer(sync: &Sync, message: &Value) -> Answer {
     }
     let from = message["from"].as_str().unwrap_or("another machine");
     let params = &message["params"];
+    let cmd = || {
+        message["cmdId"]
+            .as_str()
+            .filter(|c| !c.is_empty() && c.len() <= 128)
+            .ok_or("the request has no command id")
+    };
     match message["op"].as_str() {
         Some("machine.info") => info(sync).await,
-        Some("run.start") => {
-            let cmd = message["cmdId"]
-                .as_str()
-                .filter(|c| !c.is_empty() && c.len() <= 64)
-                .ok_or("the request has no command id")?;
-            once(from, cmd, start(sync, from, params)).await
-        }
+        Some("run.start") => once(from, cmd()?, start(sync, from, params)).await,
+        Some("move.offer") => handoff::offer(sync, params).await,
+        Some("run.adopt") => once(from, cmd()?, handoff::adopt(sync, from, params)).await,
         _ => Err("that machine's Trame doesn't know this request: update it".to_owned()),
     }
 }

@@ -1,5 +1,7 @@
 mod folders;
+mod handoff;
 mod rpc;
+mod work;
 
 use crate::{
     agent::{
@@ -316,8 +318,9 @@ pub fn owns(path: &str) -> bool {
     path.starts_with("/api/remote/")
 }
 
-/// `/api/remote/<node>`: what an agent may be started with there; `/runs` starts one; `/runs/<id>/ws` opens one.
-pub async fn serve(req: Request<Body>) -> Response {
+/// `/api/remote/<node>`: what an agent may be started with there; `/runs` starts one; `/runs/<id>/ws` opens one;
+/// `/move/<id>` is this machine's run `id` moving there: what it would carry, starting it, calling it off.
+pub async fn serve(sync: &Sync, req: Request<Body>) -> Response {
     use crate::routes::json_response;
     let path = req.uri().path().to_owned();
     if let Some((node, id)) = ws_path(&path) {
@@ -336,15 +339,23 @@ pub async fn serve(req: Request<Body>) -> Response {
         (Method::GET, ["", "api", "remote", node]) => {
             rpc::call(node, "machine.info", "", Value::Null).await
         }
-        (Method::POST, ["", "api", "remote", node, "runs"]) => {
+        (Method::GET, ["", "api", "remote", node, "move", run]) => {
+            handoff::preview(node, run).await
+        }
+        (Method::DELETE, ["", "api", "remote", _, "move", run]) => handoff::call_off(run),
+        (Method::POST, ["", "api", "remote", node, rest @ ..]) => {
             let Ok(raw) = to_bytes(req.into_body(), 64 << 10).await else {
                 return json_response(413, json!({"error":"body too large"}));
             };
             let body: Value = serde_json::from_slice(&raw).unwrap_or_default();
-            let Some(cmd) = body["cmdId"].as_str() else {
-                return json_response(400, json!({"error":"cmdId required"}));
-            };
-            rpc::call(node, "run.start", cmd, body.clone()).await
+            match (rest, body["cmdId"].as_str()) {
+                (["runs"], Some(cmd)) => rpc::call(node, "run.start", cmd, body.clone()).await,
+                (["runs"], None) => {
+                    return json_response(400, json!({"error":"cmdId required"}));
+                }
+                (["move", run], _) => handoff::begin(sync, node, run, &body).await,
+                _ => return json_response(404, json!({"error":"not found"})),
+            }
         }
         _ => return json_response(404, json!({"error":"not found"})),
     };
