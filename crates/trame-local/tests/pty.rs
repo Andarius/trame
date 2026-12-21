@@ -459,7 +459,13 @@ fn suspended_agent_stops_and_resumes_on_enter() {
             .await
             .unwrap();
         let resumed = format!("resumed:--resume:{session}");
-        let woke = read_until(&mut ws, |f| has(f, &resumed)).await;
+        let woke = read_until(&mut ws, |f| {
+            has(f, &resumed)
+                && f.control
+                    .iter()
+                    .any(|c| c["type"] == "sleep" && c["sleep"].is_null())
+        })
+        .await;
         let wake = woke
             .control
             .iter()

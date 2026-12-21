@@ -52,6 +52,7 @@ pub mod terminal;
 pub mod token;
 pub mod udb;
 pub mod update;
+pub mod view_usage;
 pub mod web;
 pub mod whats_new;
 

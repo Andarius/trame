@@ -11,6 +11,7 @@ import type { CanvasShape } from "../reconciler/canvas";
 import { Timeline } from "../screens/Timeline";
 import { usd, type CostParts } from "../screens/insights-stats";
 import { TimeTab } from "../screens/time/TimeTab";
+import { useTrackSubView } from "../app/view-usage";
 import { Graph } from "../sessions/Graph";
 import { sortSessions } from "../sessions/board-model";
 import { TagChips } from "../sessions/session-chips";
@@ -1253,6 +1254,8 @@ export function DeepViewsStage({
       .catch(() => {});
     return () => { alive = false; };
   }, [active, ctx.page.id, sessionKey]);
+
+  useTrackSubView(active ? `project:deep:${active}` : null);
 
   if ((!showGraph && !showTimeline && !showTime) || !scopedBoard) return null;
 

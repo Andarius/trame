@@ -12,6 +12,7 @@ import { Button, IconButton, MENU_LABEL, MenuRow, POPOVER_FRAME, SegToggle } fro
 import { clientColor } from "../components/client-color";
 import { PageIcon, TagChips } from "./session-chips";
 import { DEFAULT_SORT, SORT_FIELDS, type Sort, type SortKey } from "./board-model";
+import { useTrackSubView } from "../app/view-usage";
 
 const menuPanel = `absolute flex flex-col gap-1 border-chipline p-2 ${POPOVER_FRAME}`;
 const menuRow = "flex min-w-0 flex-row items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-ink-soft hover:bg-hover focus-visible:bg-well";
@@ -259,6 +260,7 @@ function ViewsMenu({ query, group, count, onView, onResumeAll }: {
     ]);
   };
   const current = views.find((view) => sameQuery(view.q, query));
+  useTrackSubView(current ? `board-view:${current.name}` : null);
   return (
     <ToolbarMenu
       id="session-views"
