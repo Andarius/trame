@@ -589,12 +589,14 @@ function PrBody({ pr, linked, all, compact, filter, onFilter, hideMissingBranch 
   // a filter whose PRs are all gone shows them all again
   const active = filter !== "all" && all.some((p) => prState(p) === filter) ? filter : "all";
   const { top, session, multiRepo } = partitionPrs(pr, linked, (p) => active === "all" || prState(p) === active);
+  const primaryRepo = top[0]?.repo ?? null;
+  const repoTag = (repo: string | null) => (multiRepo && repo && repo !== primaryRepo ? repo : null);
   const renderEntry = (e: PrEntry) =>
     e.kind === "stack"
       ? <PrStackLadder key={e.id} stack={e} compact={compact} currentUrl={pr?.url ?? null} multiRepo={multiRepo} />
       : compact
-      ? <PrRow key={e.pr.url} pr={e.pr} repo={multiRepo ? e.repo : null} />
-      : <PrCard key={e.pr.url} pr={e.pr} repo={multiRepo ? e.repo : null} />;
+      ? <PrRow key={e.pr.url} pr={e.pr} repo={repoTag(e.repo)} />
+      : <PrCard key={e.pr.url} pr={e.pr} repo={repoTag(e.repo)} />;
   return (
     <>
       {all.length > 1 && <PrFilters prs={all} filter={active} onFilter={onFilter} />}
@@ -695,7 +697,7 @@ function PrStackLadder({ stack, compact, currentUrl, multiRepo }: {
       >
         <span className="w-[10px] shrink-0 text-[9px] text-ink-faint">{folded ? "▸" : "▾"}</span>
         <Pill tone="copper" fill>{`STACK · ${stack.rungs.length}`}</Pill>
-        <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-faint" title={`${stack.repo} · ${baseLabel}`}>{baseLabel}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-faint" title={multiRepo && !stack.basePr ? baseLabel : `${stack.repo} · ${baseLabel}`}>{baseLabel}</span>
         {failed > 0
           ? <span className="shrink-0 font-mono text-[10px] font-semibold text-blocked">{failed} fail</span>
           : running > 0
