@@ -4,7 +4,9 @@
 // The agent relay in the agents list: who waits on whom, and each agent's recent peers.
 import { AgentIcon, SECTION_LABEL } from "./controls";
 import { TermAge } from "./TermCards";
-import { type PeerLine, type RelayGraph, type RelayLink, peerLines, relayAgentOf } from "./relay-model";
+import { useState } from "react";
+import { type PeerLine, type RelayGraph, type RelayLink, peerLines, relayAgentOf, unreadFor } from "./relay-model";
+import { deliverRelay } from "./term-api";
 
 const RECENT_MS = 30 * 60_000;
 const STATE_TONE = { waiting: "text-wait", unread: "text-wait", sent: "text-ink-faint", read: "text-ink-faint" } as const;
@@ -45,10 +47,41 @@ export function RelayPeers(
   const me = relayAgentOf(graph, term, session);
   if (!me) return null;
   const lines = peerLines(links, me.name, Date.now(), RECENT_MS);
-  if (!lines.length) return null;
+  const mail = unreadFor(graph, me.name);
+  if (!lines.length && !mail.count) return null;
   return (
     <div className="flex flex-col pb-0.5" aria-label={`relay links of ${me.name}`}>
+      {mail.count > 0 && mail.since !== null && <MailRow term={term} count={mail.count} senders={mail.senders} since={mail.since} />}
       {lines.map((line) => <PeerRow key={line.link.key} graph={graph} line={line} onOpen={onOpen} />)}
+    </div>
+  );
+}
+
+// "✉ 2 waiting · Deliver": unread relay mail; Deliver types the notice into the agent, only on this click
+function MailRow({ term, count, senders, since }: { term: string; count: number; senders: string[]; since: number }) {
+  const [state, setState] = useState<"idle" | "sending" | "failed">("idle");
+  return (
+    <div
+      id={`relay-mail-${term}`}
+      className="flex w-full flex-row items-center gap-1.5 py-0.5 pl-6 pr-2 text-[11px] text-wait"
+      title={`unread from ${senders.join(", ")}: Deliver types a line asking the agent to read its relay inbox`}
+    >
+      <span className="w-3 shrink-0 text-center">✉</span>
+      <span className="min-w-0 flex-1 truncate tabular-nums">
+        {count} waiting <TermAge since={since} />
+      </span>
+      <button
+        type="button"
+        id={`relay-deliver-${term}`}
+        disabled={state === "sending"}
+        className="shrink-0 rounded border border-wait/40 px-1.5 hover:bg-wait/10 disabled:opacity-50"
+        onClick={() => {
+          setState("sending");
+          deliverRelay(term).then(() => setState("idle"), () => setState("failed"));
+        }}
+      >
+        {state === "failed" ? "Retry" : "Deliver"}
+      </button>
     </div>
   );
 }

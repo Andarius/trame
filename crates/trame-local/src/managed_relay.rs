@@ -106,7 +106,22 @@ impl ConfiguredRelay {
     }
 }
 
-fn env_path(key: &str) -> Option<PathBuf> {
+/// Whether a Trame instance on `root` must keep the relay's files in its workspace's `.scratch`.
+pub(crate) fn isolated(root: &Path) -> bool {
+    crate::isolated_mode() || crate::scratch_path(root).is_ok()
+}
+
+/// Refuse the real relay home in an isolated instance: it needs `AGENT_RELAY_HOME` inside `.scratch`.
+pub(crate) fn require_scratch_home(home: Option<&Path>) -> Result<(), &'static str> {
+    let home = home.ok_or(
+        "Set AGENT_RELAY_HOME under this workspace’s .scratch directory to use the relay here.",
+    )?;
+    crate::scratch_path(home)
+        .map(drop)
+        .map_err(|_| "AGENT_RELAY_HOME is outside this workspace’s .scratch directory.")
+}
+
+pub(crate) fn env_path(key: &str) -> Option<PathBuf> {
     std::env::var_os(key)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
@@ -310,7 +325,7 @@ impl Service {
             .map(|p| p.with_file_name("agent-relay"))
             .filter(|p| p.is_file());
         let enabled = crate::settings::read(&settings)[SETTING] == true;
-        let isolated = crate::isolated_mode() || crate::scratch_path(root).is_ok();
+        let isolated = isolated(root);
         Self {
             settings,
             binary,
@@ -366,10 +381,8 @@ impl Service {
         if self.unsupported_os {
             return Err("The bundled relay requires macOS 13 or newer.");
         }
-        if self.isolated && env_path("AGENT_RELAY_HOME").is_none() {
-            return Err(
-                "Set AGENT_RELAY_HOME under this workspace’s .scratch directory to use the relay here.",
-            );
+        if self.isolated {
+            require_scratch_home(env_path("AGENT_RELAY_HOME").as_deref())?;
         }
         Ok(binary)
     }
@@ -625,6 +638,26 @@ mod tests {
             ("example.test:8770", false),
         ] {
             assert_eq!(listen_addresses(address).is_some(), expected, "{address}");
+        }
+    }
+
+    #[test]
+    fn isolated_instances_only_use_a_relay_home_inside_scratch() {
+        let inside = crate::workspace().join(".scratch/relay-home-test");
+        for (home, ok) in [
+            (None, false),
+            (
+                Some(PathBuf::from("/home/someone/.local/share/agent-relay")),
+                false,
+            ),
+            (Some(crate::workspace().join(".scratch/../outside")), false),
+            (Some(inside), true),
+        ] {
+            assert_eq!(
+                require_scratch_home(home.as_deref()).is_ok(),
+                ok,
+                "{home:?}"
+            );
         }
     }
 

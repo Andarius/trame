@@ -898,3 +898,10 @@ const subscribeRelay = (l: () => void) => {
   };
 };
 export const useRelayGraph = () => useSyncExternalStore(subscribeRelay, () => relay);
+// type the relay notice into the agent of shell `id`, then refresh the graph
+export const deliverRelay = async (id: string) => {
+  const r = (await call(`/api/term/${id}/relay-deliver`, { method: "POST" })) as { delivered: number };
+  clearTimeout(relayTimer);
+  pollRelay();
+  return r;
+};
