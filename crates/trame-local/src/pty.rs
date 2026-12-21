@@ -1203,7 +1203,7 @@ fn suspend(
     let mut running = running_agents(
         &all,
         &[(term.id.clone(), shell)],
-        |pid| claude_session(&dirs, pid),
+        |p| claude_session(&dirs, p.pid).or_else(|| claude_attached(&dirs, p)),
         |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
         |p, parent| codex_live_session(codex.as_deref(), p, parent),
         |id| codex_names.get(id).cloned(),
@@ -1837,6 +1837,9 @@ struct AgentSession {
     /// tokens its latest reply was written with (prompt, cached or not), Claude only
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<u64>,
+    /// the background job a `claude attach` shows: the daemon runs it, so the shell can't suspend or resume it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    job: Option<String>,
 }
 
 #[derive(Debug, PartialEq, serde::Serialize)]
@@ -2129,12 +2132,46 @@ fn claude_session(dirs: &[PathBuf], pid: u32) -> Option<AgentSession> {
         let raw = std::fs::read(d.join("sessions").join(format!("{pid}.json"))).ok()?;
         Some((at, raw))
     })?;
-    let dir = dirs[at].as_path();
     let file: Value = serde_json::from_slice(&raw).ok()?;
     if file["pid"].as_u64() != Some(u64::from(pid)) {
         return None;
     }
-    let mut session = parse_claude_session(&file)?;
+    claude_session_at(dirs, at, &file)
+}
+
+/// The background session a `claude attach <job>` process shows, from the daemon's session file for that job.
+fn claude_attached(dirs: &[PathBuf], p: &crate::diagnostics::Process) -> Option<AgentSession> {
+    let job = claude_attach_job(p)?;
+    let (at, file) = dirs.iter().enumerate().find_map(|(at, d)| {
+        std::fs::read_dir(d.join("sessions"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+            .filter_map(|e| serde_json::from_slice::<Value>(&std::fs::read(e.path()).ok()?).ok())
+            .find(|f| f["kind"] == "bg" && f["jobId"] == job)
+            .map(|f| (at, f))
+    })?;
+    let mut session = claude_session_at(dirs, at, &file)?;
+    session.job = Some(job.to_owned());
+    Some(session)
+}
+
+/// The job id of a `claude [flags] attach <job>` process.
+fn claude_attach_job(p: &crate::diagnostics::Process) -> Option<&str> {
+    if p.name != "claude" {
+        return None;
+    }
+    let at = p.args.iter().position(|a| a == "attach")?;
+    let job = p.args.get(at + 1)?;
+    (!job.is_empty() && job.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .then_some(job.as_str())
+}
+
+/// The session `file` of account `dirs[at]` names, with its model, context and follow-ups from the transcript.
+fn claude_session_at(dirs: &[PathBuf], at: usize, file: &Value) -> Option<AgentSession> {
+    let dir = dirs[at].as_path();
+    let mut session = parse_claude_session(file)?;
     session.account = account_at(dirs, at);
     let tail = transcript_tail(dir, &session.id, 64 * 1024);
     session.model = tail.as_deref().and_then(last_model);
@@ -2381,6 +2418,7 @@ fn parse_claude_session(file: &Value) -> Option<AgentSession> {
         model: None,
         account: None,
         context: None,
+        job: None,
     })
 }
 
@@ -2577,7 +2615,7 @@ async fn running_in_shells() -> Vec<Running> {
         let mut running = running_agents(
             &crate::diagnostics::processes(),
             &shells,
-            |pid| claude_session(&dirs, pid),
+            |p| claude_session(&dirs, p.pid).or_else(|| claude_attached(&dirs, p)),
             |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
             |p, parent| codex_live_session(codex.as_deref(), p, parent),
             |id| codex_names.get(id).cloned(),
@@ -2687,6 +2725,7 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
             model: None,
             account: None,
             context: None,
+            job: None,
         },
         asleep: true,
         suspended: agent.suspended,
@@ -2788,6 +2827,7 @@ fn agy_live_session(dir: Option<&Path>, pid: u32, arg_id: Option<&str>) -> Agent
             model: None,
             account: None,
             context: None,
+            job: None,
         };
     };
     let name = dir.and_then(|d| crate::imports::agy_annotation_title(d, &id));
@@ -2833,6 +2873,7 @@ fn agy_live_session(dir: Option<&Path>, pid: u32, arg_id: Option<&str>) -> Agent
         model,
         account: None,
         context: None,
+        job: None,
     }
 }
 
@@ -3593,7 +3634,7 @@ fn vibe_live_session(
 fn running_agents(
     all: &[crate::diagnostics::Process],
     shells: &[(String, u32)],
-    session_of: impl Fn(u32) -> Option<AgentSession>,
+    session_of: impl Fn(&crate::diagnostics::Process) -> Option<AgentSession>,
     agy_of: impl Fn(u32, Option<&str>) -> AgentSession,
     codex_of: impl Fn(&crate::diagnostics::Process, Option<&str>) -> Option<String>,
     codex_name: impl Fn(&str) -> Option<String>,
@@ -3640,7 +3681,7 @@ fn running_agents(
                 Some(("vibe", vibe_of(&p, run, &children)))
             };
             let pi = || is_pi_process(&p).then(|| ("pi", pi_of(&p, all)));
-            let found = session_of(p.pid)
+            let found = session_of(&p)
                 .map(|s| ("claude", s))
                 .or_else(|| codex().map(|s| ("codex", s)))
                 .or_else(|| agy().map(|s| ("agy", s)))
@@ -3756,6 +3797,10 @@ fn active_agent<'a>(
                     && i32::try_from(r.pid).is_ok_and(|pid| unsafe { libc::getpgid(pid) == group })
             })
     });
+    // an attached background session belongs to the daemon: stopping the client would not free it
+    if known.is_some_and(|r| r.session.job.is_some()) {
+        return None;
+    }
     let (pid, kind) = match osc {
         Some(record) => (u32::try_from(record.pid).ok()?, record.program()?),
         None => (known?.pid, known?.agent),
@@ -3802,7 +3847,7 @@ fn snapshot() -> Vec<Saved> {
     let running = running_agents(
         &crate::diagnostics::processes(),
         &shells,
-        |pid| claude_session(&dirs, pid),
+        |p| claude_session(&dirs, p.pid).or_else(|| claude_attached(&dirs, p)),
         |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
         |p, parent| codex_live_session(codex.as_deref(), p, parent),
         |id| codex_names.get(id).cloned(),
@@ -4633,11 +4678,11 @@ fn parse_ghostty(config: &str) -> Option<Value> {
 mod tests {
     use super::{
         AgentSession, AgyFlags, Outside, Saved, SavedAgent, advice_runs, agy_id_from_path, card_id,
-        claude_session, codex_options, find_outside, follow_ups, konsole_colors_in, last_context,
-        last_model, parse_claude_session, parse_ghostty, preview_image, process_cwd, process_name,
-        reopen_plan, reply_follow_ups, reply_text, repo_root, resolve_cwd, resume_command,
-        running_agents, sets_colors, strip_preamble, subagent_detail, usage_rows,
-        vibe_live_session,
+        claude_attached, claude_session, codex_options, find_outside, follow_ups,
+        konsole_colors_in, last_context, last_model, parse_claude_session, parse_ghostty,
+        preview_image, process_cwd, process_name, reopen_plan, reply_follow_ups, reply_text,
+        repo_root, resolve_cwd, resume_command, running_agents, sets_colors, strip_preamble,
+        subagent_detail, usage_rows, vibe_live_session,
     };
     use crate::diagnostics::Process;
     use serde_json::{Value, json};
@@ -4659,6 +4704,47 @@ mod tests {
             account(42),
             Some(Some(dirs[1].to_string_lossy().into_owned()))
         );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn claude_attach_shows_the_background_session_of_its_job() {
+        let root =
+            std::env::temp_dir().join(format!("trame-attach-{}", uuid::Uuid::new_v4().simple()));
+        let dirs = [root.join(".claude"), root.join(".claude-l")];
+        fs::create_dir_all(dirs[0].join("sessions")).unwrap();
+        fs::create_dir_all(dirs[1].join("sessions")).unwrap();
+        // the attaching shell's own session, and the daemon's for each job
+        let files = [
+            (
+                &dirs[0],
+                30,
+                json!({"pid": 30, "kind": "interactive", "sessionId": "s-parent", "jobId": "7fb29671"}),
+            ),
+            (
+                &dirs[1],
+                31,
+                json!({"pid": 31, "kind": "bg", "sessionId": "s-fork", "jobId": "7fb29671", "status": "waiting"}),
+            ),
+        ];
+        for (dir, pid, file) in files {
+            fs::write(dir.join(format!("sessions/{pid}.json")), file.to_string()).unwrap();
+        }
+        let attached = |name: &str, args: &[&str]| {
+            claude_attached(&dirs, &proc(40, 1, name, args))
+                .map(|s| (s.id, s.waiting, s.account, s.job))
+        };
+        assert_eq!(
+            attached("claude", &["--settings", "/x.json", "attach", "7fb29671"]),
+            Some((
+                "s-fork".to_owned(),
+                Some("input needed".to_owned()),
+                Some(dirs[1].to_string_lossy().into_owned()),
+                Some("7fb29671".to_owned())
+            ))
+        );
+        assert_eq!(attached("claude", &["attach", "0000ffff"]), None);
+        assert_eq!(attached("git", &["attach", "7fb29671"]), None);
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -5119,8 +5205,9 @@ mod tests {
             model: None,
             account: None,
             context: None,
+            job: None,
         };
-        let session = |pid| match pid {
+        let session = |p: &Process| match p.pid {
             11 => Some(claude("c-1")),
             13 => Some(claude("c-fork")),
             40 => Some(claude("c-out")),
@@ -5145,6 +5232,7 @@ mod tests {
                 model: None,
                 account: None,
                 context: None,
+                job: None,
             }
         };
         assert_eq!(
