@@ -89,7 +89,15 @@ test("Codex forks only saved conversations and passes a follow-up as one positio
   assert.equal(forkCommand({ ...x, id: "codex-91" }), undefined);
   assert.equal(forkCommand({ ...x, term: id }), undefined);
   assert.equal(forkCommand({ ...x, agent: "agy" }), undefined);
-  assert.equal(forkCommand({ ...x, agent: "pi" }), undefined);
+});
+
+test("pi forks only saved sessions, with a follow-up after --", () => {
+  const id = "01a2296f-858c-7310-9664-9024ec2c2812";
+  const x = { agent: "pi", id, term: "t1" };
+  assert.equal(forkCommand(x), `pi --fork ${id}`);
+  assert.equal(forkCommand(x, "--help; echo $USER"), `pi --fork ${id} -- '--help; echo $USER'`);
+  assert.equal(forkCommand({ ...x, id: "pi-91" }), undefined);
+  assert.equal(forkCommand({ ...x, agent: "vibe" }), undefined);
 });
 
 test("withPrompt starts an agent CLI on a quoted first prompt, as that CLI takes it", () => {
