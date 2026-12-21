@@ -21,8 +21,8 @@ services:
     labels:
       traefik.enable: "true"
       traefik.docker.network: proxy
-      traefik.http.routers.trame-miniapp.rule: PathPrefix(`/tg/`)
-      traefik.http.routers.trame-miniapp.entrypoints: web
+      traefik.http.routers.trame-miniapp.rule: Host(`trame.padowan.synology.me`) && PathPrefix(`/tg/`)
+      traefik.http.routers.trame-miniapp.entrypoints: web,websecure
       traefik.http.services.trame-miniapp.loadbalancer.server.port: "8790"
 
 networks:
