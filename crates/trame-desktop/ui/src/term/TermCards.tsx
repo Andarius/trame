@@ -579,7 +579,7 @@ export function TermCards(
                 }
                 : undefined}
               onHandoff={["writing", "starting"].includes(handoffs[x.term]?.state ?? "") ? undefined : () => (setMenu(key), setHandoffFor(key))}
-              onAgentView={!popout && x.agent === "claude"
+              onAgentView={!popout && x.agent === "claude" && !x.job
                 ? () => terminalToRun(x.term).then((r) => onSelectAgent(r.id), (e: Error) => setLaunchError(e.message))
                 : undefined}
               onStop={() => void interruptTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
@@ -705,7 +705,7 @@ export function TermCards(
   const forkRow = (f: ForkRun, x: TermSession) => {
     const t = terms[x.term];
     const label = f.intent || f.name || f.job;
-    const shell = f.term ? shellSessions.find((s) => s.term === f.term) : undefined;
+    const shell = f.term ? shellSessions.find((s) => s.term === f.term && !s.asleep) : undefined;
     const state = shell
       ? isWaiting(shell) ? "waiting" : shell.busy || liveOf(shell)?.state === "working" ? "running" : "idle"
       : f.state === "blocked" ? "waiting" : f.state ?? "running";
