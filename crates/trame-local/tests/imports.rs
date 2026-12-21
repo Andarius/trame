@@ -546,6 +546,23 @@ fn session_ending_says_asked_done_or_stopped() {
         transcript::agy_live_state(&jsonl(&[agy_user.clone(), agy_ask])),
         (false, Some("Deploy to staging?".into()))
     );
+    // a typed `/compact` ends at its checkpoint; a compaction during a turn leaves it working
+    let checkpoint =
+        json!({"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","content":"# Resuming"});
+    let compact = json!({"type":"USER_INPUT","status":"DONE",
+        "content":"<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>…"});
+    assert_eq!(
+        transcript::agy_live_state(&jsonl(std::slice::from_ref(&compact))),
+        (true, None)
+    );
+    assert_eq!(
+        transcript::agy_live_state(&jsonl(&[compact, checkpoint.clone()])),
+        (false, None)
+    );
+    assert_eq!(
+        transcript::agy_live_state(&jsonl(&[agy_user.clone(), checkpoint])),
+        (true, None)
+    );
     assert_eq!(
         transcript::agy_live_state(&jsonl(&[agy_user, agy_said("All set.")])),
         (false, None)

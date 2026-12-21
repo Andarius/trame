@@ -420,6 +420,7 @@ pub fn ending(tail: &str, source: Source) -> Value {
 /// Live `(busy, waiting)` state of a running Antigravity session from its transcript tail.
 pub fn agy_live_state(tail: &str) -> (bool, Option<String>) {
     let mut state = (false, None);
+    let mut compacting = false;
     for event in lines(tail) {
         if event["status"] == "CANCELED" {
             state = (false, None);
@@ -427,10 +428,13 @@ pub fn agy_live_state(tail: &str) -> (bool, Option<String>) {
         }
         match event["type"].as_str() {
             Some("USER_INPUT") => {
-                if agy_user_raw(&event).is_some() {
+                if let Some(text) = agy_user_raw(&event) {
+                    compacting = text.split_whitespace().next() == Some("/compact");
                     state = (true, None);
                 }
             }
+            // a typed `/compact` ends there, with no reply; a compaction mid-turn goes on
+            Some("CHECKPOINT") if compacting => state = (false, None),
             Some("PLANNER_RESPONSE") => {
                 let calls = event["tool_calls"].as_array().filter(|c| !c.is_empty());
                 if let Some(calls) = calls {
