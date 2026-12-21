@@ -22,6 +22,7 @@ import { forkCommand } from "./shell-quote";
 import { liveCwd, revealTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 import { ADVISOR_HARNESS, ForkState } from "./TermCards";
 import { ForgeMark, isGitLab, PR_STATE_COLOR } from "./LinkPreview";
+import { partitionPrs, type PrEntry, type PrStack } from "./pr-stacks";
 
 // the tool windows of the Terminals view's right stripe
 export const TOOLS = ["all", "followups", "runs", "pr", "card", "session"] as const;
@@ -585,21 +586,27 @@ function PrBody({ pr, linked, all, compact, filter, onFilter, hideMissingBranch 
   onFilter: (f: PrFilter) => void;
   hideMissingBranch?: boolean;
 }) {
-  const Card = compact ? PrRow : PrCard;
   // a filter whose PRs are all gone shows them all again
   const active = filter !== "all" && all.some((p) => prState(p) === filter) ? filter : "all";
-  const shown = (p: BranchPr) => active === "all" || prState(p) === active;
-  const rest = linked.filter(shown);
+  const { top, session, multiRepo } = partitionPrs(pr, linked, (p) => active === "all" || prState(p) === active);
+  const primaryRepo = top[0]?.repo ?? null;
+  const repoTag = (repo: string | null) => (multiRepo && repo && repo !== primaryRepo ? repo : null);
+  const renderEntry = (e: PrEntry) =>
+    e.kind === "stack"
+      ? <PrStackLadder key={e.id} stack={e} compact={compact} currentUrl={pr?.url ?? null} multiRepo={multiRepo} />
+      : compact
+      ? <PrRow key={e.pr.url} pr={e.pr} repo={repoTag(e.repo)} />
+      : <PrCard key={e.pr.url} pr={e.pr} repo={repoTag(e.repo)} />;
   return (
     <>
       {all.length > 1 && <PrFilters prs={all} filter={active} onFilter={onFilter} />}
       {pr
-        ? shown(pr) && <Card pr={pr} />
+        ? top.length > 0 && <div className={`flex flex-col ${compact ? "gap-1.5" : "gap-2"}`}>{top.map(renderEntry)}</div>
         : (!hideMissingBranch || !linked.length) && <span className="px-1 py-2 text-[12px] text-ink-muted">No pull request for this agent's branch.</span>}
-      {rest.length > 0 && (
+      {session.length > 0 && (
         <>
-          <div className={`px-1 pb-1 ${pr || !hideMissingBranch ? "pt-3" : ""} uppercase ${FIELD_LABEL}`}>From this session</div>
-          <div className={`flex flex-col ${compact ? "gap-1" : "gap-2"}`}>{rest.map((p) => <Card key={p.url} pr={p} />)}</div>
+          <div className={`px-1 pb-1 ${top.length > 0 || (!pr && !hideMissingBranch) ? "pt-3" : ""} uppercase ${FIELD_LABEL}`}>From this session</div>
+          <div className={`flex flex-col ${compact ? "gap-1.5" : "gap-2"}`}>{session.map(renderEntry)}</div>
         </>
       )}
     </>
@@ -625,14 +632,178 @@ export function PrPanel({ x, pr, onClose }: { x: TermSession; pr: BranchPr | nul
   );
 }
 
-function PrCard({ pr }: { pr: BranchPr }) {
-  const dur = (c: PrCheck) =>
-    c.state === "running" ? (c.started ? `running · ${ago(c.started)}` : "running") : c.seconds !== null ? `${Math.floor(c.seconds / 60)}m ${String(c.seconds % 60).padStart(2, "0")}s` : "";
+const checkDuration = (c: PrCheck) =>
+  c.state === "running"
+    ? (c.started ? `running · ${ago(c.started)}` : "running")
+    : c.seconds !== null
+    ? `${Math.floor(c.seconds / 60)}m ${String(c.seconds % 60).padStart(2, "0")}s`
+    : "";
+
+const CHECK_ORDER: Record<PrCheck["state"], number> = { failed: 0, running: 1, done: 2, skipped: 3 };
+const COMPACT_CHECK_CAP = 5;
+
+// a stack of linked PRs as a numbered base-to-tip ladder; clicking a rung opens its checks and actions inline
+function PrStackLadder({ stack, compact, currentUrl, multiRepo }: {
+  stack: PrStack;
+  compact: boolean;
+  currentUrl: string | null;
+  multiRepo: boolean;
+}) {
+  const [folded, setFolded] = useState(false);
+  // undefined = auto-select checked-out or first failing rung; null = explicitly closed by user
+  const [picked, setPicked] = useState<string | null | undefined>(undefined);
+  const [closedExpanded, setClosedExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [allChecks, setAllChecks] = useState<ReadonlySet<string>>(() => new Set());
+
+  const defaultSelected = (currentUrl && stack.rungs.some((r) => r.pr.url === currentUrl) ? currentUrl : null)
+    ?? stack.rungs.find((r) => ciState(r.pr) === "failed")?.pr.url
+    ?? null;
+  const selected = picked === undefined
+    ? defaultSelected
+    : picked && stack.rungs.some((r) => r.pr.url === picked)
+    ? picked
+    : null;
+
+  const isDrawerOpen = (url: string) => compact ? selected === url : !closedExpanded.has(url);
+  const toggleRung = (url: string) => {
+    if (compact) {
+      setPicked(selected === url ? null : url);
+    } else {
+      setClosedExpanded((prev) => {
+        const next = new Set(prev);
+        if (next.has(url)) next.delete(url);
+        else next.add(url);
+        return next;
+      });
+    }
+  };
+
+  const failed = stack.rungs.filter((r) => ciState(r.pr) === "failed").length;
+  const running = stack.rungs.filter((r) => ciState(r.pr) === "running").length;
+  const passedCount = stack.rungs.filter((r) => ciState(r.pr) === "done").length;
+  const baseLabel = stack.basePr
+    ? `→ #${stack.basePr.number} (${stack.basePr.state})`
+    : multiRepo
+    ? `${stack.repo} → ${stack.base}`
+    : `→ ${stack.base}`;
+
+  return (
+    <div className="flex flex-col overflow-hidden rounded-[7px] border border-line bg-panel">
+      <button
+        type="button"
+        aria-expanded={!folded}
+        onClick={() => setFolded(!folded)}
+        className={`flex w-full flex-row items-center gap-1.5 bg-well px-2 py-1.5 text-left hover:bg-hover ${folded ? "" : "border-b border-line"}`}
+      >
+        <span className="w-[10px] shrink-0 text-[9px] text-ink-faint">{folded ? "▸" : "▾"}</span>
+        <Pill tone="copper" fill>{`STACK · ${stack.rungs.length}`}</Pill>
+        <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-faint" title={multiRepo && !stack.basePr ? baseLabel : `${stack.repo} · ${baseLabel}`}>{baseLabel}</span>
+        {failed > 0
+          ? <span className="shrink-0 font-mono text-[10px] font-semibold text-blocked">{failed} fail</span>
+          : running > 0
+          ? <span className="shrink-0 font-mono text-[10px] font-semibold text-wait">{running} running</span>
+          : passedCount > 0 && <span className="shrink-0 font-mono text-[10px] text-live">{passedCount}/{stack.rungs.length} pass</span>}
+      </button>
+      {!folded && stack.rungs.map((rung, idx) => {
+        const { pr } = rung;
+        const open = isDrawerOpen(pr.url);
+        const passed = pr.checks.filter((c) => c.state === "done" || c.state === "skipped").length;
+        const state = prState(pr);
+        const isCurrent = pr.url === currentUrl;
+        const sortedChecks = [...pr.checks].sort((a, b) => CHECK_ORDER[a.state] - CHECK_ORDER[b.state]);
+        const activeChecks = sortedChecks.filter((c) => c.state === "failed" || c.state === "running");
+        const expandedAll = allChecks.has(pr.url);
+        const shownChecks = !compact
+          ? sortedChecks
+          : expandedAll
+          ? activeChecks
+          : activeChecks.slice(0, COMPACT_CHECK_CAP);
+        const hiddenCount = compact && !expandedAll ? Math.max(0, activeChecks.length - COMPACT_CHECK_CAP) : 0;
+
+        return (
+          <div key={pr.url} className={`flex flex-col ${idx > 0 ? "border-t border-line-soft" : ""}`}>
+            <button
+              id={`pr-rung-${pr.number}`}
+              type="button"
+              aria-expanded={open}
+              title={`${pr.head} → ${pr.base}`}
+              onClick={() => toggleRung(pr.url)}
+              className={`flex w-full flex-row items-center gap-1.5 px-2 py-1.5 text-left text-[12px] ${open ? "bg-active-row" : "hover:bg-hover"}`}
+            >
+              <span
+                className={`flex h-4 min-w-[20px] shrink-0 items-center justify-center rounded border bg-well px-1 font-mono text-[9.5px] font-semibold ${
+                  open ? "border-copper text-ink" : rung.fork ? "border-copper/50 text-copper" : "border-line text-ink-muted"
+                }`}
+              >
+                {rung.step}
+              </span>
+              {isCurrent && <span title="checked-out branch" className="size-[6px] shrink-0 rounded-full bg-copper" />}
+              <span className="shrink-0 font-mono text-[11px] text-ink-soft">#{pr.number}</span>
+              <span className="min-w-0 flex-1 truncate text-ink">{pr.title}</span>
+              <PrAuthor pr={pr} size={14} />
+              {state !== "open" && <PrStatePill pr={pr} />}
+              {pr.checks.length > 0 && <span className={`shrink-0 font-mono text-[10.5px] ${ciTone(pr)}`}>{passed}/{pr.checks.length}</span>}
+            </button>
+            {open && (
+              <div className="flex flex-col gap-1.5 border-t border-line bg-well px-2.5 py-2">
+                <div className="flex flex-row items-center gap-1.5 font-mono text-[10.5px] text-ink-muted">
+                  <BranchIcon size={11} />
+                  <span className="min-w-0 flex-1 truncate">{pr.head} → {pr.base}</span>
+                  <span className="shrink-0 text-live">+{pr.additions}</span>
+                  <span className="shrink-0 text-blocked">−{pr.deletions}</span>
+                </div>
+                {pr.checks.length > 0 && (
+                  <div className="flex flex-col">
+                    {compact && activeChecks.length === 0
+                      ? (
+                        <div className="flex flex-row items-center gap-1.5 border-t border-line-soft py-1 text-[11px] text-ink-soft">
+                          <ForkState state="done" />
+                          <span>All {pr.checks.length} checks passed</span>
+                        </div>
+                      )
+                      : (
+                        <>
+                          {shownChecks.map((c, i) => (
+                            <div key={`${c.name}:${i}`} className="flex flex-row items-center gap-1.5 border-t border-line-soft py-1 text-[11px]">
+                              <ForkState state={c.state === "skipped" ? "idle" : c.state} />
+                              <span className={`min-w-0 flex-1 truncate ${c.state === "skipped" ? "text-ink-faint" : "text-ink-soft"}`}>{c.name}</span>
+                              <span className="shrink-0 font-mono text-[10px] text-ink-faint">{c.state === "skipped" ? "skipped" : checkDuration(c)}</span>
+                            </div>
+                          ))}
+                          {hiddenCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setAllChecks((prev) => new Set(prev).add(pr.url))}
+                              className="border-t border-line-soft py-1 text-left text-[10.5px] text-ink-faint hover:text-ink-soft"
+                            >
+                              +{hiddenCount} more checks
+                            </button>
+                          )}
+                        </>
+                      )}
+                  </div>
+                )}
+                <div className="flex flex-row items-center gap-1.5 pt-0.5">
+                  <Button size="sm" variant="outline" onClick={() => void openInBrowser(pr.url)}>{`Open on ${forgeName(pr.url)}`}</Button>
+                  <Button size="sm" variant="ghost" onClick={() => void navigator.clipboard?.writeText(pr.head)}>Copy branch</Button>
+                  {state === "open" && <div className="ml-auto flex flex-row"><PrStatePill pr={pr} /></div>}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function PrCard({ pr, repo }: { pr: BranchPr; repo?: string | null }) {
   return (
     <div className="flex flex-col gap-1.5 rounded-md border border-line bg-panel p-2.5">
       <div className="flex flex-row items-start gap-2 text-[12px]">
         <span className="mt-px"><ForgeMark url={pr.url} size={13} /></span>
         <span className="min-w-0 flex-1 font-medium text-ink">#{pr.number} {pr.title}</span>
+        {repo && <span className="shrink-0 font-mono text-[10px] text-ink-faint">{repo}</span>}
         <PrAuthor pr={pr} size={16} />
         <PrStatePill pr={pr} />
       </div>
@@ -648,7 +819,7 @@ function PrCard({ pr }: { pr: BranchPr }) {
             <div key={`${c.name}:${i}`} className="flex flex-row items-center gap-2 border-t border-line py-1 text-[11.5px]">
               <ForkState state={c.state === "skipped" ? "idle" : c.state} />
               <span className={`min-w-0 flex-1 truncate ${c.state === "skipped" ? "text-ink-faint" : "text-ink-soft"}`}>{c.name}</span>
-              <span className="font-mono text-[10.5px] text-ink-faint">{c.state === "skipped" ? "skipped" : dur(c)}</span>
+              <span className="font-mono text-[10.5px] text-ink-faint">{c.state === "skipped" ? "skipped" : checkDuration(c)}</span>
             </div>
           ))}
         </div>
@@ -713,7 +884,7 @@ function PrFilters({ prs, filter, onFilter }: { prs: BranchPr[]; filter: PrFilte
 const forgeName = (url: string) => isGitLab(url) ? "GitLab" : url.includes("github.") ? "GitHub" : "the forge";
 
 // a PR on one line, its failing or running checks under it; a click opens it in the browser
-function PrRow({ pr }: { pr: BranchPr }) {
+function PrRow({ pr, repo }: { pr: BranchPr; repo?: string | null }) {
   const open = pr.checks.filter((c) => c.state === "failed" || c.state === "running");
   const passed = pr.checks.filter((c) => c.state === "done" || c.state === "skipped").length;
   return (
@@ -726,6 +897,7 @@ function PrRow({ pr }: { pr: BranchPr }) {
         <ForgeMark url={pr.url} size={12} />
         <span className="shrink-0 font-mono text-[11px] text-ink-soft">#{pr.number}</span>
         <span className="min-w-0 flex-1 truncate text-ink">{pr.title}</span>
+        {repo && <span className="shrink-0 font-mono text-[10px] text-ink-faint">{repo}</span>}
         <PrAuthor pr={pr} size={14} />
         <PrStatePill pr={pr} />
         {pr.checks.length > 0 && <span className={`shrink-0 font-mono text-[10.5px] ${ciTone(pr)}`}>{passed}/{pr.checks.length}</span>}

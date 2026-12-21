@@ -6,6 +6,7 @@ import { projectFor, shellProject } from "./project-for.ts";
 import { boardRepos, searchRepos } from "./repo-search.ts";
 import { forkCommand, handoffCommand, withPrompt } from "./shell-quote.ts";
 import { trameScheme } from "./trame-links.ts";
+import { groupPrStacks, partitionPrs, prRepo } from "./pr-stacks.ts";
 
 const session = (term, busy) => ({ term, agent: "claude", id: `c-${term}`, name: null, named: false, busy, waiting: null, started_at: null, updated_at: null, done: false });
 
@@ -115,4 +116,89 @@ test("an /advices run's advisors are not listed again as workers", () => {
   for (const [advices, want] of [[[], [1, 2, 3]], [[{ dir: "/runs/r1" }], [2, 3]], [[{ dir: "/runs/r1/" }, { dir: "/runs/r10" }], [2]]]) {
     assert.deepEqual(ownWorkers(x, advices).map((w) => w.pid), want);
   }
+});
+
+const mkPr = (number, head, base, { repo = "org/track-backend", state = "OPEN", draft = false } = {}) => ({
+  number,
+  title: `PR ${number}`,
+  url: `https://github.com/${repo}/pull/${number}`,
+  state,
+  draft,
+  head,
+  base,
+  additions: 10,
+  deletions: 2,
+  checks: [],
+});
+
+test("prRepo extracts host/repo key and short name for GitHub and GitLab", () => {
+  for (const [url, want] of [
+    ["https://github.com/Acme/Track-Backend/pull/4832", { key: "github.com/acme/track-backend", name: "Track-Backend" }],
+    ["https://gitlab.example.com/grp/sub/api/-/merge_requests/19", { key: "gitlab.example.com/grp/sub/api", name: "api" }],
+    ["https://example.com/not-a-pr", null],
+  ]) assert.deepEqual(prRepo(url), want, url);
+});
+
+test("groupPrStacks builds base-to-tip ladders with fork steps, keeps repos separate, and breaks cycles", () => {
+  const prs = [
+    mkPr(4832, "feat/attach", "feat/hold"),
+    mkPr(4835, "fix/client", "feat/attach"),
+    mkPr(4834, "fix/billing", "fix/receipt"),
+    mkPr(4833, "fix/receipt", "feat/attach"),
+    mkPr(4717, "feat/hold", "feat/v2"),
+    mkPr(42, "feat/other", "feat/hold", { repo: "org/trame" }), // same base branch name, different repo
+  ];
+  const entries = groupPrStacks(prs);
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].kind, "stack");
+  assert.equal(entries[0].repo, "track-backend");
+  assert.equal(entries[0].base, "feat/v2");
+  assert.deepEqual(
+    entries[0].rungs.map((r) => [r.step, r.pr.number, r.fork]),
+    [["1", 4717, false], ["2", 4832, false], ["3a", 4833, false], ["4", 4834, false], ["3b", 4835, true]],
+  );
+  assert.equal(entries[1].kind, "single");
+  assert.equal(entries[1].pr.number, 42);
+
+  // cycle between two PRs terminates deterministically without looping
+  const cyclic = groupPrStacks([mkPr(10, "a", "b"), mkPr(11, "b", "a")]);
+  assert.equal(cyclic.length, 1);
+  assert.deepEqual(cyclic[0].rungs.map((r) => r.pr.number), [10, 11]);
+});
+
+test("groupPrStacks notes a filtered-out parent PR and prefers open PRs on reused branch names", () => {
+  const merged = mkPr(4717, "feat/hold", "main", { state: "MERGED" });
+  const child1 = mkPr(4832, "feat/attach", "feat/hold");
+  const child2 = mkPr(4833, "fix/receipt", "feat/attach");
+  const filtered = groupPrStacks([child1, child2], [merged, child1, child2]);
+  assert.equal(filtered[0].kind, "stack");
+  assert.deepEqual(filtered[0].basePr, { number: 4717, state: "merged" });
+
+  // reused head branch: child links to the open PR, not an older merged PR
+  const oldMerged = mkPr(100, "feat/shared", "main", { state: "MERGED" });
+  const liveBase = mkPr(200, "feat/shared", "main", { state: "OPEN" });
+  const tip = mkPr(201, "feat/tip", "feat/shared");
+  const reused = groupPrStacks([oldMerged, liveBase, tip]);
+  const stack = reused.find((e) => e.kind === "stack");
+  assert.deepEqual(stack.rungs.map((r) => r.pr.number), [200, 201]);
+});
+
+test("partitionPrs keeps a branch PR's stack intact at the top and flags multi-repo lists", () => {
+  const root = mkPr(4717, "feat/hold", "main");
+  const mid = mkPr(4832, "feat/attach", "feat/hold");
+  const standalone = mkPr(4824, "docs/dec", "main", { state: "MERGED" });
+  const other = mkPr(42, "perf/charts", "main", { repo: "org/trame", state: "MERGED" });
+
+  // standalone branch PR stays on top; session holds the stack + other repo
+  const a = partitionPrs(standalone, [mid, root, other], () => true);
+  assert.deepEqual(a.top.map((e) => e.kind), ["single"]);
+  assert.deepEqual(a.session.map((e) => e.kind), ["stack", "single"]);
+  assert.equal(a.multiRepo, true);
+
+  // branch PR inside the stack pulls the whole stack to top without splitting it
+  const b = partitionPrs(mid, [root, standalone, other], () => true);
+  assert.equal(b.top.length, 1);
+  assert.equal(b.top[0].kind, "stack");
+  assert.deepEqual(b.top[0].rungs.map((r) => r.pr.number), [4717, 4832]);
+  assert.deepEqual(b.session.map((e) => e.pr.number), [4824, 42]);
 });
