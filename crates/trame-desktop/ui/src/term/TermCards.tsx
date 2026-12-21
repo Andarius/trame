@@ -1268,15 +1268,27 @@ export function TermCards(
           )}
           {!folded.has(gkey(key)) && !poppedHere(project) && (grouping === "tree"
             ? byRepo(xs.filter((x) => !older(x))).map(([r, rs]) =>
-              r === null ? rs.map((x) => agentRow(x)) : (
-                <div key={r} className={`flex flex-col ${gap}`}>
-                  <div className="flex flex-row items-center gap-1.5 px-2 pt-0.5 text-[11.5px] text-ink-faint" title={`agents in ${r}`}>
-                    <FolderIcon size={12} />
-                    <span className="min-w-0 flex-1 truncate">{r}</span>
+              r === null ? rs.map((x) => agentRow(x)) : (() => {
+                const fold = gkey(`${key}~${r}`);
+                return (
+                  <div key={r} className={`flex flex-col ${gap}`}>
+                    <button
+                      type="button"
+                      id={`term-repo:${key ?? ""}~${r}`}
+                      className="group/fold flex flex-row items-center gap-1.5 px-2 pt-0.5 text-left text-[11.5px] text-ink-faint hover:text-ink-soft"
+                      aria-expanded={!folded.has(fold)}
+                      title={`${folded.has(fold) ? "show" : "fold"} the agents in ${r}`}
+                      onClick={() => flip(folded, setFolded, fold)}
+                    >
+                      <FolderIcon size={12} />
+                      <span className="min-w-0 truncate">{r}</span>
+                      <FoldMark folded={folded.has(fold)} />
+                      {folded.has(fold) && <span className="ml-auto pr-1 tabular-nums">{rs.length}</span>}
+                    </button>
+                    {!folded.has(fold) && <div className={`ml-[13px] flex flex-col ${gap} border-l border-line pl-1`}>{rs.map((x) => agentRow(x))}</div>}
                   </div>
-                  <div className={`ml-[13px] flex flex-col ${gap} border-l border-line pl-1`}>{rs.map((x) => agentRow(x))}</div>
-                </div>
-              )
+                );
+              })()
             )
             : grouping === "storytree"
             ? byStory(xs.filter((x) => !older(x))).map(([id, rs]) => {
