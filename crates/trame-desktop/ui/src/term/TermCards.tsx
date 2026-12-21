@@ -12,6 +12,7 @@ import { RecentList } from "../agents/RecentList";
 import { archiveSession } from "../agents/scan";
 import { deleteRun, runToTerminal, terminalToRun, useAgentRuns } from "../agents/agent-run";
 import type { RunSummary } from "../agents/agent-run-state";
+import { moveLabel } from "../agents/move";
 import { AccountDot } from "../agents/claude-accounts";
 import { type AgentPresence, type Live } from "../agents/presence";
 import { GroupMenu } from "./GroupMenu";
@@ -639,6 +640,7 @@ export function TermCards(
     const id = x.term.slice(RUN.length);
     const key = `run:${id}`;
     const working = x.busy;
+    const moved = moveLabel(viewRuns.find((r) => r.id === id)?.move);
     const toTerminal = () =>
       runToTerminal(id).then((r) => {
         onSelectTerm(r.term, sessionLabel(x));
@@ -696,7 +698,9 @@ export function TermCards(
               <span className="min-w-0 flex-1 truncate">{sessionLabel(x)}</span>
               <span className="shrink-0 text-ink-faint" title="runs in the agent view"><AgentViewIcon size={11} /></span>
             </span>
-            <AgentLine x={x} repo={flat || grouping === "project" || grouping === "story" || grouping === "storytree" || grouping === "none" ? repoOf(x) : null} />
+            {moved
+              ? <span className="truncate text-[11px] text-ink-faint">{moved}</span>
+              : <AgentLine x={x} repo={flat || grouping === "project" || grouping === "story" || grouping === "storytree" || grouping === "none" ? repoOf(x) : null} />}
           </>
         ))}
       </div>

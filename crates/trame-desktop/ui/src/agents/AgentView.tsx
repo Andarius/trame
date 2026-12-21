@@ -30,6 +30,8 @@ import {
 import { Diffs, HistoryRail, jumpTo, type Pin, pinOnScroll, resultsOf, ToolInput, type TurnRefs, TurnView } from "./AgentHistory";
 import { QuestionCard } from "./QuestionCard";
 import { AccountDot, AccountTag } from "./claude-accounts";
+import { isAway } from "./move";
+import { MoveBanner, MoveDialog } from "./MoveRun";
 
 const STATUS: Record<RunStatus, { label: string; tone: string }> = {
   starting: { label: "starting", tone: "text-ink-faint" },
@@ -45,12 +47,20 @@ const BOTTOM = 1e9;
 // A run Trame owns: its conversation as Claude Code prints it, the decisions it waits on, and a composer.
 // Memoized: the app keeps visited runs mounted behind the dock, so its own renders must not reach them.
 export const AgentView = memo(function AgentView(
-  { runId, active = true, onClosed, onTerminal }: { runId: string; active?: boolean; onClosed: (id: string) => void; onTerminal: (term: string) => void },
+  { runId, active = true, onClosed, onTerminal, onOpenRun }: {
+    runId: string;
+    active?: boolean;
+    onClosed: (id: string) => void;
+    onTerminal: (term: string) => void;
+    // shows another run, `<machine>/<run id>` for one elsewhere; without it a run can't be moved from here
+    onOpenRun?: (id: string) => void;
+  },
 ) {
   const run = useAgentRun(runId);
   const remote = useMemo(() => remoteRun(runId), [runId]);
   const { state, writer, send: sendCommand } = run;
   const [notice, setNotice] = useState<string | null>(null);
+  const [moving, setMoving] = useState(false);
   const items = useMemo<Keyed[]>(
     () => (state?.items ?? []).map((item, i) => ({ key: (state?.droppedItems ?? 0) + i, item })),
     [state?.items, state?.droppedItems],
@@ -118,7 +128,9 @@ export const AgentView = memo(function AgentView(
   const who = PROVIDER_NAME[provider];
   const modes = modesFor(state);
   const canResume = state.capabilities?.resume !== false;
-  const canHandoff = state.capabilities?.resumeInTerminal ?? !isAcp(provider);
+  const away = isAway(state.move);
+  const canMove = !remote && !!onOpenRun && !state.move && !state.sandboxed && (provider === "claude" || provider === "codex");
+  const canHandoff = !away && (state.capabilities?.resumeInTerminal ?? !isAcp(provider));
   const toTerminal = () => runToTerminal(runId).then((r) => onTerminal(r.term), (e: Error) => setNotice(e.message));
   // a remote run restarts over its own socket: its machine checks this one still drives it
   const restart = async () => {
@@ -135,7 +147,7 @@ export const AgentView = memo(function AgentView(
         ).then(() => setNotice("hook command copied")),
       (e: Error) => setNotice(e.message),
     );
-  const resumable = ended && canResume
+  const resumable = ended && canResume && !away
     ? [{ key: "resume", label: "Resume", hint: "start the agent again on this conversation", run: resume }]
     : [];
   // the rest (a shell, its hook, the relay) belongs to the machine the run is on
@@ -153,6 +165,9 @@ export const AgentView = memo(function AgentView(
         ...resumable,
         ...(canHandoff && state.sessionId && !busy && state.interactions.length === 0
           ? [{ key: "terminal", label: "Continue in terminal", hint: "stop this run and resume it in a Trame shell", run: toTerminal }]
+          : []),
+        ...(canMove && state.sessionId
+          ? [{ key: "move", label: "Continue on another machine", hint: "take the conversation and this folder's work there", run: () => setMoving(true) }]
           : []),
         { key: "hook", label: "Copy hook command", hint: "a curl a cron, CI or script can wake this run with", run: copyHook },
         {
@@ -194,6 +209,10 @@ export const AgentView = memo(function AgentView(
         <div className="shrink-0 whitespace-pre-wrap border-b border-blocked/40 bg-blocked/10 px-6 py-2 font-mono text-[11.5px] text-blocked">
           {state.error ?? "the agent stopped unexpectedly"}
         </div>
+      )}
+      {moving && <MoveDialog runId={runId} state={state} onClose={() => setMoving(false)} />}
+      {!remote && state.move && (
+        <MoveBanner runId={runId} move={state.move} onOpen={onOpenRun} onResume={resume} onError={setNotice} />
       )}
       {remote && run.connected && (writer || !run.control) && (
         <div id="agent-remote-banner" className="flex shrink-0 flex-row items-center gap-3 border-b border-line bg-wait/10 px-6 py-1.5 text-[12px] text-ink-soft">
@@ -258,7 +277,7 @@ export const AgentView = memo(function AgentView(
             onSend={prompt}
             onInterrupt={interrupt}
             onCycleMode={cycleMode}
-            watching={!!remote && !run.control}
+            watching={away || (!!remote && !run.control)}
             asking={asking}
           />
         </div>

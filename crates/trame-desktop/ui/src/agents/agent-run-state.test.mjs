@@ -39,6 +39,9 @@ test("applyEvent replays a turn the way the server reduces it", () => {
   assert.deepEqual([last.status, last.error, last.mode, last.model, last.turn, last.partial], ["failed", "boom", "plan", "opus", 1, ""]);
   assert.deepEqual(last.items.map((i) => i.kind), ["user", "assistant"]);
   assert.equal(applyEvent(empty, "run.state", { status: "nonsense" }).status, "starting");
+  const move = { to: "n1", label: "home-server", phase: "sending" };
+  const moving = applyEvent(empty, "move.state", { move });
+  assert.deepEqual([moving.move, applyEvent(moving, "move.state", { move: null }).move], [move, null]);
 });
 
 test("ACP replay uses advertised choices and retains them across partial updates", () => {
