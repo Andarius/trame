@@ -34,7 +34,7 @@ pub(crate) mod slack;
 pub(crate) mod webhook;
 
 use claude::Launch;
-use run::{Provider, Run, valid_choice as valid};
+use run::{Claim, Provider, Run, valid_choice as valid};
 
 pub const CLOSE_AUTH: u16 = 4401;
 /// The header a hook presents its run's secret in.
@@ -523,30 +523,9 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
             let Some(run) = get(id) else {
                 return json_response(404, json!({"error":"no such run"}));
             };
-            if let Some(taken) = (!run.running())
-                .then(|| owner(run.provider, &run.session()))
-                .flatten()
-            {
-                return json_response(409, taken);
-            }
-            // a bot sandboxed since this run began restarts it sandboxed; a sandboxed run never bare
-            if let (false, Some(bot)) = (run.sandboxed(), run.bot()) {
-                let owned = bot.clone();
-                if let Ok(Some(found)) = with_db(&native, move |db| bots::get(db, &owned)).await
-                    && found.sandbox
-                {
-                    run.set_sandbox(Some(sandbox::Sandbox {
-                        root: native.root.clone(),
-                        bot,
-                    }));
-                }
-            }
-            match run.restart() {
-                Ok(()) => {
-                    save();
-                    json_response(200, json!({"ok":true}))
-                }
-                Err(e) => json_response(409, json!({"error":e})),
+            match restart(&native.sync, &run).await {
+                Ok(()) => json_response(200, json!({"ok":true})),
+                Err(e) => json_response(409, e),
             }
         }
         (Method::POST, ["", "api", "agent", "runs", id, "handoff"]) => {
@@ -596,6 +575,31 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
         }
         _ => json_response(404, json!({"error":"not found"})),
     }
+}
+
+/// Resumes a stopped or failed run on its conversation; the refusal is `{error, run?}`.
+pub(crate) async fn restart(sync: &crate::sync::Sync, run: &Arc<Run>) -> Result<(), Value> {
+    if let Some(taken) = (!run.running())
+        .then(|| owner(run.provider, &run.session()))
+        .flatten()
+    {
+        return Err(taken);
+    }
+    // a bot sandboxed since this run began restarts it sandboxed; a sandboxed run never bare
+    if let (false, Some(bot)) = (run.sandboxed(), run.bot()) {
+        let owned = bot.clone();
+        if let Ok(Some(found)) = sync.db(move |db| bots::get(db, &owned)).await
+            && found.sandbox
+        {
+            run.set_sandbox(Some(sandbox::Sandbox {
+                root: sync.root.clone(),
+                bot,
+            }));
+        }
+    }
+    run.restart().map_err(|e| json!({"error":e}))?;
+    save();
+    Ok(())
 }
 
 async fn send_peer(body: &Value) -> Response {
@@ -1600,20 +1604,27 @@ async fn session(mut ws: WebSocket, id: String) {
     let attached = run.attach(
         hello["epoch"].as_str(),
         hello["afterSeq"].as_u64(),
-        hello["role"] == "writer",
+        if hello["role"] == "writer" {
+            Claim::Take
+        } else {
+            Claim::Watch
+        },
+        None,
     );
+    let lease = attached.lease;
+    follow(&mut ws, &id, &run, attached).await;
+    run.release(lease);
+}
+
+async fn follow(ws: &mut WebSocket, id: &str, run: &Arc<Run>, attached: run::Attached) {
     let mut lease = attached.lease;
     let mut rx = attached.rx;
-    if !send_json(
-        &mut ws,
-        &json!({"type":"attached","runId":id,"lease":lease}),
-    )
-    .await
-    {
+    let hello = json!({"type":"attached","runId":id,"lease":lease,"writer":attached.writer,"writerOn":attached.writer_on});
+    if !send_json(ws, &hello).await {
         return;
     }
     for frame in &attached.first {
-        if !send_json(&mut ws, frame).await {
+        if !send_json(ws, frame).await {
             return;
         }
     }
@@ -1626,7 +1637,7 @@ async fn session(mut ws: WebSocket, id: String) {
                         lease = 0;
                     }
                 }
-                if !send_json(&mut ws, &event).await {
+                if !send_json(ws, &event).await {
                     return;
                 }
             },
@@ -1640,7 +1651,7 @@ async fn session(mut ws: WebSocket, id: String) {
                         Ok(()) => json!({"type":"reply","commandId":msg["commandId"],"accepted":true}),
                         Err(reason) => json!({"type":"reply","commandId":msg["commandId"],"accepted":false,"reason":reason}),
                     };
-                    if !send_json(&mut ws, &reply).await {
+                    if !send_json(ws, &reply).await {
                         return;
                     }
                 }

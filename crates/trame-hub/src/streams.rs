@@ -48,10 +48,10 @@ fn id(value: &Value) -> Option<&str> {
 }
 
 impl Streams {
-    /// Registers a member machine's socket; a newer socket from the same machine replaces it.
+    /// Registers a member machine's socket; a newer one from the same machine replaces it and its streams.
     pub(crate) fn join(&self, node: &str, user: &str, tx: mpsc::Sender<Message>) -> u64 {
         let conn = self.next_conn.fetch_add(1, Ordering::SeqCst);
-        self.peers.lock().unwrap().insert(
+        let replaced = self.peers.lock().unwrap().insert(
             node.to_owned(),
             Peer {
                 user: user.to_owned(),
@@ -59,6 +59,9 @@ impl Streams {
                 tx,
             },
         );
+        if replaced.is_some() {
+            self.close_all(node);
+        }
         conn
     }
 
@@ -71,6 +74,11 @@ impl Streams {
             }
             peers.remove(node);
         }
+        self.close_all(node);
+    }
+
+    /// Closes `node`'s streams, telling the machine at the other end.
+    fn close_all(&self, node: &str) {
         let gone: Vec<(String, Stream)> = {
             let mut streams = self.open.lock().unwrap();
             let ids: Vec<String> = streams
@@ -109,7 +117,10 @@ impl Streams {
             "stream.frame" => {
                 let viewer = {
                     let streams = self.open.lock().unwrap();
-                    let s = streams.get(stream).filter(|s| s.target == node)?;
+                    // a target still sending to a stream that is gone stops
+                    let Some(s) = streams.get(stream).filter(|s| s.target == node) else {
+                        return Some(closed(stream, "no such stream"));
+                    };
                     s.viewer.clone()
                 };
                 let frame =
@@ -118,6 +129,22 @@ impl Streams {
                     self.open.lock().unwrap().remove(stream);
                     self.deliver(&viewer, &closed(stream, "too slow"));
                     return Some(closed(stream, "viewer too slow"));
+                }
+                None
+            }
+            // the target decides whether its viewer may command the run
+            "stream.cmd" => {
+                let target = {
+                    let streams = self.open.lock().unwrap();
+                    let Some(s) = streams.get(stream).filter(|s| s.viewer == node) else {
+                        return Some(closed(stream, "no such stream"));
+                    };
+                    s.target.clone()
+                };
+                let cmd = json!({"type":"stream.cmd","streamId":stream,"cmd":message["cmd"]});
+                if !self.deliver(&target, &cmd) {
+                    self.open.lock().unwrap().remove(stream);
+                    return Some(closed(stream, "machine offline"));
                 }
                 None
             }
@@ -169,6 +196,7 @@ impl Streams {
             "streamId": stream,
             "from": node,
             "runId": message["runId"],
+            "role": message["role"],
             "epoch": message["epoch"],
             "afterSeq": message["afterSeq"],
         });
@@ -222,17 +250,44 @@ mod tests {
             (Some("laptop"), Some("r1"))
         );
 
-        // only the target may push frames, and they reach the viewer only
+        // only the target may push frames and only the viewer commands, each reaching the other alone
         let frame = json!({"type":"stream.frame","streamId":"s2","frame":{"type":"snapshot"}});
-        assert_eq!(s.handle("stranger", &frame), None);
-        assert!(laptop.try_recv().is_err());
+        let cmd = json!({"type":"stream.cmd","streamId":"s2","cmd":{"kind":"prompt"}});
+        for (node, message) in [
+            ("stranger", &frame),
+            ("laptop", &frame),
+            ("stranger", &cmd),
+            ("mac", &cmd),
+        ] {
+            assert_eq!(s.handle(node, message).unwrap()["reason"], "no such stream");
+        }
+        assert!(laptop.try_recv().is_err() && mac.try_recv().is_err());
         assert_eq!(s.handle("mac", &frame), None);
         assert_eq!(next(&mut laptop)["frame"]["type"], "snapshot");
+        assert_eq!(s.handle("laptop", &cmd), None);
+        assert_eq!(next(&mut mac)["cmd"]["kind"], "prompt");
 
         // the target going away closes the viewer's stream
         s.leave("mac", mac_conn);
         assert_eq!(next(&mut laptop)["reason"], "machine offline");
-        assert_eq!(s.handle("mac", &frame), None);
+        assert_eq!(s.handle("mac", &frame).unwrap()["reason"], "no such stream");
+        assert!(laptop.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_machine_back_on_a_new_socket_loses_its_old_streams() {
+        let s = Streams::default();
+        let (old, _laptop) = socket(&s, "laptop", "u1");
+        let (_, mut mac) = socket(&s, "mac", "u1");
+        let open =
+            json!({"type":"stream.open","streamId":"s1","to":"mac","runId":"r1","role":"writer"});
+        assert_eq!(s.handle("laptop", &open), None);
+        assert_eq!(next(&mut mac)["role"], "writer");
+        // the hub hasn't noticed yet that the old socket is dead
+        let (_, mut laptop) = socket(&s, "laptop", "u1");
+        assert_eq!(next(&mut mac)["type"], "stream.close");
+        s.leave("laptop", old);
+        assert_eq!(s.handle("laptop", &open), None);
         assert!(laptop.try_recv().is_err());
     }
 
@@ -253,6 +308,6 @@ mod tests {
             s.handle("mac", &frame).unwrap()["reason"],
             "viewer too slow"
         );
-        assert_eq!(s.handle("mac", &frame), None, "the stream is gone");
+        assert_eq!(s.handle("mac", &frame).unwrap()["reason"], "no such stream");
     }
 }

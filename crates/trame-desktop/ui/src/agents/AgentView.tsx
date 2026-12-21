@@ -120,7 +120,13 @@ export const AgentView = memo(function AgentView(
   const canResume = state.capabilities?.resume !== false;
   const canHandoff = state.capabilities?.resumeInTerminal ?? !isAcp(provider);
   const toTerminal = () => runToTerminal(runId).then((r) => onTerminal(r.term), (e: Error) => setNotice(e.message));
-  const resume = () => restartRun(runId).catch((e: Error) => setNotice(e.message));
+  // a remote run restarts over its own socket: its machine checks this one still drives it
+  const restart = async () => {
+    if (!remote) return void await restartRun(runId);
+    const r = await sendCommand("restart");
+    if (!r.accepted) throw new Error(r.reason ?? "refused");
+  };
+  const resume = () => void restart().then(() => setNotice(null), (e: Error) => setNotice(e.message));
   const copyHook = () =>
     runHook(runId).then(
       (h) =>
@@ -129,6 +135,13 @@ export const AgentView = memo(function AgentView(
         ).then(() => setNotice("hook command copied")),
       (e: Error) => setNotice(e.message),
     );
+  const resumable = ended && canResume
+    ? [{ key: "resume", label: "Resume", hint: "start the agent again on this conversation", run: resume }]
+    : [];
+  // the rest (a shell, its hook, the relay) belongs to the machine the run is on
+  const remoteActions = ended || !remote ? resumable : [
+    { key: "stop", label: "Stop this agent", hint: `end it on ${remote.node}; Resume starts it again`, run: () => void send("stop") },
+  ];
   const bar = (
     <RunBar
       state={state}
@@ -136,8 +149,8 @@ export const AgentView = memo(function AgentView(
       writer={writer}
       connected={run.connected}
       send={send}
-      actions={remote ? [] : [
-        ...(ended && canResume ? [{ key: "resume", label: "Resume", hint: "start the agent again on this conversation", run: resume }] : []),
+      actions={remote ? remoteActions : [
+        ...resumable,
         ...(canHandoff && state.sessionId && !busy && state.interactions.length === 0
           ? [{ key: "terminal", label: "Continue in terminal", hint: "stop this run and resume it in a Trame shell", run: toTerminal }]
           : []),
@@ -156,11 +169,10 @@ export const AgentView = memo(function AgentView(
   // Shift+Tab steps through the modes, as in the CLI
   latest.current = {
     prompt: async (text) => {
-      if (remote) return { accepted: false, reason: "watching only" };
       if (!ended) return send("prompt", { text });
       queued.current = text;
       try {
-        await restartRun(runId);
+        await restart();
         return { accepted: true };
       } catch (e) {
         queued.current = null;
@@ -183,14 +195,18 @@ export const AgentView = memo(function AgentView(
           {state.error ?? "the agent stopped unexpectedly"}
         </div>
       )}
-      {remote && run.connected && (
+      {remote && run.connected && (writer || !run.control) && (
         <div id="agent-remote-banner" className="flex shrink-0 flex-row items-center gap-3 border-b border-line bg-wait/10 px-6 py-1.5 text-[12px] text-ink-soft">
-          Watching this run on {remote.node}. Prompts and approvals are made on that machine.
+          {writer
+            ? `This agent runs on ${remote.node}. What you send and approve here happens there.`
+            : `Watching this run on ${remote.node}. Prompts and approvals are made on that machine.`}
         </div>
       )}
-      {!remote && !writer && run.connected && (
+      {run.control && !writer && run.connected && (
         <div className="flex shrink-0 flex-row items-center gap-3 border-b border-line bg-wait/10 px-6 py-1.5 text-[12px] text-ink-soft">
-          Another window is driving this run; this one is watching.
+          {run.free
+            ? "No window is driving this run."
+            : `${run.writerOn ?? (remote ? `A window on ${remote.node}` : "Another window")} is driving this run; this one is watching.`}
           <button type="button" id="agent-take-over" className="text-copper hover:text-ink" onClick={run.takeOver}>Take over</button>
         </div>
       )}
@@ -242,7 +258,7 @@ export const AgentView = memo(function AgentView(
             onSend={prompt}
             onInterrupt={interrupt}
             onCycleMode={cycleMode}
-            watching={!!remote}
+            watching={!!remote && !run.control}
             asking={asking}
           />
         </div>
@@ -269,7 +285,7 @@ const Composer = memo(function Composer(
   { bar, who, commands, ready, active, stopped, canResume, busy, onSend, onInterrupt, onCycleMode, watching, asking }: {
     asking: boolean;
     bar: ReactNode;
-    // a run on another machine: its status line only, nothing to type or stop
+    // a run whose machine lets this one only watch: its status line, nothing to type or stop
     watching?: boolean;
     commands?: CommandChoice[];
     stopped: boolean;

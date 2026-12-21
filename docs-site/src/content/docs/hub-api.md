@@ -213,14 +213,15 @@ is never stored in a table:
 
 Members only: the device's user comes from its token, and a device never sees another user's devices.
 
-Limitations: the list is read-only. Watching, prompting, starting or stopping a remote run happens on the
-machine that runs it.
+An Agent View run opens from the list: see [Run streams](#run-streams).
+
+Limitations: a shell agent on another device is listed only. A new run starts only on the machine that runs it.
 
 ## Realtime (WSS)
 
 WSS chosen over SSE (explicit call): a general duplex foundation for later presence/typing/cursors,
 so we don't swap transports when those land. It carries **invalidation nudges** for sync, and the
-**run streams** that let a member watch an Agent View run on another of their machines (below).
+**run streams** that let a member watch or drive an Agent View run on another of their machines (below).
 
 ```text
 S→C  { type: "changed", minRevision }     // "pull to catch up"
@@ -243,19 +244,30 @@ stays as the fallback when the socket is down.
 ### Run streams
 
 A window opens `/api/remote/<machine>/runs/<run>/ws` on its own app, with the same frames as a local
-run's socket, as a viewer. The app relays it over its hub socket:
+run's socket. The app relays it over its hub socket:
 
 ```text
-viewer→S→target  { type: "stream.open", streamId, to, runId, epoch?, afterSeq? }   // S adds "from"
-target→S→viewer  { type: "stream.frame", streamId, frame }                         // attached, snapshot, event
+viewer→S→target  { type: "stream.open", streamId, to, runId, role, epoch?, afterSeq? }   // S adds "from"
+target→S→viewer  { type: "stream.frame", streamId, frame }   // attached, snapshot, event, lease, reply
+viewer→S→target  { type: "stream.cmd", streamId, cmd }       // cmd: { commandId, epoch, kind, payload }
 either→S→other   { type: "stream.close", streamId, reason }
 ```
 
 - Only a member's machines join; the hub routes a stream only between machines of the same user, and
   answers `machine offline` for any other target.
 - The target decides: its `remoteControl` setting is `off` unless set (Settings › Agents › Remote), and
-  `off` closes the stream with `remote control is off on that machine`. `observe` lets it be watched.
-- Watching only: the viewer's app answers every `command` with `accepted: false`, `watching only`.
+  `off` closes the stream with `remote control is off on that machine`. `observe` lets a run be watched and
+  answers every command with `accepted: false`, `watching only`. `control` lets it be driven. The target
+  reads the setting for every command, and changing it closes the open streams, which reattach under the new one.
+- One window drives a run at a time, by holding its writer lease. `role` asks for it: `writer-if-free` (opening a
+  run) takes it only when no window holds it, `writer` (Take over) takes it from whoever does, and `viewer`
+  watches. A lease is free again as soon as its stream closes. `writerOn`, in `attached`, `snapshot` and `lease`
+  frames, names the machine that holds it, or is null for a window on the run's own machine.
+- Commands are the local socket's (`prompt`, `answer`, `interrupt`, `stop`, `setMode`, `setModel`, `setEffort`),
+  plus `restart`, which resumes a stopped run. A prompt sent from another machine carries its name in the
+  transcript; the agent isn't told.
+- A command runs once: sent again under the same `commandId`, it gets its first answer. The window sends an
+  unanswered command again when it reattaches, and gives up 15 s after it was first sent.
 - A remote snapshot keeps the latest 100 items; the rest count in `droppedItems`.
 - Each socket has a 256-message queue. A viewer that falls behind loses its stream (`too slow`) and
   reattaches from a snapshot. A viewer holds at most 16 streams, a target serves at most 16.

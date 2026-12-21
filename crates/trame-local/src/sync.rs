@@ -438,7 +438,7 @@ impl Sync {
                         match v["type"].as_str(){
                             Some("changed")=>self.nudge.notify_one(),
                             Some("webhook.pending")=>crate::agent::webhook::nudge(),
-                            Some(kind) if kind.starts_with("stream.")=>crate::remote::handle(&self.root,&v),
+                            Some(kind) if kind.starts_with("stream.")=>crate::remote::handle(self,&v),
                             _=>{},
                         }
                     },

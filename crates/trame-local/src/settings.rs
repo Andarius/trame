@@ -448,6 +448,9 @@ pub fn save_explore(path: &Path, patch: &Value) -> Result<()> {
         }
         Ok(())
     })?;
+    if patch["remoteControl"].is_string() {
+        crate::remote::changed();
+    }
     Ok(())
 }
 
