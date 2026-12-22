@@ -77,6 +77,23 @@ async fn fixture(
         ("GET", "/api/status") => json!({"version":env!("CARGO_PKG_VERSION"),"ok":true}),
         ("GET", "/api/term/token") => json!({"token":"app-token"}),
         ("POST", "/api/agent/relay/send") => json!({"id":"delivery-1"}),
+        ("GET", "/api/fleet") => {
+            json!([{"device":"server.local","label":"server","control":"control"}])
+        }
+        ("GET", "/api/remote/server.local") => json!({
+            "agents": [
+                {"provider":"claude","label":"Claude Code","account":null,"refused":"not signed in"},
+                {"provider":"codex","label":"Codex","account":null,"refused":null},
+                {"provider":"agy","label":"Gemini","account":null,"refused":null},
+                {"provider":"vibe","label":"Vibe","account":null,"refused":null},
+                {"provider":"pi","label":"Pi","account":null,"refused":null}
+            ],
+            "folders": [
+                {"path":"/home/me/web","remote":"github.com/acme/shop"},
+                {"path":"/home/me/web-fix","remote":"github.com/acme/shop","main":"/home/me/web"}
+            ]
+        }),
+        ("POST", "/api/remote/server.local/runs") => json!({"id":"r1","cwd":"/home/me/web-agents"}),
         ("GET", "/api/pages") if state.page_tree => json!([
             {"id":"p1","parent_id":null,"title":"Plan: tramecli"},
             {"id":"p2","parent_id":"p1","title":"Specs"},
@@ -342,6 +359,56 @@ async fn archive_session_reads_env_and_formats_open_card_conflict() {
     assert_eq!(res["archived"], true);
     assert_eq!(res["closed"], 1);
     assert_eq!(res["closing_on_idle"], 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn agent_start_starts_any_agent_of_another_machine() {
+    let (base, state, server) = server().await;
+    let port = base.rsplit(':').next().unwrap().parse().unwrap();
+    let scratch = Scratch::new();
+    // no name takes the first that can start; a repo goes by its folder or its remote
+    for (agent, repo, provider) in [
+        (None, "web", Some("codex")),
+        (Some("codex"), "shop", Some("codex")),
+        (Some("gemini"), "web", Some("agy")),
+        (Some("Vibe"), "/home/me/web", Some("vibe")),
+        (Some("pi"), "web", Some("pi")),
+        (Some("claude"), "web", None),
+    ] {
+        state.lock().unwrap().hits.clear();
+        let mut args = vec!["agent", "start", "--on", "SERVER", "--in", repo];
+        args.extend(["--count", "2"]);
+        args.extend(agent.iter().flat_map(|a| ["--agent", a]));
+        args.push("Fix the tests");
+        let output = scratch
+            .command(Some(port))
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.success(), provider.is_some(), "{agent:?}");
+        let state = state.lock().unwrap();
+        let mut started: Vec<_> = state.hits.iter().filter(|h| h.method == "POST").collect();
+        started.sort_by_key(|h| h.body["text"].to_string());
+        assert_eq!(started.len(), provider.map_or(0, |_| 2), "{agent:?}");
+        for (n, hit) in started.iter().enumerate() {
+            assert_eq!(hit.headers["x-trame-term"], "app-token");
+            assert_eq!(hit.body["provider"].as_str(), provider);
+            assert_eq!(hit.body["cwd"], "/home/me/web");
+            assert_eq!(hit.body["worktree"], "agents/fix-the-tests");
+            assert_eq!(
+                hit.body["text"],
+                format!(
+                    "You are agent {} of 2, all started with this same prompt.\n\nFix the tests",
+                    n + 1
+                )
+            );
+        }
+        if let [first, second] = started.as_slice() {
+            assert_ne!(first.body["cmdId"], second.body["cmdId"]);
+        }
+    }
     server.abort();
 }
 

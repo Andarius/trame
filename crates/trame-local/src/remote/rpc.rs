@@ -1,6 +1,6 @@
 //! Calls between one user's machines, through the hub: what to ask another one, and what this one answers.
 
-use super::{folders::Places, handoff, hub_send};
+use super::{folders::Places, handoff, hub_send, work};
 use crate::{agent, sync::Sync};
 use serde_json::{Value, json};
 use std::{
@@ -111,6 +111,8 @@ async fn answer(sync: &Sync, message: &Value) -> Answer {
             info(sync).await
         }
         Some("run.start") => once(from, cmd()?, start(sync, from, params)).await,
+        Some("run.read") => read(sync, params),
+        Some("run.say") => once(from, cmd()?, async { say(sync, from, params) }).await,
         Some("move.offer") => {
             permitted(sync)?;
             handoff::offer(sync, params).await
@@ -165,6 +167,18 @@ async fn info(sync: &Sync) -> Answer {
     .map_err(|e| format!("could not list that machine's agents: {e}"))
 }
 
+/// The most text a prompt from another machine holds.
+const PROMPT: usize = 60 << 10;
+
+fn prompt(params: &Value) -> Result<&str, String> {
+    let text = params["text"].as_str().unwrap_or_default();
+    if text.len() > PROMPT {
+        return Err("that prompt is too long for another machine".to_owned());
+    }
+    Ok(text)
+}
+
+/// Starts an agent in `cwd`, or in a `worktree` of its own named so, and gives it `text` once it is ready.
 #[allow(clippy::print_stderr, reason = "stderr is the app log")]
 async fn start(sync: &Sync, from: &str, params: &Value) -> Answer {
     permitted(sync)?;
@@ -174,13 +188,62 @@ async fn start(sync: &Sync, from: &str, params: &Value) -> Answer {
     if super::bypasses(params["mode"].as_str().unwrap_or_default()) {
         return Err(super::BYPASS.to_owned());
     }
-    let run = agent::start_for(sync, from, cwd, params, super::sandboxed(sync)).await?;
+    let text = prompt(params)?;
+    let (own, cwd) = match params["worktree"].as_str().map(str::to_owned) {
+        Some(name) => {
+            let (own, cwd) = handoff::off(move || work::fresh(&cwd, &name)).await?;
+            (Some(own), cwd)
+        }
+        None => (None, cwd),
+    };
+    let run = match agent::start_for(sync, from, cwd, params, super::sandboxed(sync)).await {
+        Ok(run) => run,
+        Err(error) => {
+            if let Some(own) = own {
+                let _ = handoff::off(move || {
+                    own.discard();
+                    Ok(())
+                })
+                .await;
+            }
+            return Err(error);
+        }
+    };
     eprintln!(
         "remote control: {from} started {} in {}",
         run.provider.name(),
         run.cwd.display()
     );
-    Ok(run.summary())
+    run.say(from, text);
+    let mut started = run.summary();
+    started["branch"] = json!(own.map(|o| o.branch));
+    Ok(started)
+}
+
+/// Where a run stands and what it answered last: as much as watching it shows.
+fn read(sync: &Sync, params: &Value) -> Answer {
+    if super::allowed(sync) == "off" {
+        return Err(super::OFF.to_owned());
+    }
+    Ok(run(params)?.report())
+}
+
+/// Leaves a message in a run's inbox: it starts a turn once the agent is free.
+fn say(sync: &Sync, from: &str, params: &Value) -> Answer {
+    permitted(sync)?;
+    let text = prompt(params)?;
+    if text.trim().is_empty() {
+        return Err("the message is empty".to_owned());
+    }
+    let queued = run(params)?.deliver(from, text, Some(from))?;
+    Ok(json!({"queued":queued}))
+}
+
+fn run(params: &Value) -> Result<Arc<agent::run::Run>, String> {
+    params["run"]
+        .as_str()
+        .and_then(agent::get)
+        .ok_or_else(|| super::NO_SUCH_RUN.to_owned())
 }
 
 #[cfg(test)]

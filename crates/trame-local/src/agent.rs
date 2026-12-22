@@ -764,6 +764,9 @@ enum Asked<'a> {
 }
 
 /// Starts the agent the machine `from` asked for in `cwd`, a folder `remote` already vetted.
+/// The most agents other machines may have running here: agents can start agents.
+const STARTED: usize = 30;
+
 pub(crate) async fn start_for(
     sync: &crate::sync::Sync,
     from: &str,
@@ -777,6 +780,12 @@ pub(crate) async fn start_for(
     let (provider, resume, launch) = requested(body)?;
     if resume.is_some() {
         return Err("a past conversation is resumed on its own machine".to_owned());
+    }
+    let theirs = |r: &&Arc<Run>| r.running() && r.started_from().is_some();
+    if runs().lock().unwrap().values().filter(theirs).count() >= STARTED {
+        return Err(format!(
+            "{STARTED} agents started from other machines already run on that machine: stop some first"
+        ));
     }
     let sandbox = sandboxed.then(|| sandbox::Sandbox {
         root: sync.root.clone(),
