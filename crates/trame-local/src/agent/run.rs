@@ -1875,9 +1875,18 @@ impl Run {
                                 json!({"text":format!("Codex resumed thread {thread} instead of {expected}")}),
                             );
                         }
+                        // each turn names its model and effort: the ones asked for, else Codex's own
+                        let (model, effort) = {
+                            let state = &self.inner.lock().unwrap().state;
+                            (state.model.clone(), state.effort.clone())
+                        };
                         self.publish(
                             "run.info",
-                            json!({"sessionId":thread,"model":result["model"],"effort":result["reasoningEffort"]}),
+                            json!({
+                                "sessionId": thread,
+                                "model": model.map_or_else(|| result["model"].clone(), Value::from),
+                                "effort": effort.map_or_else(|| result["reasoningEffort"].clone(), Value::from),
+                            }),
                         );
                         self.status("ready");
                         // the models and efforts offered, for the pickers

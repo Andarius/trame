@@ -697,7 +697,7 @@ async fn start(native: &Native, body: &Value) -> Response {
     started(&start_run(&native.sync, provider, cwd, resume, launch, Asked::Here).await)
 }
 
-/// How long a moved conversation may take to load.
+/// How long an agent may take to get ready, with a moved conversation to load too.
 const ADOPT_LIMIT: Duration = Duration::from_mins(1);
 
 fn started(run: &std::io::Result<Arc<Run>>) -> Response {
@@ -847,12 +847,7 @@ pub(crate) async fn adopt(
     .map_err(|e| format!("could not start the agent: {e}"))?;
     run.set_handoff(Some(handoff));
     run.set_note(note);
-    if let Err(error) = run.started(ADOPT_LIMIT).await {
-        run.stop_and_wait(Duration::from_secs(6)).await;
-        runs().lock().unwrap().remove(&run.id);
-        save();
-        return Err(format!("{} could not go on: {error}", provider.label()));
-    }
+    let run = ready(run).await?;
     // the run this conversation had here before it moved away, if it came back
     runs().lock().unwrap().retain(|id, r| {
         *id == run.id
@@ -861,6 +856,17 @@ pub(crate) async fn adopt(
     });
     save();
     Ok(run)
+}
+
+/// `run` once it takes prompts; one whose agent fails first is forgotten.
+pub(crate) async fn ready(run: Arc<Run>) -> Result<Arc<Run>, String> {
+    let Err(error) = run.started(ADOPT_LIMIT).await else {
+        return Ok(run);
+    };
+    run.stop_and_wait(Duration::from_secs(6)).await;
+    runs().lock().unwrap().remove(&run.id);
+    save();
+    Err(format!("{} did not start: {error}", run.provider.label()))
 }
 
 /// Records the runs' states now, as a move must survive a restart of Trame.

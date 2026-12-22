@@ -13,7 +13,8 @@ const READ: &str = "usage: tramecli agent read <run>… --on <machine> [--wait [
 const MOST: usize = 20;
 // started side by side: enough to be quick, few enough for the other machine
 const AT_ONCE: usize = 4;
-const TRIES: usize = 3;
+// 20 s each: a big checkout and an agent slow to get ready fit, within the 5 minutes that machine remembers
+const TRIES: usize = 9;
 // a call answers within 20 s, or says that machine didn't
 const LIMIT: Duration = Duration::from_secs(30);
 const WAIT: u64 = 300;
@@ -23,11 +24,44 @@ pub(crate) fn take(args: &mut Vec<String>, flag: &str) -> Result<Option<String>>
     let Some(at) = args.iter().position(|a| a == flag) else {
         return Ok(None);
     };
-    if at + 1 >= args.len() {
+    if args.get(at + 1).is_none_or(|v| v.starts_with("--")) {
         bail!("{flag} needs a value");
     }
     args.remove(at);
     Ok(Some(args.remove(at)))
+}
+
+/// Splits what follows `start` into its options and the prompt, whose own words are never taken for options.
+fn options(mut args: Vec<String>) -> Result<(Vec<String>, Vec<String>)> {
+    let mut at = 0;
+    while let Some(arg) = args.get(at) {
+        at += match arg.as_str() {
+            "--shared" => 1,
+            "--on" | "--in" | "--agent" | "--model" | "--count" => 2,
+            _ => break,
+        };
+    }
+    let prompt = args.split_off(at.min(args.len()));
+    let bare = |a: &&String| a.starts_with("--") && !a.contains(char::is_whitespace);
+    match prompt.iter().position(|a| bare(&a)) {
+        Some(0) => bail!("unknown option {}\n{START}", prompt[0]),
+        Some(n) => bail!(
+            "{} is in the prompt: options go before it, and a prompt that holds one goes in quotes",
+            prompt[n]
+        ),
+        None => Ok((args, prompt)),
+    }
+}
+
+/// Whether a failed call says nothing about what the other machine did.
+fn unanswered(error: &str) -> bool {
+    [
+        "no answer from that machine",
+        "machine offline",
+        "not connected to the hub",
+    ]
+    .iter()
+    .any(|e| error.contains(e))
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -49,27 +83,36 @@ async fn ask(app: &Target, method: Method, path: &str, body: Option<&Value>) -> 
         })
 }
 
-/// The machine `name` names, by id or label; `linux-mini` also finds `linux-mini.local`.
+/// The machine `name` names, by id or label; `server` also finds `server.local` when no other is named so.
 fn machine<'a>(fleet: &'a Value, name: &str) -> Result<&'a Value> {
     let short = |s: &str| s.to_lowercase().trim_end_matches(".local").to_owned();
     let all = || fleet.as_array().into_iter().flatten();
-    all()
-        .find(|m| {
+    // ids are unique, labels are not
+    if let Some(exact) = all().find(|m| text(m, "device") == name) {
+        return Ok(exact);
+    }
+    let near: Vec<_> = all()
+        .filter(|m| {
             [text(m, "device"), text(m, "label")]
                 .map(short)
                 .contains(&short(name))
         })
-        .with_context(|| {
-            let known: Vec<_> = all().map(|m| text(m, "label")).collect();
-            if known.is_empty() {
-                "none of your other machines is connected to the hub".to_owned()
-            } else {
-                format!(
-                    "no machine named {name}: connected are {}",
-                    known.join(", ")
-                )
-            }
-        })
+        .collect();
+    if near.len() > 1 {
+        let ids: Vec<_> = near.iter().map(|m| text(m, "device")).collect();
+        bail!("{name} could be {}: give the exact one", ids.join(" or "));
+    }
+    near.first().copied().with_context(|| {
+        let known: Vec<_> = all().map(|m| text(m, "label")).collect();
+        if known.is_empty() {
+            "none of your other machines is connected to the hub".to_owned()
+        } else {
+            format!(
+                "no machine named {name}: connected are {}",
+                known.join(", ")
+            )
+        }
+    })
 }
 
 /// The agent `name` names among those a machine offers, by command, label or `gemini`; without a name, its first.
@@ -218,25 +261,20 @@ pub(crate) async fn machines(app: &Target, json_out: bool) -> Result<i32> {
 }
 
 /// `tramecli agent start`: one or more agents on another machine, each in a worktree of its own.
-pub(crate) async fn start(app: &Target, mut args: Vec<String>, json_out: bool) -> Result<i32> {
+pub(crate) async fn start(app: &Target, args: Vec<String>, json_out: bool) -> Result<i32> {
+    let (mut args, words) = options(args)?;
     let (on, place) = (take(&mut args, "--on")?, take(&mut args, "--in")?);
     let (name, model) = (take(&mut args, "--agent")?, take(&mut args, "--model")?);
     let count = take(&mut args, "--count")?.map_or(Ok(1), |n| n.parse::<usize>());
-    let shared = args
-        .iter()
-        .position(|a| a == "--shared")
-        .map(|at| args.remove(at));
+    let shared = args.iter().any(|a| a == "--shared");
     let count = count
         .ok()
         .filter(|n| (1..=MOST).contains(n))
         .with_context(|| format!("--count goes from 1 to {MOST}"))?;
-    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
-        bail!("unknown option {flag}\n{START}");
-    }
     let (Some(on), Some(place)) = (on, place) else {
         bail!(START);
     };
-    let prompt = prompt(&args)?;
+    let prompt = prompt(&words)?;
     if prompt.is_empty() {
         bail!(START);
     }
@@ -244,6 +282,13 @@ pub(crate) async fn start(app: &Target, mut args: Vec<String>, json_out: bool) -
     let machine = machine(&fleet, &on)?;
     let path = format!("/api/remote/{}", text(machine, "device"));
     let info = ask(app, Method::GET, &path, None).await?;
+    // it would start the agents and drop the prompt
+    if info["prompts"] != true {
+        bail!(
+            "Trame on {} is too old for this: update it",
+            text(machine, "label")
+        );
+    }
     let agent = agent(&info, name.as_deref())?;
     let mut body = json!({"cwd":folder(&info, &place)?,"provider":agent["provider"]});
     if let Some(account) = agent["account"].as_str() {
@@ -252,7 +297,7 @@ pub(crate) async fn start(app: &Target, mut args: Vec<String>, json_out: bool) -
     if let Some(model) = model {
         body["model"] = json!(model);
     }
-    if shared.is_none() {
+    if !shared {
         body["worktree"] = json!(branch(&prompt));
     }
 
@@ -294,14 +339,21 @@ pub(crate) async fn start(app: &Target, mut args: Vec<String>, json_out: bool) -
     Ok(i32::from(failed > 0))
 }
 
-/// One agent; asked again under the same id when that machine didn't answer, so it starts once.
+/// One request; asked again under the same id while that machine doesn't answer, so it happens once.
 async fn start_one(app: &Target, path: &str, mut body: Value) -> Result<Value> {
     body["cmdId"] = json!(uuid::Uuid::new_v4().to_string());
     let mut tries = 1;
     loop {
         match ask(app, Method::POST, path, Some(&body)).await {
-            Err(e) if tries < TRIES && e.to_string().contains("no answer from that machine") => {
+            Err(e) if unanswered(&e.to_string()) => {
+                if tries == TRIES {
+                    bail!(
+                        "no answer from that machine, but it may have gone through: look at \
+                         `tramecli agent list --on …` before asking again"
+                    );
+                }
                 tries += 1;
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
             answer => return answer,
         }
@@ -328,13 +380,21 @@ pub(crate) async fn read(app: &Target, mut args: Vec<String>, json_out: bool) ->
     let since = Instant::now();
     let mut results: Vec<Value> = vec![Value::Null; args.len()];
     loop {
-        for (run, result) in args.iter().zip(&mut results) {
-            if !settled(result) {
-                *result = match ask(app, Method::GET, &format!("{base}/{run}"), None).await {
-                    Ok(report) => report,
-                    Err(e) => json!({"id":run,"error":e.to_string()}),
-                };
-            }
+        // all of them each time: one that waited for the user goes on once they answered
+        let mut asking = JoinSet::new();
+        for (n, run) in args.iter().cloned().enumerate() {
+            let (app, path) = (app.clone(), format!("{base}/{run}"));
+            asking.spawn(async move {
+                let report = ask(&app, Method::GET, &path, None).await;
+                (
+                    n,
+                    report.unwrap_or_else(|e| json!({"id":run,"error":e.to_string()})),
+                )
+            });
+        }
+        while let Some(done) = asking.join_next().await {
+            let (n, report) = done?;
+            results[n] = report;
         }
         if results.iter().all(settled) || wait.is_none_or(|w| since.elapsed() >= w) {
             break;
@@ -358,8 +418,10 @@ pub(crate) async fn read(app: &Target, mut args: Vec<String>, json_out: bool) ->
 
 /// Whether a report will not change by itself: done, stopped, waiting for the user, or gone.
 fn settled(report: &Value) -> bool {
-    !report["error"].is_null()
-        || report["waiting"] == true
+    if let Some(error) = report["error"].as_str() {
+        return !unanswered(error);
+    }
+    report["waiting"] == true
         || matches!(text(report, "status"), "stopped" | "failed")
         || (report["status"] == "ready" && report["queued"] == 0)
 }

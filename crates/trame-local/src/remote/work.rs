@@ -306,13 +306,17 @@ pub(super) fn fresh(cwd: &Path, branch: &str) -> Result<(Unpacked, PathBuf)> {
         .filter(|_| common.ends_with("/.git"))
         .unwrap_or(Path::new(&top));
     let made = add(main, branch, &head)?;
+    // the folder may be a link in that commit: never out of the worktree
+    let real = made
+        .path
+        .canonicalize()
+        .unwrap_or_else(|_| made.path.clone());
     let at = cwd
         .strip_prefix(&top)
         .ok()
-        .filter(|sub| *sub != Path::new(""))
-        .map(|sub| made.path.join(sub))
-        .filter(|at| at.is_dir())
-        .unwrap_or_else(|| made.path.clone());
+        .and_then(|sub| real.join(sub).canonicalize().ok())
+        .filter(|at| at.is_dir() && at.starts_with(&real))
+        .unwrap_or(real);
     Ok((made, at))
 }
 
@@ -543,6 +547,15 @@ mod tests {
         let (second, whole) = fresh(&first.path, "agents/fix").unwrap();
         assert_eq!(at, first.path.join("api"));
         assert_eq!(whole.as_os_str(), second.path.as_os_str());
+        // `api` is a folder here, and a link out of the repo in the commit
+        fs::remove_dir_all(here.join("api")).unwrap();
+        std::os::unix::fs::symlink(&r.tmp, here.join("api")).unwrap();
+        run(here, &["add", "-A"]);
+        run(here, &["commit", "-q", "-m", "link"]);
+        fs::remove_file(here.join("api")).unwrap();
+        fs::create_dir(here.join("api")).unwrap();
+        let (third, inside) = fresh(&here.join("api"), "agents/fix").unwrap();
+        assert_eq!(inside, third.path);
         assert_eq!(
             [&first.branch, &second.branch],
             ["agents/fix", "agents/fix-2"]

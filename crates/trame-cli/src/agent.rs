@@ -30,7 +30,7 @@ pub async fn main(args: &[String], json_out: bool) -> Result<i32> {
             let flags = if command == "list" {
                 args.len()
             } else {
-                args.len().min(4)
+                args.len().min(3)
             };
             if args[..flags].iter().any(|a| a == "--on") {
                 let on = spawn::take(&mut args, "--on")?.unwrap_or_default();

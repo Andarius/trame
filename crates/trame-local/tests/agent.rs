@@ -603,7 +603,7 @@ fn codex_runs_turns_approvals_questions_and_resumes_its_thread() {
         let created: Value = reqwest::Client::new()
             .post(format!("{base}/api/agent/runs"))
             .header(TOKEN_HEADER, &token)
-            .json(&json!({"cwd":cwd,"provider":"codex"}))
+            .json(&json!({"cwd":cwd,"provider":"codex","model":"gpt-asked"}))
             .send()
             .await
             .unwrap()
@@ -760,6 +760,10 @@ fn codex_runs_turns_approvals_questions_and_resumes_its_thread() {
             .find(|c| c["method"] == "thread/resume")
             .unwrap();
         assert_eq!(resumed["params"]["threadId"], thread);
+        // the model asked for, and Codex's own effort
+        let first_turn = calls.iter().find(|c| c["method"] == "turn/start").unwrap();
+        assert_eq!(first_turn["params"]["model"], "gpt-asked");
+        assert_eq!(first_turn["params"]["effort"], "low");
         let last_turn = calls
             .iter()
             .rev()

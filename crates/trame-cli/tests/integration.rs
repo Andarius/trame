@@ -78,9 +78,36 @@ async fn fixture(
         ("GET", "/api/term/token") => json!({"token":"app-token"}),
         ("POST", "/api/agent/relay/send") => json!({"id":"delivery-1"}),
         ("GET", "/api/fleet") => {
-            json!([{"device":"server.local","label":"server","control":"control"}])
+            json!([
+                {"device":"server.local","label":"server","control":"control"},
+                {"device":"old.local","label":"old","control":"control"},
+                {"device":"old","label":"old box","control":"control"}
+            ])
+        }
+        ("GET", "/api/remote/old") => json!({
+            "agents": [{"provider":"codex","label":"Codex","account":null,"refused":null}],
+            "folders": [{"path":"/home/me/web","remote":"github.com/acme/shop"}]
+        }),
+        ("GET", "/api/remote/server.local/runs/r1" | "/api/remote/server.local/runs/r2") => {
+            let asked = state.hits.iter().filter(|h| h.path == path).count();
+            // r1 waits for the user, who answers while r2 is still working; r2 is out of reach once
+            let (status, waiting) = match (path.ends_with("r1"), asked) {
+                (true, 1) => ("busy", true),
+                (_, 1) => ("busy", false),
+                (true, 2) => ("busy", false),
+                (false, 2) => {
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        HeaderMap::new(),
+                        Body::from(r#"{"error":"machine offline"}"#),
+                    );
+                }
+                _ => ("ready", false),
+            };
+            json!({"id":&path[path.len() - 2..],"status":status,"queued":0,"waiting":waiting,"answer":"Done."})
         }
         ("GET", "/api/remote/server.local") => json!({
+            "prompts": true,
             "agents": [
                 {"provider":"claude","label":"Claude Code","account":null,"refused":"not signed in"},
                 {"provider":"codex","label":"Codex","account":null,"refused":null},
@@ -409,6 +436,65 @@ async fn agent_start_starts_any_agent_of_another_machine() {
             assert_ne!(first.body["cmdId"], second.body["cmdId"]);
         }
     }
+    server.abort();
+}
+
+#[tokio::test]
+async fn agent_start_refuses_what_it_would_misread() {
+    let (base, state, server) = server().await;
+    let port = base.rsplit(':').next().unwrap().parse().unwrap();
+    let scratch = Scratch::new();
+    for (args, said) in [
+        // a word of the prompt is no option
+        (
+            &[
+                "--on", "server", "--in", "web", "document", "the", "--shared", "option",
+            ][..],
+            "--shared is in the prompt",
+        ),
+        (
+            &["--on", "server", "--in", "web", "Fix it", "--count", "3"],
+            "--count is in the prompt",
+        ),
+        (
+            &["--on", "server", "--in", "web", "--share", "Fix it"],
+            "unknown option --share",
+        ),
+        (&["--on", "--in", "web", "Fix it"], "--on needs a value"),
+        // named exactly, though `old.local` comes first; and it would drop the prompt
+        (
+            &["--on", "old", "--in", "web", "Fix it"],
+            "Trame on old box is too old",
+        ),
+        (
+            &["--on", "OLD", "--in", "web", "Fix it"],
+            "could be old.local or old",
+        ),
+    ] {
+        let output = scratch
+            .command(Some(port))
+            .args(["agent", "start"])
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && err.contains(said),
+            "{args:?}: {err}"
+        );
+    }
+    let started = |s: &State| s.hits.iter().any(|h| h.method == "POST");
+    assert!(!started(&state.lock().unwrap()));
+    let output = scratch
+        .command(Some(port))
+        .args(["agent", "read", "r1", "r2", "--on", "server", "--wait"])
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success());
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(said, "# r1  done\nDone.\n\n# r2  done\nDone.\n\n");
     server.abort();
 }
 
@@ -1381,7 +1467,7 @@ async fn setup_relinks_embeds_skills_and_respects_git_hooks_path() {
     let output = scratch
         .command(None)
         .env("PATH", &path)
-        .args(["setup", "--claude", "--codex"])
+        .args(["setup", "--claude", "--codex", "--gemini"])
         .output()
         .await
         .unwrap();
@@ -1423,6 +1509,8 @@ async fn setup_relinks_embeds_skills_and_respects_git_hooks_path() {
         ".claude/skills/trame/SKILL.md",
         ".claude/skills/trame-plugin/SKILL.md",
         ".claude/skills/trame-plugin/references/templates.md",
+        ".agents/skills/trame/SKILL.md",
+        ".gemini/config/skills/trame/SKILL.md",
         ".agents/skills/trame-track/SKILL.md",
         ".agents/skills/trame-track/agents/openai.yaml",
         ".agents/skills/trame-page/SKILL.md",

@@ -15,12 +15,17 @@ On another of the user's machines:
   tramecli agent list --on <machine> [--json]
   tramecli agent send <run> --on <machine> <text…|->
 
+Options go before the prompt; quote a prompt that holds one.
+
 `start` works for every agent that machine has: claude, codex, gemini (agy), vibe, pi;
 without --agent it takes the first it lists. Each agent gets the prompt and a git
 worktree of its own, on a new `agents/…` branch at the commit checked out in that repo;
 --shared puts them all in the folder itself, for work that changes no file. With --count
 (20 at most) each is told which one it is ("You are agent 3 of 10"): say in the prompt how
 to split the work, or call `start` once per task. Exit 1 when one didn't start.
+
+`send --on` reaches the agents started from another machine, except one the user switched to
+a mode that approves everything.
 
 `read` prints where each run stands and its answer to the last prompt; --wait returns once
 none is working any more, or after 300 s (exit 2: call it again). "waiting for the user"

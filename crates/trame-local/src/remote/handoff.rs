@@ -502,7 +502,12 @@ pub(super) async fn adopt(sync: &Sync, from: &str, params: &Value) -> Answer {
         Ok((package, made))
     })
     .await?;
-    match settle(sync, from, handoff, package, &made).await {
+    // it may have been turned off while the package came
+    let settled = match rpc::permitted(sync) {
+        Ok(()) => settle(sync, from, handoff, package, &made).await,
+        Err(error) => Err(error),
+    };
+    match settled {
         Ok(run) => Ok(run.summary()),
         Err(error) => {
             let _ = off(move || {

@@ -161,7 +161,7 @@ async fn info(sync: &Sync) -> Answer {
     let places = Places::read(sync).await?;
     let sandboxed = super::sandboxed(sync);
     crate::blocking::spawn(move || {
-        json!({"agents":agent::offered(sandboxed),"folders":places.list(),"sandboxed":sandboxed})
+        json!({"agents":agent::offered(sandboxed),"folders":places.list(),"sandboxed":sandboxed,"prompts":true})
     })
     .await
     .map_err(|e| format!("could not list that machine's agents: {e}"))
@@ -196,7 +196,17 @@ async fn start(sync: &Sync, from: &str, params: &Value) -> Answer {
         }
         None => (None, cwd),
     };
-    let run = match agent::start_for(sync, from, cwd, params, super::sandboxed(sync)).await {
+    // it may have been turned off while the worktree was made
+    let started = match permitted(sync) {
+        Ok(()) => agent::start_for(sync, from, cwd, params, super::sandboxed(sync)).await,
+        Err(error) => Err(error),
+    };
+    // a start with a prompt answers for the agent too: signed out or misconfigured, it never gets ready
+    let started = match started {
+        Ok(run) if !text.is_empty() => agent::ready(run).await,
+        started => started,
+    };
+    let run = match started {
         Ok(run) => run,
         Err(error) => {
             if let Some(own) = own {
@@ -235,7 +245,17 @@ fn say(sync: &Sync, from: &str, params: &Value) -> Answer {
     if text.trim().is_empty() {
         return Err("the message is empty".to_owned());
     }
-    let queued = run(params)?.deliver(from, text, Some(from))?;
+    let run = run(params)?;
+    // an agent may be the one asking: it reaches no bot, nor an agent the user lets do anything here
+    if run.started_from().is_none() || run.bot().is_some() {
+        return Err(
+            "only an agent started from another machine takes messages from one".to_owned(),
+        );
+    }
+    if run.launch()["mode"].as_str().is_some_and(super::bypasses) {
+        return Err("that agent approves everything: write to it on that machine".to_owned());
+    }
+    let queued = run.deliver(from, text, Some(from))?;
     Ok(json!({"queued":queued}))
 }
 

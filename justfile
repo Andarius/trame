@@ -254,7 +254,7 @@ compile-cli:
     bash scripts/rust-package.sh cli
 
 # Install the agent skills from a fresh build (interactive picker;
-# or pass flags: `just setup --claude --codex --skills-dir ~/.gemini/skills`)
+# or pass flags: `just setup --claude --codex --gemini`)
 [group('setup')]
 setup *args: compile-cli
     ./dist/tramecli setup "$@"

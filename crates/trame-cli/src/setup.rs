@@ -9,6 +9,7 @@ use std::{
     process::Command,
 };
 
+const GEMINI_SKILLS: &str = ".gemini/config/skills";
 pub const TRACK_SKILL: &str = include_str!("../../../skills/trame-track/SKILL.md");
 pub const TRACK_SKILL_OPENAI: &str = include_str!("../../../skills/trame-track/agents/openai.yaml");
 pub const PAGE_SKILL: &str = include_str!("../../../skills/trame-page/SKILL.md");
@@ -318,7 +319,7 @@ fn choose_interactive(home: &str) -> Result<Option<(bool, Vec<String>)>> {
     }
     println!(" tramecli setup ");
     println!("Which coding agents should Trame configure?");
-    println!("  1. Claude Code (default)\n  2. Codex\n  3. Other agent");
+    println!("  1. Claude Code (default)\n  2. Codex, Pi, Vibe\n  3. Gemini\n  4. Other agent");
     print!("Select numbers, comma-separated [1]: ");
     io::stdout().flush()?;
     let mut answer = String::new();
@@ -332,9 +333,9 @@ fn choose_interactive(home: &str) -> Result<Option<(bool, Vec<String>)>> {
     let choices: Vec<_> = answer.split(',').map(str::trim).collect();
     if choices
         .iter()
-        .any(|choice| !matches!(*choice, "1" | "2" | "3"))
+        .any(|choice| !matches!(*choice, "1" | "2" | "3" | "4"))
     {
-        bail!("choose 1, 2 or 3");
+        bail!("choose 1, 2, 3 or 4");
     }
     let claude = choices.contains(&"1");
     let mut dirs = Vec::new();
@@ -342,6 +343,9 @@ fn choose_interactive(home: &str) -> Result<Option<(bool, Vec<String>)>> {
         dirs.push(format!("{home}/.agents/skills"));
     }
     if choices.contains(&"3") {
+        dirs.push(format!("{home}/{GEMINI_SKILLS}"));
+    }
+    if choices.contains(&"4") {
         print!("Skills directory of that agent (comma-separated for several): ");
         io::stdout().flush()?;
         answer_line(&mut dirs, home)?;
@@ -378,6 +382,7 @@ pub fn run(args: &[String]) -> Result<i32> {
         match args[i].as_str() {
             "--claude" => claude = true,
             "--codex" => dirs.push(format!("{home}/.agents/skills")),
+            "--gemini" => dirs.push(format!("{home}/{GEMINI_SKILLS}")),
             "--hook" => hook = true,
             "--presence" => presence = true,
             "--mod" => plugin = true,

@@ -305,6 +305,10 @@ target→S→caller  { type: "rpc.res", reqId, result }                  // or e
 - `remoteSandbox: true` runs these agents in the bots' sandbox instead (Linux, Claude and Codex): the folder is
   read-only for them. A machine that can't sandbox refuses the start.
 - At most 30 agents started by other machines run on a machine at a time.
+- A `run.start` with a `text` answers once the agent takes prompts, which can be after the app gave up on the call:
+  send it again with the same `cmdId`. An agent that never gets ready is an error and leaves no worktree.
+- `run.say` reaches only the agents started from another machine, and none in a mode that approves everything.
+- `prompts: true` in `machine.info` says that machine knows `text` and `worktree`; an older one ignores them.
 - The target keeps the result of a `cmdId` for 5 minutes: a retry returns the first run. A failed start is not
   kept, so a retry tries again.
 

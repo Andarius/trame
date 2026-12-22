@@ -87,13 +87,13 @@ it — no checkout needed:
 
 ```bash
 tramecli setup                   # interactive target picker
-tramecli setup --claude --codex  # non-interactive; also --skills-dir ~/.gemini/skills
+tramecli setup --claude --codex --gemini  # non-interactive; --codex also covers Pi and Vibe
 ```
 
 From a dev checkout, `just setup` compiles a fresh binary and runs its setup —
 flags pass through, and any agent CLI that reads an Agent Skills directory works:
 ```bash
-just setup --claude --codex --skills-dir ~/.gemini/skills
+just setup --claude --codex --gemini
 ```
 
 In Codex, use `$trame-track`, `$trame-track paused "note"`, or `$trame-track list`
