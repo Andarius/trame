@@ -18,8 +18,8 @@ fn artifact_link(path: &str) -> Option<(&str, &str)> {
     (crate::routes::valid_uuid(id) && matches!(action, "link" | "unlink")).then_some((id, action))
 }
 
-/// Mints (`link`) or revokes every (`unlink`) public read-only link of an artifact on the hub.
-async fn share_artifact(state: &Native, id: &str, action: &str) -> Response {
+/// Mints (`link`, `body` its options) or revokes every (`unlink`) read-only link of an artifact on the hub.
+async fn share_artifact(state: &Native, id: &str, action: &str, body: Value) -> Response {
     if state.sync.offline {
         return json_response(503, json!({"error":"unavailable in offline mode"}));
     }
@@ -32,7 +32,7 @@ async fn share_artifact(state: &Native, id: &str, action: &str) -> Response {
         return json_response(500, json!({"error":"no http client"}));
     };
     let path = format!("/api/artifacts/{id}/{action}");
-    match state.sync.hub_post(&client, &path, &json!({})).await {
+    match state.sync.hub_post(&client, &path, &body).await {
         Ok((200, mut value)) => {
             if let (Some(base), Some(link)) = (
                 settings::link_base(&state.settings),
@@ -64,6 +64,8 @@ pub fn owns(method: &str, path: &str) -> bool {
                 | "/api/hub/test"
                 | "/api/pr-state"
                 | "/api/pr-branch"
+                | "/api/pr-session"
+                | "/api/archive-session"
                 | "/api/update/restart"
         ))
 }
@@ -77,7 +79,11 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
         .split('&')
         .any(|q| q.split('=').next() == Some("force"));
     if let Some((id, action)) = artifact_link(&path) {
-        return share_artifact(&state, id, action).await;
+        let Ok(bytes) = axum::body::to_bytes(req.into_body(), 64 * 1024).await else {
+            return json_response(413, json!({"error":"request body too large"}));
+        };
+        let body = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+        return share_artifact(&state, id, action, body).await;
     }
     if path == "/api/update" {
         let (status, value) = crate::update::serve(
@@ -151,6 +157,62 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
         .unwrap_or(Value::Null);
         return json_response(200, value);
     }
+    // the pull requests a Claude session opened or linked
+    if path == "/api/pr-session" {
+        let Some(id) = body["session"]
+            .as_str()
+            .filter(|s| crate::routes::valid_uuid(s))
+            .map(str::to_owned)
+        else {
+            return json_response(400, json!({"error":"invalid session"}));
+        };
+        let offline = state.sync.offline;
+        let value = crate::blocking::spawn(move || {
+            let urls = crate::pty::claude_pr_links(&id, 6);
+            Value::from(crate::forge::prs_at(&urls, offline))
+        })
+        .await
+        .unwrap_or_else(|_| json!([]));
+        return json_response(200, value);
+    }
+    if path == "/api/archive-session" {
+        let mut body = body;
+        let id = body["id"].as_str().unwrap_or_default().to_owned();
+        if body["source"].as_str().is_none_or(str::is_empty) && crate::routes::valid_uuid(&id) {
+            if let Some(src) = crate::pty::session_agent_kind(&id)
+                .await
+                .or_else(|| crate::agent::session_provider(&id))
+            {
+                body["detected_source"] = json!(src);
+            }
+        }
+        let restore = trame_core::truthy(&body["restore"]);
+        let is_self = trame_core::truthy(&body["self"]);
+        let root = state.root.clone();
+        let origin = state.origin.clone();
+        let settings = state.settings.clone();
+        let db_root = root.clone();
+        let result = crate::blocking::spawn(move || {
+            let mut db = crate::db::Db::connect(&db_root.join("socket"), &origin, Some(settings))?;
+            db.exclusive(|db| crate::imports::archive_session(db, &body))
+        })
+        .await;
+        return match result {
+            Ok(Ok((200, mut value))) => {
+                if !restore {
+                    let (pty_closed, pty_deferred) =
+                        crate::pty::close_session(&root, &id, is_self).await;
+                    let (run_closed, run_deferred) = crate::agent::close_session(&id, is_self);
+                    value["closed"] = json!(pty_closed + run_closed);
+                    value["closing_on_idle"] = json!(pty_deferred + run_deferred);
+                }
+                json_response(200, value)
+            }
+            Ok(Ok((status, value))) => json_response(status, value),
+            Ok(Err(err)) => json_response(500, json!({"error": err.to_string()})),
+            Err(err) => json_response(500, json!({"error": err.to_string()})),
+        };
+    }
     if path == "/api/pr-branch" {
         let Some(cwd) = body["cwd"]
             .as_str()
@@ -172,11 +234,7 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
             (url, token) = config;
         }
     } else if token.is_empty() {
-        token = settings::read(&state.settings)["hubApiToken"]
-            .as_str()
-            .map(trame_core::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+        token = crate::secrets::hub_api_token(&state.settings)
             .unwrap_or_else(|| std::env::var("TRACKER_HUB_API_TOKEN").unwrap_or_default());
     }
     if url.is_empty() || token.is_empty() {

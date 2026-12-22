@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 // Adapted from Trame app/web/src/page/Page.tsx and page/page-hooks.ts (licenses/trame-MIT.txt).
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Bookmark, FileText } from "lucide-react";
 import { createPage, getSettings, openInBrowser, openPath, pageToSession, pageToStory, type BoardData, type Group, type PageDetail } from "../api";
 import { RichBlockContext } from "../md/RichBlock";
 import { PageActivityChip } from "../md/md-activity";
 import type { HostRef } from "../reconciler";
+import { pressed } from "../app/keymap";
+import { PageFind, type FindState } from "./PageFind";
 import { EditorViewport } from "../editor/BlockWindow";
 import { PANE_SPAN, SpanContext, spanStyle, useSpanBox } from "../editor/span";
 import { DocumentEditor, useAuthor } from "./DocumentEditor";
@@ -18,14 +20,16 @@ import { CommentsPanel, CommentsToolbar, OrphanComments } from "./PageComments";
 import { PageDatabase } from "./PageDatabase";
 import { MarkdownPanel, PageMeta } from "./PageHeaderMenu";
 import { PageSessions, pageSessions } from "./PageSessions";
-import { ProjectPage, PageChildren } from "./ProjectPage";
+import { PageChildren } from "./ProjectPage";
 import { ProjectRepos } from "./ProjectRepos";
+import { ProjectWorkspace } from "./ProjectWorkspace";
 import { PresenceBar, usePagePresence } from "./PresenceBar";
 import { usePageComments } from "./comments-state";
 import { useWave, WavePanel, WaveToggle } from "./WavePanel";
 import { blocksToMarkdown } from "./page-serialize";
 import { trameScheme } from "./page-links";
 import { useBlockDoc } from "./useBlockDoc";
+import { useTrackSubView } from "../app/view-usage";
 
 type Props = { pageId: string; board: BoardData; onRoute: (view: string) => void; onOpenSession: (id: string) => void; onChanged?: () => void };
 
@@ -48,6 +52,7 @@ function Document({page: mountedPage, board, onRoute, onOpenSession, onChanged =
   // a database attached to this page that is a wave opens beside it
   const wave = useWave(page.id, page.databases.map((db) => db.id));
   const waveFull = Boolean(wave.udb && wave.mode.open && wave.mode.full);
+  useTrackSubView("page:wave", Boolean(wave.udb && wave.mode.open));
   const [selected, setSelected] = useState(false);
   const [editing, setEditing] = useState(true);
   const titleRef = useRef<HostRef>(null);
@@ -56,6 +61,18 @@ function Document({page: mountedPage, board, onRoute, onOpenSession, onChanged =
   const [linkError, setLinkError] = useState("");
   const [idCopied, setIdCopied] = useState(false);
   const [markdownOpen, setMarkdownOpen] = useState(false);
+  const [find, setFind] = useState<FindState | null>(null);
+  const [findCount, setFindCount] = useState(0);
+  useEffect(() => {
+    const open = (event: KeyboardEvent) => {
+      if (!pressed("page.find", event)) return;
+      event.preventDefault();
+      setFind((current) => ({ query: current?.query ?? "", current: current?.current ?? 0, opened: (current?.opened ?? 0) + 1 }));
+    };
+    window.addEventListener("keydown", open);
+    return () => window.removeEventListener("keydown", open);
+  }, []);
+  const findQuery = find?.query.trim() ? find.query : undefined;
   const onOpenPage = useCallback((id: string) => onRoute("page:" + id), [onRoute]);
   const follow = useCallback(async (href: string) => {
     const target = trameScheme(href);
@@ -115,11 +132,70 @@ function Document({page: mountedPage, board, onRoute, onOpenSession, onChanged =
   }, (e) => setLinkError(String(e)));
   const newChild = () => void createPage({ parent_id: page.id, ...(page.kind === "project" ? { kind: "story" } : {}) })
     .then((child) => onOpenPage(child.id)).catch((e) => setLinkError(String(e)));
+
+  const headerBlock = <>
+    {story && <span className="-mb-3 text-[10.5px] font-semibold tracking-wide text-ink-muted">{page.mark_role === "ticket" ? "TICKET" : "USER STORY"}</span>}
+    <div className="flex min-w-0 shrink-0 flex-row items-center gap-2">
+      <div className="shrink-0 rounded-md p-1 leading-none">
+        {page.icon?.startsWith("data:image/") ? <img src={page.icon} className="h-[22px] w-[22px] object-contain" /> :
+          page.icon && !["ticket", "□", "◇"].includes(page.icon) ? <span className="text-[22px] leading-none">{page.icon}</span> :
+          story ? <Bookmark size={22} className="text-active" /> : <FileText size={22} className="text-ink-muted" />}
+      </div>
+      {editing ? <input id="page-title" aria-label="Page title" placeholder="Untitled" ref={titleRef} value={page.title}
+        className="min-w-0 flex-1 rounded text-[22px] font-semibold text-ink"
+        onChange={(event) => doc.changeTitle(event.target.value)}
+        onBlur={() => { doc.changeTitle(page.title.trim()); void doc.flush(); }}
+        onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); titleRef.current?.blur(); } }} /> :
+        <span className="min-w-0 flex-1 text-[22px] font-semibold">{page.title || "Untitled"}</span>}
+      {linked > 0 && <PageActivityChip pageId={page.id} sessions={linked} onLink={onLink} />}
+      {session && <button className="shrink-0 rounded-md border border-copper/40 bg-copper/[0.06] px-2 py-0.5 text-[11.5px] text-copper hover:border-copper/60 hover:bg-copper/10"
+        title="Open the session this page is the specs of" onClick={() => onOpenSession(session.id)}>▦ Open session ↗</button>}
+      {page.kind === "project" && project?.color && <div className="h-5 w-5 rounded-md border border-chipline" style={{backgroundColor: project.color}} />}
+      <div className="flex shrink-0 flex-row items-center gap-1.5 pl-1">
+        {wave.udb && <WaveToggle udb={wave.udb} live={wave.live} mode={wave.mode} setMode={wave.setMode} />}
+        <PresenceBar people={presence} />
+      </div>
+    </div>
+    <PageMeta page={page} saving={doc.saving} onTags={doc.changeTags} actions={[
+      { id: "page-edit-toggle", label: editing ? "◫ Read mode" : "✎ Edit mode", run: () => { setSelected(false); setEditing(!editing); } },
+      { id: "page-copy-id", label: idCopied ? "⧉ Copied ✓" : "⧉ Copy page id", run: copyId, keepOpen: true },
+      { id: "page-show-markdown", label: "⌘ Show as Markdown", run: () => setMarkdownOpen(true) },
+      ...(canConvert ? [{ id: "page-to-session", label: "▦ Convert to session", run: toSession }] : []),
+      ...(canConvert && page.kind === "page" && !underStory ? [{ id: "page-to-story", label: "◇ Convert to user story", run: toStory }] : []),
+    ]} />
+    {markdownOpen && <MarkdownPanel markdown={blocksToMarkdown(page.title, page.content)} onClose={() => setMarkdownOpen(false)} />}
+    {story && <div className="flex flex-row items-center gap-3 text-xs text-ink-muted">
+      <span className="rounded bg-panel px-2 py-1">{page.status}</span>
+      {project && <button onClick={() => onOpenPage(project.id)} className="rounded bg-panel px-2 py-1">{project.name}</button>}
+      {sessions.length > 0 && <span>{done} / {sessions.length} done</span>}
+    </div>}
+    {!!page.brief && <span className="text-xs text-ink-soft">{page.brief}</span>}
+    {FRONTEND_PLUGINS.some(plugin => plugin.PageHeader) && <PageHeaders doc={doc} />}
+    {page.kind === "project" && <ProjectRepos board={board} project={page.id} onChanged={onChanged} />}
+  </>;
+
+  const notesBlock = <>
+    <CommentsToolbar cv={cv} />
+    {!!linkError && <span className="text-xs text-blocked">{linkError}</span>}
+    {editing ? <EditorViewport.Provider value={viewport}>
+      <DocumentEditor page={page} doc={doc} cv={cv} author={author} onOpenPage={onOpenPage} onOpenSession={onOpenSession} onLink={onLink} />
+    </EditorViewport.Provider> :
+      <PageBlocks page={page} saving={doc.saving} changeBlock={doc.changeBlock} cv={cv} author={author} onLink={onLink} onOpenSession={onOpenSession} />}
+    <OrphanComments cv={cv} onLink={onLink} />
+    {page.databases.filter((db) => !placed.has(db.id)).map((db) =>
+      <div key={db.id} className="flex min-w-0 shrink-0 flex-col" style={page.kind === "project" ? undefined : spanStyle(span.box, PANE_SPAN)}>
+        <PageDatabase pageId={page.id} dbId={db.id} fallback={db} comments={cv.comments} onLink={onLink} />
+      </div>)}
+  </>;
+
   return <RichBlockContext.Provider value={`/?page=${encodeURIComponent(page.id)}`}>
     <div id={"page-view-" + page.id} className="relative flex min-h-0 flex-1 flex-row">
       {/* the pane scrolls and is the web's @container; wide blocks span out of the text column into it */}
+      {find && <PageFind find={find} count={findQuery ? findCount : 0} onChange={setFind}
+        onClose={() => { setFind(null); viewport.current?.focus(); }} />}
       <div id="page-scroll" ref={viewport} tabIndex={0} onLayout={span.onContainer}
-        className={`flex min-h-0 min-w-0 flex-1 flex-col items-center overflow-y-auto ${waveFull ? "hidden" : ""}`}
+        findQuery={findQuery} findCurrent={find?.current} onFind={({ count }) => setFindCount(count)}
+        className={`flex min-h-0 min-w-0 flex-1 flex-col ${page.kind === "project" ? "overflow-hidden" : "items-center overflow-y-auto"} ${waveFull ? "hidden" : ""}`}
         onMouseDown={() => setSelected(false)} onKeyDown={(e) => {
           if (editing || e.defaultPrevented) return;
           if (e.ctrlKey || e.metaKey) {
@@ -127,68 +203,39 @@ function Document({page: mountedPage, board, onRoute, onOpenSession, onChanged =
             if (selected && e.key.toLowerCase() === "c") { e.preventDefault(); void copy(); }
           } else if (e.key !== "Control" && e.key !== "Meta") setSelected(false);
         }}>
-        <div onLayout={span.onColumn}
-          className={`flex ${page.content.some((b) => blockOf(b.type)?.wide) ? "w-full" : "w-[820px]"} max-w-full shrink-0 flex-col gap-4 px-8 py-7 ${selected ? "rounded-lg bg-copper/10 ring-1 ring-copper/30" : ""}`}>
-          <SpanContext.Provider value={span.box}>
-          {story && <span className="-mb-3 text-[10.5px] font-semibold tracking-wide text-ink-muted">{page.mark_role === "ticket" ? "TICKET" : "USER STORY"}</span>}
-          <div className="flex min-w-0 shrink-0 flex-row items-center gap-2">
-            <div className="shrink-0 rounded-md p-1 leading-none">
-              {page.icon?.startsWith("data:image/") ? <img src={page.icon} className="h-[22px] w-[22px] object-contain" /> :
-                page.icon && !["ticket", "□", "◇"].includes(page.icon) ? <span className="text-[22px] leading-none">{page.icon}</span> :
-                story ? <Bookmark size={22} className="text-active" /> : <FileText size={22} className="text-ink-muted" />}
-            </div>
-            {editing ? <input id="page-title" aria-label="Page title" placeholder="Untitled" ref={titleRef} value={page.title}
-              className="min-w-0 flex-1 rounded text-[22px] font-semibold text-ink"
-              onChange={(event) => doc.changeTitle(event.target.value)}
-              onBlur={() => { doc.changeTitle(page.title.trim()); void doc.flush(); }}
-              onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); titleRef.current?.blur(); } }} /> :
-              <span className="min-w-0 flex-1 text-[22px] font-semibold">{page.title || "Untitled"}</span>}
-            {linked > 0 && <PageActivityChip pageId={page.id} sessions={linked} onLink={onLink} />}
-            {session && <button className="shrink-0 rounded-md border border-copper/40 bg-copper/[0.06] px-2 py-0.5 text-[11.5px] text-copper hover:border-copper/60 hover:bg-copper/10"
-              title="Open the session this page is the specs of" onClick={() => onOpenSession(session.id)}>▦ Open session ↗</button>}
-            {page.kind === "project" && project?.color && <div className="h-5 w-5 rounded-md border border-chipline" style={{backgroundColor: project.color}} />}
-            <div className="flex shrink-0 flex-row items-center gap-1.5 pl-1">
-              {wave.udb && <WaveToggle udb={wave.udb} live={wave.live} mode={wave.mode} setMode={wave.setMode} />}
-              <PresenceBar people={presence} />
-            </div>
+        {page.kind === "project" ? (
+          <div onLayout={span.onColumn} className="flex min-h-0 w-full flex-1 flex-col">
+            <SpanContext.Provider value={span.box}>
+              <ProjectWorkspace
+                page={page}
+                board={board}
+                headerSlot={headerBlock}
+                notesSlot={notesBlock}
+                onOpenPage={onOpenPage}
+                onOpenSession={onOpenSession}
+                onOpenBoard={(q) => onRoute("board?" + new URLSearchParams({ q, group: "none" }).toString())}
+                onChanged={onChanged}
+                onNewStory={newChild}
+              />
+            </SpanContext.Provider>
           </div>
-          <PageMeta page={page} saving={doc.saving} onTags={doc.changeTags} actions={[
-            { id: "page-edit-toggle", label: editing ? "◫ Read mode" : "✎ Edit mode", run: () => { setSelected(false); setEditing(!editing); } },
-            { id: "page-copy-id", label: idCopied ? "⧉ Copied ✓" : "⧉ Copy page id", run: copyId, keepOpen: true },
-            { id: "page-show-markdown", label: "⌘ Show as Markdown", run: () => setMarkdownOpen(true) },
-            ...(canConvert ? [{ id: "page-to-session", label: "▦ Convert to session", run: toSession }] : []),
-            ...(canConvert && page.kind === "page" && !underStory ? [{ id: "page-to-story", label: "◇ Convert to user story", run: toStory }] : []),
-          ]} />
-          {markdownOpen && <MarkdownPanel markdown={blocksToMarkdown(page.title, page.content)} onClose={() => setMarkdownOpen(false)} />}
-          {story && <div className="flex flex-row items-center gap-3 text-xs text-ink-muted">
-            <span className="rounded bg-panel px-2 py-1">{page.status}</span>
-            {project && <button onClick={() => onOpenPage(project.id)} className="rounded bg-panel px-2 py-1">{project.name}</button>}
-            {sessions.length > 0 && <span>{done} / {sessions.length} done</span>}
-          </div>}
-          {!!page.brief && <span className="text-xs text-ink-soft">{page.brief}</span>}
-          {FRONTEND_PLUGINS.some(plugin => plugin.PageHeader) && <PageHeaders doc={doc} />}
-          {page.kind === "project" && <ProjectRepos board={board} project={page.id} onChanged={onChanged} />}
-          {page.kind !== "project" && <PageSessions {...scope} />}
-          <CommentsToolbar cv={cv} />
-          {!!linkError && <span className="text-xs text-blocked">{linkError}</span>}
-          {editing ? <EditorViewport.Provider value={viewport}>
-            <DocumentEditor page={page} doc={doc} cv={cv} author={author} onOpenPage={onOpenPage} onOpenSession={onOpenSession} onLink={onLink} />
-          </EditorViewport.Provider> :
-            <PageBlocks page={page} saving={doc.saving} changeBlock={doc.changeBlock} cv={cv} author={author} onLink={onLink} onOpenSession={onOpenSession} />}
-          <OrphanComments cv={cv} onLink={onLink} />
-          {page.databases.filter((db) => !placed.has(db.id)).map((db) =>
-            <div key={db.id} className="flex min-w-0 shrink-0 flex-col" style={spanStyle(span.box, PANE_SPAN)}>
-              <PageDatabase pageId={page.id} dbId={db.id} fallback={db} comments={cv.comments} onLink={onLink} />
-            </div>)}
-          <div className="flex shrink-0 flex-col gap-0.5">
-            {page.kind === "project" ? <ProjectPage {...scope} /> : <PageChildren {...scope} />}
-            <button id="page-new-child" type="button" onClick={newChild}
-              className="flex flex-row items-center gap-2 self-start rounded-md px-1.5 py-1 text-left text-[12px] text-ink-muted/70 hover:text-ink-soft">
-              <span className="text-[11px]">＋</span>{page.kind === "project" ? "New story" : "New sub-page"}
-            </button>
+        ) : (
+          <div onLayout={span.onColumn}
+            className={`flex ${page.content.some((b) => blockOf(b.type)?.wide) ? "w-full" : "w-[820px]"} max-w-full shrink-0 flex-col gap-4 px-8 py-7 ${selected ? "rounded-lg bg-copper/10 ring-1 ring-copper/30" : ""}`}>
+            <SpanContext.Provider value={span.box}>
+              {headerBlock}
+              <PageSessions {...scope} />
+              {notesBlock}
+              <div className="flex shrink-0 flex-col gap-0.5">
+                <PageChildren {...scope} />
+                <button id="page-new-child" type="button" onClick={newChild}
+                  className="flex flex-row items-center gap-2 self-start rounded-md px-1.5 py-1 text-left text-[12px] text-ink-muted/70 hover:text-ink-soft">
+                  <span className="text-[11px]">＋</span>New sub-page
+                </button>
+              </div>
+            </SpanContext.Provider>
           </div>
-          </SpanContext.Provider>
-        </div>
+        )}
       </div>
       {wave.udb && wave.mode.open && <WavePanel udb={wave.udb} live={wave.live} blocks={page.content} mode={wave.mode} setMode={wave.setMode} />}
       <CommentsPanel cv={cv} onLink={onLink} />

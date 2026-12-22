@@ -159,13 +159,14 @@ fn supervisor_runs_turns_denies_decisions_and_reconnects() {
         assert!(turn.iter().any(|v| v["kind"] == "item.delta"));
         assert_eq!(assistant_texts(&turn), ["echo: hello"]);
         assert_eq!(turn.last().unwrap()["payload"]["outcome"], "success");
-        for (id, ep, reason) in [("c1", epoch.as_str(), "duplicate command"), ("c2", "old", "stale epoch")] {
+        // a retry gets the first answer again, whatever its epoch, and runs nothing: c3 below isn't refused as busy
+        for (id, ep, want) in [("c1", epoch.as_str(), Value::Null), ("c1", "old", Value::Null), ("c2", "old", json!("stale epoch"))] {
             let r = command(&mut w, id, ep, "prompt", "again").await;
-            assert_eq!((r["accepted"].clone(), r["reason"].clone()), (json!(false), json!(reason)));
+            assert_eq!((r["accepted"].clone(), r["reason"].clone()), (json!(want.is_null()), want));
         }
 
         // a tool the CLI asks about waits for the user's decision
-        command(&mut w, "c3", &epoch, "prompt", "write").await;
+        assert_eq!(command(&mut w, "c3", &epoch, "prompt", "write").await["accepted"], true);
         let asked = until(&mut w, kind("interaction.requested")).await;
         let request = asked.last().unwrap()["payload"]["requestId"].clone();
         let r = send(&mut w, "c3b", &epoch, "answer", json!({"requestId":request,"decision":"deny","message":"no"})).await;
@@ -1421,9 +1422,10 @@ fn a_bots_hook_starts_its_runs_up_to_a_cap_and_only_with_its_secret() {
 #[test]
 fn a_bot_start_picks_its_folder_and_agent() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
-    let (claude, codex) = (
+    let (claude, codex, acp) = (
         format!("{dir}/fake-claude.py"),
         format!("{dir}/fake-codex.py"),
+        format!("{dir}/fake-acp.py"),
     );
     let log = trame_local::workspace().join(format!(
         ".scratch/agent-bot-start-{}.log",
@@ -1432,6 +1434,8 @@ fn a_bot_start_picks_its_folder_and_agent() {
     let t = TestDb::with_env(&[
         ("TRAME_CLAUDE_BIN", &claude),
         ("TRAME_CODEX_BIN", &codex),
+        ("TRAME_AGY_BIN", &acp),
+        ("TRAME_VIBE_BIN", &acp),
         ("FAKE_LOG", log.to_str().unwrap()),
     ]);
     let base = t.base_url();
@@ -1477,6 +1481,17 @@ fn a_bot_start_picks_its_folder_and_agent() {
                 .unwrap();
             assert_eq!(patched["cwd"], want, "{body}");
         }
+        for provider in ["agy", "vibe", "pi", "claude"] {
+            let patched: Value = app(http
+                .patch(format!("{bots}/{id}"))
+                .json(&json!({"provider":provider})))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+            assert_eq!(patched["provider"], json!(provider));
+        }
         let hook: Value = app(http.get(format!("{bots}/{id}/hook")))
             .await
             .unwrap()
@@ -1504,6 +1519,11 @@ fn a_bot_start_picks_its_folder_and_agent() {
                 400,
                 "Codex has no permission modes",
             ),
+            (
+                json!({"text":"ping","agent":"agy","mode":"plan"}),
+                400,
+                "this agent has no permission modes",
+            ),
             (json!({"text":"ping","agent":"gpt"}), 400, "unknown agent"),
             (
                 json!({"text":"ping","mode":"yolo"}),
@@ -1523,6 +1543,7 @@ fn a_bot_start_picks_its_folder_and_agent() {
                 .json(&json!({"text":"ping","cwd":elsewhere})))
             .await,
             by_hook(json!({"text":"ping","agent":"codex"})).await,
+            by_hook(json!({"text":"ping","agent":"agy"})).await,
         ] {
             let res = res.unwrap();
             assert_eq!(res.status(), 201);
@@ -1558,6 +1579,7 @@ fn a_bot_start_picks_its_folder_and_agent() {
                 (json!(workspace), json!("claude")),
                 (json!(elsewhere), json!("claude")),
                 (json!(workspace), json!("codex")),
+                (json!(workspace), json!("agy")),
             ]
         );
 
@@ -1591,12 +1613,17 @@ fn a_bots_page_keeps_its_look_history_stats_and_image() {
         ".scratch/agent-bot-page-{}.log",
         uuid::Uuid::new_v4().simple()
     ));
-    let t = TestDb::with_env(&[
+    let mut t = TestDb::with_env(&[
         ("TRAME_CLAUDE_BIN", fake),
         ("FAKE_LOG", log.to_str().unwrap()),
     ]);
     let base = t.base_url();
     let cwd = t.root.to_str().unwrap().to_owned();
+    let mut page = |kind: &str| {
+        let page = t.request("POST", "/api/pages", json!({"title":"Acme","kind":kind}));
+        page.1["id"].as_str().unwrap().to_owned()
+    };
+    let (project, story) = (page("project"), page("story"));
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let http = reqwest::Client::new();
@@ -1631,8 +1658,14 @@ fn a_bots_page_keeps_its_look_history_stats_and_image() {
             (json!({"hue":"red"}), 400),
             (json!({"role":"two\nlines"}), 400),
             (json!({"role":"r".repeat(121)}), 400),
+            (json!({"project":story}), 400),
+            (json!({"project":uuid::Uuid::new_v4().to_string()}), 400),
+            (json!({"project":"acme"}), 400),
             (json!({"face":"b4"}), 200),
-            (json!({"role":"  Reviews CI  ","face":"f3","hue":200}), 200),
+            (
+                json!({"role":"  Reviews CI  ","face":"f3","hue":200,"project":project}),
+                200,
+            ),
         ] {
             let res = app(http.patch(format!("{bots}/{id}")).json(&body))
                 .await
@@ -1644,6 +1677,20 @@ fn a_bots_page_keeps_its_look_history_stats_and_image() {
             (&listed[0]["role"], &listed[0]["face"], &listed[0]["hue"]),
             (&json!("Reviews CI"), &json!("f3"), &json!(200))
         );
+        assert_eq!(listed[0]["project"], json!(project), "{listed}");
+        // a patch without it keeps it, an empty one clears it
+        for (body, want) in [
+            (json!({"hue":10}), json!(project)),
+            (json!({"project":""}), Value::Null),
+        ] {
+            let bot: Value = app(http.patch(format!("{bots}/{id}")).json(&body))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(bot["project"], want, "{body}");
+        }
         assert!(listed[0]["lastRunAt"].is_null(), "{listed}");
 
         // a hook-started run is recorded, then its first turn's outcome
@@ -1943,14 +1990,16 @@ fn a_bot_gets_its_own_slack_app_without_its_tokens_leaking() {
             listed[0]["slackApp"],
             json!({"connected":true,"botUser":"U0FIX","botName":"ada","teamName":"Fixture"})
         );
-        // the sync client runs its own runtime: off this one
+        // tokens live in secrets.json, not in the Postgres table
         let stored: Vec<Value> = std::thread::scope(|s| {
             s.spawn(|| t.db.query("select bot_token from agent_bot_slack", &[]))
                 .join()
                 .unwrap()
                 .unwrap()
         });
-        assert_eq!(stored[0]["bot_token"], "xoxb-good");
+        assert_eq!(stored[0]["bot_token"], "");
+        let secrets = trame_local::secrets::read(&t.root.join("secrets.json"));
+        assert_eq!(secrets["bots"]["ada"]["slack"]["botToken"], "xoxb-good");
 
         // one Slack app answers for one bot
         let taken = app(http.put(format!("{bots}/{}/slack", ids[1])).json(&good))
@@ -2067,14 +2116,17 @@ fn a_configuration_token_creates_each_bots_app_once() {
     });
     let rows = std::thread::scope(|s| {
         s.spawn(|| {
-            t.db.query("select refresh_token from agent_slack_config", &[])
+            t.db.query("select team_id, refresh_token from agent_slack_config", &[])
         })
         .join()
         .unwrap()
         .unwrap()
     });
+    assert_eq!(rows[0]["refresh_token"], "");
+    let team = rows[0]["team_id"].as_str().unwrap();
+    let secrets = trame_local::secrets::read(&t.root.join("secrets.json"));
     assert_eq!(
-        rows[0]["refresh_token"], "xoxe-1-good-next",
+        secrets["slackConfig"][team]["refreshToken"], "xoxe-1-good-next",
         "the spent token is replaced"
     );
     drop(held);

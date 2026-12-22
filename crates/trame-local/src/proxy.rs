@@ -129,14 +129,28 @@ async fn route(state: &Proxy, req: Request<Body>) -> Response {
     if crate::perf::owns(req.method(), req.uri().path()) {
         return crate::perf::serve(native.clone(), req).await;
     }
+    if crate::view_usage::owns(req.method(), req.uri().path()) {
+        return crate::view_usage::serve(native.clone(), req).await;
+    }
     if crate::demo::owns(req.uri().path()) {
         return crate::demo::serve(native, &req);
     }
     if req.uri().path() == "/api/agent-relay" {
         return state.relay.serve(req).await;
     }
+    if crate::remote::owns(req.uri().path()) {
+        return crate::remote::serve(&native.sync, req).await;
+    }
     if crate::agent::owns(req.uri().path()) {
         return crate::agent::serve(native.clone(), req).await;
+    }
+    if crate::config_io::owns(req.method().as_str(), req.uri().path()) {
+        let mutating = req.method() != axum::http::Method::GET;
+        let response = crate::config_io::serve(native.clone(), req).await;
+        if mutating && response.status().is_success() {
+            native.sync.dirty.notify_one();
+        }
+        return response;
     }
     if crate::pty::owns(req.uri().path()) {
         return crate::pty::serve(&native.root, req).await;

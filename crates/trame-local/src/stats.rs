@@ -157,6 +157,8 @@ struct Owners {
     agent_time: Vec<Value>,
     // agents at work at once: day, peak, ms with two or more
     parallel: Vec<Value>,
+    // estimated work stretches on cards: card, start, end (epoch seconds)
+    sittings: Vec<Value>,
 }
 
 fn stats(state: &Native) -> Result<Value> {
@@ -239,7 +241,7 @@ fn stats(state: &Native) -> Result<Value> {
         .map(|((d, p, r, a, m), c)| {
             let t = c.split;
             json!({"d":d,"p":p,"r":r,"a":a,"m":m,"prompts":c.prompts,"entries":c.entries,"tokens":c.tokens,"done":c.done,"prs":c.prs,"merged":c.merged,"reopened":c.reopened,
-                   "out":t.output,"cached":t.cached,"written":t.written})
+                   "local":t.input + t.output,"out":t.output,"cached":t.cached,"written":t.written})
         })
         .collect();
     Ok(json!({
@@ -251,6 +253,7 @@ fn stats(state: &Native) -> Result<Value> {
         "closed": owners.closed,
         "agent_time": owners.agent_time,
         "parallel": owners.parallel,
+        "sittings": owners.sittings,
         "scan": {"files": files, "parsed": parsed, "ms": started.elapsed().as_millis()},
         "prs": {"pending": FETCHING.load(Ordering::SeqCst), "fetched": !cache.checked.is_empty()},
         "devices": {
@@ -476,17 +479,41 @@ fn db_rows(db: &mut Db, from: NaiveDate, rows: &mut BTreeMap<Key, Counts>) -> Re
         }
     }
     for s in db.query(
-        "select id::text s, claude_id::text c from sessions where not deleted and claude_id is not null",
+        "select id::text s, claude_id::text c from sessions where not deleted",
         &[],
     )? {
-        if let (Some(card), Some(id)) = (s["s"].as_str(), s["c"].as_str()) {
-            owners.cards.insert(id.to_owned(), card.to_owned());
+        if let Some(card) = s["s"].as_str() {
+            owners.cards.insert(card.to_owned(), card.to_owned());
+            if let Some(id) = s["c"].as_str() {
+                owners.cards.insert(id.to_owned(), card.to_owned());
+            }
         }
     }
     owners.closed = closed_cards(db, &since)?;
     (owners.agent_time, owners.parallel) = agent_time(db, &since)?;
-    owners.repos = elected(repos).collect();
-    owners.pr_projects = elected(pr_repos).collect();
+    owners.sittings = card_sittings(db, &since)?;
+    let mut repo_map: HashMap<String, String> = elected(repos).collect();
+    let mut pr_map: HashMap<String, String> = elected(pr_repos).collect();
+    // configured project repos override historical session-path votes
+    for r in db.query(
+        "select rtrim(c.path, '/') path, r.remote remote, r.project_id::text p
+           from project_repos r left join repo_checkouts c on c.repo_id = r.id
+          where not r.deleted",
+        &[],
+    )? {
+        let Some(project) = r["p"].as_str() else {
+            continue;
+        };
+        if let Some(path) = r["path"].as_str().filter(|p| !p.is_empty()) {
+            repo_map.insert(path.to_owned(), project.to_owned());
+        }
+        if let Some(remote) = r["remote"].as_str().filter(|s| !s.is_empty()) {
+            let repo = remote.strip_prefix("github.com/").unwrap_or(remote);
+            pr_map.insert(repo.to_owned(), project.to_owned());
+        }
+    }
+    owners.repos = repo_map.into_iter().collect();
+    owners.pr_projects = pr_map;
     Ok(owners)
 }
 
@@ -750,19 +777,21 @@ fn closed_cards(db: &mut Db, since: &Value) -> Result<Vec<Value>> {
 // a visit longer than this lost its "left" event
 const MAX_VISIT_MS: f64 = 12.0 * 3_600_000.0;
 
-/// Agent time on cards per day and agent, and per day how many agents worked at once.
+/// Agent time on cards per day, project and agent, and per day how many agents worked at once.
 fn agent_time(db: &mut Db, since: &Value) -> Result<(Vec<Value>, Vec<Value>)> {
     let rows = db.query(
-        "select session_id::text s, coalesce(agent_name, agent, '') k, coalesce(agent, 'agent') a,
-                extract(epoch from at)::float8 t, summary like 'joined%' joined
-           from session_events
-          where not deleted and kind = 'presence' and at >= $1::date
-          order by at, id",
+        "select e.session_id::text s, s.client_id::text p, coalesce(e.agent_name, e.agent, '') k,
+                coalesce(e.agent, 'agent') a, extract(epoch from e.at)::float8 t,
+                e.summary like 'joined%' joined
+           from session_events e join sessions s on s.id = e.session_id
+          where not e.deleted and not s.deleted and e.kind = 'presence' and e.at >= $1::date
+          order by e.at, e.id",
         std::slice::from_ref(since),
     )?;
     let events = rows.iter().filter_map(|r| {
         Some((
             (r["s"].as_str()?, r["k"].as_str()?),
+            r["p"].as_str(),
             r["a"].as_str()?,
             r["t"].as_f64()?,
             r["joined"] == true,
@@ -771,7 +800,7 @@ fn agent_time(db: &mut Db, since: &Value) -> Result<(Vec<Value>, Vec<Value>)> {
     let visits = visits(events);
     let time = presence_ms(&visits)
         .into_iter()
-        .map(|((d, a), ms)| json!({"d":d,"a":a,"ms":ms}))
+        .map(|((d, p, a), ms)| json!({"d":d,"p":p,"a":a,"ms":ms}))
         .collect();
     let parallel = parallel(&visits)
         .into_iter()
@@ -780,16 +809,16 @@ fn agent_time(db: &mut Db, since: &Value) -> Result<(Vec<Value>, Vec<Value>)> {
     Ok((time, parallel))
 }
 
-/// One agent's stay on a card: start and end in epoch seconds, agent.
-type Visit = (f64, f64, String);
+/// One agent's stay on a card: start and end in epoch seconds, project id, agent.
+type Visit = (f64, f64, Option<String>, String);
 
 /// Pairs each join with the next leave of the same (card, agent); `events` must be in time order.
 fn visits<'a>(
-    events: impl Iterator<Item = ((&'a str, &'a str), &'a str, f64, bool)>,
+    events: impl Iterator<Item = ((&'a str, &'a str), Option<&'a str>, &'a str, f64, bool)>,
 ) -> Vec<Visit> {
     let mut open: HashMap<(&str, &str), f64> = HashMap::new();
     let mut out = Vec::new();
-    for (key, agent, t, joined) in events {
+    for (key, project, agent, t, joined) in events {
         if joined {
             open.entry(key).or_insert(t);
             continue;
@@ -799,18 +828,88 @@ fn visits<'a>(
         };
         let ms = (t - start) * 1000.0;
         if ms > 0.0 && ms <= MAX_VISIT_MS {
-            out.push((start, t, agent_of(agent)));
+            out.push((start, t, project.map(str::to_owned), agent_of(agent)));
         }
     }
     out
 }
 
-/// Agent time per day (the day a visit started) and agent.
-fn presence_ms(visits: &[Visit]) -> BTreeMap<(NaiveDate, String), u64> {
-    let mut out: BTreeMap<(NaiveDate, String), u64> = BTreeMap::new();
-    for (start, end, agent) in visits {
+// worklog events this close on a card belong to one sitting
+const SITTING_GAP: f64 = 30.0 * 60.0;
+// time credited after a sitting's last event
+const SITTING_PAD: f64 = 10.0 * 60.0;
+// this many cards each touched once within BURST_SECS is bulk triage, not work
+const BURST_CARDS: usize = 4;
+const BURST_SECS: f64 = 120.0;
+
+/// Estimated work on cards: worklog entries and agent joins clustered into sittings.
+fn card_sittings(db: &mut Db, since: &Value) -> Result<Vec<Value>> {
+    let rows = db.query(
+        "select e.session_id::text s, extract(epoch from e.at)::float8 t
+           from session_events e join sessions s on s.id = e.session_id
+          where not e.deleted and not s.deleted and e.at >= $1::date
+            and (e.kind in ('track','log') or e.kind = 'presence' and e.summary like 'joined%')
+          order by e.at, e.id",
+        std::slice::from_ref(since),
+    )?;
+    let events = rows
+        .iter()
+        .filter_map(|r| Some((r["s"].as_str()?, r["t"].as_f64()?)));
+    Ok(sittings(events)
+        .into_iter()
+        .map(|(s, a, b)| json!({"s": s, "a": a, "b": b}))
+        .collect())
+}
+
+/// One card's stretch of work: card, start, end in epoch seconds.
+type Sitting = (String, f64, f64);
+
+/// Clusters each card's events (in time order) into padded sittings, minus bulk-triage touches.
+fn sittings<'a>(events: impl Iterator<Item = (&'a str, f64)>) -> Vec<Sitting> {
+    // card → open sitting: start, last event, event count
+    let mut open: HashMap<&str, (f64, f64, usize)> = HashMap::new();
+    let mut done: Vec<(&str, f64, f64, usize)> = Vec::new();
+    for (card, t) in events {
+        match open.get_mut(card) {
+            Some(cur) if t - cur.1 <= SITTING_GAP => {
+                cur.1 = t;
+                cur.2 += 1;
+            }
+            _ => {
+                if let Some((a, b, n)) = open.insert(card, (t, t, 1)) {
+                    done.push((card, a, b, n));
+                }
+            }
+        }
+    }
+    done.extend(open.into_iter().map(|(card, (a, b, n))| (card, a, b, n)));
+    done.sort_by(|x, y| x.1.total_cmp(&y.1));
+    let lone: Vec<usize> = (0..done.len()).filter(|&i| done[i].3 == 1).collect();
+    let mut triage = HashSet::new();
+    for (k, &i) in lone.iter().enumerate() {
+        let window: Vec<usize> = lone[k..]
+            .iter()
+            .copied()
+            .take_while(|&j| done[j].1 - done[i].1 <= BURST_SECS)
+            .collect();
+        let cards: HashSet<&str> = window.iter().map(|&j| done[j].0).collect();
+        if cards.len() >= BURST_CARDS {
+            triage.extend(window);
+        }
+    }
+    done.into_iter()
+        .enumerate()
+        .filter(|(i, _)| !triage.contains(i))
+        .map(|(_, (card, a, b, _))| (card.to_owned(), a, b + SITTING_PAD))
+        .collect()
+}
+
+/// Agent time per day (the day a visit started), project and agent.
+fn presence_ms(visits: &[Visit]) -> BTreeMap<(NaiveDate, Option<String>, String), u64> {
+    let mut out: BTreeMap<(NaiveDate, Option<String>, String), u64> = BTreeMap::new();
+    for (start, end, project, agent) in visits {
         if let Some(d) = local_date(*start) {
-            *out.entry((d, agent.clone())).or_default() += secs_ms(end - start);
+            *out.entry((d, project.clone(), agent.clone())).or_default() += secs_ms(end - start);
         }
     }
     out
@@ -820,7 +919,7 @@ fn presence_ms(visits: &[Visit]) -> BTreeMap<(NaiveDate, String), u64> {
 fn parallel(visits: &[Visit]) -> BTreeMap<NaiveDate, (u64, u64)> {
     let mut edges: Vec<(f64, i64)> = visits
         .iter()
-        .flat_map(|(s, e, _)| [(*s, 1), (*e, -1)])
+        .flat_map(|(s, e, _, _)| [(*s, 1), (*e, -1)])
         .collect();
     // a leave sorts before a join at the same instant, so back-to-back visits don't overlap
     edges.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -1349,24 +1448,97 @@ mod tests {
         let t0 = 1_777_716_000.0; // 2026-05-02T10:00:00Z
         let (a, b) = (("c1", "ju"), ("c2", "ju"));
         let events = [
-            (a, "claude-code", t0, true),
-            (a, "claude-code", t0 + 60.0, true), // a second join keeps the first start
-            (b, "codex", t0 + 10.0, true),
-            (a, "claude-code", t0 + 600.0, false),
-            (b, "codex", t0 + 13.0 * 3600.0, false), // over the cap: lost its leave
-            (a, "claude-code", t0 + 700.0, false),   // a leave without a join
+            (a, Some("p1"), "claude-code", t0, true),
+            (a, Some("p1"), "claude-code", t0 + 60.0, true), // a second join keeps the first start
+            (b, None, "codex", t0 + 10.0, true),
+            (a, Some("p1"), "claude-code", t0 + 600.0, false),
+            (b, None, "codex", t0 + 13.0 * 3600.0, false), // over the cap: lost its leave
+            (a, Some("p1"), "claude-code", t0 + 700.0, false), // a leave without a join
         ];
         let d = day("2026-05-02T10:00:00Z");
         assert_eq!(
             presence_ms(&visits(events.into_iter())),
-            BTreeMap::from([((d, "claude".to_owned()), 600_000)])
+            BTreeMap::from([((d, Some("p1".to_owned()), "claude".to_owned()), 600_000)])
         );
+    }
+
+    #[test]
+    fn sittings_cluster_events_and_skip_bulk_triage() {
+        let t0 = 1_777_716_000.0;
+        let min = 60.0;
+        let pad = SITTING_PAD;
+        for (id, events, expected) in [
+            (
+                "events within the gap join, a longer gap starts a new sitting",
+                vec![
+                    ("a", 0.0),
+                    ("a", 20.0 * min),
+                    ("a", 45.0 * min),
+                    ("a", 120.0 * min),
+                ],
+                vec![
+                    ("a", 0.0, 45.0 * min + pad),
+                    ("a", 120.0 * min, 120.0 * min + pad),
+                ],
+            ),
+            (
+                "cards cluster on their own",
+                vec![("a", 0.0), ("b", 5.0 * min), ("a", 10.0 * min)],
+                vec![
+                    ("a", 0.0, 10.0 * min + pad),
+                    ("b", 5.0 * min, 5.0 * min + pad),
+                ],
+            ),
+            (
+                "four cards touched once within two minutes are triage",
+                vec![
+                    ("a", 0.0),
+                    ("b", 10.0),
+                    ("c", 20.0),
+                    ("d", 30.0),
+                    ("e", 600.0 * min),
+                ],
+                vec![("e", 600.0 * min, 600.0 * min + pad)],
+            ),
+            (
+                "three lone touches are not a burst",
+                vec![("a", 0.0), ("b", 10.0), ("c", 20.0)],
+                vec![
+                    ("a", 0.0, pad),
+                    ("b", 10.0, 10.0 + pad),
+                    ("c", 20.0, 20.0 + pad),
+                ],
+            ),
+            (
+                "a card with real work in the burst window keeps it",
+                vec![
+                    ("a", 0.0),
+                    ("a", 5.0),
+                    ("b", 10.0),
+                    ("c", 20.0),
+                    ("d", 30.0),
+                ],
+                vec![
+                    ("a", 0.0, 5.0 + pad),
+                    ("b", 10.0, 10.0 + pad),
+                    ("c", 20.0, 20.0 + pad),
+                    ("d", 30.0, 30.0 + pad),
+                ],
+            ),
+        ] {
+            let got = sittings(events.iter().map(|&(c, t)| (c, t0 + t)));
+            let want: Vec<Sitting> = expected
+                .into_iter()
+                .map(|(c, a, b)| (c.to_owned(), t0 + a, t0 + b))
+                .collect();
+            assert_eq!(got, want, "{id}");
+        }
     }
 
     #[test]
     fn parallel_counts_overlapping_visits() {
         let t0 = 1_777_716_000.0; // 2026-05-02T10:00:00Z
-        let visit = |s: f64, e: f64| (t0 + s, t0 + e, "claude".to_owned());
+        let visit = |s: f64, e: f64| (t0 + s, t0 + e, Some("p1".to_owned()), "claude".to_owned());
         // three overlap on 100..200, two on 50..100 and 200..300; the last starts as one ends
         let visits = [
             visit(0.0, 300.0),

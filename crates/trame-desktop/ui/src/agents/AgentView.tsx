@@ -5,6 +5,7 @@
 import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "../md/md";
 import { Popover } from "../plugins/web-api-overlays";
+import { pressed } from "../app/keymap";
 import type { HostRef } from "../reconciler";
 import { AgentIcon, SECTION_LABEL } from "../term/controls";
 import { finalReply, type Keyed, type Tool, toolArg, toolDiffs, toTurns } from "./agent-history";
@@ -20,15 +21,20 @@ import {
   REQUEST_LABEL,
   type Reply,
   restartRun,
+  startRun,
   listenOnRelay,
   runHook,
   runToTerminal,
   type RunState,
   type RunStatus,
+  remoteRun,
   useAgentRun,
 } from "./agent-run";
 import { Diffs, HistoryRail, jumpTo, type Pin, pinOnScroll, resultsOf, ToolInput, type TurnRefs, TurnView } from "./AgentHistory";
+import { QuestionCard } from "./QuestionCard";
 import { AccountDot, AccountTag } from "./claude-accounts";
+import { isAway } from "./move";
+import { MoveBanner, MoveDialog } from "./MoveRun";
 
 const STATUS: Record<RunStatus, { label: string; tone: string }> = {
   starting: { label: "starting", tone: "text-ink-faint" },
@@ -44,16 +50,41 @@ const BOTTOM = 1e9;
 // The conversation, pending requests and composer for a supervised run.
 // Memoized: the app keeps visited runs mounted behind the dock, so its own renders must not reach them.
 export const AgentView = memo(function AgentView(
-  { runId, active = true, onClosed, onTerminal }: { runId: string; active?: boolean; onClosed: (id: string) => void; onTerminal: (term: string) => void },
+  { runId, active = true, onClosed, onTerminal, onOpenRun }: {
+    runId: string;
+    active?: boolean;
+    onClosed: (id: string) => void;
+    onTerminal: (term: string) => void;
+    // shows another run, `<machine>/<run id>` for one elsewhere; without it a run can't be moved from here
+    onOpenRun?: (id: string) => void;
+  },
 ) {
   const run = useAgentRun(runId);
+  const remote = useMemo(() => remoteRun(runId), [runId]);
   const { state, writer, send: sendCommand } = run;
   const [notice, setNotice] = useState<string | null>(null);
+  const [moving, setMoving] = useState(false);
+  // ⌘N: another run of this agent, on its account and in its folder
+  const { cwd, provider: harness, account } = state ?? {};
+  useEffect(() => {
+    if (!active || remote || !onOpenRun || !cwd) return;
+    const same = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !pressed("term.newSame", e)) return;
+      e.preventDefault();
+      if (!e.repeat) startRun({ cwd, provider: harness, account: account ?? undefined }).then((r) => onOpenRun(r.id), (x: Error) => setNotice(x.message));
+    };
+    window.addEventListener("keydown", same);
+    return () => window.removeEventListener("keydown", same);
+  }, [active, remote, onOpenRun, cwd, harness, account]);
   const items = useMemo<Keyed[]>(
     () => (state?.items ?? []).map((item, i) => ({ key: (state?.droppedItems ?? 0) + i, item })),
     [state?.items, state?.droppedItems],
   );
-  const turns = useMemo(() => toTurns(items), [items]);
+  const turns = useMemo(() => {
+    // The pending question already has an interactive row below the transcript.
+    const pending = state?.interactions.filter((x) => x.kind === "question").map((x) => x.toolUseId);
+    return toTurns(pending?.length ? items.filter(({ item }) => item.kind !== "tool" || !pending.includes(item.id)) : items);
+  }, [items, state?.interactions]);
   const results = useMemo(() => resultsOf(items), [items]);
   const scroller = useRef<HostRef>(null);
   const request = useRef<HostRef>(null);
@@ -65,8 +96,9 @@ export const AgentView = memo(function AgentView(
   }, [items, state?.partial, state?.interactions]);
 
   useEffect(() => {
-    if (run.gone) onClosed(runId);
-  }, [run.gone, onClosed, runId]);
+    // a remote run says why it was refused instead of closing
+    if (run.gone && !remote) onClosed(runId);
+  }, [run.gone, onClosed, runId, remote]);
   // the composer keeps stable callbacks, so streaming renders never reach it
   const latest = useRef({
     interrupt: () => {},
@@ -95,13 +127,16 @@ export const AgentView = memo(function AgentView(
   if (run.gone) {
     return (
       <div className="flex flex-col items-start gap-2 px-8 py-7 text-[12.5px] text-ink-muted">
-        This agent run has ended and Trame no longer holds it.
+        {remote
+          ? `${remote.node} can't show this run: ${run.goneReason ?? "it ended"}.`
+          : "This agent run has ended and Trame no longer holds it."}
         <button type="button" className={btn} onClick={() => onClosed(runId)}>Close</button>
       </div>
     );
   }
   if (!state) return <span className="px-8 py-7 text-[12.5px] text-ink-faint">connecting to the agent…</span>;
 
+  const asking = state.interactions.some((x) => x.kind === "question");
   const busy = state.status === "busy" || state.status === "interrupting";
   const ended = state.status === "stopped" || state.status === "failed";
   const pending = ended || state.status === "interrupting" ? undefined : state.interactions[0];
@@ -110,9 +145,17 @@ export const AgentView = memo(function AgentView(
   const who = PROVIDER_NAME[provider];
   const modes = modesFor(state);
   const canResume = state.capabilities?.resume !== false;
-  const canHandoff = state.capabilities?.resumeInTerminal ?? !isAcp(provider);
+  const away = isAway(state.move);
+  const canMove = !remote && !!onOpenRun && !state.move && !state.sandboxed && (provider === "claude" || provider === "codex");
+  const canHandoff = !away && (state.capabilities?.resumeInTerminal ?? !isAcp(provider));
   const toTerminal = () => runToTerminal(runId).then((r) => onTerminal(r.term), (e: Error) => setNotice(e.message));
-  const resume = () => restartRun(runId).catch((e: Error) => setNotice(e.message));
+  // a remote run restarts over its own socket: its machine checks this one still drives it
+  const restart = async () => {
+    if (!remote) return void await restartRun(runId);
+    const r = await sendCommand("restart");
+    if (!r.accepted) throw new Error(r.reason ?? "refused");
+  };
+  const resume = () => void restart().then(() => setNotice(null), (e: Error) => setNotice(e.message));
   const copyHook = () =>
     runHook(runId).then(
       (h) =>
@@ -121,6 +164,13 @@ export const AgentView = memo(function AgentView(
         ).then(() => setNotice("hook command copied")),
       (e: Error) => setNotice(e.message),
     );
+  const resumable = ended && canResume && !away
+    ? [{ key: "resume", label: "Resume", hint: "start the agent again on this conversation", run: resume }]
+    : [];
+  // the rest (a shell, its hook, the relay) belongs to the machine the run is on
+  const remoteActions = ended || !remote ? resumable : [
+    { key: "stop", label: "Stop this agent", hint: `end it on ${remote.node}; Resume starts it again`, run: () => void send("stop") },
+  ];
   const bar = (
     <RunBar
       state={state}
@@ -129,10 +179,13 @@ export const AgentView = memo(function AgentView(
       connected={run.connected}
       onReview={pending ? () => request.current?.scrollIntoView() : undefined}
       send={send}
-      actions={[
-        ...(ended && canResume ? [{ key: "resume", label: "Resume", hint: "start the agent again on this conversation", run: resume }] : []),
+      actions={remote ? remoteActions : [
+        ...resumable,
         ...(canHandoff && state.sessionId && !busy && state.interactions.length === 0
           ? [{ key: "terminal", label: "Continue in terminal", hint: "stop this run and resume it in a Trame shell", run: toTerminal }]
+          : []),
+        ...(canMove && state.sessionId
+          ? [{ key: "move", label: "Continue on another machine", hint: "take the conversation and this folder's work there", run: () => setMoving(true) }]
           : []),
         { key: "hook", label: "Copy hook command", hint: "a curl a cron, CI or script can wake this run with", run: copyHook },
         {
@@ -152,7 +205,7 @@ export const AgentView = memo(function AgentView(
       if (!ended) return send("prompt", { text });
       queued.current = text;
       try {
-        await restartRun(runId);
+        await restart();
         return { accepted: true };
       } catch (e) {
         queued.current = null;
@@ -175,9 +228,22 @@ export const AgentView = memo(function AgentView(
           {state.error ?? "the agent stopped unexpectedly"}
         </div>
       )}
-      {!writer && run.connected && (
+      {moving && <MoveDialog runId={runId} state={state} onClose={() => setMoving(false)} />}
+      {!remote && state.move && (
+        <MoveBanner runId={runId} move={state.move} onOpen={onOpenRun} onResume={resume} onError={setNotice} />
+      )}
+      {remote && run.connected && (writer || !run.control) && (
+        <div id="agent-remote-banner" className="flex shrink-0 flex-row items-center gap-3 border-b border-line bg-wait/10 px-6 py-1.5 text-[12px] text-ink-soft">
+          {writer
+            ? `This agent runs on ${remote.node}. What you send and approve here happens there.`
+            : `Watching this run on ${remote.node}. Prompts and approvals are made on that machine.`}
+        </div>
+      )}
+      {run.control && !writer && run.connected && (
         <div className="flex shrink-0 flex-row items-center gap-3 border-b border-line bg-wait/10 px-6 py-1.5 text-[12px] text-ink-soft">
-          Another window is driving this run; this one is watching.
+          {run.free
+            ? "No window is driving this run."
+            : `${run.writerOn ?? (remote ? `A window on ${remote.node}` : "Another window")} is driving this run; this one is watching.`}
           <button type="button" id="agent-take-over" className="text-copper hover:text-ink" onClick={run.takeOver}>Take over</button>
         </div>
       )}
@@ -200,7 +266,7 @@ export const AgentView = memo(function AgentView(
                   turn={t}
                   results={results}
                   refs={turnRefs.current}
-                  working={busy && i === turns.length - 1 && !finalReply(t)}
+                  working={busy && !asking && i === turns.length - 1 && !finalReply(t)}
                 />
               ))}
               {state.partial && (
@@ -212,22 +278,13 @@ export const AgentView = memo(function AgentView(
                   </span>
                 </div>
               )}
-              {state.interactions.filter(x => x.kind !== "question").map((x) => (
+              {state.interactions.map((x) => (
                 <div key={x.requestId} ref={x === pending ? request : undefined} className="flex shrink-0 flex-col">
                   <InteractionCard x={x} who={who} provider={provider} disabled={!writer} send={send} />
                 </div>
               ))}
             </div>
           </div>
-          {state.interactions.some(x => x.kind === "question") && (
-            <div className="flex max-h-72 shrink-0 flex-col overflow-y-auto px-4">
-              {state.interactions.filter(x => x.kind === "question").map(x => (
-                <div key={x.requestId} ref={x === pending ? request : undefined} className="flex shrink-0 flex-col">
-                  <QuestionCard x={x} disabled={!writer} send={send} />
-                </div>
-              ))}
-            </div>
-          )}
           {notice && <span className="px-6 pb-1 text-[11.5px] text-blocked">{notice}</span>}
           <Composer
             bar={bar}
@@ -242,6 +299,8 @@ export const AgentView = memo(function AgentView(
             onSend={prompt}
             onInterrupt={interrupt}
             onCycleMode={cycleMode}
+            watching={away || (!!remote && !run.control)}
+            asking={asking}
           />
         </div>
         <HistoryRail
@@ -264,8 +323,11 @@ const PAD = 8;
 
 // The textarea keeps its own state so streaming renders never touch what is being typed.
 const Composer = memo(function Composer(
-  { bar, who, commands, ready, active, stopped, canResume, busy, pending, onSend, onInterrupt, onCycleMode }: {
+  { bar, who, commands, ready, active, stopped, canResume, busy, pending, onSend, onInterrupt, onCycleMode, watching, asking }: {
+    asking: boolean;
     bar: ReactNode;
+    // a run whose machine lets this one only watch: its status line, nothing to type or stop
+    watching?: boolean;
     commands?: CommandChoice[];
     stopped: boolean;
     canResume: boolean;
@@ -286,8 +348,8 @@ const Composer = memo(function Composer(
   const commandDraft = ready && text.startsWith("/") && !/\s/.test(text);
   const matches = commandDraft ? commands?.filter(({ name }) => name.startsWith(text.slice(1))) : undefined;
   useEffect(() => {
-    if (ready && active) box.current?.focus();
-  }, [ready, active]);
+    if (ready && active && !asking) box.current?.focus();
+  }, [ready, active, asking]);
   const submit = async () => {
     if (!ready || sending || !text.trim()) return;
     setSending(true);
@@ -296,6 +358,18 @@ const Composer = memo(function Composer(
     if (r.accepted) setText("");
   };
   const rows = Math.min(8, Math.max(1, text.split("\n").length));
+  if (watching || asking) {
+    return (
+      <div className="flex shrink-0 flex-row items-center gap-0.5 px-5 pb-3 pt-2">
+        {bar}
+        {!watching && busy && (
+          <button type="button" id="agent-stop" className="ml-auto text-[12px] text-ink-muted hover:text-blocked" onClick={onInterrupt}>
+            Stop turn
+          </button>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="flex shrink-0 flex-col px-4 pb-3 pt-2">
       {!!matches?.length && (
@@ -393,6 +467,12 @@ function InteractionCard(
   const [message, setMessage] = useState("");
   const answer = (decision: string, extra: Record<string, unknown> = {}) =>
     void send("answer", { requestId: x.requestId, decision, message, ...extra });
+  if (x.kind === "question") {
+    return (
+      <QuestionCard request={x} disabled={disabled}
+        onReply={(decision, answers) => send("answer", { requestId: x.requestId, decision, answers })} />
+    );
+  }
   if (x.kind === "plan") {
     return (
       <div id={`agent-interaction-${x.requestId}`} className={card}>
@@ -447,83 +527,6 @@ function InteractionCard(
         )}
         <button type="button" id="agent-deny" className={btn} disabled={disabled} onClick={() => answer("deny")}>
           {x.decisionLabels?.deny || "Deny"}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-type Question = { question: string; header?: string; multiSelect?: boolean; options?: { label: string; description?: string }[] };
-
-function QuestionCard({ x, disabled, send }: { x: Interaction; disabled: boolean; send: Send }) {
-  const questions = (Array.isArray(x.input.questions) ? x.input.questions : []) as Question[];
-  const [picked, setPicked] = useState<Record<string, string[]>>({});
-  const [other, setOther] = useState<Record<string, string>>({});
-  const toggle = (q: Question, label: string) =>
-    setPicked((p) => {
-      const cur = p[q.question] ?? [];
-      const next = !q.multiSelect ? [label] : cur.includes(label) ? cur.filter(l => l !== label) : [...cur, label];
-      return { ...p, [q.question]: next };
-    });
-  const answers = Object.fromEntries(
-    questions.map((q) => [q.question, [...(picked[q.question] ?? []), ...(other[q.question]?.trim() ? [other[q.question].trim()] : [])].join(", ")]),
-  );
-  const complete = questions.every((q) => answers[q.question]);
-  return (
-    <div id={`agent-interaction-${x.requestId}`} className={card}>
-      {questions.map((q, qi) => (
-        <div key={q.question} className="flex flex-col gap-1.5">
-          <div className="flex flex-row items-center gap-2">
-            <span className="font-medium text-wait">Needs you</span>
-            {q.header && <span className={SECTION_LABEL}>{q.header.toUpperCase()}</span>}
-          </div>
-          <span className="font-medium">{q.question}</span>
-          <div className="flex flex-row flex-wrap gap-1.5">
-            {(q.options ?? []).map((o, oi) => {
-              const on = picked[q.question]?.includes(o.label);
-              return (
-                <button
-                  key={o.label}
-                  id={`agent-option-${qi}-${oi}`}
-                  type="button"
-                  disabled={disabled}
-                  title={o.description}
-                  aria-pressed={on}
-                  className={`flex flex-col items-start gap-0.5 rounded-md border px-2.5 py-1 text-left text-[12px] ${on ? "border-copper bg-copper/15 text-ink" : "border-line text-ink-soft hover:text-ink"}`}
-                  onClick={() => toggle(q, o.label)}
-                >
-                  <span className="font-medium">{on ? `✓ ${o.label}` : o.label}</span>
-                  {!!o.description && <span className="text-[11.5px] text-ink-muted">{o.description}</span>}
-                </button>
-              );
-            })}
-            <input
-              className={`min-w-40 flex-1 ${field}`}
-              placeholder="Other…"
-              disabled={disabled}
-              value={other[q.question] ?? ""}
-              onChange={(e) => setOther((o) => ({ ...o, [q.question]: e.target.value }))}
-            />
-          </div>
-        </div>
-      ))}
-      <div className="flex flex-row gap-2">
-        <button
-          type="button"
-          id="agent-answer"
-          className="rounded-md border border-copper/60 bg-copper/15 px-2.5 py-1 text-[12px] font-medium text-ink hover:bg-copper/25 disabled:opacity-50"
-          disabled={disabled || !complete}
-          onClick={() => void send("answer", { requestId: x.requestId, decision: "answer", answers })}
-        >
-          Send answer
-        </button>
-        {Object.values(picked).some(labels => labels.length > 0) && (
-          <button type="button" id="agent-clear" className={btn} disabled={disabled} onClick={() => setPicked({})}>
-            Clear selection
-          </button>
-        )}
-        <button type="button" className={btn} disabled={disabled} onClick={() => void send("answer", { requestId: x.requestId, decision: "deny" })}>
-          Skip
         </button>
       </div>
     </div>
@@ -617,7 +620,9 @@ function RunBar(
       </button>
     </span>
   );
-  const status = STATUS[state.status];
+  const status = state.interactions.some((x) => x.kind === "question")
+    ? { label: "awaiting reply", tone: "text-wait" }
+    : STATUS[state.status];
   return (
     <>
       <span className="flex min-w-0 flex-row items-center gap-1.5 text-[12px]" title={state.cwd}>

@@ -9,9 +9,10 @@ import type { BoardData, ClaudeSession, Session } from "../api";
 import { useTermSessions } from "../term/term-api";
 import { GroupMenu } from "../term/GroupMenu";
 import { BOOL_CODEC, enumCodec, useLocalStorage } from "../term/preferences";
-import { AgentIcon, SECTION_LABEL, StatusDot } from "../term/controls";
+import { AgentIcon, MenuRow, Popover, SECTION_LABEL, StatusDot } from "../term/controls";
+import { ArchiveIcon } from "../ui/icons";
 import { AccountDot } from "./claude-accounts";
-import { useScan } from "./scan";
+import { archiveSession, useScan } from "./scan";
 
 const RECENT_DAYS = 7;
 const SHOWN = 10;
@@ -25,9 +26,9 @@ const bucket = (iso: string, now = new Date()) => {
 const LAYOUTS = ["day", "repo", "card"] as const;
 type Layout = typeof LAYOUTS[number];
 const LAYOUT_LABEL: Record<Layout, string> = { day: "Day", repo: "Repo", card: "Card" };
-const repoOf = (s: ClaudeSession) => s.repoPath?.replace(/\/+$/, "").split("/").at(-1) ?? "no folder";
+export const repoOf = (s: ClaudeSession) => s.repoPath?.replace(/\/+$/, "").split("/").at(-1) ?? "no folder";
 // the title without the "repo — " the scan puts first, since the row shows the repo itself
-const topic = (s: ClaudeSession) => {
+export const topic = (s: ClaudeSession) => {
   const prefix = `${repoOf(s)} — `;
   return s.title.startsWith(prefix) ? s.title.slice(prefix.length) : s.title;
 };
@@ -57,6 +58,7 @@ export function RecentList(
   const scan = useScan(RECENT_DAYS);
   const running = new Set(useTermSessions().map((x) => x.id));
   const [q, setQ] = useState("");
+  const [menu, setMenu] = useState<{ session: ClaudeSession; point: { x: number; y: number } } | null>(null);
   const all = (scan?.groups ?? []).flatMap((g) => g.sessions).filter((s) => !s.ignored);
   const needle = q.trim().toLowerCase();
   const past = all
@@ -103,8 +105,12 @@ export function RecentList(
         key={s.claudeId}
         id={`recent-${s.claudeId}`}
         type="button"
-        title={[s.repoPath, card && `card: ${card.title}`, end && `${end.label}${s.ended?.text ? `: ${s.ended.text}` : ""}`].filter(Boolean).join("\n")}
+        title={[s.repoPath, card && `card: ${card.title}`, end && `${end.label}${s.ended?.text ? `: ${s.ended.text}` : ""}`, "right-click: archive"].filter(Boolean).join("\n")}
         onClick={() => onSelect(s)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenu({ session: s, point: { x: e.clientX, y: e.clientY } });
+        }}
         className={`${row} items-start ${selected === s.claudeId ? "bg-active-row text-ink" : "text-ink-muted hover:text-ink-soft"}`}
       >
         <span className={`w-3.5 shrink-0 text-center font-mono text-[12px] ${end?.tone ?? "text-ink-faint"}`}>{end?.mark ?? "·"}</span>
@@ -155,6 +161,22 @@ export function RecentList(
             </div>
           ))}
         </>
+      )}
+      {menu && (
+        <Popover point={menu.point} onClose={() => setMenu(null)} className="w-40">
+          <MenuRow
+            id="recent-archive"
+            className="flex flex-row items-center gap-2 hover:text-blocked"
+            onClick={() => {
+              const target = menu.session;
+              setMenu(null);
+              void archiveSession(target, true).catch(() => {});
+            }}
+          >
+            <ArchiveIcon size={13} />
+            Archive
+          </MenuRow>
+        </Popover>
       )}
       <button
         type="button"

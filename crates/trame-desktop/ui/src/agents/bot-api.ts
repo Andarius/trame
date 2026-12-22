@@ -3,7 +3,7 @@
 
 // Adapted from Trame app/web/src/agents/bot-api.ts (licenses/trame-MIT.txt).
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { resizeImage } from "../reconciler/services";
+import { resizeImage, saveTextFile } from "../reconciler/services";
 import { appConfirm } from "../term/controls";
 import { termToken } from "../term/term-api";
 import type { RunSummary } from "./agent-run-state";
@@ -28,14 +28,17 @@ export type Bot = {
   role: string | null;
   face: Face | null; // a style letter and a variant; null: f1
   hue: number; // the backend derives one from the name when unset
+  project: string | null; // the project page it is assigned; null: its folder's, if any
+  instructions: string | null; // system prompt appended to the agent's default prompt
+  instructionFiles?: { name: string; bytes: number }[];
   hasImage: boolean;
   slackApp: BotSlackApp | null; // its own Slack app, when it has one
 };
 // f: flat face on a tile, s: sprite, c: chip, b: blot
 export type Face = `${"f" | "s" | "c" | "b"}${1 | 2 | 3 | 4}`;
 export type BotInput =
-  & Partial<Pick<Bot, "name" | "provider" | "cwd" | "mode" | "model" | "effort" | "slack" | "sandbox" | "face">>
-  & { role?: string; hue?: number | null };
+  & Partial<Pick<Bot, "name" | "provider" | "cwd" | "mode" | "model" | "effort" | "slack" | "sandbox" | "face" | "project">>
+  & { role?: string; hue?: number | null; instructions?: string | null };
 export type BotHook = { url: string; token: string; header: string };
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -60,17 +63,95 @@ export type {
   Agent,
   BotActivity,
   BotRun,
+  BotSchedule,
   BotSlack,
   BotSlackApp,
   BotStats,
+  BotWebhook,
+  BotWebhookDelivery,
   Daily,
   Outcome,
   RunSource,
   SharedSlack,
   Sources,
   StartOptions,
+  WebhookProvider,
+  WebhookRelayStatus,
 } from "./bot-types.ts";
-import type { Agent, BotActivity, BotRun, BotSlack, BotSlackApp, BotStats, SharedSlack, StartOptions } from "./bot-types.ts";
+import type {
+  Agent,
+  BotActivity,
+  BotRun,
+  BotSchedule,
+  BotSlack,
+  BotSlackApp,
+  BotStats,
+  BotWebhook,
+  BotWebhookDelivery,
+  SharedSlack,
+  StartOptions,
+  WebhookProvider,
+  WebhookRelayStatus,
+} from "./bot-types.ts";
+
+export const listBotSchedules = (id: string) => call<BotSchedule[]>(`/api/agent/bots/${id}/schedules`);
+export const createBotSchedule = (id: string, b: { name: string; cron: string; prompt: string; enabled?: boolean }) =>
+  call<BotSchedule>(`/api/agent/bots/${id}/schedules`, { method: "POST", body: JSON.stringify(b) });
+export const updateBotSchedule = (
+  id: string,
+  sid: string,
+  b: Partial<{ name: string; cron: string; prompt: string; enabled: boolean }>,
+) => call<BotSchedule>(`/api/agent/bots/${id}/schedules/${sid}`, { method: "PATCH", body: JSON.stringify(b) });
+export const deleteBotSchedule = (id: string, sid: string) =>
+  call<{ ok: boolean }>(`/api/agent/bots/${id}/schedules/${sid}`, { method: "DELETE" });
+export const runBotSchedule = (id: string, sid: string) =>
+  call<RunSummary>(`/api/agent/bots/${id}/schedules/${sid}/run`, { method: "POST", body: "{}" });
+
+export const listBotWebhooks = (id: string) => call<BotWebhook[]>(`/api/agent/bots/${id}/webhooks`);
+export const createBotWebhook = (
+  id: string,
+  b: {
+    name: string;
+    provider: WebhookProvider;
+    events: string[];
+    authorFilter?: string;
+    branchFilter?: string;
+    failingOnly?: boolean;
+    promptPrefix?: string;
+    enabled?: boolean;
+  },
+) => call<BotWebhook>(`/api/agent/bots/${id}/webhooks`, { method: "POST", body: JSON.stringify(b) });
+export const updateBotWebhook = (
+  id: string,
+  wid: string,
+  b: Partial<{
+    name: string;
+    provider: WebhookProvider;
+    events: string[];
+    authorFilter: string;
+    branchFilter: string;
+    failingOnly: boolean;
+    promptPrefix: string;
+    enabled: boolean;
+  }>,
+) => call<BotWebhook>(`/api/agent/bots/${id}/webhooks/${wid}`, { method: "PATCH", body: JSON.stringify(b) });
+export const deleteBotWebhook = (id: string, wid: string) =>
+  call<{ ok: boolean }>(`/api/agent/bots/${id}/webhooks/${wid}`, { method: "DELETE" });
+export const botWebhookSecret = (id: string, wid: string, rotate = false) =>
+  call<{ secret: string }>(`/api/agent/bots/${id}/webhooks/${wid}/secret`, {
+    method: rotate ? "POST" : "GET",
+    ...(rotate ? { body: "{}" } : {}),
+  });
+export const enableBotWebhookHub = (id: string, wid: string) =>
+  call<BotWebhook>(`/api/agent/bots/${id}/webhooks/${wid}/hub`, { method: "POST", body: "{}" });
+export const disableBotWebhookHub = (id: string, wid: string) =>
+  call<BotWebhook>(`/api/agent/bots/${id}/webhooks/${wid}/hub`, { method: "DELETE" });
+export const botWebhookDeliveries = (id: string, wid: string, limit = 30) =>
+  call<BotWebhookDelivery[]>(`/api/agent/bots/${id}/webhooks/${wid}/deliveries?limit=${limit}`);
+export const botWebhookRelayStatus = (id: string) =>
+  call<WebhookRelayStatus>(`/api/agent/bots/${id}/webhooks/relay`);
+export const fetchBotWebhookRelay = (id: string) =>
+  call<WebhookRelayStatus>(`/api/agent/bots/${id}/webhooks/fetch`, { method: "POST", body: "{}" });
 
 export const botRuns = (id: string, limit = 50) => call<BotRun[]>(`/api/agent/bots/${id}/runs?limit=${limit}`);
 export const botStats = (id: string, days = 30) => call<BotStats>(`/api/agent/bots/${id}/stats?days=${days}`);
@@ -113,6 +194,59 @@ export const deleteBotImage = (id: string) => call<{ ok: boolean }>(`/api/agent/
 // <img> can't send the header; `v` busts the cache after a change
 export const botImageUrl = (id: string, token: string, v = 0) =>
   new URL(`/api/agent/bots/${id}/image?token=${encodeURIComponent(token)}&v=${v}`, globalThis.__trameBaseURL).href;
+
+export type ConfigImportResult = {
+  dryRun: boolean;
+  settings: { updated: string[] };
+  rules: { created: string[]; updated: string[] };
+  bots: { created: string[]; updated: string[]; workspaceFiles: number };
+  warnings: string[];
+};
+
+export const exportConfig = (opts?: { scope?: string; bot?: string }) => {
+  const q = new URLSearchParams();
+  if (opts?.scope) q.set("scope", opts.scope);
+  if (opts?.bot) q.set("bot", opts.bot);
+  const qs = q.toString();
+  return call<Record<string, unknown>>(`/api/config/export${qs ? `?${qs}` : ""}`);
+};
+
+export const importConfig = (bundle: unknown, opts?: { dryRun?: boolean; replace?: boolean; bot?: string }) => {
+  const q = new URLSearchParams();
+  if (opts?.dryRun) q.set("dryRun", "1");
+  if (opts?.replace) q.set("replace", "1");
+  if (opts?.bot) q.set("bot", opts.bot);
+  const qs = q.toString();
+  return call<ConfigImportResult>(`/api/config/import${qs ? `?${qs}` : ""}`, {
+    method: "POST",
+    body: JSON.stringify(bundle),
+  });
+};
+
+export async function downloadConfig(name: string, opts?: { scope?: string; bot?: string }) {
+  const bundle = await exportConfig(opts);
+  return saveTextFile(`${JSON.stringify(bundle, null, 2)}\n`, name);
+}
+
+export async function readJsonFile(file: Blob): Promise<unknown> {
+  const raw = typeof file.text === "function"
+    ? await file.text()
+    : new TextDecoder().decode(new Uint8Array(await file.arrayBuffer()));
+  return JSON.parse(raw);
+}
+
+export function formatImportSummary(res: ConfigImportResult) {
+  const parts: string[] = [];
+  if (res.settings.updated.length) parts.push(`${res.settings.updated.length} settings`);
+  const rulesN = res.rules.created.length + res.rules.updated.length;
+  if (rulesN) parts.push(`${rulesN} rule${rulesN === 1 ? "" : "s"}`);
+  const botsN = res.bots.created.length + res.bots.updated.length;
+  if (botsN) {
+    const ws = res.bots.workspaceFiles ? ` (${res.bots.workspaceFiles} workspace file${res.bots.workspaceFiles === 1 ? "" : "s"})` : "";
+    parts.push(`${botsN} bot${botsN === 1 ? "" : "s"}${ws}`);
+  }
+  return parts.length ? `Imported ${parts.join(", ")}.` : "Nothing to import.";
+}
 
 // Polls `load` every `ms` while mounted; a new `key` restarts it.
 export function usePoll<T>(load: () => Promise<T>, ms: number, key: string) {

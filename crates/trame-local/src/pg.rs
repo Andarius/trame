@@ -115,7 +115,7 @@ impl Pg {
             .custom_flags(libc::O_NOFOLLOW)
             .open(root.join("postgres.log"))?;
         let fd = lock.as_raw_fd();
-        let mut command = Command::new(std::env::current_exe()?);
+        let mut command = Command::new(crate::exe()?);
         command
             .arg("__postgres-supervisor")
             .arg(&root)

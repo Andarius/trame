@@ -3,14 +3,16 @@
 
 // Adapted from Trame app/web/src/term/TermCards.tsx (licenses/trame-MIT.txt).
 
-import { useEffect, useRef, useState } from "react";
-import type { BoardData, BoardPage, ClaudeSession } from "../api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { type BoardData, type BoardPage, type ClaudeSession, moveCardToProject, type SessionSource } from "../api";
 import { PageIcon, pageGlyph } from "../sessions/session-chips";
 import { type HostRef, useView } from "../reconciler";
 import { useRefreshAt } from "../app/clock";
 import { RecentList } from "../agents/RecentList";
+import { archiveSession } from "../agents/scan";
 import { deleteRun, runToTerminal, terminalToRun, useAgentRuns } from "../agents/agent-run";
 import type { RunSummary } from "../agents/agent-run-state";
+import { moveLabel } from "../agents/move";
 import { AccountDot } from "../agents/claude-accounts";
 import { type AgentPresence, type Live } from "../agents/presence";
 import { AgentHeading, AgentList, selectedAgentRow, selectionBar } from "./AgentList";
@@ -18,23 +20,27 @@ import { activity, type AgentChoice, isRun, type ListedSession, RUN, runSession,
 import { GroupMenu } from "./GroupMenu";
 import { Elapsed } from "../app/WorkingNow";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
-import { AgentViewIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TerminalIcon } from "../ui/icons";
+import { AgentViewIcon, ArchiveIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, HandoffIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TerminalIcon } from "../ui/icons";
 import { fmtMem } from "../ui/ui";
 import Icon from "../components/lucide";
 import { AgentIcon, appConfirm, EntityIcon, MenuRow, Popover, PresenceDot, SECTION_LABEL } from "./controls";
 import { BOOL_CODEC, enumCodec, SET_CODEC, useLocalStorage } from "./preferences";
 import { AdviceCard, ChildCard, ForkCard, SubagentCard, useChildHover, WorkerCard } from "./ChildCard";
 import { LinkCardDialog } from "./LinkCardDialog";
+import { FLEET_POLL_MS, type RemoteAgent, useFleet, usePolledItems } from "./fleet";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { RestartAgy } from "./RestartAgy";
+import { RelayAwaiting, RelayPeers } from "./RelayLines";
+import { relayLinks } from "./relay-model";
 import { ownWorkers } from "./attention";
-import { type ForkRun, runsBySession, usePolledRuns } from "./children";
+import { type ForkRun, loadForks, runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
 import { FollowBar } from "./FollowBar";
+import { dismissHandoff, type Handoff, HandoffTo, handoffAgent, handoffTitle, useHandoffFrom, useHandoffs } from "./handoff";
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
-import { claudeEnv, claudeFork } from "./shell-quote";
-import { type Advice, ALL_AGENTS, closeTerminal, popOutGroup, repoName, setTermDrag, showGroupPopout, interruptTerminal, leaves, listTerms, openTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRepoNames, useTermDock, useTermSessions, useUnseenTerms } from "./term-api";
+import { claudeEnv, forkCommand } from "./shell-quote";
+import { type Advice, ALL_AGENTS, closeFork, closeTerminal, liveCwd, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, setTermProject, showGroupPopout, interruptTerminal, leaves, listTerms, openTerminal, restartTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRelayGraph, useRepoNames, useTermDock, useTermSessions, useUnseenTerms } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), by story, by
 // project with a folder per story, or not at all
@@ -87,6 +93,8 @@ export function TermCards(
     onSelectHistory,
     agentRun,
     onSelectAgent,
+    relayShown,
+    onSelectRelay,
     popout,
   }: {
     board: BoardData | null;
@@ -105,11 +113,15 @@ export function TermCards(
     onSelectHistory: () => void;
     agentRun: string | null; // the agent-view run shown
     onSelectAgent: (run: string) => void;
+    relayShown?: boolean; // the relay map is shown
+    onSelectRelay?: (link: string | null) => void; // shows the relay map, on that link
     // an agents' window: only its agents, no main-window sections; + opens its dock's dialog
     popout?: { only: (x: TermSession) => boolean; onNew: () => void };
   },
 ) {
-  const { terms: dockTerms, tabs, out } = useTermDock();
+  const { terms: dockTerms, tabs, out, drag } = useTermDock();
+  const relay = useRelayGraph();
+  const links = useMemo(() => relayLinks(relay), [relay]);
   // the window this list is in: rows reveal and open shells there
   const win = useView();
   // projects whose agents are in a window of their own (TermGroupPopout)
@@ -147,6 +159,11 @@ export function TermCards(
   const [linkFor, setLinkFor] = useState<string | null>(null); // the shell to link to a card
   const [menu, setMenu] = useState<string | null>(null); // the agent row right-clicked
   const [restartFor, setRestartFor] = useState<string | null>(null); // the Gemini row whose menu shows Restart with…
+  const [handoffFor, setHandoffFor] = useState<string | null>(null); // the row whose menu shows Hand off to…
+  const handoffs = useHandoffs();
+  const handoffFrom = useHandoffFrom();
+  const shownTerm = useRef(selectedTerm);
+  shownTerm.current = selectedTerm;
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | undefined>(); // where it was right-clicked
   const leftOverButton = useRef<HostRef>(null);
   const { live } = presence;
@@ -176,7 +193,7 @@ export function TermCards(
   const nav = useRef<HostRef>(null);
   const hover = useChildHover();
   const cards = new Map<string, () => React.ReactNode>();
-  const fleet = usePolledItems(termFleet, FLEET_POLL_MS);
+  const fleet = useFleet();
   // each agent's /fork jobs, /advices runs and subagents (polled with the Runs tool window)
   const runs = runsBySession(usePolledRuns(shellSessions.filter((x) => x.agent === "claude").map((x) => x.id)), shellSessions);
   // a fork attached in a shell is listed under the agent it was forked from, when that one runs in a shell too
@@ -205,6 +222,8 @@ export function TermCards(
   const older = (x: TermSession) =>
     !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && !sectionPinned.has(x.id) && seen(x) > 0 &&
     Date.now() - seen(x) > foldAfterMs(foldOlder);
+  // in its folder or story: neither folded away nor suspended
+  const inPlace = (x: TermSession) => !older(x) && !x.suspended;
   const leftOver = running.filter((x) => !pinned.has(x.id) && left(x));
   // the next time an agent with follow-ups turns left over
   const now = Date.now();
@@ -280,6 +299,16 @@ export function TermCards(
   // the agents of a story section stay listed when their project has a window of its own
   const poppedHere = (project: string | null) => !byStoryGroup && !!project && popped.has(project);
   const label = (project: string | null) => (project ? projectName(board, project).toUpperCase() : "NO PROJECT");
+  // an agent dragged onto another project's section moves there, with its card
+  const [dropOn, setDropOn] = useState<string | null>(null);
+  const moving = drag?.kind === "term" && !isRun(drag.id) && terms[drag.id] ? drag.id : null;
+  const canDrop = (project: string | null): project is string =>
+    !!moving && !!project && byProject && !byStoryGroup && shellProject(board, terms[moving]) !== project;
+  const moveTo = (id: string, project: string) => {
+    const card = terms[id]?.card ? cardOf.get(terms[id].card!) : undefined;
+    void Promise.all([setTermProject(id, project), card && card.client_id !== project ? moveCardToProject(card, project) : null])
+      .catch((e: Error) => console.error(`moving ${id} to ${project}: ${e.message}`));
+  };
   // agents running in a terminal outside Trame: a card's presence with no shell here, waiting ones first
   const shelled = new Set(Object.values(terms).map((t) => t.card));
   const outside = popout ? [] : live.filter((l) => cardOf.has(l.a.session_id) && !shelled.has(l.a.session_id)).sort((a, b) =>
@@ -295,9 +324,32 @@ export function TermCards(
 
   const closeShell = async (term: string) => {
     if (!(await appConfirm("Close this shell? The agent running in it stops.", "Close", win))) return;
-    await closeTerminal(term);
+    setLaunchError(await closeTerminal(term) ?? "");
   };
-  const STAY = "Claude conversations stay in Recent, to resume.";
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const archiveSource = (agent: string): SessionSource | null =>
+    agent === "claude" || agent === "codex" || agent === "agy" || agent === "vibe" ? agent : null;
+  const closeAndArchiveShell = async (x: Pick<TermSession, "term" | "id" | "agent" | "asleep">) => {
+    const source = archiveSource(x.agent);
+    if (!source || !UUID_RE.test(x.id)) return;
+    const msg = x.asleep
+      ? "Close and archive this agent? The conversation leaves Recent (still in All sessions)."
+      : "Close and archive this shell? The agent stops and the conversation leaves Recent (still in All sessions).";
+    if (!(await appConfirm(msg, "Archive", win))) return;
+    setLaunchError(await closeTerminal(x.term) ?? "");
+    await archiveSession({ claudeId: x.id, source }, true).catch((e: Error) => setLaunchError(e.message));
+  };
+  // a fork runs in Claude's background service: closing it stops it there, with the shell it is open in
+  const endFork = async (f: ForkRun, archive: boolean) => {
+    const msg = archive
+      ? "Close and archive this fork? Its agent stops and the conversation leaves Recent (still in All sessions)."
+      : "Close this fork? Its agent stops. The conversation stays in Recent, to resume.";
+    if (!(await appConfirm(msg, archive ? "Archive" : "Close", win))) return;
+    setLaunchError(await (f.term ? closeTerminal(f.term) : closeFork(f.job)) ?? "");
+    if (archive) await archiveSession({ claudeId: f.id, source: "claude" }, true).catch((e: Error) => setLaunchError(e.message));
+    loadForks();
+  };
+  const STAY = "Conversations stay in Recent, to resume.";
   const plural = (n: number) => (n === 1 ? "agent" : "agents");
   const agentsN = (n: number) => `${n} ${plural(n)}`;
   const sessionOf = new Map(termSessions.map((x) => [x.term, x]));
@@ -329,19 +381,37 @@ export function TermCards(
   // asks first, listing the shells it will close
   const closeShells = async (ids: string[], msg = `Close these ${agentsN(ids.length)}? ${STAY}`) => {
     if (!(await appConfirm(msg, "Close all", win, shellList(ids)))) return;
-    await Promise.all(ids.map((id) => (isRun(id) ? deleteRun(id.slice(RUN.length)) : closeTerminal(id))));
+    const failed = await Promise.all(ids.map((id) => (isRun(id) ? deleteRun(id.slice(RUN.length)).then(() => null) : closeTerminal(id))));
+    setLaunchError(failed.find((e) => e) ?? "");
   };
   // a header's right-click menu: close the sleeping agents under it, or all of them
+  // one failure (an agent that cannot be suspended) doesn't stop the others
+  const suspendAll = async (terms: string[]) => {
+    const failed = (await Promise.allSettled(terms.map(suspendTerminal))).find((r) => r.status === "rejected");
+    if (failed) setLaunchError(String((failed as PromiseRejectedResult).reason?.message ?? failed));
+  };
   const closeAgentsMenu = (xs: TermSession[], where = "") => {
     const sleeping = xs.filter((x) => x.asleep).map((x) => x.term);
     const engaged = xs.filter((x) => x.busy || x.waiting).length;
+    // awake agents not working nor waiting on you: stopped to free memory, each resumes on Enter in its tab
+    const idle = xs.filter((x) => !isRun(x.term) && !x.asleep && !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working");
+    const rss = idle.reduce((sum, x) => sum + (x.rss ?? 0), 0);
     const items: ActionItem[] = [
+      {
+        id: "suspend-idle",
+        label: `Suspend idle agents${idle.length ? ` (${idle.length})` : ""}`,
+        icon: <MoonIcon />,
+        run: idle.length ? () => void suspendAll(idle.map((x) => x.term)) : undefined,
+        saves: rss > 0 ? `−${fmtMem(rss)}` : undefined,
+        group: 0,
+        title: "stop the agents not working nor waiting on you to free their memory; each resumes on Enter in its tab",
+      },
       {
         id: "close-sleeping",
         label: `Close sleeping agents${sleeping.length ? ` (${sleeping.length})` : ""}`,
         icon: <MoonIcon />,
         run: sleeping.length ? () => void closeShells(sleeping, `Close the ${sleeping.length} sleeping ${plural(sleeping.length)}${where}? ${STAY}`) : undefined,
-        group: 0,
+        group: 1,
         title: "close the shells of suspended agents and of those not resumed since launch",
       },
       {
@@ -354,7 +424,7 @@ export function TermCards(
           } ${STAY}`)
           : undefined,
         tone: "danger",
-        group: 1,
+        group: 2,
         title: "close their shells; running agents stop",
       },
     ];
@@ -398,12 +468,84 @@ export function TermCards(
     void revealTerminal(x.term, win).catch((e: Error) => setLaunchError(e.message));
   };
   const lineRepo = (x: TermSession, flat: boolean) => flat || (grouping !== "tree" && grouping !== "paths") ? repoOf(x) : null;
+  // under an agent: who takes its work over once its handoff is written, or why that failed (a click dismisses it)
+  // `x`'s work handed to `to`: its document written, the new shell started, then `x` exited
+  const startHandoff = (x: TermSession, to: Handoff["to"]) => {
+    const t = terms[x.term];
+    const shell = { cwd: t?.cwd, card: t?.card ?? null, project: t?.project ?? null, title: handoffTitle(sessionLabel(x)) };
+    // shown only if you are still on the agent handing off, not wherever you went meanwhile
+    const open = (opts: Parameters<typeof openTerminal>[0]) =>
+      openTerminal(opts, null, win).then((info) => {
+        if (shownTerm.current === x.term) onSelectTerm(info.id, info.title);
+        return info;
+      });
+    void handoffAgent({ term: x.term, agent: x.agent, label: sessionLabel(x) }, to, shell, open);
+  };
+  const reveal = (term: string, title: string) => {
+    onSelectTerm(term, title);
+    void revealTerminal(term, win).catch((e: Error) => setLaunchError(e.message));
+  };
+  // under an agent: its handoff writing (or waiting on you), starting, done (a click shows who took over), or failed
+  const handoffRow = (x: TermSession, h: Handoff, waiting: boolean) => {
+    const done = h.state === "done";
+    const failed = h.state === "failed";
+    const text = failed
+      ? h.error
+      : done
+      ? "Handed off"
+      : h.state === "starting"
+      ? "Starting…"
+      : waiting
+      ? "Needs you"
+      : "Writing…";
+    const act = (label: string, glyph: string, run: () => void) => (
+      <button
+        type="button"
+        title={label}
+        aria-label={label}
+        onClick={(e) => (e.stopPropagation(), run())}
+        className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10.5px] text-ink-faint hover:bg-hover hover:text-ink"
+      >
+        {glyph}
+      </button>
+    );
+    return (
+      <div
+        key={`handoff:${x.term}`}
+        id={`term-handoff-${x.term}`}
+        role="button"
+        tabIndex={0}
+        onClick={() => done && h.target ? reveal(h.target, handoffTitle(sessionLabel(x))) : reveal(x.term, sessionLabel(x))}
+        title={done
+          ? `${h.to.label} took this work over${h.error ? `; ${h.error}` : ""}. Click to show it`
+          : failed
+          ? `${h.error}. Click to show this agent`
+          : `${h.to.label} starts on its handoff document in a new shell, then this agent exits. Click to watch it write`}
+        className="group/handoff ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
+      >
+        <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
+        <ForkState state={failed ? "failed" : done ? "done" : waiting ? "waiting" : "running"} />
+        <AccountDot dir={h.to.account}><AgentIcon a={{ harness: h.to.agentProvider ?? h.to.command, icon: null }} /></AccountDot>
+        <span className={`min-w-0 flex-1 truncate ${failed ? "text-blocked" : waiting && !done ? "text-wait" : ""}`}>{text}</span>
+        {!done && !failed && (
+          <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">
+            <Elapsed since={h.since} state="working" />
+          </span>
+        )}
+        {failed && act(h.prompt ? `Start ${h.to.label} again on the document already written` : "Try again", "↻", () => startHandoff(x, h.to))}
+        <span className={`flex ${!done && !failed ? "opacity-0 group-hover/handoff:opacity-100" : ""}`}>
+          {act(done || failed ? "Dismiss" : "Stop waiting: nothing starts when the document is written", "✕", () => dismissHandoff(x.term))}
+        </span>
+      </div>
+    );
+  };
   // one agent running in a Trame shell
   const agentRow = (x: TermSession, flat = false) => {
     if (isRun(x.term)) return runRow(x, flat);
     const key = `term:${x.term}:${x.id}`;
     const l = liveOf(x);
     const fu = followUps(x);
+    const fork = forkCommand(x);
     const waiting = isWaiting(x);
     const working = !waiting && (l?.state === "working" || x.busy);
     return (
@@ -412,9 +554,12 @@ export function TermCards(
         draggable
         dragPreview={sessionLabel(x)}
         onDragStart={() => setTermDrag({ kind: "term", id: x.term })}
-        onDragEnd={() => setTermDrag(null)}
+        onDragEnd={(e) => {
+          setTermDrag(null);
+          if (droppedOutside(e)) handOff(x.term, win);
+        }}
         className={`group/row relative ${waiting ? "rounded-md bg-wait/[0.14]" : working ? TINT_BG[tint] : ""}`}
-        title="right-click: pin, fork, stop, link to a card, close"
+        title={`drag onto another project to move it · right-click: pin,${fork ? " fork," : ""} hand off, stop, link to a card, close`}
         onContextMenu={(e) => {
           e.preventDefault();
           setMenuAt({ x: e.clientX, y: e.clientY });
@@ -426,7 +571,15 @@ export function TermCards(
             <RestartAgy term={x.term} done={() => (setMenu(null), setRestartFor(null))} />
           </Popover>
         )}
-        {menu === key && restartFor !== key && (
+        {menu === key && handoffFor === key && (
+          <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => (setMenu(null), setHandoffFor(null))} className="w-60 p-1">
+            <HandoffTo
+              done={() => (setMenu(null), setHandoffFor(null))}
+              onPick={(to) => startHandoff(x, to)}
+            />
+          </Popover>
+        )}
+        {menu === key && restartFor !== key && handoffFor !== key && (
           <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
             <AgentMenu
               x={x}
@@ -436,33 +589,49 @@ export function TermCards(
               done={() => setMenu(null)}
               onPin={(kind) => pin(x, kind)}
               onLink={() => setLinkFor(x.term)}
-              onFork={x.agent === "claude"
+              onFork={fork
                 ? () => {
                   const t = terms[x.term];
-                  void launch({
-                    cwd: t?.cwd,
+                  // in the folder the shell is in now: the agent may have been started after a cd
+                  void liveCwd(x.term).then((cwd) => launch({
+                    cwd: cwd ?? t?.cwd,
                     card: t?.card ?? null,
                     project: t?.project ?? null,
                     title: `${sessionLabel(x)} (fork)`,
-                    command: claudeFork(x.id, x.account),
-                  });
+                    command: fork,
+                  }));
                 }
                 : undefined}
-              onAgentView={!popout && x.agent === "claude"
+              onHandoff={["writing", "starting"].includes(handoffs[x.term]?.state ?? "") ? undefined : () => (setMenu(key), setHandoffFor(key))}
+              onAgentView={!popout && x.agent === "claude" && !x.job
                 ? () => terminalToRun(x.term).then((r) => onSelectAgent(r.id), (e: Error) => setLaunchError(e.message))
                 : undefined}
               onStop={() => void interruptTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
               onSuspend={() => void suspendTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
               onResume={() => void resumeTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
-              onRestart={x.agent === "agy" ? () => (setMenu(key), setRestartFor(key)) : undefined}
+              onRestart={x.job ? undefined : () => void restartTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
+              onRestartWith={x.agent === "agy" ? () => (setMenu(key), setRestartFor(key)) : undefined}
+              onArchive={archiveSource(x.agent) && UUID_RE.test(x.id) ? () => void closeAndArchiveShell(x) : undefined}
               onClose={() => void closeShell(x.term)}
             />
           </Popover>
         )}
         {row(key, selectedTerm === x.term, () => showSession(x), (
           <AgentLine l={l} x={x} fu={fu} repo={lineRepo(x, flat)} unseen={unseen.has(x.term)}
-            tail={<span className="w-4 shrink-0" />} />
+            tail={
+              <>
+                {handoffFrom[x.term] && (
+                  <span className="flex shrink-0 flex-row items-center gap-0.5 text-[10.5px] text-ink-faint" title={`handed off from ${handoffFrom[x.term].label}`}>
+                    from <AgentIcon a={{ harness: handoffFrom[x.term].agent, icon: null }} size={11} />
+                  </span>
+                )}
+                {/* room for the pin button */}
+                <span className="w-4 shrink-0" />
+              </>
+            } />
         ))}
+        {onSelectRelay && <RelayPeers graph={relay} links={links} term={x.term} session={x.id} onOpen={onSelectRelay} />}
+        {handoffs[x.term] && handoffRow(x, handoffs[x.term], waiting)}
         {(runs.get(x.id)?.forks ?? []).map((f) => forkRow(f, x))}
         {ownWorkers(x, runs.get(x.id)?.advices).map((w) => workerRow(w, x))}
         {(runs.get(x.id)?.subs ?? []).map((a) => subRow(a, x))}
@@ -483,7 +652,11 @@ export function TermCards(
     );
   };
   // a child row's hover target, measured so the card can sit beside it
-  const childRow = hover.row;
+  // a right-click opens its own menu, if any: never the menu of the agent it is listed under
+  const childRow = (key: string, menu?: ReturnType<typeof openMenu>) => ({
+    ...hover.row(key),
+    onContextMenu: (e: React.MouseEvent) => (e.preventDefault(), e.stopPropagation(), menu?.(e)),
+  });
   // an agent view run, among the agents: a click opens it there, its menu continues it in a terminal
   const runRow = (x: ListedSession, flat: boolean) => {
     const id = x.term.slice(RUN.length);
@@ -491,6 +664,8 @@ export function TermCards(
     const failed = x.failed;
     const waiting = !failed && isWaiting(x);
     const working = x.busy || waiting;
+    const viewMark = <span className="shrink-0 text-ink-faint" title="runs in the agent view"><AgentViewIcon size={11} /></span>;
+    const moved = moveLabel(viewRuns.find((r) => r.id === id)?.move);
     const toTerminal = () =>
       runToTerminal(id).then((r) => {
         onSelectTerm(r.term, sessionLabel(x));
@@ -507,6 +682,23 @@ export function TermCards(
         group: 0,
         title: working ? "let it finish first" : "stop this run and resume the same conversation in a Trame shell",
       },
+      // a conversation that moved is still in use there
+      ...(!moved && archiveSource(x.agent) && UUID_RE.test(x.id)
+        ? [{
+          id: "archive",
+          label: "Close & archive",
+          icon: <ArchiveIcon />,
+          run: () => {
+            const source = archiveSource(x.agent)!;
+            void deleteRun(id)
+              .then(() => archiveSession({ claudeId: x.id, source }, true))
+              .catch((e: Error) => setLaunchError(e.message));
+          },
+          tone: "danger" as const,
+          group: 1,
+          title: "stop the run and archive its conversation (leaves Recent; still in All sessions)",
+        }]
+        : []),
       {
         id: "close",
         label: "Close run",
@@ -525,9 +717,15 @@ export function TermCards(
             <ActionMenu head={{ label: `Agent view · ${failed ? "failed" : waiting ? "needs you" : working ? "working" : "idle"}` }} items={items} done={() => setMenu(null)} />
           </Popover>
         )}
-        {row(key, agentRun === id, () => showSession(x), (
-          <AgentLine l={liveOf(x)} x={x} repo={lineRepo(x, flat)}
-            tail={<span className="shrink-0 text-ink-faint" title="runs in the agent view"><AgentViewIcon size={11} /></span>} />
+        {row(key, agentRun === id, () => showSession(x), moved
+          ? (
+            <>
+              <AgentHeading title={sessionLabel(x)} harness={x.agent} account={x.account} tail={viewMark} />
+              <span className="w-full truncate pl-5 pt-0.5 text-[11px] text-ink-muted">{moved}</span>
+            </>
+          )
+          : (
+          <AgentLine l={liveOf(x)} x={x} repo={lineRepo(x, flat)} tail={viewMark} />
         ))}
       </div>
     );
@@ -536,42 +734,57 @@ export function TermCards(
   const forkRow = (f: ForkRun, x: TermSession) => {
     const t = terms[x.term];
     const label = f.intent || f.name || f.job;
-    const shell = f.term ? shellSessions.find((s) => s.term === f.term) : undefined;
+    const shell = f.term ? shellSessions.find((s) => s.term === f.term && !s.asleep) : undefined;
     const state = shell
       ? isWaiting(shell) ? "waiting" : shell.busy || liveOf(shell)?.state === "working" ? "running" : "idle"
       : f.state === "blocked" ? "waiting" : f.state ?? "running";
     const key = `fork:${f.job}`;
     cards.set(key, () => <ForkCard f={f} parent={sessionLabel(x)} label={label} state={<ForkState state={state} />} pinned={hover.pinned} />);
+    const open = async () => {
+      // select the shell, so the dock shows it; a second click goes back to the same one
+      const term = f.term ?? attached.get(f.job);
+      if (term && terms[term] && !terms[term].exited) {
+        onSelectTerm(term, label);
+        return void revealTerminal(term, win);
+      }
+      const info = await launch({
+        cwd: f.cwd ?? t?.cwd,
+        card: t?.card ?? null,
+        project: t?.project ?? null,
+        title: label,
+        command: `${claudeEnv(f.account)}claude attach ${f.job}`,
+      });
+      if (info) attached.set(f.job, info.id);
+    };
+    const items: ActionItem[] = [
+      { id: "open", label: f.term ? "Show" : "Open in a terminal", icon: <TerminalIcon />, combo: { key: "enter", label: "↵" }, run: () => void open(), group: 0 },
+      {
+        id: "archive", label: "Close & archive", icon: <ArchiveIcon />, combo: { key: "a", shift: true, label: "⇧A" }, run: () => void endFork(f, true),
+        tone: "danger", group: 1, title: "stop the fork and archive its conversation (leaves Recent; still in All sessions)",
+      },
+      { id: "close", label: "Close fork", icon: <CloseIcon />, combo: { key: "w", mod: true, label: `${MOD}W` }, run: () => void endFork(f, false), tone: "danger", group: 1 },
+    ];
     return (
-      <button
-        key={key}
-        type="button"
-        {...childRow(key)}
-        onClick={async () => {
-          // select the shell, so the dock shows it; a second click goes back to the same one
-          const open = f.term ?? attached.get(f.job);
-          if (open && terms[open] && !terms[open].exited) {
-            onSelectTerm(open, label);
-            return void revealTerminal(open, win);
-          }
-          const info = await launch({
-            cwd: f.cwd ?? t?.cwd,
-            card: t?.card ?? null,
-            project: t?.project ?? null,
-            title: label,
-            command: `${claudeEnv(f.account)}claude attach ${f.job}`,
-          });
-          if (info) attached.set(f.job, info.id);
-        }}
-        className="ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
-      >
-        <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
-        <ForkState state={state} />
-        <AccountDot dir={f.account}><AgentIcon a={{ harness: x.agent, icon: null }} /></AccountDot>
-        <span className="min-w-0 flex-1 truncate">{label}</span>
-        <span className="shrink-0 text-[10.5px] text-ink-faint">fork</span>
-        <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">{f.updated_at && <TermAge since={Date.parse(f.updated_at)} />}</span>
-      </button>
+      <div key={key} className="flex flex-col">
+        {menu === key && (
+          <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
+            <ActionMenu head={{ label: `Fork · ${state}` }} items={items} done={() => setMenu(null)} />
+          </Popover>
+        )}
+        <button
+          type="button"
+          {...childRow(key, openMenu(key))}
+          onClick={() => void open()}
+          className="ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
+        >
+          <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
+          <ForkState state={state} />
+          <AccountDot dir={f.account}><AgentIcon a={{ harness: x.agent, icon: null }} /></AccountDot>
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          <span className="shrink-0 text-[10.5px] text-ink-faint">fork</span>
+          <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">{f.updated_at && <TermAge since={Date.parse(f.updated_at)} />}</span>
+        </button>
+      </div>
     );
   };
   // a headless agent `x` started (`codex exec` from a script): the folder it works in, its model; it runs until it exits
@@ -609,7 +822,9 @@ export function TermCards(
         <ForkState state={a.done ? "done" : "running"} />
         <AccountDot dir={x.account}><AgentIcon a={{ harness: x.agent, icon: null }} /></AccountDot>
         <span className="min-w-0 flex-1 truncate">{a.description ?? a.kind ?? "subagent"}</span>
-        {a.model && <span className="shrink-0 font-mono text-[10px] text-ink-faint/70">{a.model}</span>}
+        {a.kind === "fork"
+          ? <span className="shrink-0 text-[10.5px] text-ink-faint">fork</span>
+          : a.model && <span className="shrink-0 font-mono text-[10px] text-ink-faint/70">{a.model}</span>}
         <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">{since && <TermAge since={since} />}</span>
       </div>
     );
@@ -674,10 +889,17 @@ export function TermCards(
     const card = a.card && cardOf.has(a.card) ? a.card : null;
     return (
       <div key={`remote:${device}:${a.id}`} className={waiting ? "rounded-md bg-wait/[0.14]" : ""}>
-        {row(`remote:${device}:${a.id}`, !!card && selected === card, () => card && onSelect(card), (
+        {/* an agent view run opens its conversation, through the hub; a shell agent its card */}
+        {row(`remote:${device}:${a.id}`, a.kind === "run" ? agentRun === `${device}/${a.id}` : !!card && selected === card,
+          () => a.kind === "run" ? onSelectAgent(`${device}/${a.id}`) : card && onSelect(card), (
           <>
             <AgentHeading title={a.name ?? (card && cardOf.get(card)?.title) ?? a.title ?? a.id} harness={a.agent ?? "remote"}
-              tail={<PresenceDot state={waiting ? "waiting" : a.busy ? "working" : "off"} />} />
+              tail={
+                <>
+                  {a.kind === "run" && <span className="shrink-0 text-ink-faint" title="runs in the agent view"><AgentViewIcon size={11} /></span>}
+                  <PresenceDot state={waiting ? "waiting" : a.busy ? "working" : "off"} />
+                </>
+              } />
             <span className={`w-full pl-5 text-[11px] ${waiting ? "line-clamp-2 text-wait" : "truncate text-ink-muted"}`} title={a.waiting}>
               {waiting ? a.waiting : a.asleep ? "not resumed" : a.busy ? "working" : a.done ? "✓ done" : "idle"}
             </span>
@@ -694,7 +916,10 @@ export function TermCards(
       draggable
       dragPreview={t.title}
       onDragStart={() => setTermDrag({ kind: "term", id: t.id })}
-      onDragEnd={() => setTermDrag(null)}
+      onDragEnd={(e) => {
+        setTermDrag(null);
+        if (droppedOutside(e)) handOff(t.id, win);
+      }}
       className={t.exited ? "opacity-50 hover:opacity-100" : ""}
       title="right-click: link to a card, close"
       onContextMenu={(e) => {
@@ -745,8 +970,9 @@ export function TermCards(
     const t = terms[x.term];
     const card = t?.card ? cardOf.get(t.card) : null;
     const l = liveOf(x);
+    const now = activity(x, l, unseen.has(x.term));
     return {
-      ...activity(x, l, unseen.has(x.term)),
+      ...now, detail: now.state === "asleep" && x.suspended ? "Suspended" : now.detail,
       key: x.term, title: sessionLabel(x), harness: x.agent, icon: l?.a.icon, account: x.account,
       location: location(projectOf(x), repoOf(x)), model: l?.a.model ?? x.model,
       keywords: [card?.title, card?.branch, storyOf(x)?.title, t?.cwd, t?.title, x.id],
@@ -770,7 +996,8 @@ export function TermCards(
       key: `remote:${d.device}:${a.id}`, title: a.name ?? card?.title ?? a.title ?? a.id, harness: a.agent ?? "remote",
       location: location(remoteProject(a), repoName(card?.repo_path ?? null), d.label),
       state: a.waiting ? "waiting" : a.busy ? "working" : a.asleep ? "asleep" : a.done ? "done" : "idle", detail: a.waiting,
-      keywords: [card?.title, card?.branch, a.title], selected: selected === card?.id, open: card ? () => onSelect(card.id) : undefined,
+      keywords: [card?.title, card?.branch, a.title], selected: a.kind === "run" ? agentRun === `${d.device}/${a.id}` : !!card && selected === card.id,
+      open: a.kind === "run" ? () => onSelectAgent(`${d.device}/${a.id}`) : card ? () => onSelect(card.id) : undefined,
     });
   }
   // the sliders menu's picture of the list: the first agents (else a sample) as `g` and `space` lay them out
@@ -878,12 +1105,35 @@ export function TermCards(
         <button
           type="button"
           onClick={() => void closeShells(xs.map((x) => x.term))}
-          title="close these agents: Claude conversations stay in Recent"
+          title="close these agents: conversations stay in Recent"
           className="shrink-0 rounded px-1 text-[11px] text-ink-faint opacity-0 hover:bg-active-row hover:text-ink focus-visible:opacity-100 group-hover/older:opacity-100"
         >
           Close all
         </button>
       </div>
+    );
+  };
+
+  // the end of a section: its older agents under their fold, then the suspended ones apart (an old one only once opened)
+  const sectionEnd = (key: string, xs: TermSession[]) => {
+    const open = olderOpen.has(key);
+    const olds = xs.filter(older);
+    const ended = xs.filter((x) => open ? !inPlace(x) : x.suspended && !older(x)).sort((a, b) => seen(b) - seen(a));
+    const rest = ended.filter((x) => !x.suspended), suspended = ended.filter((x) => x.suspended);
+    return (
+      <>
+        {olds.length > 0 && olderRow(key, olds)}
+        {rest.map((x) => agentRow(x, grouping !== "paths"))}
+        {suspended.length > 0 && (
+          <div className="mt-1.5 flex flex-row items-center gap-1.5 pl-2 pr-1 text-[10.5px] tracking-[0.6px] text-ink-faint">
+            <MoonIcon size={10} />
+            <span>SUSPENDED</span>
+            <span className="h-px flex-1 bg-line" />
+            <span className="tabular-nums">{suspended.length}</span>
+          </div>
+        )}
+        {suspended.map((x) => agentRow(x, grouping !== "paths"))}
+      </>
     );
   };
 
@@ -981,6 +1231,7 @@ export function TermCards(
           No agent running. Start one with + above (Ctrl+T), or resume one below.
         </span>
       )}
+      {onSelectRelay && <RelayAwaiting graph={relay} links={links} active={!!relayShown} onOpen={onSelectRelay} />}
       {pins.length > 0 && (
         <div className={`flex flex-col ${gap}`} aria-label="Pinned">
           <div className={`flex flex-row items-center gap-1.5 px-2 pb-1 ${SECTION_LABEL}`}>
@@ -992,7 +1243,19 @@ export function TermCards(
         </div>
       )}
       {sections.map(({ key, project, repo, story, xs }) => (
-        <div key={key} className={`flex flex-col ${gap}`}>
+        <div
+          key={key}
+          className={`flex flex-col ${gap} rounded-md${canDrop(project) && dropOn === key ? " bg-copper/10 ring-1 ring-copper/40" : ""}`}
+          onDragEnter={canDrop(project) ? () => setDropOn(key) : undefined}
+          onDragLeave={canDrop(project) ? () => setDropOn(null) : undefined}
+          onDragOver={canDrop(project) ? (e) => (e.preventDefault(), dropOn !== key && setDropOn(key)) : undefined}
+          onDrop={canDrop(project) ? (e) => {
+            e.preventDefault();
+            setDropOn(null);
+            setTermDrag(null);
+            moveTo(moving!, project);
+          } : undefined}
+        >
           {grouping !== "none" && (
             <div className={`group/head relative mb-0.5 ${GROUP_HEAD}`} onContextMenu={openMenu(`group:${key}`)}>
               {menu === `group:${key}` && (
@@ -1077,19 +1340,31 @@ export function TermCards(
             <PoppedLink n={windowed(project)} onShow={() => showGroupPopout(project)} title="show the window holding this project's agents" />
           )}
           {!folded.has(gkey(key)) && !poppedHere(project) && (grouping === "tree"
-            ? byRepo(xs.filter((x) => !older(x))).map(([r, rs]) =>
-              r === null ? rs.map((x) => agentRow(x)) : (
-                <div key={r} className={`flex flex-col ${gap}`}>
-                  <div className="flex flex-row items-center gap-1.5 px-2 pt-0.5 text-[11.5px] text-ink-faint" title={`agents in ${r}`}>
-                    <FolderIcon size={12} />
-                    <span className="min-w-0 flex-1 truncate">{r}</span>
+            ? byRepo(xs.filter(inPlace)).map(([r, rs]) =>
+              r === null ? rs.map((x) => agentRow(x)) : (() => {
+                const fold = gkey(`${key}~${r}`);
+                return (
+                  <div key={r} className={`flex flex-col ${gap}`}>
+                    <button
+                      type="button"
+                      id={`term-repo:${key ?? ""}~${r}`}
+                      className="group/fold flex flex-row items-center gap-1.5 px-2 pt-0.5 text-left text-[11.5px] text-ink-faint hover:text-ink-soft"
+                      aria-expanded={!folded.has(fold)}
+                      title={`${folded.has(fold) ? "show" : "fold"} the agents in ${r}`}
+                      onClick={() => flip(folded, setFolded, fold)}
+                    >
+                      <FolderIcon size={12} />
+                      <span className="min-w-0 truncate">{r}</span>
+                      <FoldMark folded={folded.has(fold)} />
+                      {folded.has(fold) && <span className="ml-auto pr-1 tabular-nums">{rs.length}</span>}
+                    </button>
+                    {!folded.has(fold) && <div className={`ml-[13px] flex flex-col ${gap} border-l border-line pl-1`}>{rs.map((x) => agentRow(x))}</div>}
                   </div>
-                  <div className={`ml-[13px] flex flex-col ${gap} border-l border-line pl-1`}>{rs.map((x) => agentRow(x))}</div>
-                </div>
-              )
+                );
+              })()
             )
             : grouping === "storytree"
-            ? byStory(xs.filter((x) => !older(x))).map(([id, rs]) => {
+            ? byStory(xs.filter(inPlace)).map(([id, rs]) => {
               const page = id ? pageOf.get(id) : undefined;
               const fold = gkey(`${key}~${id ?? ""}`);
               return (
@@ -1110,15 +1385,8 @@ export function TermCards(
                 </div>
               );
             })
-            : xs.filter((x) => !older(x)).map((x) => agentRow(x)))}
-          {/* the older ones in one list, newest first, each with its repo */}
-          {!folded.has(gkey(key)) && !poppedHere(project) && xs.some(older) && (
-            <>
-              {olderRow(key, xs.filter(older))}
-              {olderOpen.has(key) &&
-                xs.filter(older).sort((a, b) => seen(b) - seen(a)).map((x) => agentRow(x, grouping !== "paths"))}
-            </>
-          )}
+            : xs.filter(inPlace).map((x) => agentRow(x)))}
+          {!folded.has(gkey(key)) && !poppedHere(project) && sectionEnd(key, xs)}
         </div>
       ))}
       {outside.length > 0 && (
@@ -1225,60 +1493,6 @@ export function TermCards(
 
 const runInfo = (r: RunSummary): TermInfo => ({ id: `${RUN}${r.id}`, title: r.cwd.split("/").pop() || r.cwd, cwd: r.cwd, card: null, project: null, exited: false });
 
-const FLEET_POLL_MS = 5_000;
-type RemoteAgent = {
-  id: string;
-  agent?: string;
-  name?: string;
-  title?: string;
-  waiting?: string;
-  card?: string;
-  project?: string;
-  busy?: boolean;
-  done?: boolean;
-  asleep?: boolean;
-};
-type Device = { device: string; label: string; kind?: "laptop" | "desktop" | "server"; at: number; agents: RemoteAgent[] };
-let fleetUnavailable = false;
-async function termFleet(): Promise<Device[] | null> {
-  if (fleetUnavailable) return null;
-  const response = await fetch("/api/fleet");
-  if (response.status === 404) {
-    // The pinned backend predates the fleet route.
-    fleetUnavailable = true;
-    return null;
-  }
-  if (!response.ok) throw new Error(`fleet: ${response.status}`);
-  const devices: unknown = await response.json();
-  return Array.isArray(devices) ? devices : [];
-}
-
-function usePolledItems<T>(load: () => Promise<T[] | null>, interval: number, enabled = true) {
-  const [items, setItems] = useState<T[]>([]);
-  useEffect(() => {
-    if (!enabled) {
-      setItems((previous) => previous.length ? [] : previous);
-      return;
-    }
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      try {
-        const next = await load();
-        if (next === null) return;
-        if (active) {
-          const key = JSON.stringify(next);
-          setItems((previous) => JSON.stringify(previous) === key ? previous : next);
-        }
-      } catch { /* Keep the previous list until the next poll. */ }
-      if (active) timer = setTimeout(poll, interval);
-    };
-    void poll();
-    return () => { active = false; clearTimeout(timer); };
-  }, [load, interval, enabled]);
-  return items;
-}
-
 // the shell each fork was attached in from here, by job
 const attached = new Map<string, string>();
 // /advices advisor names → the CLI that runs them (collect.py: glm via pi, neon and gemini via agy)
@@ -1332,7 +1546,7 @@ const STATE_LABEL: Record<MenuState, string> = { idle: "Idle", working: "Working
 const STATE_DOT: Record<MenuState, string> = { idle: "bg-ink-faint", working: "bg-live", waiting: "bg-wait", suspended: "border border-dashed border-ink-faint", asleep: "border border-dashed border-ink-faint" };
 
 // an agent row's right-click menu: its state and memory, then workspace, conversation and process actions
-export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onAgentView, onStop, onSuspend, onResume, onRestart, onClose, keys }: {
+export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onHandoff, onAgentView, onStop, onSuspend, onResume, onRestart, onRestartWith, onArchive, onClose, keys }: {
   x: Pick<TermSession, "rss">;
   state: MenuState;
   since: string | null;
@@ -1341,11 +1555,14 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
   onPin: (kind: "top" | "section") => void;
   onLink: () => void;
   onFork?: () => void;
+  onHandoff?: () => void; // pick the agent that takes this work over
   onAgentView?: () => void;
   onStop: () => void;
   onSuspend: () => void;
   onResume: () => void;
-  onRestart?: () => void; // Gemini: pick its flags, then stop it and start it again
+  onRestart?: () => void; // stop it and start it again on the same conversation
+  onRestartWith?: () => void; // Gemini: pick its flags, then stop it and start it again
+  onArchive?: () => void;
   onClose: () => void;
   keys?: boolean;
 }) {
@@ -1359,6 +1576,20 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
     { id: "link", label: "Link to card…", icon: <LinkIcon />, combo: { key: "l", label: "L" }, run: onLink, group: 0 },
     ...(onFork
       ? [{ id: "fork", label: "Fork", icon: <ForkIcon />, combo: { key: "f", shift: true, label: "⇧F" }, run: onFork, group: 1, title: "a new agent in a new shell that starts from this conversation" }]
+      : []),
+    ...(onHandoff && !asleep
+      ? [{
+        id: "handoff",
+        label: "Hand off to…",
+        icon: <HandoffIcon />,
+        combo: { key: "h", label: "H" },
+        run: state === "idle" ? onHandoff : undefined,
+        pill: state === "working" ? { text: "Working", tone: "live" as const } : state === "waiting" ? { text: "Needs you", tone: "wait" as const } : undefined,
+        group: 1,
+        title: state === "idle"
+          ? "it writes a handoff document, another agent (Codex, Gemini, Pi…) starts on it in a new shell, then this one exits with its own /exit"
+          : "let it finish first",
+      }]
       : []),
     ...(onAgentView && !asleep
       ? [{
@@ -1395,7 +1626,22 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
           : "stop the agent to free its memory; opening the tab or typing in it resumes the same conversation",
       },
     ...(onRestart && !asleep
-      ? [{ id: "restart", label: "Restart with…", icon: <RestartIcon />, combo: { key: "r", label: "R" }, run: onRestart, group: 2, title: "stop it, even mid-turn, and start it again on this conversation: sandbox, skip permissions" }]
+      ? [{ id: "restart", label: "Restart", icon: <RestartIcon />, combo: { key: "r", label: "R" }, run: onRestart, group: 2, title: "exit it, even mid-turn, and resume this conversation in the same shell" }]
+      : []),
+    ...(onRestartWith && !asleep
+      ? [{ id: "restart-with", label: "Restart with…", icon: <RestartIcon />, combo: { key: "r", shift: true, label: "⇧R" }, run: onRestartWith, group: 2, title: "stop it, even mid-turn, and start it again on this conversation: sandbox, skip permissions" }]
+      : []),
+    ...(onArchive
+      ? [{
+        id: "archive",
+        label: "Close & archive",
+        icon: <ArchiveIcon />,
+        combo: { key: "a", shift: true, label: "⇧A" },
+        run: onArchive,
+        tone: "danger" as const,
+        group: 2,
+        title: "close the shell and archive this conversation (leaves Recent; still in All sessions)",
+      }]
       : []),
     { id: "close", label: "Close shell", icon: <CloseIcon />, combo: { key: "w", mod: true, label: `${MOD}W` }, run: onClose, tone: "danger", group: 2 },
   ];
@@ -1473,7 +1719,7 @@ export function LeftOverMenu({ xs, done, onSuspend, onResume, keys }: {
           run: awake.length ? () => onSuspend(awake.map((x) => x.term)) : undefined,
           saves: rss > 0 ? `−${fmtMem(rss)}` : undefined,
           group: 0,
-          title: "stop every idle left-over agent to free its memory; each resumes when its tab is opened",
+          title: "stop every idle left-over agent to free its memory; each resumes on Enter in its tab",
         },
         {
           id: "resume",
@@ -1489,7 +1735,7 @@ export function LeftOverMenu({ xs, done, onSuspend, onResume, keys }: {
 }
 
 const asleepTitle = (x: TermSession) =>
-  x.suspended ? "suspended to free memory: opening its tab or typing in it resumes it" : "restored at launch: opening its tab resumes it";
+  x.suspended ? "suspended to free memory: press Enter in its tab, or Resume, to wake it" : "restored at launch: press Enter in its tab, or Resume, to wake it";
 const asleepLabel = (x: TermSession) =>
   x.suspended
     ? <span className="flex flex-row items-center gap-1" title={asleepTitle(x)}><MoonIcon size={10} />suspended</span>
@@ -1526,6 +1772,8 @@ function AgentLine({ l, x, name, fu = [], repo, unseen = false, tail }: {
       )}
       <span className="flex w-full flex-row items-center gap-1.5 pl-5 pt-0.5 text-[11px] text-ink-muted">
         <span className="flex min-w-0 flex-1 flex-row items-center gap-1 overflow-hidden whitespace-nowrap" title={l?.a.model ?? x?.model ?? undefined}>
+          {/* the state stays whole: the folder and model give way first */}
+          <span className="flex shrink-0 flex-row items-center">
           {state === "failed" ? <span className="text-blocked">failed</span>
             : waiting ? <span className="text-wait">needs you</span>
             : state === "finished" ? <span className="text-copper">new reply</span>
@@ -1549,6 +1797,7 @@ function AgentLine({ l, x, name, fu = [], repo, unseen = false, tail }: {
               </span>
             )
             : "idle"}
+          </span>
           {(model || repo) && <span className="min-w-0 truncate">· {[repo, model].filter(Boolean).join(" · ")}</span>}
         </span>
         <span className="shrink-0 font-mono text-[10px] tabular-nums">
@@ -1560,13 +1809,13 @@ function AgentLine({ l, x, name, fu = [], repo, unseen = false, tail }: {
 }
 
 // how long ago, coarse: 4m, 2h, 3d
-const age = (since: number) => {
+export const age = (since: number) => {
   const m = Math.max(1, Math.round((Date.now() - since) / 60_000));
   return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
 };
 
 // `age`, kept current while shown
-function TermAge({ since }: { since: number }) {
+export function TermAge({ since }: { since: number }) {
   const minutes = Math.max(1, Math.round((Date.now() - since) / 60_000));
   const bucket = minutes < 60 ? 1 : minutes < 1440 ? 60 : 1440;
   useRefreshAt(since + ((Math.floor(minutes / bucket) + 1) * bucket - 0.5) * 60_000);

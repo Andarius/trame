@@ -1,6 +1,10 @@
 tramecli bot — the bots of the running Trame app
 
   tramecli bot list [--json]            the bots: id, name, agent, whether Slack is connected
+  tramecli bot export <bot> [file] [--url <base>]
+                                      export one bot (config, avatar, workspace; no secrets)
+  tramecli bot import [file] [--bot <name>] [--dry-run] [--replace] [--url <base>]
+                                      import bot(s) from a JSON bundle (or stdin)
   tramecli bot slack <bot> [--team <T…> | --app <A…>] [--allow <U…,U…> | --anyone]
                                       give the bot its own Slack app, from the terminal
 

@@ -139,6 +139,28 @@ async fn fixture(
             json!({"ok":true,"result":{}})
         }
         ("POST", "/api/presence") => json!({"ok":true}),
+        ("POST", "/api/archive-session") => {
+            if body["id"] == "44444444-4444-4444-8444-444444444444" && body["force"] != true {
+                return (
+                    StatusCode::CONFLICT,
+                    HeaderMap::new(),
+                    Body::from(
+                        json!({
+                            "error": "linked card is not done",
+                            "open_cards": [{"id": "card-1", "title": "Open task", "status": "active"}]
+                        })
+                        .to_string(),
+                    ),
+                );
+            }
+            json!({
+                "id": body["id"],
+                "source": body["source"].as_str().unwrap_or("claude"),
+                "archived": body["restore"] != true,
+                "closed": usize::from(body["self"] != true && body["restore"] != true),
+                "closing_on_idle": usize::from(body["self"] == true && body["restore"] != true)
+            })
+        }
         ("GET", "/api/comments/inbox") => {
             state.inbox_polls += 1;
             if query.contains("mode=all") && state.inbox_polls < 2 && !state.watch_quiet {
@@ -237,7 +259,10 @@ impl Scratch {
             .env_remove("TELEGRAM_CHAT_ID")
             .env_remove("TRAME_OFFLINE")
             .env_remove("CODEX_THREAD_ID")
-            .env_remove("CLAUDE_CODE_SESSION_ID");
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+            .env_remove("ANTIGRAVITY_LS_ADDRESS")
+            .env_remove("ANTIGRAVITY_CSRF_TOKEN");
         cmd
     }
 }
@@ -245,6 +270,79 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[tokio::test]
+async fn archive_session_reads_env_and_formats_open_card_conflict() {
+    let (base, state, server) = server().await;
+    let port = base.rsplit(':').next().unwrap().parse().unwrap();
+    let scratch = Scratch::new();
+    let self_id = "11111111-1111-4111-8111-111111111111";
+    let blocked_id = "44444444-4444-4444-8444-444444444444";
+
+    // Current session inferred from env -> self: true, defers close until idle
+    let out = scratch
+        .command(Some(port))
+        .env("ANTIGRAVITY_CONVERSATION_ID", self_id)
+        .args(["archive", "session"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&format!(
+            "ok: session {self_id} (agy) archived, will close once idle"
+        )),
+        "stdout: {stdout}"
+    );
+    {
+        let hits = &state.lock().unwrap().hits;
+        let last = hits.last().unwrap();
+        assert_eq!(last.path, "/api/archive-session");
+        assert_eq!(last.body["id"], self_id);
+        assert_eq!(last.body["source"], "agy");
+        assert_eq!(last.body["self"], true);
+    }
+
+    // Explicit another session whose linked card is still open -> non-zero exit listing card
+    let conflict = scratch
+        .command(Some(port))
+        .env("ANTIGRAVITY_CONVERSATION_ID", self_id)
+        .args(["archive", "session", blocked_id])
+        .output()
+        .await
+        .unwrap();
+    assert!(!conflict.status.success());
+    let stderr = String::from_utf8_lossy(&conflict.stderr);
+    assert!(
+        stderr.contains("card-1 [active] Open task"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("--force"), "stderr: {stderr}");
+
+    // Same session with --force succeeds and marks self: false (closes immediately)
+    let forced = scratch
+        .command(Some(port))
+        .env("ANTIGRAVITY_CONVERSATION_ID", self_id)
+        .args(["archive", "session", blocked_id, "--force", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        forced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    let res: Value = serde_json::from_slice(&forced.stdout).unwrap();
+    assert_eq!(res["archived"], true);
+    assert_eq!(res["closed"], 1);
+    assert_eq!(res["closing_on_idle"], 0);
+    server.abort();
 }
 
 #[tokio::test]
@@ -601,7 +699,7 @@ async fn hub_settings_token_is_trimmed_before_authentication() {
         post.headers.get("authorization").unwrap(),
         "Bearer test-token"
     );
-    assert_eq!(post.headers.get("x-trame-protocol").unwrap(), "12");
+    assert_eq!(post.headers.get("x-trame-protocol").unwrap(), "13");
     server.abort();
 }
 #[tokio::test]

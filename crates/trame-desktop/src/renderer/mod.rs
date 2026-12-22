@@ -6,6 +6,7 @@
 pub(crate) mod canvas;
 mod drag;
 mod files;
+mod find;
 mod focus;
 mod input;
 mod io_turn;
@@ -45,6 +46,7 @@ pub(crate) struct Host {
     webviews: crate::webview::Views,
     hovered: HashSet<Id>,
     active: HashSet<Id>,
+    click_claimed: bool,
     surfaces: HashMap<Id, Surface>,
     trace_xtest: bool,
     last_snapshot: Option<(u64, String)>,
@@ -59,6 +61,7 @@ pub(crate) struct Host {
     terminals: terminals::Mounted,
     scroll: scroll::ScrollState,
     regions: regions::Regions,
+    find: find::Find,
     // elements the regions built since the last frame mark, for `TRAME_DESKTOP_TRACE_PERF`
     region_built: std::rc::Rc<std::cell::Cell<(usize, usize)>>,
     drag: drag::DragState,
@@ -104,6 +107,7 @@ impl Host {
             styles: StyleResolver::default(),
             hovered: HashSet::new(),
             active: HashSet::default(),
+            click_claimed: false,
             surfaces: HashMap::from([(ROOT, Surface::new(cx))]),
             last_snapshot: None,
             last_dark: None,
@@ -113,6 +117,7 @@ impl Host {
             focus: Focus::default(),
             scroll: scroll::ScrollState::default(),
             regions: regions::Regions::default(),
+            find: find::Find::default(),
             region_built: std::rc::Rc::default(),
             drag: drag::DragState::default(),
             range: range::RangeState::default(),
@@ -214,6 +219,7 @@ impl Host {
                 if revision != self.engine.tree().revision {
                     let touched = self.engine.tree().touched.take();
                     self.regions.committed(self.engine.tree(), &touched, cx);
+                    self.find_committed(cx);
                     self.hovered
                         .retain(|id| self.engine.tree().nodes.contains_key(id));
                     self.active
@@ -271,6 +277,26 @@ impl Host {
     }
 }
 
+fn has_ancestor_prop(
+    tree: &Tree,
+    mut id: Id,
+    pred: impl Fn(&crate::bridge::Props) -> bool,
+) -> bool {
+    while let Some(node) = tree.nodes.get(&id) {
+        if !node.props.disabled && pred(&node.props) {
+            return true;
+        }
+        if matches!(node.kind, Kind::Portal | Kind::Window) {
+            break;
+        }
+        let Some(parent) = node.parent else {
+            break;
+        };
+        id = parent;
+    }
+    false
+}
+
 fn pointer_payload(
     position: Point<Pixels>,
     button: Option<MouseButton>,
@@ -311,6 +337,8 @@ struct Inherited {
     column_stretch: bool,
     // the computed font size, for `em` sizes below
     font_size: Option<Pixels>,
+    // the find box this text is under
+    find: Option<find::Key>,
 }
 
 struct Frame<'a> {
@@ -331,6 +359,7 @@ struct Frame<'a> {
     hidden: usize,
     hidden_depth: usize,
     regions: &'a mut regions::Regions,
+    find: &'a find::Find,
     // the regions this frame emitted, and the window map a region frame falls back to
     emitted: Vec<Id>,
     outer: Option<layers::BoundsMap>,
@@ -358,12 +387,25 @@ impl Frame<'_> {
                 if let Some(transform) = inherited.transform {
                     value = transform.apply(value);
                 }
-                let text = style::text(
-                    value.into(),
-                    inherited.tracking,
-                    inherited.overflow_wrap,
-                    inherited.clamped,
-                );
+                let found = inherited
+                    .find
+                    .map(|key| self.find.highlights(key, id, &value))
+                    .unwrap_or_default();
+                let text = if found.is_empty()
+                    || !style::plain_text(
+                        inherited.tracking,
+                        inherited.overflow_wrap,
+                        inherited.clamped,
+                    ) {
+                    style::text(
+                        value.into(),
+                        inherited.tracking,
+                        inherited.overflow_wrap,
+                        inherited.clamped,
+                    )
+                } else {
+                    find::text(value.into(), found)
+                };
                 children.push((0, text));
             } else if node.kind != Kind::Window {
                 children.push(self.element(id, inherited, cx));
@@ -423,8 +465,8 @@ impl Frame<'_> {
             && (node
                 .parent
                 .is_some_and(|p| self.tree.nodes[&p].kind == Kind::Portal)
-                || inherited.in_overlay
-                    && (inherited.ignore_pointer || props.role.as_deref() == Some("dialog")))
+                || props.role.as_deref() == Some("dialog")
+                || inherited.in_overlay && inherited.ignore_pointer)
         {
             el = el.occlude();
         }
@@ -457,8 +499,12 @@ impl Frame<'_> {
             );
         }
         if pointer && (props.on_click || props.on_double_click) {
-            let (click, double_click) = (props.on_click, props.on_double_click);
-            el = el.on_click(cx.listener(move |_, event: &gpui::ClickEvent, window, cx| {
+            el = el.on_click(cx.listener(move |host, event: &gpui::ClickEvent, _, cx| {
+                // deliver only the topmost hitbox; JS bubbles through DOM ancestors, not siblings
+                if host.click_claimed {
+                    return;
+                }
+                host.click_claimed = true;
                 let button = match event {
                     gpui::ClickEvent::Mouse(event) => Some(event.up.button),
                     // a tap is a primary click, as in a browser
@@ -469,19 +515,25 @@ impl Frame<'_> {
                 let modifiers = event.modifiers();
                 let count = event.click_count();
                 // GPUI synthesizes clicks inside mouseup dispatch; deliver mouseup first.
-                cx.defer_in(window, move |host, _, cx| {
-                    if !host.engine.tree().nodes.contains_key(&id) {
-                        return;
-                    }
-                    let mut payload = pointer_payload(position, button, modifiers);
-                    payload["detail"] = json!(count);
-                    let payload = payload.to_string();
-                    if click {
-                        host.turn(Turn::Event(id, c"onClick", &payload), cx);
-                    }
-                    if double_click && count == 2 && host.engine.tree().nodes.contains_key(&id) {
-                        host.turn(Turn::Event(id, c"onDoubleClick", &payload), cx);
-                    }
+                let entity = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = entity.update(cx, |host, cx| {
+                        host.click_claimed = false;
+                        if !host.engine.tree().nodes.contains_key(&id) {
+                            return;
+                        }
+                        let mut payload = pointer_payload(position, button, modifiers);
+                        payload["detail"] = json!(count);
+                        let payload = payload.to_string();
+                        if has_ancestor_prop(host.engine.tree(), id, |p| p.on_click) {
+                            host.turn(Turn::Event(id, c"onClick", &payload), cx);
+                        }
+                        if count == 2
+                            && has_ancestor_prop(host.engine.tree(), id, |p| p.on_double_click)
+                        {
+                            host.turn(Turn::Event(id, c"onDoubleClick", &payload), cx);
+                        }
+                    });
                 });
             }));
         }
@@ -649,6 +701,7 @@ impl Frame<'_> {
             clamped: style.clamped().unwrap_or(inherited.clamped),
             column_stretch: style.stretches_children(),
             font_size: font_size.or(inherited.font_size),
+            find: self.find.key(id).or(inherited.find),
             divider: node.children.first().map(|id| (*id, style.divider())),
             scroller: if scrolls.1 {
                 Some(id)
@@ -1050,6 +1103,7 @@ impl Host {
             hidden: 0,
             hidden_depth: 0,
             regions: &mut self.regions,
+            find: &self.find,
             emitted: Vec::new(),
             outer: None,
         };
@@ -1193,6 +1247,24 @@ impl Host {
     }
 
     /// A region's children, as its view renders them when GPUI cannot reuse the last frame's.
+    /// Renumber find matches; tell each find box its count and scroll its current match into view.
+    fn find_committed(&mut self, cx: &mut Context<Self>) {
+        let effects = self.find.committed(self.engine.tree());
+        for id in effects.scroll {
+            self.scroll.queue_into_view(id);
+        }
+        for (id, count) in effects.counts {
+            let host = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let payload = json!({ "count": count }).to_string();
+                host.update(cx, |host, cx| {
+                    host.turn(Turn::Event(id, c"onFind", &payload), cx);
+                })
+                .ok();
+            });
+        }
+    }
+
     fn render_region(
         &mut self,
         node: Id,
@@ -1237,6 +1309,7 @@ impl Host {
             hidden: 0,
             hidden_depth: 0,
             regions: &mut self.regions,
+            find: &self.find,
             emitted: Vec::new(),
             outer,
         };
@@ -1431,5 +1504,31 @@ impl Host {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_ancestor_prop;
+    use crate::bridge::Tree;
+
+    #[test]
+    fn ancestor_prop_walks_dom_and_stops_at_portal() {
+        let mut tree = Tree::default();
+        tree.commit(
+            br#"[
+                ["create",1,"div"],["setProps",1,{"onClick":true,"onDoubleClick":true}],["append",0,1],
+                ["create",2,"button"],["setProps",2,{"onClick":true}],["append",1,2],
+                ["create",3,"div"],["setProps",3,{"onClick":true,"disabled":true}],["append",0,3],
+                ["create",4,"button"],["append",3,4],
+                ["create",5,"portal"],["append",1,5],
+                ["create",6,"button"],["append",5,6]
+            ]"#,
+        )
+        .unwrap();
+        assert!(has_ancestor_prop(&tree, 2, |p| p.on_click));
+        assert!(has_ancestor_prop(&tree, 2, |p| p.on_double_click));
+        assert!(!has_ancestor_prop(&tree, 4, |p| p.on_click));
+        assert!(!has_ancestor_prop(&tree, 6, |p| p.on_click));
     }
 }

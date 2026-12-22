@@ -58,7 +58,7 @@ export function ImportClaudeModal(
     };
   }, [days, retry]);
 
-  const ignore = async (id: string, source: "claude" | "codex", ignored: boolean) => {
+  const ignore = async (id: string, source: ClaudeSession["source"], ignored: boolean) => {
     if (busy) return;
     setError("");
     setBusy(true);

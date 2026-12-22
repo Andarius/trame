@@ -10,8 +10,10 @@ use std::{
 // Each device's running agents, in memory only: the hub keeps every device's last push, a desktop the hub's answer.
 const FRESH_MS: i64 = 30_000;
 const MAX_AGENTS: usize = 50;
-const FIELDS: [(&str, usize); 8] = [
+const FIELDS: [(&str, usize); 9] = [
     ("id", 80),
+    // "run" for an Agent View run, absent for an agent in a shell
+    ("kind", 10),
     ("term", 80),
     ("agent", 20),
     ("name", 120),
@@ -21,8 +23,14 @@ const FIELDS: [(&str, usize); 8] = [
     ("project", 40),
 ];
 
-fn devices() -> &'static Mutex<BTreeMap<String, Value>> {
-    static DEVICES: OnceLock<Mutex<BTreeMap<String, Value>>> = OnceLock::new();
+/// A device's last snapshot and the user it belongs to (empty on a desktop: its list is already the user's).
+struct Entry {
+    user: String,
+    snapshot: Value,
+}
+
+fn devices() -> &'static Mutex<BTreeMap<String, Entry>> {
+    static DEVICES: OnceLock<Mutex<BTreeMap<String, Entry>>> = OnceLock::new();
     DEVICES.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
@@ -52,20 +60,23 @@ fn agent(raw: &Value) -> Option<Value> {
     Some(Value::Object(out))
 }
 
-/// The fresh snapshots of every device but `me`.
-fn others(me: &str, at: i64) -> Value {
+/// The fresh snapshots of `user`'s devices but `me`.
+fn others(me: &str, user: &str, at: i64) -> Value {
     let mut map = devices().lock().unwrap();
-    map.retain(|_, d| at - d["at"].as_i64().unwrap_or(0) <= FRESH_MS);
+    map.retain(|_, e| at - e.snapshot["at"].as_i64().unwrap_or(0) <= FRESH_MS);
     json!(
         map.iter()
-            .filter(|(k, _)| *k != me)
-            .map(|(_, d)| d.clone())
+            .filter(|(k, e)| *k != me && e.user == user)
+            .map(|(_, e)| e.snapshot.clone())
             .collect::<Vec<_>>()
     )
 }
 
-fn store(device: &str, body: &Value, at: i64) {
-    store_into(&mut devices().lock().unwrap(), device, body, at);
+/// The hub's side: store `device`'s push for `user`, answer with that user's other devices.
+pub fn push(device: &str, user: &str, body: &Value) -> Value {
+    let at = now();
+    store_into(&mut devices().lock().unwrap(), device, user, body, at);
+    others(device, user, at)
 }
 
 /// What this machine is, for its icon on the other devices: a battery makes a laptop, no display a server.
@@ -103,12 +114,12 @@ pub fn set_remote(list: &Value) {
     map.clear();
     for d in list.as_array().into_iter().flatten() {
         if let Some(device) = d["device"].as_str() {
-            store_into(&mut map, device, d, at);
+            store_into(&mut map, device, "", d, at);
         }
     }
 }
 
-fn store_into(map: &mut BTreeMap<String, Value>, device: &str, d: &Value, at: i64) {
+fn store_into(map: &mut BTreeMap<String, Entry>, device: &str, user: &str, d: &Value, at: i64) {
     let label = d["label"]
         .as_str()
         .unwrap_or(device)
@@ -119,6 +130,8 @@ fn store_into(map: &mut BTreeMap<String, Value>, device: &str, d: &Value, at: i6
         .as_str()
         .filter(|k| matches!(*k, "laptop" | "desktop" | "server"))
         .unwrap_or("desktop");
+    // what this device lets the user's others do with its runs
+    let control = crate::remote::mode(&d["control"]);
     let agents = d["agents"]
         .as_array()
         .map(|a| {
@@ -130,22 +143,20 @@ fn store_into(map: &mut BTreeMap<String, Value>, device: &str, d: &Value, at: i6
         .unwrap_or_default();
     map.insert(
         device.to_owned(),
-        json!({"device":device,"label":label,"kind":kind,"at":at,"agents":agents}),
+        Entry {
+            user: user.to_owned(),
+            snapshot: json!({"device":device,"label":label,"kind":kind,"control":control,"at":at,"agents":agents}),
+        },
     );
 }
 
-/// `GET /api/fleet`: the other devices' agents; `POST` (hub only): a device's push, answered with the others.
-pub fn handle(db: &mut Db, method: &str, path: &str, body: &Value) -> Option<Result<(u16, Value)>> {
-    if path != "/api/fleet" {
+/// `GET /api/fleet`: the other devices' agents, as the hub last answered. The hub takes pushes in `push`.
+pub fn handle(db: &Db, method: &str, path: &str) -> Option<Result<(u16, Value)>> {
+    if path != "/api/fleet" || db.is_hub() {
         return None;
     }
-    let at = now();
     Some(Ok(match method {
-        "GET" => (200, others(&db.origin, at)),
-        "POST" if db.is_hub() => {
-            store(&db.origin, body, at);
-            (200, others(&db.origin, at))
-        }
+        "GET" => (200, others(&db.origin, "", now())),
         _ => (405, json!({"error":"method not allowed"})),
     }))
 }
@@ -155,15 +166,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_device_sees_the_others_fresh_agents_only() {
-        let body = |name: &str| json!({"label":name,"agents":[{"id":"s1","agent":"claude","name":name,"busy":true,"cwd":"/home/x"},{"agent":"no id"}]});
-        store("mac", &body("mac"), 1_000);
-        store("linux", &body("linux"), 1_000);
-        store("old", &body("old"), 1_000 - FRESH_MS - 1);
-        let seen = others("linux", 1_000);
+    fn a_device_sees_its_users_other_fresh_agents_only() {
+        let body = |name: &str| json!({"label":name,"control":"control","agents":[{"id":"s1","agent":"claude","name":name,"busy":true,"cwd":"/home/x"},{"agent":"no id"}]});
+        let store = |device: &str, user: &str, at: i64| {
+            store_into(
+                &mut devices().lock().unwrap(),
+                device,
+                user,
+                &body(device),
+                at,
+            );
+        };
+        store("mac", "u1", 1_000);
+        store("linux", "u1", 1_000);
+        store("old", "u1", 1_000 - FRESH_MS - 1);
+        store("someone-else", "u2", 1_000);
+        let seen = others("linux", "u1", 1_000);
         assert_eq!(seen.as_array().unwrap().len(), 1);
         assert_eq!(seen[0]["label"], "mac");
         assert_eq!(seen[0]["kind"], "desktop");
+        assert_eq!(seen[0]["control"], "control");
         // unknown fields and agents without an id are dropped
         assert_eq!(
             seen[0]["agents"],

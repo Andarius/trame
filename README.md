@@ -12,10 +12,8 @@ is optional.
 
 - **Agents**: every running agent in one sidebar, grouped by project, with what each is doing, which one is *waiting
   on you*, its forks, subagents and follow-ups. Tabs, split panes, pop-out windows.
-  **Inbox** gathers requests, failed runs and unread terminal replies. Press **Ctrl/⌘+Shift+K** in Agents to search
-  even folded groups, then use **↑ ↓** and **Enter** to open a session.
-  In a conversation or its history, click a highlighted command or filename in the reply to inspect the recorded
-  results or edits. Open the steps below the reply for the full sequence.
+  **Inbox** gathers requests, failed runs and unread replies; **Ctrl/⌘+Shift+K** finds any agent, folded groups
+  included. In a conversation, click a command or filename in a reply to see its recorded result or edit.
 - **Board**: sessions as cards in status columns × swimlanes (project, story); the columns are yours to define.
   `/trame-track` from any agent session files or updates its card.
 - **Pages**: Markdown pages with todos, inline comment threads agents answer, decision blocks an agent asks you to
@@ -57,6 +55,8 @@ Screens use demo data. An older full walkthrough: [GIF](docs/demo.gif) · [MP4](
 | [![page](docs/page.png)](docs/page.png) | [![database](docs/database.png)](docs/database.png) |
 | **Agent presence — who is on which todo, live** | **…and which agent needs you** |
 | [![agent presence](docs/presence.gif)](docs/presence.gif) | [![agent presence still](docs/presence.png)](docs/presence.png) |
+| **Agents — choose where each section goes** | **Rank the same sections in a follow-up question** |
+| [![Place sidebar sections](docs/agent-question-zones.png)](docs/agent-question-zones.png) | [![Rank sidebar sections](docs/agent-question-rank.png)](docs/agent-question-rank.png) |
 | **Page activity — every linked agent's worklog, one timeline** | **Card activity — worklog + presence events** |
 | [![page activity](docs/activity.png)](docs/activity.png) | [![card activity](docs/card-activity.png)](docs/card-activity.png) |
 | **Decision fence — an agent's question, answered in the page** | **…the answer stays as marks** |

@@ -8,13 +8,25 @@ use serde_json::{Value, json};
 
 use crate::target::{RequestFailure, Target, local_target};
 
-const USAGE: &str = "usage: tramecli bot list | slack <bot> [--team <T…> | --app <A…>] [--allow <U…,U…> | --anyone]";
+const USAGE: &str = "usage: tramecli bot list | export <bot> [file] [--url <base>] | import [file] [--bot <name>] [--dry-run] [--replace] [--url <base>] | slack <bot> [--team <T…> | --app <A…>] [--allow <U…,U…> | --anyone]";
 const CONFIG_PAGE: &str = "https://api.slack.com/apps";
 /// connecting checks both tokens with Slack
 const SLOW: Duration = Duration::from_secs(30);
 
 /// `tramecli bot`: list the bots, or give one its own Slack app from the terminal.
 pub async fn main(args: &[String], json_out: bool) -> Result<i32> {
+    match args.first().map(String::as_str) {
+        Some("export") => {
+            let Some(name) = args.get(1) else {
+                bail!(USAGE)
+            };
+            let mut forwarded = vec!["--bot".to_owned(), name.clone()];
+            forwarded.extend_from_slice(&args[2..]);
+            return crate::config::export(&forwarded).await;
+        }
+        Some("import") => return crate::config::import(&args[1..], json_out).await,
+        _ => {}
+    }
     let Some(target) = local_target().await? else {
         bail!("Trame app is not running: bots live in the desktop app");
     };

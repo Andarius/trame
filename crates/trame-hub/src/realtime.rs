@@ -1,4 +1,7 @@
-use crate::api::{Hub, with_db};
+use crate::{
+    api::{Hub, with_db},
+    streams::{QUEUE, Streams},
+};
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use postgres::{Config, NoTls, fallible_iterator::FallibleIterator as _};
 use serde_json::Value;
@@ -10,7 +13,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Notify, watch},
+    sync::{Notify, mpsc, watch},
     time::{Instant, sleep, sleep_until, timeout},
 };
 
@@ -25,6 +28,7 @@ pub(crate) struct Realtime {
     head: watch::Sender<i64>,
     changed: Notify,
     online: AtomicUsize,
+    pub(crate) streams: Streams,
 }
 
 impl Realtime {
@@ -33,6 +37,7 @@ impl Realtime {
             head: watch::Sender::new(0),
             changed: Notify::new(),
             online: AtomicUsize::new(0),
+            streams: Streams::default(),
         }
     }
 
@@ -99,11 +104,37 @@ async fn send(socket: &mut WebSocket, message: Message) -> bool {
 }
 
 /// Answers one client message; false ends the socket.
-async fn answer(hub: &Arc<Hub>, socket: &mut WebSocket, text: &str) -> bool {
+async fn answer(
+    hub: &Arc<Hub>,
+    socket: &mut WebSocket,
+    node: &str,
+    member: bool,
+    text: &str,
+) -> bool {
     let Ok(message) = serde_json::from_str::<Value>(text) else {
         return true;
     };
     match message["type"].as_str() {
+        // run streams are for members' machines only
+        Some(kind) if kind.starts_with("stream.") => {
+            if !member {
+                return true;
+            }
+            match hub.realtime.streams.handle(node, &message) {
+                Some(reply) => send(socket, Message::Text(reply.to_string().into())).await,
+                None => true,
+            }
+        }
+        // and so are calls to another of the user's machines
+        Some(kind) if kind.starts_with("rpc.") => {
+            if !member {
+                return true;
+            }
+            match hub.realtime.streams.call(node, &message) {
+                Some(reply) => send(socket, Message::Text(reply.to_string().into())).await,
+                None => true,
+            }
+        }
         Some("ping") => send(socket, Message::Text("{\"type\":\"pong\"}".into())).await,
         // a client back from a gap catches up with one nudge
         Some("hello") => {
@@ -122,9 +153,18 @@ async fn answer(hub: &Arc<Hub>, socket: &mut WebSocket, text: &str) -> bool {
 }
 
 #[expect(clippy::print_stderr, reason = "stderr is the container log")]
-pub(crate) async fn run(hub: Arc<Hub>, mut socket: WebSocket, node: String) {
+pub(crate) async fn run(
+    hub: Arc<Hub>,
+    mut socket: WebSocket,
+    node: String,
+    member: Option<String>,
+) {
     let online = hub.realtime.online.fetch_add(1, Ordering::SeqCst) + 1;
     eprintln!("ws: {node} connected ({online} online)");
+    let (tx, mut outbox) = mpsc::channel(QUEUE);
+    let conn = member
+        .as_deref()
+        .map(|user| hub.realtime.streams.join(&node, user, tx));
     let mut head = hub.realtime.head.subscribe();
     head.mark_unchanged();
     let mut deadline = Instant::now() + IDLE;
@@ -141,12 +181,17 @@ pub(crate) async fn run(hub: Arc<Hub>, mut socket: WebSocket, node: String) {
                 }
             }
             () = sleep_until(deadline) => break,
+            Some(out) = outbox.recv() => {
+                if !send(&mut socket, out).await {
+                    break;
+                }
+            }
             message = socket.recv() => {
                 deadline = Instant::now() + IDLE;
                 let keep = match message {
-                    Some(Ok(Message::Text(text))) => answer(&hub, &mut socket, text.as_str()).await,
+                    Some(Ok(Message::Text(text))) => answer(&hub, &mut socket, &node, conn.is_some(), text.as_str()).await,
                     Some(Ok(Message::Binary(bytes))) => {
-                        answer(&hub, &mut socket, &String::from_utf8_lossy(&bytes)).await
+                        answer(&hub, &mut socket, &node, conn.is_some(), &String::from_utf8_lossy(&bytes)).await
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => true,
                     Some(Ok(Message::Close(_)) | Err(_)) | None => false,
@@ -156,6 +201,9 @@ pub(crate) async fn run(hub: Arc<Hub>, mut socket: WebSocket, node: String) {
                 }
             }
         }
+    }
+    if let Some(conn) = conn {
+        hub.realtime.streams.leave(&node, conn);
     }
     let online = hub.realtime.online.fetch_sub(1, Ordering::SeqCst) - 1;
     eprintln!("ws: {node} disconnected ({online} online)");
@@ -190,6 +238,56 @@ mod tests {
         ws.send(Message::Text(message.to_string().into()))
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn a_run_stream_crosses_the_hub_between_members_machines() {
+        let t = TestPg::new();
+        let mut client = t.client();
+        let laptop = auth::mint(&mut client, "ws-laptop", Some(crate::testing::MEMBER)).unwrap();
+        let mac = auth::mint(&mut client, "ws-mac", Some(crate::testing::MEMBER)).unwrap();
+        let (_, guest) = auth::invite(&mut client, "Guest", "ws-guest").unwrap();
+        let (hub, api, _) = t.hub_with(None, &crate::comment_links::WRITE_LIMITS);
+        let config = t.config.clone();
+        let base = t.rt.block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("ws://{}/ws?token=", listener.local_addr().unwrap());
+            super::start(&hub, config);
+            tokio::spawn(async move { axum::serve(listener, api).await });
+            base
+        });
+        t.rt.block_on(async {
+            let (mut laptop, _) = connect_async(format!("{base}{laptop}")).await.unwrap();
+            let (mut mac, _) = connect_async(format!("{base}{mac}")).await.unwrap();
+            let (mut guest, _) = connect_async(format!("{base}{guest}")).await.unwrap();
+            let open =
+                |to: &str| json!({"type":"stream.open","streamId":"s1","to":to,"runId":"r1"});
+            // a guest's machine can't open a stream, nor be reached
+            say(&mut guest, &open("ws-mac")).await;
+            say(&mut laptop, &open("ws-guest")).await;
+            assert_eq!(next(&mut laptop).await["reason"], "machine offline");
+            say(&mut laptop, &open("ws-mac")).await;
+            let forwarded = next(&mut mac).await;
+            assert_eq!(
+                (forwarded["type"].as_str(), forwarded["from"].as_str()),
+                (Some("stream.open"), Some("ws-laptop"))
+            );
+            say(
+                &mut mac,
+                &json!({"type":"stream.frame","streamId":"s1","frame":{"type":"snapshot","seq":3}}),
+            )
+            .await;
+            assert_eq!(next(&mut laptop).await["frame"]["seq"], 3);
+            // the target leaving closes the viewer's stream
+            drop(mac);
+            assert_eq!(next(&mut laptop).await["reason"], "machine offline");
+            say(&mut guest, &json!({"type":"ping"})).await;
+            assert_eq!(
+                next(&mut guest).await,
+                json!({"type": "pong"}),
+                "the guest got no stream message"
+            );
+        });
     }
 
     #[test]

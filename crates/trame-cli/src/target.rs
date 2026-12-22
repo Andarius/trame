@@ -113,7 +113,33 @@ pub async fn resolve_target() -> Result<Target> {
     if env::var("TRAME_OFFLINE").ok().as_deref() == Some("1") {
         bail!("Trame app is not running (TRAME_OFFLINE=1)");
     }
-    let settings = fs::read_to_string(data_file("TRACKER_SETTINGS_FILE", "settings.json"))
+    let settings_path = data_file("TRACKER_SETTINGS_FILE", "settings.json");
+    let settings = fs::read_to_string(&settings_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or(Value::Null);
+    let secrets_path = env::var_os("TRAME_SECRETS_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            if env::var("TRAME_ISOLATED").ok().as_deref() == Some("1")
+                || env::var_os("TRAME_LOCAL_DIR").is_some()
+                || env::var_os("TRACKER_SETTINGS_FILE").is_some()
+            {
+                settings_path
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .join("secrets.json")
+            } else {
+                env::var_os("XDG_CONFIG_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".config")
+                    })
+                    .join("trame")
+                    .join("secrets.json")
+            }
+        });
+    let secrets = fs::read_to_string(&secrets_path)
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .unwrap_or(Value::Null);
@@ -123,10 +149,16 @@ pub async fn resolve_target() -> Result<Target> {
         .map(|s| s.trim().to_owned())
         .or_else(|| env::var("TRACKER_HUB_API").ok())
         .unwrap_or_default();
-    let token = settings["hubApiToken"]
+    let token = secrets["hubApiToken"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .map(|s| s.trim().to_owned())
+        .or_else(|| {
+            settings["hubApiToken"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim().to_owned())
+        })
         .or_else(|| env::var("TRACKER_HUB_API_TOKEN").ok())
         .unwrap_or_default();
     if url.is_empty() || token.is_empty() {

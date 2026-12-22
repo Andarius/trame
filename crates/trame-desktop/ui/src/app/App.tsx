@@ -7,21 +7,22 @@ import type { HostRef } from "../reconciler";
 import { Page } from "../page/Page";
 import { ExpandIcon } from "../ui/icons";
 import { type ComponentProps, useCallback, useEffect, useMemo, useState, useRef } from "react";
-import { AgentSessions } from "../agents/AgentSessions";
+import { RelayMap } from "../term/RelayMap";
+import { AgentSessions, type AgentSessionsFilter } from "../agents/AgentSessions";
 import { AgentView } from "../agents/AgentView";
 import { RecentSession } from "../agents/RecentSession";
 import { openInBrowser, resolveBoardView, type ClaudeSession, type Group } from "../api";
 import { TerminalConfirmation } from "../term/controls";
 import { projectFolders } from "../term/NewTerminalDialog";
 import { TermCards } from "../term/TermCards";
-import { BotsColumn } from "../agents/Bots";
+import { BotsBoard, BotsColumn } from "../agents/Bots";
 import { BotsPane, useRunBot } from "../agents/BotsView";
 import { BOTS_WINDOW, BotsWindow } from "../agents/BotsWindow";
 import { TermToolsRow, useTermTools } from "../term/AgentTools";
 import TerminalDock from "../term/TerminalDock";
 import { TermWindows } from "../term/TermGroupPopout";
 import { UsageBar } from "../term/UsageBar";
-import { liveCards, onFindTerminal, openTerminal, popOutAgents, restoreTerminals, revealTerminal, useTermDock } from "../term/term-api";
+import { FORGET_CLOSED_MS, liveCards, onFindTerminal, openTerminal, popOutAgents, restoreTerminals, revealTerminal, useHandoffTarget, useTermDock } from "../term/term-api";
 import { subscribeDesktopLinks, trameHttpTarget, trameScheme } from "../term/trame-links";
 import { useAgentPresence } from "../agents/presence";
 import { LiveTodos, usePresenceSettings } from "../agents/live";
@@ -42,7 +43,7 @@ import { useExploreSidebar } from "../screens/explore-sidebar";
 import { ringBlock } from "../page/ring-block";
 import { DEFAULT_SETTINGS_PAGE, SettingsNav } from "../settings/Settings";
 import { useTheme, useScale } from "../settings/preferences";
-import { BOOL_CODEC, useLocalStorage } from "../term/preferences";
+import { BOOL_CODEC, readStore, useLocalStorage, writeStore } from "../term/preferences";
 import { WorkspaceBar, useActiveWorkspaceName, useWorkspaceNavigation } from "../settings/WorkspaceBar";
 import { Rail } from "./Rail";
 import { LiveFooter, Sidebar } from "./Sidebar";
@@ -50,6 +51,10 @@ import { pressed } from "./keymap";
 import { buildClock, reloadWindow, takeReloadState } from "./reload";
 import { useWelcomeHidden } from "./stored";
 import { onOpenReport } from "./explore-link";
+import { touchViewActivity, useTrackPrimaryViews } from "./view-usage";
+
+// the Bots window, open at quit: reopened at launch
+const BOTS_OPEN = "trame:termBotsWindow";
 
 export function App() {
   const [epoch, setEpoch] = useState(0);
@@ -69,6 +74,7 @@ function ExploreSidebar() {
 }
 
 function Workspace() {
+  const takeHandoff = useHandoffTarget();
   const { board, pages, dbs, due, dueLate, plugins, pluginChanged, status, error, refresh } = useWorkspace();
   const presence = useAgentPresence();
   const presenceCfg = usePresenceSettings();
@@ -109,11 +115,18 @@ function Workspace() {
   const settingsId = view.startsWith("settings:plugin:") ? view.slice("settings:plugin:".length) : undefined;
   const bare = !!pluginId && !plugin?.column;
   const [termSel, setTermSel] = useState(reloaded?.termSel ?? "all");
+  const [agentsFilter, setAgentsFilter] = useState<AgentSessionsFilter | null>(null);
   const [recent, setRecent] = useState<ClaudeSession | null>(null);
   // the Bots view's selection: null for All bots, "new", "run:<id>", else a bot id
   const [botSel, setBotSel] = useState<string | null>(null);
   // the Bots view in a window of its own (`trame://window/bots`)
-  const [botsWindow, setBotsWindow] = useState(false);
+  // reopened at launch; a close is forgotten after a moment, as a shutdown closes every window first
+  const [botsWindow, setBotsWindow] = useState(() => readStore(BOTS_OPEN) === "1");
+  useEffect(() => {
+    if (botsWindow) return void writeStore(BOTS_OPEN, "1");
+    const t = setTimeout(() => writeStore(BOTS_OPEN, "0"), FORGET_CLOSED_MS);
+    return () => clearTimeout(t);
+  }, [botsWindow]);
   const [termError, setTermError] = useState("");
   const dock = useTermDock();
   const shells = useMemo(() => Object.values(dock.terms), [dock.terms]);
@@ -226,6 +239,11 @@ function Workspace() {
     navigate("agents");
     setTermSel(id);
   }, [navigate]);
+  const openUntracked = useCallback(() => {
+    setAgentsFilter((prev) => ({ status: "untracked", days: 30, seq: (prev?.seq ?? 0) + 1 }));
+    navigate("agents");
+    setTermSel("history");
+  }, [navigate]);
   const showTerm = useCallback((id: string) => {
     navigate("agents");
     setTermSel(`term:${id}`);
@@ -236,6 +254,7 @@ function Workspace() {
     setAgentsSeen((seen) => seen.filter((x) => x !== id));
     setTermSel((sel) => (sel === `agent:${id}` ? "all" : sel));
   }, []);
+  const openAgent = useCallback((id: string) => setTermSel(`agent:${id}`), []);
   const openTerminalLink = useCallback((url: string) => {
     const boardView = (query: string, group: Group = "none") => {
       navigate("board?" + new URLSearchParams({ q: query, group }).toString());
@@ -273,6 +292,7 @@ function Workspace() {
   const toggleTool = useRef(() => {});
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
+      touchViewActivity();
       if (event.defaultPrevented) return;
       if (pressed("app.agents", event)) {
         if (view !== "agents") {
@@ -309,6 +329,8 @@ function Workspace() {
   const term = termSel.startsWith("term:") ? termSel.slice(5) : null;
   const termProject = termSel.startsWith("project:") ? termSel.slice(8) : null;
   const termHistory = termSel === "history";
+  // the relay map, and the link it shows ("" for none)
+  const termRelay = termSel === "relay" ? "" : termSel.startsWith("relay:") ? termSel.slice(6) : null;
   // the Bots view's run, and the bot that started it (the column marks that bot)
   const botRunId = view === "bots" && botSel?.startsWith("run:") ? botSel.slice("run:".length) : null;
   const botOfRun = useRunBot(botRunId);
@@ -320,7 +342,7 @@ function Workspace() {
   const termCard = board?.sessions.find((s) => s.id === termSel) ?? null;
   const termAll = termSel === "all";
   const scope = view === "agents" ? {
-    all: termAll || termHistory || !!termRecent || !!termAgent,
+    all: termAll || termHistory || termRelay !== null || !!termRecent || !!termAgent,
     term,
     card: termCard?.id ?? null,
     project: termProject,
@@ -331,11 +353,18 @@ function Workspace() {
   toggleTool.current = tools.toggle;
   const selectScope = (card: string | null, project: string | null) =>
     setTermSel(card ?? (project ? `project:${project}` : "plain"));
+  const pageKind = view.startsWith("page:") ? (byPage.get(view.slice(5))?.kind ?? null) : null;
+  useTrackPrimaryViews({ view, termSel, botSel, botsWindow, dueOpen, pageKind }, !!status);
   const title = settings ? "Settings" : screenTitle(view, board, pages, dbs, plugins);
   return (
     <LiveTodos.Provider value={liveTodos}>
+    <BotsBoard.Provider value={board ?? null}>
     <div
       systemTheme={theme === "system"}
+      onMouseMove={() => {
+        touchViewActivity();
+        takeHandoff();
+      }}
       uiScale={scale}
       className={`flex h-full w-full flex-row bg-canvas text-ink ${theme === "dark" ? "dark" : ""}`}
     >
@@ -391,7 +420,8 @@ function Workspace() {
                     recent={termRecent?.claudeId ?? null} history={termHistory}
                     onSelectAll={() => setTermSel("all")} onSelectTerm={(id) => setTermSel(`term:${id}`)}
                     onSelect={(id) => selectScope(id, null)} onSelectProject={(id) => selectScope(null, id)}
-                    agentRun={termAgent} onSelectAgent={(id) => setTermSel(`agent:${id}`)}
+                    agentRun={termAgent} onSelectAgent={openAgent}
+                    relayShown={termRelay !== null} onSelectRelay={(link) => setTermSel(link ? `relay:${link}` : "relay")}
                     onSelectHistory={() => setTermSel("history")} onSelectRecent={(session) => {
                       setRecent(session);
                       setTermSel(`recent:${session.claudeId}`);
@@ -519,6 +549,7 @@ function Workspace() {
             onProject={(id) => setProject((current) => (id === current ? null : id))}
             refresh={refresh}
             onOpenTerminals={openTerminals}
+            onOpenUntracked={openUntracked}
             section={section}
             onSection={setSection}
           />
@@ -569,11 +600,13 @@ function Workspace() {
                 <div key={id} className={scope && termAgent === id ? "absolute inset-0 z-20 flex min-h-0 flex-col overflow-auto bg-panel" : "hidden"}>
                   {/* a cached region: a hidden run is not rebuilt with the pane */}
                   <div className="contain-strict flex min-h-0 flex-1 flex-col">
-                    <AgentView runId={id} active={!!scope && termAgent === id} onClosed={closeAgent} onTerminal={showTerm} />
+                    <AgentView runId={id} active={!!scope && termAgent === id} onClosed={closeAgent} onTerminal={showTerm} onOpenRun={openAgent} />
                   </div>
                 </div>
               ))}
-              cover={scope && termHistory ? <AgentSessions board={board} onOpenSession={setOpen} onResumed={showTerm} />
+              cover={scope && termRelay !== null ? <RelayMap board={board} selected={termRelay || null}
+                  onSelect={(link) => setTermSel(link ? `relay:${link}` : "relay")} onOpenTerm={(id) => setTermSel(`term:${id}`)} />
+                : scope && termHistory ? <AgentSessions board={board} onOpenSession={setOpen} onResumed={showTerm} initialFilter={agentsFilter} onTracked={refresh} />
                 : scope && termRecent ? <RecentSession key={termRecent.claudeId} session={termRecent} board={board}
                     onOpenSession={setOpen} onResumed={showTerm} onAgent={(id) => setTermSel(`agent:${id}`)}
                     onLink={openTerminalLink} /> : undefined} />
@@ -616,6 +649,7 @@ function Workspace() {
       <WhatsNew status={status} fresh={board ? !board.sessions.length : null} />
       {status?.debug && <ReloadPill />}
     </div>
+    </BotsBoard.Provider>
     </LiveTodos.Provider>
   );
 }

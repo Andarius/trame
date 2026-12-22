@@ -15,13 +15,15 @@ import { needsYou } from "./attention";
 import { ChevronIcon, MaximizeIcon, PinIcon, PlusIcon, PopOutIcon, SidebarIcon, SplitDownIcon, SplitRightIcon, TerminalIcon } from "../ui/icons";
 import { moveIn } from "./move-in";
 import { keysOf, pressed, showCombo } from "../app/keymap";
-import { AccountDot, AccountTag } from "../agents/claude-accounts";
+import { AccountDot, AccountTag, useClaudeAccounts } from "../agents/claude-accounts";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { TerminalView, useTermLook } from "./TerminalView";
+import { claudeEnv } from "./shell-quote";
 import {
   closeTab,
   dismissTerminals,
   droppedOutside,
+  handOff,
   type DropSide,
   findTerminal,
   focusPane,
@@ -214,13 +216,22 @@ export default function TerminalDock(
     if (!(await appConfirm(`Close ${n} tab${n === 1 ? "" : "s"}? Agents keep running, in the sidebar; other shells end.`, "Close", view))) return;
     for (const id of ids) await closeTab(id);
   };
-  // the tab shown before the current one: dragging the current tab drops it beside that one
+  // the tab shown before the current one: dragging what the current tab holds drops it beside that one
   const [last, setLast] = useState<string | null>(null);
   const shownTab = useRef(active);
   useEffect(() => {
     if (active && active !== shownTab.current) setLast(shownTab.current);
     shownTab.current = active;
   }, [active]);
+  // all the shown tab holds is being dragged (its row, card or tab): it can't split with itself, so over the panes
+  // the tab before it shows until the drag ends
+  const held = drag && (drag.kind === "card"
+    ? drag.tab
+    : drag.kind === "tab" ? drag.id : allTabs.find((t) => leaves(t.root).length === 1 && t.focus === drag.id)?.id);
+  const [over, setOver] = useState<TermDrag | null>(null);
+  const beside = held && held === active
+    ? (allTabs.find((t) => t.id === last && t.id !== active) ?? tabs.find((t) => t.id !== active))?.id
+    : undefined;
   const [agents, setAgents] = useState<TermAgent[] | null>(null);
   useEffect(() => { if (scope && !tabs.length) void termAgents().then(setAgents); }, [!!scope, tabs.length]);
   useEffect(() => () => clearTimeout(hoverTimer.current), []);
@@ -233,6 +244,32 @@ export default function TerminalDock(
   const lead = current ? terms[current.focus] : null;
   const cwd = lead?.cwd ?? scope?.cwd ?? null;
   const card = scope && !scope.all ? scope.card : lead?.card ?? null;
+  // one agent session's view hides any other shell: switch to the new one's card or project
+  const opened = (c: string | null, p: string | null) => {
+    if (scope && !scope.all && (scope.term || c !== scope.card || (!c && p !== scope.project))) onScope?.(c, p);
+  };
+  // ⌘N: a new session of the focused pane's agent, on its account and in its folder, as a tab of that pane
+  // (not one hidden under a cover; the agent view answers it itself)
+  const agentHere = !cover && current ? sessions.find((s) => s.term === current.focus) : undefined;
+  const accounts = useClaudeAccounts();
+  const starting = useRef(false);
+  const openSame = async () => {
+    if (!current || !agentHere || starting.current) return;
+    starting.current = true;
+    try {
+      const { agent, account } = agentHere;
+      const label = (await termAgents()).find((a) => a.command.split(" ").pop() === agent)?.label ?? agent;
+      const mark = accounts.find((a) => !a.default && a.dir === account)?.name;
+      const project = shellProject(board, lead);
+      const run = { command: `${claudeEnv(account)}${agent}`, title: mark ? `${label} · ${mark}` : label };
+      await openTerminal({ cwd: await liveCwd(current.focus), card: null, project, ...run }, { tab: current.id, term: current.focus }, view);
+      opened(null, project);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      starting.current = false;
+    }
+  };
   const maxHeight = windowHeight ? windowHeight - 120 : Infinity;
   const onDrag = (e: React.MouseEvent) => {
     if (!resize.current) return;
@@ -253,6 +290,7 @@ export default function TerminalDock(
     };
     if (zoom(e)) run(() => {});
     else if (on("term.newHere")) run(() => void openNew(undefined, true));
+    else if (agentHere && on("term.newSame")) run(() => void (e.repeat || openSame()));
     else if (on("term.new")) run(() => void openNew());
     else if (on("term.close") && current) {
       run(() => void dismissTerminals([current.focus]));
@@ -270,12 +308,15 @@ export default function TerminalDock(
   useEffect(() => {
     if (!visible || newTerm) return;
     const shortcut = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || !pressed("term.newHere", e)) return;
+      if (e.defaultPrevented) return;
+      const same = !!agentHere && pressed("term.newSame", e);
+      if (!same && !pressed("term.newHere", e)) return;
       e.preventDefault();
-      void openNew(undefined, true);
+      if (!same) void openNew(undefined, true);
+      else if (!e.repeat) void openSame();
     };
     return addKeyListener(view, shortcut);
-  }, [visible, newTerm, current?.focus, view]);
+  }, [visible, newTerm, current?.focus, agentHere, view]);
   return (
     <>
     <div
@@ -332,11 +373,6 @@ export default function TerminalDock(
                 onDragStart={(e) => {
                   e.dataTransfer.setData("application/x-trame-tab", t.id);
                   setTermDrag({ kind: "tab", id: t.id });
-                  // a tab can't split with itself: show another one to drop onto, after the drag image is taken
-                  if (t.id === active) {
-                    const other = tabs.find((x) => x.id === last && x.id !== t.id) ?? tabs.find((x) => x.id !== t.id);
-                    if (other) setTimeout(() => selectTab(other.id), 0);
-                  }
                 }}
                 // dropped outside the window: its focused shell gets a window of its own
                 onDragEnd={(e) => {
@@ -438,7 +474,7 @@ export default function TerminalDock(
             id="term-new"
             tone="close"
             className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-hover"
-            title={`new tab: terminal or agent (${keysOf("term.newHere").map((k) => showCombo(k)).join(", ")})`}
+            title={`new tab: terminal or agent (${keysOf("term.newHere").map((k) => showCombo(k)).join(", ")}) · same agent, same folder (${keysOf("term.newSame").map((k) => showCombo(k)).join(", ")})`}
             aria-label="New terminal or agent"
             onClick={() => void openNew()}
           >
@@ -561,6 +597,9 @@ export default function TerminalDock(
             </div>
           </div>
         )}
+        {beside && over !== drag && (
+          <div className="absolute inset-0 z-20" onDragEnter={() => setOver(drag)} onDragOver={() => setOver(drag)} />
+        )}
         {drag?.kind === "tab" && (
           <div className="pointer-events-none absolute inset-x-0 top-4 z-30 flex flex-row justify-center">
             <div className="rounded-md border border-line bg-panel px-3 py-1.5 text-xs text-ink-muted shadow">
@@ -574,7 +613,7 @@ export default function TerminalDock(
         <BoardContext.Provider value={board ?? null}>
         <Panes
           tabs={allTabs}
-          shown={open && !cover ? active : null}
+          shown={open && !cover ? (over === drag && beside) || active : null}
           fontSize={look.fontSize}
           theme={look.theme}
           glyphHinting={look.glyphHinting}
@@ -600,10 +639,7 @@ export default function TerminalDock(
         into={newTerm.into && current ? { tab: current.id, term: current.focus } : null}
         onClose={() => setNewTerm(null)}
         onAgent={onAgent}
-        onOpened={(c, p) => {
-          // one agent session's view hides any other shell: switch to the new one's card or project
-          if (scope && !scope.all && (scope.term || c !== scope.card || (!c && p !== scope.project))) onScope?.(c, p);
-        }}
+        onOpened={opened}
       />
     )}
     </>
@@ -675,7 +711,7 @@ function Panes(
   const body = useRef<HostRef>(null);
   const measuredTargets = useRef(new Map<string, HostRef>()).current;
   const [hover, setHover] = useState<{ id: string; zone: DropZone } | null>(null);
-  const shells: { id: string; r: Rect; strip: boolean; up: boolean; tab: TermTab }[] = [];
+  const shells: { id: string; r: Rect; strip: boolean; up: boolean; tab: TermTab; mate?: string }[] = [];
   const strips: { g: PaneGroup; r: Rect; tab: TermTab; zoomed: boolean }[] = [];
   let lines: Divider[] = [];
   for (const tab of tabs) {
@@ -688,7 +724,7 @@ function Panes(
     for (const [g, r] of mine) {
       const rect = zg === g ? FULL : r;
       const hidden = !!zg && zg !== g;
-      for (const id of g.terms) shells.push({ id, r: rect, strip, up: id === g.active && !hidden, tab });
+      for (const id of g.terms) shells.push({ id, r: rect, strip, up: id === g.active && !hidden, tab, mate: g.terms.find((x) => x !== id) });
       if (strip && tab.id === shown && !hidden) strips.push({ g, r: rect, tab, zoomed: zg === g });
     }
     if (tab.id === shown && !zg) lines = tabLines;
@@ -699,7 +735,7 @@ function Panes(
     const t = tabs.find((x) => x.id === tabId);
     return t ? leaves(t.root) : [];
   };
-  const drop = (zone: DropZone, tab: TermTab, id: string) => {
+  const drop = (zone: DropZone, tab: TermTab, id: string, mate?: string) => {
     if (!drag) return;
     if (drag.kind === "card" && !drag.tab) {
       const at = { tab: tab.id, term: id };
@@ -712,14 +748,15 @@ function Panes(
     const src = drag.kind === "card" ? drag.tab : drag.kind === "tab" ? drag.id : null;
     if (zone === "center") joinPane(src ? shellsOf(src) : [drag.id], tab.id, id);
     else if (src) mergeTab(src, tab.id, id, zone);
-    else moveTerm(drag.id, tab.id, id, zone);
+    else moveTerm(drag.id, tab.id, drag.id === id && mate ? mate : id, zone);
   };
   return (
     <div ref={body} className="absolute inset-0">
-      {shells.map(({ id, r, strip, up, tab }) => {
+      {shells.map(({ id, r, strip, up, tab, mate }) => {
         const visible = tab.id === shown && up;
-        // a tab dragged onto itself, or a card's own tab, takes no drop
-        const dropping = drag && visible && !(drag.kind === "term" && drag.id === id) &&
+        // a tab dragged onto itself, or a card's own tab, takes no drop; a shell splits off a pane it shares
+        const own = drag?.kind === "term" && drag.id === id;
+        const dropping = drag && visible && !(own && !mate) &&
           !(drag.kind === "tab" && drag.id === tab.id) && !(drag.kind === "card" && drag.tab === tab.id);
         return (
           <div key={id} className={`absolute flex flex-col ${visible ? "" : "hidden"}`}
@@ -740,12 +777,12 @@ function Panes(
                 onDragLeave={() => setHover(null)}
                 onDrop={(e) => {
                   e.preventDefault();
-                  drop(zoneAt(e, measuredTargets.get(id)), tab, id);
+                  drop(zoneAt(e, measuredTargets.get(id)), tab, id, mate);
                   setHover(null);
                   setTermDrag(null);
                 }}
               >
-                {hover?.id === id && (
+                {hover?.id === id && !(own && hover.zone === "center") && (
                   <div className="pointer-events-none absolute border-2 border-copper bg-copper/15" style={ZONE[hover.zone]} />
                 )}
               </div>
@@ -876,6 +913,7 @@ function PaneStrip(
 // one shell in a pane's strip: "folder : process" (live while shown), its agent and whether it waits on you;
 // drag it onto a pane to move it there
 function ShellTab({ id, tab, shown, focused }: { id: string; tab: string; shown: boolean; focused: boolean }) {
+  const view = useView();
   const { terms } = useTermDock();
   const [now, setNow] = useState<TermNow | null>(null);
   useEffect(() => {
@@ -910,7 +948,8 @@ function ShellTab({ id, tab, shown, focused }: { id: string; tab: string; shown:
       }}
       onDragEnd={(e) => {
         setTermDrag(null);
-        if (droppedOutside(e)) popOut(id);
+        // onto another Trame window, else a window of its own
+        if (droppedOutside(e)) handOff(id, view, () => popOut(id));
       }}
       onClick={() => focusPane(tab, id)}
       className={`group relative flex w-48 min-w-0 shrink-0 cursor-pointer flex-row items-center gap-1.5 border-r border-line pl-2.5 pr-1 text-[12px] ${

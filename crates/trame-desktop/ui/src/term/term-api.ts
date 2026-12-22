@@ -5,6 +5,7 @@
 
 // Embedded terminals: the backend owns the shells (crates/trame-local/src/pty.rs); this module
 // holds the per-launch token in memory and the dock's tab list.
+import type { RelayGraph } from "./relay-model";
 import { useEffect, useSyncExternalStore } from "react";
 import type { Provider } from "../agents/agent-run-state";
 import { activateWindow, useView } from "../reconciler";
@@ -134,6 +135,7 @@ const layoutKey = (win?: string) => (win ? `trame:termLayout:${win}` : "trame:te
 const set = (next: Partial<DockState>) => {
   if (next.tabs) next = { ...next, tabs: next.tabs.map((t) => ({ ...t, root: activate(t.root, t.focus) })) };
   state = { ...state, ...next };
+  if (next.wins) saveWins();
   if (next.tabs) {
     for (const win of [undefined, ...Object.keys(state.wins).filter((w) => w.startsWith(GROUP_POPOUT))]) {
       writeStore(layoutKey(win), JSON.stringify(state.tabs.filter((t) => t.win === win).map((t) => t.root)));
@@ -204,6 +206,8 @@ export async function restoreTerminals() {
     list = (await call("/api/term")) as TermInfo[];
   } catch {
     return; // not served here (link view, old backend)
+  } finally {
+    winsRestored = true;
   }
   // shells that exited while no window watched close now, as they would have live
   for (const t of list.filter((t) => t.exited)) void kill(t.id);
@@ -214,6 +218,39 @@ export async function restoreTerminals() {
   setParked(away);
   const tabs = savedTabs(list.filter((t) => !state.terms[t.id] && !away.includes(t.id)).map((t) => t.id));
   set({ terms: { ...terms, ...state.terms }, tabs: [...state.tabs, ...tabs], active: state.active ?? tabs[0]?.id ?? null });
+  reopenWins(savedWins(), terms);
+}
+
+// Windows of their own open at quit, reopened at launch. A system shutdown closes every window just before the app
+// ends, so a closed window is forgotten only after a moment.
+const WINS_KEY = "trame:termWins";
+export const FORGET_CLOSED_MS = 3000;
+let winsRestored = false;
+let forgetting: ReturnType<typeof setTimeout> | undefined;
+function savedWins(): string[] {
+  try {
+    const wins: unknown = JSON.parse(readStore(WINS_KEY) ?? "[]");
+    return Array.isArray(wins) ? wins.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function saveWins() {
+  if (!winsRestored) return; // the saved list is not reopened yet
+  clearTimeout(forgetting);
+  const write = () => writeStore(WINS_KEY, JSON.stringify(Object.keys(state.wins)));
+  if (savedWins().every((w) => w in state.wins)) write();
+  else forgetting = setTimeout(write, FORGET_CLOSED_MS);
+}
+function reopenWins(wins: string[], terms: Record<string, TermInfo>) {
+  for (const win of wins) {
+    if (win.startsWith(GROUP_POPOUT)) {
+      const ids = savedShells(win).filter((id) => terms[id]);
+      if (ids.length) popOutGroup(win.slice(GROUP_POPOUT.length), ids);
+    } else if (win.startsWith(TERM_POPOUT) && terms[win.slice(TERM_POPOUT.length)]) {
+      popOut(win.slice(TERM_POPOUT.length));
+    }
+  }
 }
 
 // shells whose tab was closed while an agent ran in them: alive without a tab, until revealed again
@@ -372,7 +409,10 @@ export async function splitTerminal(dir: SplitDir, win?: string | null) {
   set({ tabs: state.tabs.map((t) => (t.id === now.id ? next : t)), open: true });
 }
 
-const kill = (id: string) => call(`/api/term/${id}`, { method: "DELETE" }).catch(() => {});
+// what went wrong when something was still left running, else null (a shell already gone is fine)
+const remove = (path: string): Promise<string | null> =>
+  call(path, { method: "DELETE" }).then(() => null, (e: Error) => (e instanceof TermError && e.info.error ? e.message : null));
+const kill = (id: string) => remove(`/api/term/${id}`);
 
 // the tabs without `id`: its tab goes when its last pane does
 const unplace = (id: string): Partial<DockState> => {
@@ -404,12 +444,12 @@ const unplace = (id: string): Partial<DockState> => {
   return { tabs, ...withActive(win, active), open: state.open && docked, max: state.max && docked };
 };
 
-// ends one shell
+// ends one shell, and the background `/fork` attached in it; returns the error when that one did not stop
 export async function closeTerminal(id: string) {
   const { [id]: _, ...terms } = state.terms;
   set({ ...unplace(id), terms });
   unpark(id);
-  await kill(id);
+  return kill(id);
 }
 
 // closes shells from their tab or pane: one an agent runs in stays alive (the sidebar lists it), the others end
@@ -436,7 +476,10 @@ export type Fork = {
   cwd: string | null;
   updated_at: string | null;
   account: string | null; // the config dir `claude attach` needs, when not the default account
+  closed: boolean; // closed by the user, with no activity since
 };
+// stops a fork no shell is attached to; returns the error when it did not stop
+export const closeFork = (job: string) => remove(`/api/term/forks/${job}`);
 export const termForks = () => call("/api/term/forks") as Promise<Fork[]>;
 // an `/advices` run: other LLMs asked for a second opinion by agent session `session`
 export type Advice = {
@@ -500,9 +543,15 @@ export const termUsage = () => call("/api/term/usage") as Promise<UsageBar>;
 export const interruptTerminal = (id: string) => call(`/api/term/${id}/interrupt`, { method: "POST" });
 // stop an idle agent to free its memory; the tab sleeps and resume reopens the same conversation
 export const suspendTerminal = (id: string) => call(`/api/term/${id}/suspend`, { method: "POST" });
+// the idle agent in shell `id` writes a handoff document; resolves once it is written, with the prompt another agent resumes from
+// ends the agent in shell `id` with its own exit command once it is idle: the one that handed its work off
+export const exitAgent = (id: string) => call(`/api/term/${id}/exit`, { method: "POST" });
+export const handoffTerminal = (id: string) => call(`/api/term/${id}/handoff`, { method: "POST" }) as Promise<{ file: string; prompt: string }>;
 export const resumeTerminal = (id: string) => call(`/api/term/${id}/resume`, { method: "POST" });
+// the agent stopped, in any state, and started again on its conversation
+export const restartTerminal = (id: string) => call(`/api/term/${id}/restart`, { method: "POST" });
 // Gemini stopped, in any state, and started again on its conversation with these flags
-export type AgyFlags = { sandbox: boolean; skipPermissions: boolean };
+export type AgyFlags = { sandbox: boolean; mode: import("../api").AgyMode; skipPermissions?: boolean };
 export const restartAgy = (id: string, flags: AgyFlags) =>
   call(`/api/term/${id}/restart`, { method: "POST", body: JSON.stringify(flags) });
 
@@ -671,6 +720,13 @@ export async function linkTermCard(id: string, card: string | null) {
   if (current) set({ terms: { ...state.terms, [id]: { ...current, card: info.card } } });
 }
 
+// moves a running shell to a project: the sidebar then groups it there unless its card has a project
+export async function setTermProject(id: string, project: string) {
+  const info = (await call(`/api/term/${id}`, { method: "PATCH", body: JSON.stringify({ project }) })) as TermInfo;
+  const current = state.terms[id];
+  if (current) set({ terms: { ...state.terms, [id]: { ...current, project: info.project } } });
+}
+
 // Windows of their own: a project's agents (`g-<project>`), or every agent (`g-all`), in a second window with a dock
 // of its own (tabs, splits). Their shells leave the main dock; closing the window brings them back.
 export const GROUP_POPOUT = "g-";
@@ -682,7 +738,7 @@ export const NEW_TERMINAL = "trame:term-new";
 // a window's dock takes in `list`, but the shells another window holds: in the layout it saved, later ones in tabs
 export function adoptTerminals(win: string, list: TermInfo[]) {
   const elsewhere = new Set(state.tabs.filter((t) => t.win).flatMap((t) => leaves(t.root)));
-  const fresh = list.filter((t) => !t.exited && !elsewhere.has(t.id));
+  const fresh = list.filter((t) => !t.exited && !elsewhere.has(t.id) && left.get(t.id) !== win);
   if (!fresh.length || !(win in state.wins)) return;
   state = { ...state, terms: { ...state.terms, ...Object.fromEntries(fresh.filter((t) => !state.terms[t.id]).map((t) => [t.id, t])) } };
   const ids = fresh.map((t) => t.id);
@@ -695,6 +751,7 @@ export function adoptTerminals(win: string, list: TermInfo[]) {
 // a project's agents (`ids`) move to a window of their own, opened or raised
 export function popOutGroup(project: string, ids: string[]) {
   const win = `${GROUP_POPOUT}${project}`;
+  for (const id of ids) if (left.get(id) === win) left.delete(id);
   if (!(win in state.wins)) set({ wins: { ...state.wins, [win]: null } });
   // in id order, as the window's own adoption takes them, with the other shells its saved layout holds
   adoptTerminals(win, [...new Set([...ids, ...savedShells(win)])].sort().map((id) => state.terms[id]).filter(Boolean));
@@ -713,6 +770,53 @@ export function closeWindow(win: string) {
   if (!ids.length) return set({ tabs, wins });
   const own = tab(group(ids));
   set({ wins, tabs: [...tabs, own], active: own.id, open: true });
+}
+
+// A shell dragged out of its window goes to the Trame window the pointer enters next: a drag never sees past its own
+// window (Wayland hides where windows are), but once the button is up the window under the pointer gets it.
+// `fallback`: what the drag does when no window takes it in time.
+const HANDOFF_MS = 1500;
+// shells dragged out of a window of agents, by that window
+const left = new Map<string, string>();
+let handoff: { id: string; from: string | null; timer: ReturnType<typeof setTimeout> } | null = null;
+export function handOff(id: string, from: string | null, fallback?: () => void) {
+  if (handoff) clearTimeout(handoff.timer);
+  const timer = setTimeout(() => {
+    handoff = null;
+    fallback?.();
+  }, HANDOFF_MS);
+  handoff = { id, from, timer };
+}
+// the pointer handler of a window's root: it takes a shell handed off from another window
+export function useHandoffTarget() {
+  const win = useView();
+  return () => {
+    if (!handoff || handoff.from === win) return;
+    const { id, timer } = handoff;
+    handoff = null;
+    clearTimeout(timer);
+    if (state.terms[id]) moveToWindow(id, win ?? undefined);
+  };
+}
+// a shell leaves its pane for a tab of its own in `win`'s dock (undefined: the main one); a window of its own closes
+function moveToWindow(id: string, win?: string) {
+  const placed = state.tabs.find((t) => leaves(t.root).includes(id));
+  if (placed && placed.win === win) return;
+  const from = placed?.win;
+  // a window of its agents would take it back from the main dock
+  if (from?.startsWith(GROUP_POPOUT)) left.set(id, from);
+  if (win && left.get(id) === win) left.delete(id);
+  unpark(id);
+  set(unplace(id));
+  const own = tab(group([id]), id, win);
+  let wins = state.wins;
+  if (from?.startsWith(TERM_POPOUT)) {
+    const { [from]: _, ...rest } = wins;
+    wins = rest;
+  }
+  if (win) wins = { ...wins, [win]: own.id };
+  set({ wins, tabs: [...state.tabs, own], ...(win ? {} : { active: own.id, open: true }) });
+  if (win) activateWindow(win);
 }
 
 // One shell in a window of its own (`t-<id>`, TermPopout): it leaves its tab; closing the window brings it back.
@@ -777,3 +881,35 @@ export const pickFolder = (from: string) =>
   call("/api/term/folders", { method: "POST", body: JSON.stringify({ from }) }) as Promise<
     { from: string; to: string } | { cancelled: true } | { error: string }
   >;
+
+// who talks to whom over the local agent relay; polled while something shows it
+const RELAY_POLL_MS = 5000;
+const NO_RELAY: RelayGraph = { agents: [], messages: [] };
+let relay: RelayGraph = NO_RELAY;
+const relayListeners = new Set<() => void>();
+let relayTimer: ReturnType<typeof setTimeout> | undefined;
+const pollRelay = () => {
+  void (call("/api/term/relay") as Promise<RelayGraph>).then((next) => {
+    if (JSON.stringify(next) === JSON.stringify(relay)) return;
+    relay = next;
+    relayListeners.forEach((l) => l());
+  }, () => {}).finally(() => {
+    if (relayListeners.size) relayTimer = setTimeout(pollRelay, RELAY_POLL_MS);
+  });
+};
+const subscribeRelay = (l: () => void) => {
+  relayListeners.add(l);
+  if (relayListeners.size === 1) pollRelay();
+  return () => {
+    relayListeners.delete(l);
+    if (relayListeners.size === 0) clearTimeout(relayTimer);
+  };
+};
+export const useRelayGraph = () => useSyncExternalStore(subscribeRelay, () => relay);
+// type the relay notice into the agent of shell `id`, then refresh the graph
+export const deliverRelay = async (id: string) => {
+  const r = (await call(`/api/term/${id}/relay-deliver`, { method: "POST" })) as { delivered: number };
+  clearTimeout(relayTimer);
+  pollRelay();
+  return r;
+};

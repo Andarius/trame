@@ -158,6 +158,9 @@ export type SearchHit = {
   color: string; // project (client) chip color, "" elsewhere
   at: string;
   mark_role?: "ticket" | "linked-story" | null;
+  project?: string;
+  match_in?: "title" | "sub" | "body" | "id" | "";
+  excerpt?: string;
 };
 export const search = (q: string) =>
   fetch(`/api/search?q=${encodeURIComponent(q)}`).then((r) =>
@@ -225,9 +228,11 @@ export type Settings = {
   authorAvatar: string;
   agentPresence: AgentPresenceSettings;
   terminalLimit: number; // the most awake shells at once (suspended tabs don't count); the server clamps it to 8–256
+  agyMode?: AgyMode;
   agySandboxSkipPermissions?: boolean;
   boardViews: import("./sessions/views").BoardView[]; // saved session queries, this machine only
 };
+export type AgyMode = "default" | "auto" | "skip";
 // mirrors app/files.ts — the server fills defaults and clamps
 export type AgentPresenceSettings = {
   marker: "ring" | "rail";
@@ -295,6 +300,7 @@ export const patchSettings = (
     authorAvatar?: string;
     agentPresence?: AgentPresenceSettings;
     terminalLimit?: number;
+    agyMode?: AgyMode;
     agySandboxSkipPermissions?: boolean;
     boardViews?: import("./sessions/views").BoardView[];
   },

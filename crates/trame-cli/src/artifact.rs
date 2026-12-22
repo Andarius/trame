@@ -106,6 +106,21 @@ pub async fn state(
         .await
 }
 
+/// The `share` body: `--version <n>` or `--latest` (default: the current version), `--private`.
+fn share_options(args: &[String]) -> Result<Value> {
+    let latest = args.iter().any(|a| a == "--latest");
+    let version = match flag(args, "--version") {
+        Some(_) if latest => bail!("--version and --latest exclude each other"),
+        Some(v) => match v.parse::<u32>() {
+            Ok(n) if n > 0 => json!(n),
+            _ => bail!("--version takes a version number, got {v:?}"),
+        },
+        None if latest => json!("latest"),
+        None => Value::Null,
+    };
+    Ok(json!({"version": version, "private": args.iter().any(|a| a == "--private")}))
+}
+
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter()
         .position(|a| a == name)
@@ -138,11 +153,22 @@ pub async fn main(args: &[String], json_out: bool) -> Result<()> {
             let Some(id) = args.get(1).filter(|a| !a.starts_with("--")) else {
                 bail!("usage: tramecli artifact {action} <id>");
             };
-            let route = if action == "share" { "link" } else { "unlink" };
+            let (route, body) = if action == "share" {
+                ("link", share_options(args)?)
+            } else {
+                ("unlink", json!({}))
+            };
             let saved = target()
                 .await?
-                .post(&format!("/api/artifacts/{id}/{route}"), &json!({}))
+                .post(&format!("/api/artifacts/{id}/{route}"), &body)
                 .await?;
+            // an older app or hub drops the options and mints a public link
+            if body["private"] == json!(true) && saved["passcode"].is_null() {
+                bail!(
+                    "the Trame app or hub is too old for --private and made a link without a passcode; \
+                     revoke it with `tramecli artifact unshare {id}` and update both"
+                );
+            }
             if json_out {
                 println!("{saved}");
             } else if action == "unshare" {
@@ -153,7 +179,14 @@ pub async fn main(args: &[String], json_out: bool) -> Result<()> {
                     .as_str()
                     .or(saved["path"].as_str())
                     .unwrap_or_default();
-                println!("ok: artifact {id} shared read-only — {link}");
+                let shows = match saved["version"].as_i64() {
+                    Some(v) => format!("v{v}"),
+                    None => "the latest version".to_owned(),
+                };
+                println!("ok: artifact {id} shared read-only ({shows}) — {link}");
+                if let Some(passcode) = saved["passcode"].as_str() {
+                    println!("passcode: {passcode}");
+                }
             }
         }
         Some("state") => {

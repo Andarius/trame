@@ -10,7 +10,7 @@ import { DockIcon } from "../ui/icons";
 import { IconButton } from "../ui/ui";
 import { AgentIcon } from "./controls";
 import { TerminalView, useTermLook } from "./TerminalView";
-import { closeWindow, TERM_POPOUT, termNow, type TermNow, useTermSessions } from "./term-api";
+import { closeWindow, TERM_POPOUT, termNow, type TermNow, useHandoffTarget, useTermSessions } from "./term-api";
 
 // one shell in a window of its own (`t-<id>`), titled "folder : process"; closing the window sends it back to the dock
 export function TermPopout({ id, onLink }: { id: string; onLink: (url: string) => void }) {
@@ -40,11 +40,13 @@ export function TermPopout({ id, onLink }: { id: string; onLink: (url: string) =
 function PopoutBody({ id, title, cwd, agent, onLink, onBack }: {
   id: string; title: string; cwd: string | null; agent: string | null; onLink: (url: string) => void; onBack: () => void;
 }) {
+  const takeHandoff = useHandoffTarget();
   const theme = useTheme(), scale = useScale();
   const { look, zoom } = useTermLook();
   return (
     <div
       systemTheme={theme === "system"}
+      onMouseMove={takeHandoff}
       uiScale={scale}
       className={`flex h-screen w-full flex-col bg-panel text-ink ${theme === "dark" ? "dark" : ""}`}
     >

@@ -232,7 +232,7 @@ export function SubagentCard({ a, parent, state, pinned, inline }: { a: Subagent
     };
   }, [a.session, a.id, a.done]);
   const ran = a.started_at ? (a.done ? (a.updated_at ?? Date.now()) : Date.now()) - a.started_at : null;
-  const model = d?.model ?? a.model;
+  const model = d?.model ?? a.model ?? d?.resolved;
   return (
     <>
       {!inline && <Head state={state} title={a.description ?? a.kind ?? "subagent"} chips={a.kind && <Pill>{a.kind}</Pill>} />}

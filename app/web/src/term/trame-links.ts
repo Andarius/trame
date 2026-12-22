@@ -5,7 +5,7 @@ export type TrameTarget =
   | { kind: "board"; q: string }
   | { kind: "view"; name: string };
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The target of a `trame://card|session|page|db/<id>`, `trame://board?q=…` or `trame://view/<name>` link. */
 export function trameScheme(uri: string): TrameTarget | null {

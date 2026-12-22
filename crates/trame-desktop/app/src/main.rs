@@ -7,6 +7,7 @@
 mod backend;
 
 fn main() -> anyhow::Result<()> {
+    trame_local::pin_exe();
     if let Some(result) = trame_local::pty::helper_args() {
         return result;
     }

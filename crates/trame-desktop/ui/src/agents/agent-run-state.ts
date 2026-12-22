@@ -3,6 +3,7 @@
 
 // Adapted from Trame app/web/src/agents/agent-run-state.ts (licenses/trame-MIT.txt).
 import type { HistoryItem } from "../api";
+import type { RunMove } from "./move";
 
 export const PROVIDER_LABEL = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", vibe: "Mistral Vibe", pi: "Pi" };
 export type Provider = keyof typeof PROVIDER_LABEL;
@@ -50,6 +51,9 @@ export type RunState = {
   partial: string;
   error: string | null;
   interactions: Interaction[];
+  // it is moving, or moved, to another machine
+  move?: RunMove | null;
+  sandboxed?: boolean;
 };
 export type RunSummary = {
   id: string;
@@ -62,6 +66,7 @@ export type RunSummary = {
   provider?: Provider;
   bot?: string | null; // the bot that started it
   account?: string | null; // the config dir of its Claude account, when not the default
+  move?: RunMove | null;
 };
 export type Reply = { accepted: boolean; reason?: string };
 // a model the provider offers: `value` is what to ask for, `resolved` what it runs as
@@ -133,6 +138,8 @@ export function applyEvent(s: RunState, kind: string, p: P): RunState {
       return { ...s, items: [...s.items, p as HistoryItem], partial: p.kind === "assistant" ? "" : s.partial };
     case "relay.state":
       return { ...s, relay: p.on === true, relayError: typeof p.error === "string" ? p.error : null };
+    case "move.state":
+      return { ...s, move: (p.move ?? null) as RunMove | null };
     case "inbox.queued":
       return { ...s, queued: (s.queued ?? 0) + 1 };
     case "inbox.delivered":

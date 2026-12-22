@@ -314,7 +314,7 @@ impl Sync {
         }
     }
 
-    /// Every 5 s: push this device's running agents to the hub, keep its list of the other devices'.
+    /// Every 5 s: push this device's running agents and Agent View runs to the hub, keep its list of the other devices'.
     pub async fn fleet(self) {
         if self.offline {
             return;
@@ -323,8 +323,9 @@ impl Sync {
         let kind = crate::fleet::device_kind();
         let Ok(client) = self.client() else { return };
         loop {
-            let body =
-                json!({"label":label,"kind":kind,"agents":crate::pty::fleet_snapshot().await});
+            let mut agents = crate::pty::fleet_snapshot().await;
+            agents.extend(crate::agent::fleet_snapshot());
+            let body = json!({"label":label,"kind":kind,"control":crate::remote::allowed(&self),"agents":agents});
             let pass = self.hub_post(&client, "/api/fleet", &body).await;
             // no hub, or none answering /api/fleet: nobody else is shown
             let remote = match pass {
@@ -419,15 +420,28 @@ impl Sync {
         .await?;
         let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
         heartbeat.tick().await;
+        // run streams to and from other machines share this socket while it lives
+        let (out, mut outbox) = tokio::sync::mpsc::channel::<String>(256);
+        let _streams = crate::remote::connected(out);
+        crate::agent::webhook::nudge();
         loop {
             tokio::select! {
                 _=heartbeat.tick()=>ws.send(Message::Text("{\"type\":\"ping\"}".into())).await?,
+                Some(text)=outbox.recv()=>ws.send(Message::Text(text.into())).await?,
                 message=ws.next()=>{
                     if let Some(Ok(Message::Text(text))) = &message {
                         crate::diagnostics::TRAFFIC.ws(text.len() as u64);
                     }
                     match message {
-                    Some(Ok(Message::Text(text)))if serde_json::from_str::<Value>(&text).is_ok_and(|v|v["type"]=="changed")=> {self.nudge.notify_one();},
+                    Some(Ok(Message::Text(text)))=>{
+                        let v=serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+                        match v["type"].as_str(){
+                            Some("changed")=>self.nudge.notify_one(),
+                            Some("webhook.pending")=>crate::agent::webhook::nudge(),
+                            Some(kind) if kind.starts_with("stream.") || kind.starts_with("rpc.")=>crate::remote::handle(self,&v),
+                            _=>{},
+                        }
+                    },
                     Some(Ok(Message::Ping(bytes)))=>ws.send(Message::Pong(bytes)).await?,
                     Some(Ok(Message::Close(_)))|None=>return Ok(()),
                     Some(Err(_))=>bail!("websocket disconnected"),

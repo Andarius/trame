@@ -19,6 +19,7 @@ import {
   createBot,
   deleteBot,
   deleteBotImage,
+  downloadConfig,
   type Face,
   hookCommand,
   putBotImage,
@@ -1057,7 +1058,7 @@ function StartedBy({ bot, runs, reload }: { bot: Bot; runs: BotRun[] | null; rel
               </Button>
             </div>
             <div className="mt-1.5">
-              its body may also set <code>"agent"</code> (claude, codex) and <code>"mode"</code>
+              its body may also set <code>"agent"</code> ({AGENTS.join(", ")}) and <code>"mode"</code>
             </div>
             {notice && <div className="mt-1.5 text-ink-muted">{notice}</div>}
             {error && <ErrorNote className="mt-1.5">{error}</ErrorNote>}
@@ -1235,6 +1236,13 @@ function Settings(
       </div>
       <div className="flex items-center gap-2 @3xl:col-span-2">
         <Button variant="danger" onClick={() => void remove()}>Delete bot</Button>
+        <Button
+          onClick={() =>
+            void downloadConfig(`${bot.name}.bot.json`, { bot: bot.id })
+              .then(() => (setError(null), setNotice("Exported")), fail(setError))}
+        >
+          Export
+        </Button>
         {error && <ErrorNote className="min-w-0 flex-1">{error}</ErrorNote>}
         <span className="ml-auto text-[11.5px] text-ink-muted">{dirty ? "unsaved changes" : notice}</span>
         <Button type="submit" variant="primary" disabled={!valid || busy || !dirty}>

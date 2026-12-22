@@ -35,8 +35,12 @@ export const seg = (on: boolean) =>
   `whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium ${on ? "bg-tab-active text-ink" : "text-ink-muted hover:bg-hover"}`;
 
 /** `header` and `footer` stay in view while the body scrolls; `onKey` handles other keys, true when it did. */
-export function Modal({ width = 560, id, onClose, onSubmit, onKey, busy, header, footer, children }: {
+export function Modal({ width = 560, tall, onViewport, id, onClose, onSubmit, onKey, busy, header, footer, children }: {
   width?: number;
+  /** near the top and up to the window's height, for media */
+  tall?: boolean;
+  /** the window area the modal is placed in, in pixels */
+  onViewport?: (box: Rect) => void;
   id?: string;
   onClose: () => void;
   onSubmit?: () => void;
@@ -56,9 +60,9 @@ export function Modal({ width = 560, id, onClose, onSubmit, onKey, busy, header,
     event.preventDefault();
   });
   return createPortal(
-    <div className="absolute inset-0 flex items-start justify-center pt-[150px]">
+    <div className={`absolute inset-0 flex items-start justify-center ${tall ? "pt-[32px]" : "pt-[150px]"}`} onLayout={onViewport}>
       <div className="absolute inset-0 bg-black/45" onClick={busy ? undefined : onClose} />
-      <div id={id} role="dialog" className="relative flex max-h-[76%] max-w-[95%] flex-col rounded-xl border border-overlay-border bg-panel-modal shadow-lg" style={{ width: width * scale }}>
+      <div id={id} role="dialog" className={`relative flex ${tall ? "max-h-[94%]" : "max-h-[76%]"} max-w-[95%] flex-col rounded-xl border border-overlay-border bg-panel-modal shadow-lg`} style={{ width: width * scale }}>
         {header && <div className="flex shrink-0 flex-row items-center gap-2 border-b border-line px-5 py-3">{header}</div>}
         <div className="min-h-0 overflow-y-auto">
           <div className="flex flex-col gap-3 p-5">{children}</div>

@@ -1,6 +1,6 @@
 use crate::{
-    agent, artifact, board, bot, claude_hook, comment, connectors, db, digest, due, help, mcp,
-    miniapp, open, page, plugin_cmd, plugins, presence, rules, setup,
+    agent, artifact, board, bot, claude_hook, comment, config, connectors, db, digest, due, help,
+    mcp, miniapp, open, page, plugin_cmd, plugins, presence, rules, setup,
     target::{self, resolve_target},
     track, watch,
 };
@@ -125,6 +125,7 @@ pub async fn run(args: &[String]) -> Result<i32> {
         "open" => Some("OPEN_HELP"),
         "agent" => Some("AGENT_HELP"),
         "bot" => Some("BOT_HELP"),
+        "config" => Some("CONFIG_HELP"),
         "setup" => Some("SETUP_HELP"),
         "plugins" => Some("PLUGINS_HELP"),
         "db" => Some("UDB_CONTRACT"),
@@ -175,6 +176,7 @@ pub async fn run(args: &[String]) -> Result<i32> {
             "open" => Some("OPEN_HELP"),
             "agent" => Some("AGENT_HELP"),
             "bot" => Some("BOT_HELP"),
+            "config" => Some("CONFIG_HELP"),
             "setup" => Some("SETUP_HELP"),
             "plugins" => Some("PLUGINS_HELP"),
             "db" => Some("UDB_CONTRACT"),
@@ -242,6 +244,7 @@ pub async fn run(args: &[String]) -> Result<i32> {
         "open" => return open::main(&rest).await,
         "agent" => return agent::main(&rest, json_out).await,
         "bot" => return bot::main(&rest, json_out).await,
+        "config" => return config::main(&rest, json_out).await,
         "setup" => return setup::run(&rest),
         "plugins" => return plugins::main(&rest),
         "mcp" => mcp::serve().await?,

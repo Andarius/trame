@@ -549,8 +549,9 @@ hostEvents.dispatchEvent = (nodeId, name, payloadJSON) => {
   if (name === "onDragStart") dragSource = node;
   const handler = node?.props[name];
   const drag = name.startsWith("onDrag") || name === "onDrop";
+  const bubbles = name === "onKeyDown" || name === "onClick" || name === "onDoubleClick";
   const transfer = drag ? dataTransfer(name === "onDragStart") : undefined;
-  if (typeof handler !== "function" && name !== "onKeyDown" && name !== "onDragEnd") return;
+  if (typeof handler !== "function" && !bubbles && name !== "onDragEnd") return;
   if ((name === "onScroll" || name === "onWheel") && node && payload.scrollLeft !== undefined) {
     node.scrollLeft = payload.scrollLeft;
     node.scrollTop = payload.scrollTop;
@@ -563,16 +564,21 @@ hostEvents.dispatchEvent = (nodeId, name, payloadJSON) => {
     defaultPrevented: false, preventDefault() { this.defaultPrevented = true; },
   };
   const invoke = () => {
-    if (typeof handler === "function") (handler as EventHandler)(event);
-    if (name === "onKeyDown") {
-      // keys bubble up to their window, never into the one that opened it
-      let parent = node?.kind === "window" ? undefined : node?.parent;
+    if (name === "onKeyDown") dispatchWindowKey(event, true);
+    if (!event.propagationStopped && typeof handler === "function") (handler as EventHandler)(event);
+    if (bubbles) {
+      // up to this window's root: keys never into the window that opened it, clicks not out of a `<portal>` either
+      const edge = (n: typeof node) => n?.kind === "window" || (name !== "onKeyDown" && n?.kind === "portal");
+      let parent = edge(node) ? undefined : node?.parent;
       while (!event.propagationStopped && parent && parent.kind !== "root") {
-        const listener = parent.props.onKeyDown;
-        if (typeof listener === "function") { event.currentTarget = publicInstance(parent); listener(event); }
-        parent = parent.kind === "window" ? undefined : parent.parent;
+        const listener = parent.props[name];
+        if (typeof listener === "function" && (name === "onKeyDown" || !parent.props.disabled)) {
+          event.currentTarget = publicInstance(parent);
+          (listener as EventHandler)(event);
+        }
+        parent = edge(parent) ? undefined : parent.parent;
       }
-      if (!event.propagationStopped) dispatchWindowKey(event);
+      if (name === "onKeyDown" && !event.propagationStopped) dispatchWindowKey(event);
     }
     if (event.defaultPrevented && (name === "onKeyDown" || name === "onMouseDownCapture" || name === "onMouseDown")) {
       nativeFlushOps('[["preventDefault",0]]');

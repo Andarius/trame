@@ -13,6 +13,7 @@ pub mod blocking;
 pub mod claude_accounts;
 pub mod cli;
 pub mod comments;
+pub mod config_io;
 pub mod db;
 pub mod demo;
 pub mod diagnostics;
@@ -32,12 +33,16 @@ pub mod pg;
 pub mod platform;
 pub mod plugin_updates;
 pub mod plugins;
+pub mod project_agents;
 pub mod proxy;
 pub mod pty;
+mod relay_graph;
+pub mod remote;
 pub mod repos;
 pub mod routes;
 pub mod rules;
 pub mod runtime;
+pub mod secrets;
 pub mod sessions;
 pub mod settings;
 pub mod share;
@@ -48,6 +53,7 @@ pub mod terminal;
 pub mod token;
 pub mod udb;
 pub mod update;
+pub mod view_usage;
 pub mod web;
 pub mod whats_new;
 
@@ -60,6 +66,20 @@ use std::{
     time::Duration,
 };
 use tokio::sync::oneshot;
+static EXE: std::sync::LazyLock<Option<PathBuf>> =
+    std::sync::LazyLock::new(|| std::env::current_exe().ok());
+
+/// This binary's path as it was at launch: after an update swaps the install, it names the new build.
+pub fn exe() -> std::io::Result<PathBuf> {
+    EXE.clone()
+        .ok_or_else(|| std::io::Error::other("this binary's path is unknown"))
+}
+
+/// Record [`exe`] now, before an update can move the running file; call first thing in `main`.
+pub fn pin_exe() {
+    std::sync::LazyLock::force(&EXE);
+}
+
 /// Cap glibc malloc arenas so each blocking thread does not keep its own peak heap; call before spawning threads.
 /// Call before any thread is spawned.
 #[allow(unsafe_code, reason = "glibc mallopt")]
@@ -323,7 +343,8 @@ pub async fn run(
     let seeder = config
         .demo
         .then(|| tokio::spawn(demo::seed(native.clone())));
-    let updater = (config.desktop && !offline).then(|| tokio::spawn(update::background()));
+    let updater = (config.desktop && !offline)
+        .then(|| tokio::spawn(update::background(settings_file(&config.root))));
     // isolated (dev/test) runs must never touch the user's agent settings
     if config.desktop && !isolated_mode() && !config.demo {
         drop(tokio::task::spawn_blocking(startup::install_agent_hooks));
@@ -341,7 +362,9 @@ pub async fn run(
         }
     }
     // agent-view runs come back stopped: resumed only when the user asks
-    if !config.demo {
+    if config.demo {
+        agent::start_writer(&native);
+    } else {
         let n = agent::restore(&native).await;
         if n > 0 {
             eprintln!("agent view: restored {n} runs");
@@ -355,6 +378,14 @@ pub async fn run(
             let native = native.clone();
             tokio::spawn(async move { agent::connector::bridge(native).await })
         });
+    let schedule_loop = agent::enabled().then(|| {
+        let native = native.clone();
+        tokio::spawn(async move { agent::schedule::runner(native).await })
+    });
+    let webhook_relay = (!offline && !isolated_mode() && agent::enabled()).then(|| {
+        let native = native.clone();
+        tokio::spawn(async move { agent::webhook::relay_poller(native).await })
+    });
     let relay = std::sync::Arc::new(managed_relay::Service::new(
         native.settings.clone(),
         &native.root,
@@ -394,7 +425,10 @@ pub async fn run(
     let _ = shutdown_tx.send(());
     // open terminals hold WebSocket connections the graceful shutdown would wait on
     let _ = blocking::spawn(pty::shutdown).await;
-    for task in [slack_bridge, relay_bridge].into_iter().flatten() {
+    for task in [slack_bridge, relay_bridge, schedule_loop, webhook_relay]
+        .into_iter()
+        .flatten()
+    {
         task.abort();
         let _ = task.await;
     }

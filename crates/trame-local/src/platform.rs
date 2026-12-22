@@ -489,6 +489,9 @@ fn resume(db: &mut Db, root: Option<&Path>, body: &Value) -> Result<(u16, Value)
         result["launched"] = json!(false);
         return Ok((200, result));
     }
+    if agent == "codex" && fresh.is_none() {
+        crate::imports::ensure_codex_unarchived(db, &cid);
+    }
     if mode == "desktop" && agent == "agy" {
         result["ok"] = json!(false);
         result["launched"] = json!(false);
@@ -712,7 +715,7 @@ fn watcher(db: &mut Db, body: &Value) -> Result<(u16, Value)> {
             json!({"error":"working directory unavailable; provide cwd or TRAME_WORKSPACE_DIR"}),
         ));
     };
-    let exe = std::env::current_exe()?.with_file_name("tramecli");
+    let exe = crate::exe()?.with_file_name("tramecli");
     let command = format!(
         "{} answer --agents {agent}{}{} --cwd {}",
         terminal::shq(exe.to_str().unwrap_or("tramecli")),

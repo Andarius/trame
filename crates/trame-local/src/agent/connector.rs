@@ -620,6 +620,10 @@ async fn card(
             return;
         }
     };
+    let task = match api.context(&mention).await {
+        Some(context) => format!("{context}\n\n{task}"),
+        None => task,
+    };
     let from = format!("Slack user {}", mention.user);
     let avatar = api.avatar(&mention.user).await;
     let (delivery, mut progress) = connector.start(&machine, bot.clone(), task, from, agent);

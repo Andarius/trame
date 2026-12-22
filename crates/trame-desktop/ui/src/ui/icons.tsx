@@ -27,6 +27,19 @@ export const LiveRing = ({ size = 10, spin = false, className = "" }: { size?: n
   />
 );
 
+// a faint ring filled clockwise from the top to `pct` percent, as a usage gauge
+export function UsageRing({ pct, size = 13, className = "" }: { pct: number; size?: number; className?: string }) {
+  const f = Math.min(Math.max(pct, 0), 100) / 100;
+  const a = 2 * Math.PI * f, r = 9;
+  const arc: Node = f >= 1
+    ? circle(12, 12, r)
+    : p(`M12 3A${r} ${r} 0 ${f > 0.5 ? 1 : 0} 1 ${(12 + r * Math.sin(a)).toFixed(2)} ${(12 - r * Math.cos(a)).toFixed(2)}`);
+  return (
+    <Icon iconNode={[["circle", { cx: 12, cy: 12, r, opacity: 0.3 }], ...(f > 0 ? [arc] : [])]} size={size} strokeWidth={3.2}
+      className={`shrink-0 ${className}`.trim()} />
+  );
+}
+
 // a device by kind: laptop, desktop or server
 export function DeviceIcon({ kind, size = 13 }: { kind?: string; size?: number }) {
   const nodes: Node[] = kind === "laptop"
@@ -40,14 +53,17 @@ export function DeviceIcon({ kind, size = 13 }: { kind?: string; size?: number }
 // agent menu actions
 export const LinkIcon = dock([p("M6.5 9.5l3-3M7 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M9 11.5l-1 1A2.5 2.5 0 0 1 4.5 9l1-1")]);
 export const ForkIcon = dock([circle(4.5, 3.5, 1.5), circle(11.5, 3.5, 1.5), circle(8, 12.5, 1.5), p("M4.5 5v1.5c0 1.5 3.5 2 3.5 4.5M11.5 5v1.5c0 1.5-3.5 2-3.5 4.5")]);
+export const HandoffIcon = dock([circle(3.5, 8, 1.75), p("M7.5 8h6M11 5.5 13.5 8 11 10.5")]);
 export const MoonIcon = dock([p("M13 9.5A5.5 5.5 0 1 1 6.5 3a4.5 4.5 0 0 0 6.5 6.5z")]);
 export const PlayIcon = dock([p("M5 3.5v9l7-4.5z")]);
 export const RestartIcon = dock([p("M12.5 8A4.5 4.5 0 1 1 11 4.6"), p("M11.5 2v3h-3")]);
 export const StopIcon = dock([circle(8, 8, 5.5), rect(6, 6, 4, 4, 0.5)]);
+export const ArchiveIcon = dock([rect(2, 2.5, 12, 3, 0.75), p("M3 5.5v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-7M6.5 8.5h3")]);
 export const CloseIcon = dock([p("M4 4l8 8M12 4l-8 8")]);
 export const AgentViewIcon = dock([p("M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5v-2.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z"), p("M5 6.5h6M5 8.5h4")]);
 
 // tool windows on the right stripe of the Terminals view
+export const AllToolsIcon = dock([rect(2, 2, 5, 5, 1), rect(9, 2, 5, 5, 1), rect(2, 9, 5, 5, 1), rect(9, 9, 5, 5, 1)]);
 export const CardIcon = dock([rect(2.5, 3, 11, 10, 1.5), p("M5 6.5h6M5 9.5h4")]);
 export const ChecklistIcon = dock([p("M2.5 4.5l1 1 2-2M2.5 10.5l1 1 2-2M8 4.5h5.5M8 10.5h5.5")]);
 // an agent's runs (subagents, forks, workers, /advices): a small tree
@@ -69,6 +85,9 @@ export const PrIcon = dock([circle(4, 3.5, 1.5), circle(4, 12.5, 1.5), circle(12
 export const SplitRightIcon = dock([rect(1.75, 2.75, 12.5, 10.5, 1.5), p("M8 2.75v10.5")]);
 export const SplitDownIcon = dock([rect(1.75, 2.75, 12.5, 10.5, 1.5), p("M1.75 8h12.5")]);
 export const PlusIcon = dock([p("M8 3v10M3 8h10")]);
+// the terminal's right-click menu
+export const CopyIcon = dock([rect(5.25, 5.25, 8.5, 8.5, 1.5), p("M10.75 5.25V3.75a1.5 1.5 0 0 0-1.5-1.5h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5h1.5")]);
+export const PasteIcon = dock([rect(3.25, 3.25, 9.5, 11, 1.5), rect(5.75, 1.75, 4.5, 3, 1)]);
 // a window of its own, and back into the dock
 export const PopOutIcon = dock([p("M7 2.75H3.25a1.5 1.5 0 0 0-1.5 1.5v8.5a1.5 1.5 0 0 0 1.5 1.5h8.5a1.5 1.5 0 0 0 1.5-1.5V9"), p("M9.5 2.5h4v4M13.5 2.5 7.5 8.5")]);
 export const DockIcon = dock([rect(1.75, 2.75, 12.5, 10.5, 1.5), p("M1.75 9.5h12.5M8 5v3M6.5 6.5 8 8l1.5-1.5")]);

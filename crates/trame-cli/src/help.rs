@@ -8,6 +8,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("ARTIFACT_HELP", include_str!("help/ARTIFACT_HELP.md")),
     ("CAPABILITIES", include_str!("help/CAPABILITIES.md")),
     ("COMMENT_HELP", include_str!("help/COMMENT_HELP.md")),
+    ("CONFIG_HELP", include_str!("help/CONFIG_HELP.md")),
     ("CONNECTOR_HELP", include_str!("help/CONNECTOR_HELP.md")),
     ("CONVERT_HELP", include_str!("help/CONVERT_HELP.md")),
     ("DUE_HELP", include_str!("help/DUE_HELP.md")),

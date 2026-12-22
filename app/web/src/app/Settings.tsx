@@ -1,4 +1,5 @@
 import { AgentRunCard, ClaudeAccountsCard, RelayCard } from "../agents/AgentViewSettings";
+import { downloadConfig, formatImportSummary, importConfig, readJsonFile, reloadBots } from "../agents/bot-api";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   type AgentPresenceSettings,
@@ -265,6 +266,12 @@ const S = {
   embedHosts: { page: "embeds", label: "Allowed hosts", words: "iframe embed" },
   artifactHosts: { page: "artifacts", label: "Allowed hosts", words: "artifact fetch http api network" },
   version: { page: "about", label: "Version", words: "update release" },
+  config: {
+    page: "about",
+    label: "Configuration backup",
+    help: "Export or import settings, board rules, and bots (with avatars and workspaces). Secrets stay in ~/.config/trame/secrets.json.",
+    words: "export import backup json settings rules bots",
+  },
   diagnostics: { page: "about", label: "Diagnostics", help: "Memory, CPU, traffic and database figures.", words: "memory cpu" },
   demo: { page: "about", label: "Demo workspace", help: "Sample projects, pages and databases, apart from your data." },
 } satisfies Record<string, Def>;
@@ -701,12 +708,12 @@ const clampMinutes = (p: AgentPresenceSettings) => {
 
 function AgentsPage({ data, saver, local }: PageProps) {
   const [p, setP] = useState<AgentPresenceSettings | null>(null);
-  const [agySandbox, setAgySandbox] = useState(false);
+  const [agyMode, setAgyMode] = useState<import("../api").AgyMode>("default");
   const [foldOlder, setFoldOlder] = useFoldOlder();
   useEffect(() => {
     if (data) {
       setP(data.agentPresence);
-      setAgySandbox(!!data.agySandboxSkipPermissions);
+      setAgyMode(data.agyMode ?? (data.agySandboxSkipPermissions ? "skip" : "default"));
     }
   }, [data]);
   // each presence change saves the whole block, marked on the row that changed
@@ -734,11 +741,11 @@ function AgentsPage({ data, saver, local }: PageProps) {
     <SettingsPage title="Agents" lede="How each agent runs, the accounts it uses, and how it shows on your todos. Changes save as you make them.">
       <AgentRunCard
         saved={local}
-        agySandbox={agySandbox}
-        agySandboxStatus={saver.status("agySandboxSkipPermissions")}
-        onAgySandbox={(v) => {
-          setAgySandbox(v);
-          void saver.save("agySandboxSkipPermissions", { agySandboxSkipPermissions: v });
+        agyMode={agyMode}
+        agyModeStatus={saver.status("agyMode")}
+        onAgyMode={(v) => {
+          setAgyMode(v);
+          void saver.save("agyMode", { agyMode: v });
         }}
       />
       <ClaudeAccountsCard />
@@ -1019,6 +1026,32 @@ function AboutPage(
   },
 ) {
   const demoAvailable = useDemoAvailable();
+  const configFile = useRef<HTMLInputElement>(null);
+  const [cfgMsg, setCfgMsg] = useState<string | null>(null);
+  const [cfgErr, setCfgErr] = useState<string | null>(null);
+  const [cfgWarnings, setCfgWarnings] = useState<string[]>([]);
+  const onExport = () => {
+    setCfgErr(null);
+    setCfgWarnings([]);
+    void downloadConfig("trame-config.json").then(
+      () => setCfgMsg("Exported trame-config.json (no secrets)."),
+      (e) => setCfgErr(e instanceof Error ? e.message : String(e)),
+    );
+  };
+  const onImport = async (picked: File | undefined) => {
+    if (!picked) return;
+    setCfgErr(null);
+    setCfgMsg(null);
+    setCfgWarnings([]);
+    try {
+      const res = await importConfig(await readJsonFile(picked));
+      reloadBots();
+      setCfgMsg(formatImportSummary(res));
+      setCfgWarnings(res.warnings);
+    } catch (e) {
+      setCfgErr(e instanceof Error ? e.message : String(e));
+    }
+  };
   // re-check on open, and on demand; a ref, as the app's callback changes every render
   const checkUpdate = useRef(onCheckUpdate);
   checkUpdate.current = onCheckUpdate;
@@ -1084,6 +1117,34 @@ function AboutPage(
           </div>
         )}
         {updError && <p role="alert" className="m-0 px-4 py-2 text-[11.5px] text-blocked">{updError}</p>}
+        <Row id="config" label={S.config.label} help={S.config.help}>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              className="rounded-md border border-chipline px-2.5 py-1 text-[11.5px] text-ink-muted hover:text-ink-soft"
+              onClick={onExport}
+            >
+              Export config
+            </button>
+            <button
+              type="button"
+              className="rounded-md border border-chipline px-2.5 py-1 text-[11.5px] text-ink-muted hover:text-ink-soft"
+              onClick={() => configFile.current?.click()}
+            >
+              Import config…
+            </button>
+            <input
+              ref={configFile}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={(e) => (void onImport(e.target.files?.[0]), (e.target.value = ""))}
+            />
+          </div>
+        </Row>
+        {cfgMsg && <p className="m-0 px-4 py-2 text-[11.5px] text-ink-soft">{cfgMsg}</p>}
+        {cfgWarnings.map((w) => <p key={w} className="m-0 px-4 py-1 text-[11px] text-ink-muted">Warning: {w}</p>)}
+        {cfgErr && <p role="alert" className="m-0 px-4 py-2 text-[11.5px] text-blocked">{cfgErr}</p>}
         <Row id="diagnostics" label={S.diagnostics.label} help={S.diagnostics.help}>
           <button
             type="button"

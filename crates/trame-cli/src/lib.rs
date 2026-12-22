@@ -12,6 +12,7 @@ pub mod bot;
 pub mod claude_hook;
 pub mod cli;
 pub mod comment;
+pub mod config;
 pub mod connectors;
 pub mod db;
 pub mod digest;

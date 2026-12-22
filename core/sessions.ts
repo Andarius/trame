@@ -6,6 +6,7 @@ import { markRoleCol } from "./mark-roles.ts";
 import { midKey } from "./sort-key.ts";
 import { similarStories, STORY_REUSE } from "./story-match.ts";
 import { tagColor, tagKey } from "./tags.ts";
+import { stripMarks } from "./todo-marks.ts";
 
 // deleted: true returns the soft-deleted sessions instead of the live ones
 export async function getBoard(ctx: Ctx, { deleted = false }: { deleted?: boolean } = {}) {
@@ -502,31 +503,107 @@ export async function upsertSession(ctx: Ctx, s: Record<string, unknown>, out?: 
 }
 
 // Quick-find (Ctrl+P): one ranked list across sessions, pages, and databases.
+function makeExcerpt(text: string, q: string, maxChars = 110): string {
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  if (collapsed.length <= maxChars) return collapsed;
+  const pos = collapsed.toLowerCase().indexOf(q.toLowerCase());
+  const at = pos >= 0 ? pos : 0;
+  let start = Math.max(0, at - Math.floor(maxChars / 3));
+  if (start > 0) {
+    const sp = collapsed.indexOf(" ", start);
+    if (sp > 0 && sp < at) start = sp + 1;
+  }
+  let end = Math.min(collapsed.length, start + maxChars);
+  if (end < collapsed.length) {
+    const sp = collapsed.lastIndexOf(" ", end);
+    if (sp > at + q.length) end = sp;
+  }
+  return `${start > 0 ? "…" : ""}${collapsed.slice(start, end).trim()}${end < collapsed.length ? "…" : ""}`;
+}
+
 // Empty query = "recently touched" (title ilike '%%' is true for non-null titles).
 // kind 'client' = a Project page (opens the client view); 'page' covers stories/pages.
 export async function searchAll(ctx: Ctx, q: string) {
   const pg = ctx.q;
-  const pat = `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
-  return (await pg.query(
-    `select * from (
-       select 'session' as kind, id::text as id, title, coalesce(summary,'') as sub,
-              '' as icon, status as meta, '' as color, last_touched as at, null as mark_role
-         from sessions
-        where not deleted and (title ilike $1 or summary ilike $1 or coalesce(next_step,'') ilike $1)
+  const trimmed = q.trim();
+  const escaped = trimmed.replace(/[\\%_]/g, (m) => `\\${m}`);
+  const pat = `%${escaped}%`;
+  const prefixPat = `${escaped}%`;
+  const sqlLimit = trimmed ? 60 : 20;
+  const bodyMatch = trimmed
+    ? `jsonb_typeof(content) = 'array' and exists (select 1 from jsonb_array_elements(content) b where coalesce(b->>'text','') ilike $1)`
+    : "false";
+  const bodyHit = trimmed
+    ? `case when title ilike $1 or brief ilike $1 then '' else coalesce((select b->>'text' from jsonb_array_elements(content) b where coalesce(b->>'text','') ilike $1 limit 1), '') end`
+    : "''";
+  const rows = (await pg.query(
+    `with recursive page_proj(id, proj_title, depth) as (
+       select id, title, 0 from pages where not deleted and kind='project'
+       union all
+       select c.id, pp.proj_title, pp.depth + 1
+         from pages c join page_proj pp on c.parent_id = pp.id
+        where not c.deleted and c.kind <> 'project' and pp.depth < 16
+     )
+     select kind, id, title, sub, icon, meta, color, at, mark_role, project, extra_text from (
+       select 'session' as kind, s.id::text as id, s.title, coalesce(s.summary,'') as sub,
+              '' as icon, s.status as meta, '' as color, s.last_touched as at, null as mark_role,
+              coalesce((select proj_title from page_proj where id = coalesce(s.page_id, s.client_id) limit 1),
+                       (select title from pages where id = s.client_id and not deleted), '') as project,
+              coalesce(s.next_step,'') as extra_text,
+              case when s.title ilike $2 then 0 when s.title ilike $1 then 1 when coalesce(s.summary,'') ilike $1 then 2 else 3 end as sql_rank
+         from sessions s
+        where not s.deleted and (s.title ilike $1 or s.summary ilike $1 or coalesce(s.next_step,'') ilike $1)
        union all
        select case when kind='project' then 'client' else 'page' end, id::text, title,
-              coalesce(brief,''), coalesce(icon,''), kind, coalesce(color,''), updated_at, ${markRoleCol()}
+              coalesce(brief,''), coalesce(icon,''), kind, coalesce(color,''), updated_at, ${markRoleCol()},
+              case when kind='project' then '' else coalesce((select proj_title from page_proj where id = pages.id limit 1),
+                       (select proj.title from pages proj where proj.id = pages.client_id and not proj.deleted), '') end, ${bodyHit},
+              case when title ilike $2 then 0 when title ilike $1 then 1 when coalesce(brief,'') ilike $1 then 2 else 3 end
          from pages
-        where not deleted and (title ilike $1 or brief ilike $1 or content::text ilike $1)
+        where not deleted and (title ilike $1 or brief ilike $1 or ${bodyMatch})
        union all
-       select 'database', id::text, name, '', coalesce(icon,''), 'database', '', updated_at, null
-         from udb_databases
-        where not deleted and name ilike $1
+       select 'database', d.id::text, d.name, '', coalesce(d.icon,''), 'database', '', d.updated_at, null,
+              coalesce((select proj_title from page_proj where id = d.page_id limit 1), ''), '',
+              case when d.name ilike $2 then 0 when d.name ilike $1 then 1 else 2 end
+         from udb_databases d
+        where not d.deleted and d.name ilike $1
      ) hits
-     order by at desc
-     limit 20`,
-    [pat],
-  )).rows;
+     order by sql_rank asc, at desc
+     limit ${sqlLimit}`,
+    [pat, prefixPat],
+  )).rows as Array<Record<string, unknown>>;
+
+  if (!trimmed) {
+    return rows.map(({ extra_text: _, ...rest }) => ({ ...rest, match_in: "", excerpt: "" }));
+  }
+
+  const ql = trimmed.toLowerCase();
+  const ranked: Array<{ rank: number; at: string; row: Record<string, unknown> }> = [];
+  for (const { extra_text, ...rest } of rows) {
+    const title = String(rest.title ?? "");
+    const sub = String(rest.sub ?? "");
+    const extra = String(extra_text ?? "");
+    const tPos = title.toLowerCase().indexOf(ql);
+    let rank = 4;
+    let matchIn = "body";
+    let excerpt = "";
+    if (tPos >= 0) {
+      rank = tPos === 0 ? 0 : /[^a-z0-9]/i.test(title[tPos - 1] ?? "") ? 1 : 2;
+      matchIn = "title";
+    } else if (sub.toLowerCase().includes(ql)) {
+      rank = 3;
+      matchIn = "sub";
+    } else if (extra) {
+      const clean = stripMarks(extra);
+      if (!clean.toLowerCase().includes(ql)) continue;
+      rank = rest.kind === "session" ? 3 : 4;
+      matchIn = rest.kind === "session" ? "sub" : "body";
+      excerpt = makeExcerpt(clean, trimmed);
+    }
+    ranked.push({ rank, at: String(rest.at ?? ""), row: { ...rest, match_in: matchIn, excerpt } });
+  }
+  ranked.sort((a, b) => a.rank - b.rank || (b.at > a.at ? 1 : b.at < a.at ? -1 : 0));
+  return ranked.slice(0, 40).map((x) => x.row);
 }
 
 export async function setSessionStatus(ctx: Ctx, id: string, status: string): Promise<void> {

@@ -33,6 +33,7 @@ pub fn initialize(root: &Path, origin: &str, settings: &Path) -> Result<()> {
         .batch_execute(include_str!("../../../db/schema.sql"))?;
     crate::udb::formula::ensure_role(&mut db)?;
     crate::local::claim_device(&mut db)?;
+    crate::secrets::migrate(root, settings, &mut db)?;
     let outbox =
         crate::demo::env_path("TRACKER_OUTBOX").unwrap_or_else(|| root.join("outbox.jsonl"));
     if crate::isolated_mode() {
@@ -152,7 +153,7 @@ fn write_outbox(path: &Path, lines: &[String]) -> Result<()> {
 /// Keep Claude Code and Codex reporting agent presence: runs the CLI bundled next to the
 /// desktop binary, which only writes a settings file when a hook is missing.
 pub fn install_agent_hooks() {
-    let Some(cli) = std::env::current_exe()
+    let Some(cli) = crate::exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join("tramecli")))
         .filter(|cli| cli.is_file())

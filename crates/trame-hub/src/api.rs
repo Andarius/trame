@@ -1,6 +1,7 @@
 use crate::{
     auth::{self, Caller},
     comment_links::{self, Gate, Limiter},
+    handoffs::{self, Handoffs},
     links::Bundle,
     realtime::{self, Realtime},
     sync, usage,
@@ -9,7 +10,7 @@ use anyhow::Result;
 use axum::{
     Json, Router,
     body::{Body, Bytes, to_bytes},
-    extract::{FromRequestParts as _, Path, Query, State, ws::WebSocketUpgrade},
+    extract::{Form, FromRequestParts as _, Path, Query, State, ws::WebSocketUpgrade},
     http::{HeaderMap, Method, Request, StatusCode, request::Parts},
     response::{IntoResponse, Response},
     routing::{any, get, post},
@@ -32,6 +33,7 @@ pub(crate) struct Hub {
     pub(crate) realtime: Realtime,
     links: Option<Bundle>,
     limiter: Limiter,
+    pub(crate) handoffs: Handoffs,
 }
 
 impl Hub {
@@ -51,6 +53,7 @@ impl Hub {
             realtime: Realtime::new(),
             links,
             limiter: Limiter::new(limits),
+            handoffs: Handoffs::default(),
         })
     }
 }
@@ -60,9 +63,10 @@ type Reply = (u16, Value);
 /// The member API, and the public link listener's router (`/l/*`).
 pub(crate) fn routers(hub: &Arc<Hub>) -> (Router, Router) {
     let links = Router::new()
-        .route("/l/a/{token}", get(shared_artifact))
+        .route("/l/a/{token}", get(shared_artifact).post(unlock_artifact))
         .route("/l/assets/{*path}", get(asset))
         .route("/l/c/{*rest}", any(comment_link))
+        .route("/l/w/{token}", post(webhook_receive))
         .route("/l/{token}", get(link_page))
         .route("/l/{token}/p/{page}", get(link_page))
         .fallback(async || (StatusCode::NOT_FOUND, "not found"))
@@ -75,6 +79,11 @@ pub(crate) fn routers(hub: &Arc<Hub>) -> (Router, Router) {
         .route("/sync", post(sync_route))
         .route("/usage", get(usage_route).put(usage_route))
         .route("/ws", get(ws))
+        .route("/api/handoffs", post(handoff_put))
+        .route(
+            "/api/handoffs/{id}",
+            get(handoff_get).delete(handoff_delete),
+        )
         .route("/api/{*path}", any(api))
         .route("/api", any(api))
         .route("/api/", any(api))
@@ -132,7 +141,11 @@ const PUBLIC_BODY_LIMIT: usize = 64 * 1024;
 
 /// Reads a request body of at most `limit` bytes before any database slot is taken.
 async fn read_body(body: Body, limit: usize) -> Result<Bytes, Reply> {
-    tokio::time::timeout(Duration::from_secs(30), to_bytes(body, limit))
+    read_body_within(body, limit, Duration::from_secs(30)).await
+}
+
+async fn read_body_within(body: Body, limit: usize, within: Duration) -> Result<Bytes, Reply> {
+    tokio::time::timeout(within, to_bytes(body, limit))
         .await
         .map_err(|_| error(408, "request body timed out"))?
         .map_err(|_| error(413, "request body unavailable or too large"))
@@ -194,8 +207,19 @@ fn dispatch(db: &mut Db, token: &str, request: &Parts, body: Payload) -> Result<
         "SELECT set_config('trame.source','api',true), set_config('trame.actor',$1,true)",
         &[&member],
     )?;
-    if let Some(reply) = trame_local::artifact_links::api(db, method, path, &member)? {
+    if let Some(reply) = trame_local::artifact_links::api(db, method, path, &member, &body)? {
         return Ok(reply);
+    }
+    let node = db.origin.clone();
+    if let Some(reply) = crate::webhooks::api(db, method, path, &node, &member, &body)? {
+        return Ok(reply);
+    }
+    // the fleet is per user: a device only ever sees its own user's other devices
+    if path == "/api/fleet" {
+        return Ok(match method {
+            "POST" => (200, trame_local::fleet::push(&db.origin, &member, &body)),
+            _ => error(405, "method not allowed"),
+        });
     }
     routes::hub_handle(db, method, path, request.uri.query().unwrap_or(""), &body)
 }
@@ -242,6 +266,14 @@ async fn api(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Response {
             .await
             .map(|b| json_or_null(&b));
         Payload::Link(route, body)
+    } else if trame_local::artifact_links::is_route(method, path) || crate::webhooks::is_route(path)
+    {
+        // older apps post no body: the defaults
+        Payload::Core(
+            read_body(body, API_BODY_LIMIT)
+                .await
+                .map(|b| json_or_null(&b)),
+        )
     } else if routes::hub_parses_json(method, path) {
         let body = match read_body(body, API_BODY_LIMIT).await {
             Ok(bytes) => routes::parse_hub_body(method, path, &bytes),
@@ -337,6 +369,73 @@ async fn usage_route(
     respond(reply.unwrap_or_else(|e| failed(&e)))
 }
 
+/// The member and machine a handoff request comes from.
+async fn mover(hub: &Arc<Hub>, headers: &HeaderMap) -> Result<(String, String), Reply> {
+    let Some(token) = bearer(headers).map(str::to_owned) else {
+        return Err(error(401, "invalid or missing token"));
+    };
+    let caller = with_db(Arc::clone(hub), move |db| authed(db, &token))
+        .await
+        .map_err(|e| failed(&e))??;
+    let node = caller.node;
+    caller
+        .member
+        .map(|member| (member, node))
+        .ok_or_else(|| error(403, "moving a run is for members only"))
+}
+
+/// `POST /api/handoffs?to=<machine>`: holds a run's package until that machine picks it up.
+async fn handoff_put(
+    State(hub): State<Arc<Hub>>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let (member, node) = match mover(&hub, &headers).await {
+        Ok(mover) => mover,
+        Err(reply) => return respond(reply),
+    };
+    let Some(to) = query.get("to").filter(|to| !to.is_empty() && **to != node) else {
+        return respond(error(400, "to must name another machine"));
+    };
+    let bytes = match read_body_within(body, handoffs::MAX_PACKAGE, Duration::from_mins(5)).await {
+        Ok(bytes) => bytes,
+        Err(reply) => return respond(reply),
+    };
+    respond(match hub.handoffs.put(&member, &node, to, bytes) {
+        Some(id) => (201, json!({"id":id})),
+        None => error(503, "the hub holds too many moves: try again later"),
+    })
+}
+
+async fn handoff_get(
+    State(hub): State<Arc<Hub>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let (member, node) = match mover(&hub, &headers).await {
+        Ok(mover) => mover,
+        Err(reply) => return respond(reply),
+    };
+    match hub.handoffs.get(&member, &node, &id) {
+        Some(bytes) => ([("content-type", "application/octet-stream")], bytes).into_response(),
+        None => respond(error(404, "no such package")),
+    }
+}
+
+async fn handoff_delete(
+    State(hub): State<Arc<Hub>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let (member, node) = match mover(&hub, &headers).await {
+        Ok(mover) => mover,
+        Err(reply) => return respond(reply),
+    };
+    hub.handoffs.remove(&member, &node, &id);
+    respond((200, json!({"ok":true})))
+}
+
 // Browsers can't set headers on a WebSocket: the token rides the query, checked before the upgrade.
 async fn ws(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Response {
     let (mut parts, _) = req.into_parts();
@@ -352,13 +451,13 @@ async fn ws(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Response {
         auth::lookup(&mut db.client, &token)
     })
     .await;
-    let node = match caller {
-        Ok(Some(caller)) => caller.node,
+    let (node, member) = match caller {
+        Ok(Some(caller)) => (caller.node, caller.member),
         Ok(None) => return respond(error(401, "invalid or missing token")),
         Err(e) => return respond(failed_public(&e)),
     };
     match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
-        Ok(upgrade) => upgrade.on_upgrade(move |socket| realtime::run(hub, socket, node)),
+        Ok(upgrade) => upgrade.on_upgrade(move |socket| realtime::run(hub, socket, node, member)),
         Err(_) => respond(error(400, "websocket upgrade failed")),
     }
 }
@@ -410,6 +509,59 @@ async fn asset(State(hub): State<Arc<Hub>>, Path(path): Path<String>) -> Respons
         )
             .into_response(),
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+/// Public webhook receiver under `/l/w/{token}`: queues raw payloads for the target node.
+async fn webhook_receive(
+    State(hub): State<Arc<Hub>>,
+    Path(raw_token): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if raw_token.len() < 16 || raw_token.len() > 128 {
+        return respond(error(404, "not found"));
+    }
+    let raw = match read_body(body, crate::webhooks::MAX_WEBHOOK_BODY).await {
+        Ok(bytes) => bytes,
+        Err(reply) => return respond(reply),
+    };
+    let mut forwarded = serde_json::Map::new();
+    for name in [
+        "x-hub-signature-256",
+        "x-github-event",
+        "x-github-delivery",
+        "x-gitlab-token",
+        "x-gitlab-event",
+        "x-gitlab-event-uuid",
+        "x-gitlab-webhook-uuid",
+        "x-trame-hook",
+        "content-type",
+    ] {
+        if let Some(val) = header(&headers, name) {
+            forwarded.insert(name.to_owned(), json!(val));
+        }
+    }
+    let headers_json = Value::Object(forwarded);
+    let key = format!("wh:{raw_token}");
+    if !hub.limiter.allow(&key) {
+        return respond(error(429, "too many webhook deliveries, slow down"));
+    }
+    let notify_hub = Arc::clone(&hub);
+    let outcome = with_db(hub, move |db| {
+        crate::webhooks::enqueue(db, &raw_token, &headers_json, &raw)
+    })
+    .await;
+    match outcome {
+        Ok((reply, Some(node))) => {
+            notify_hub
+                .realtime
+                .streams
+                .notify(&node, &json!({"type": "webhook.pending"}));
+            respond(reply)
+        }
+        Ok((reply, None)) => respond(reply),
+        Err(e) => respond(failed_public(&e)),
     }
 }
 
@@ -482,36 +634,226 @@ async fn comment_link(
 }
 
 // public: the token is the capability; any miss is the same 404
-async fn shared_artifact(State(hub): State<Arc<Hub>>, Path(token): Path<String>) -> Response {
-    let page = with_db(hub, move |db| trame_local::artifact_links::page(db, &token)).await;
-    let (status, body) = match page {
-        Ok(Some(html)) => (StatusCode::OK, html),
-        Ok(None) => (StatusCode::NOT_FOUND, GONE.to_owned()),
+async fn shared_artifact(
+    State(hub): State<Arc<Hub>>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let cookie = view_cookie(&headers);
+    artifact_page(hub, token, cookie, None).await
+}
+
+/// The passcode form posts here; a right passcode sets the cookie and shows the page.
+async fn unlock_artifact(
+    State(hub): State<Arc<Hub>>,
+    Path(token): Path<String>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let typed = form.get("passcode").cloned().unwrap_or_default();
+    artifact_page(hub, token, None, Some(typed)).await
+}
+
+const VIEW_COOKIE: &str = "trame_view";
+
+fn view_cookie(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all("cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|c| c.trim().strip_prefix(VIEW_COOKIE)?.strip_prefix('='))
+        .map(str::to_owned)
+}
+
+async fn artifact_page(
+    hub: Arc<Hub>,
+    token: String,
+    cookie: Option<String>,
+    passcode: Option<String>,
+) -> Response {
+    use trame_local::artifact_links::{LOCK_CSP, Page, lock_page, page};
+    let path = format!("/l/a/{token}");
+    let found = with_db(hub, move |db| {
+        page(db, &token, cookie.as_deref(), passcode.as_deref())
+    })
+    .await;
+    let (status, csp, body, set) = match found {
+        Ok(Page::Open { html, cookie }) => (StatusCode::OK, artifacts::CSP, html, cookie),
+        Ok(Page::Locked { wrong }) => {
+            let status = if wrong {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::UNAUTHORIZED
+            };
+            (status, LOCK_CSP, lock_page(wrong), None)
+        }
+        Ok(Page::Gone) => (StatusCode::NOT_FOUND, artifacts::CSP, GONE.to_owned(), None),
         Err(e) => {
             failed(&e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
+                artifacts::CSP,
                 "<!doctype html><p>Something went wrong.</p>".to_owned(),
+                None,
             )
         }
     };
-    (
+    let mut response = (
         status,
         [
             ("content-type", "text/html; charset=utf-8"),
-            ("content-security-policy", artifacts::CSP),
+            ("content-security-policy", csp),
             ("cache-control", "no-store"),
             ("referrer-policy", "no-referrer"),
             ("x-robots-tag", "noindex"),
         ],
         body,
     )
-        .into_response()
+        .into_response();
+    let cookie = set.map(|value| {
+        format!(
+            "{VIEW_COOKIE}={value}; Path={path}; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax"
+        )
+    });
+    if let Some(Ok(value)) = cookie.map(|c| c.parse()) {
+        response.headers_mut().insert("set-cookie", value);
+    }
+    response
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{MEMBER, TestPg, auth as headers, refs};
+
+    #[test]
+    fn the_fleet_shows_a_device_only_its_users_other_devices() {
+        let t = TestPg::new();
+        let mut client = t.client();
+        let (api, _) = t.routers();
+        let other_user: String = client
+            .query_one("insert into users (name, role, origin) values ('Other', 'member', 't') returning id::text", &[])
+            .unwrap()
+            .get(0);
+        let mac = crate::auth::mint(&mut client, "fleet-mac", Some(MEMBER)).unwrap();
+        let laptop = crate::auth::mint(&mut client, "fleet-laptop", Some(MEMBER)).unwrap();
+        let stranger = crate::auth::mint(&mut client, "fleet-stranger", Some(&other_user)).unwrap();
+        let (_, guest) = crate::auth::invite(&mut client, "Guest", "fleet-guest").unwrap();
+        let push = |token: &str| {
+            let h = headers(token);
+            let body = json!({"label":"x","agents":[{"id":"r1","kind":"run","agent":"claude","title":"trame","cwd":"/home/x"}]});
+            let (status, reply, _) = t.call(&api, "POST", "/api/fleet", &refs(&h), Some(&body));
+            (status, reply)
+        };
+        assert_eq!(push(&stranger), (200, json!([])));
+        assert_eq!(push(&mac).0, 200);
+        let (status, seen) = push(&laptop);
+        assert_eq!(status, 200);
+        let devices: Vec<_> = seen
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["device"].clone())
+            .collect();
+        assert_eq!(
+            devices,
+            [json!("fleet-mac")],
+            "the other user's device leaked"
+        );
+        // a run keeps its kind and folder name; its path never leaves the hub
+        assert_eq!(seen[0]["agents"][0]["kind"], "run");
+        assert!(seen[0]["agents"][0].get("cwd").is_none());
+        assert_eq!(push(&guest).0, 403);
+    }
+
+    #[test]
+    fn private_artifact_links_ask_the_passcode_then_remember_it() {
+        use crate::{
+            auth,
+            testing::{MEMBER, TestPg, auth as headers},
+        };
+        const ARTIFACT: &str = "00000000-0000-4000-8000-0000000000a1";
+        let t = TestPg::new();
+        let mut client = t.client();
+        client
+            .batch_execute(&format!(
+                "insert into artifacts (id, title) values ('{ARTIFACT}', 'Picker');
+                 insert into artifact_versions (artifact_id, version, html) values ('{ARTIFACT}', 1, '<p>pick</p>')"
+            ))
+            .unwrap();
+        let member = auth::mint(&mut client, "member-dev", Some(MEMBER)).unwrap();
+        let headers = headers(&member);
+        let headers: Vec<_> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let (api, public) = t.routers();
+        let link = format!("/api/artifacts/{ARTIFACT}/link");
+
+        // an older app posts no body: a public link pinned to the current version
+        let (status, open, _) = t.call(&api, "POST", &link, &headers, None);
+        assert_eq!(
+            (status, &open["version"], &open["passcode"]),
+            (200, &json!(1), &Value::Null),
+            "{open}"
+        );
+        let (status, _, _) = t.call(&public, "GET", open["path"].as_str().unwrap(), &[], None);
+        assert_eq!(status, 200);
+
+        let (_, private, _) = t.call(
+            &api,
+            "POST",
+            &link,
+            &headers,
+            Some(&json!({"private": true})),
+        );
+        let path = private["path"].as_str().unwrap();
+        let passcode = private["passcode"].as_str().unwrap();
+        let form = [("content-type", "application/x-www-form-urlencoded")];
+        let (status, body, sent) = t.call(&public, "GET", path, &[], None);
+        assert_eq!(status, 401);
+        assert!(
+            body.as_str().unwrap().contains(r#"name="passcode""#),
+            "{body}"
+        );
+        assert_eq!(
+            sent["content-security-policy"],
+            trame_local::artifact_links::LOCK_CSP
+        );
+        let (status, _, sent) = t.call(
+            &public,
+            "POST",
+            path,
+            &form,
+            Some(&json!("passcode=aaaa-aaaa-aaaa")),
+        );
+        assert_eq!(status, 403);
+        assert!(sent.get("set-cookie").is_none());
+
+        let (status, body, sent) = t.call(
+            &public,
+            "POST",
+            path,
+            &form,
+            Some(&json!(format!("passcode={passcode}"))),
+        );
+        assert_eq!(status, 200);
+        assert!(body.as_str().unwrap().contains("<p>pick</p>"));
+        assert_eq!(sent["content-security-policy"], artifacts::CSP);
+        let set = sent["set-cookie"].to_str().unwrap();
+        assert!(
+            set.contains(&format!("Path={path};"))
+                && set.contains("HttpOnly")
+                && set.contains("Secure"),
+            "{set}"
+        );
+        let cookie = set.split(';').next().unwrap();
+        let (status, _, _) = t.call(
+            &public,
+            "GET",
+            path,
+            &[("cookie", &format!("theme=dark; {cookie}"))],
+            None,
+        );
+        assert_eq!(status, 200);
+    }
 
     #[test]
     fn bearer_requires_scheme_and_nonempty_token() {

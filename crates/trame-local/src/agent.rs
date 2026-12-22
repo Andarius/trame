@@ -29,10 +29,15 @@ pub mod relay;
 pub mod run;
 pub(crate) mod runner;
 pub(crate) mod sandbox;
+pub(crate) mod schedule;
 pub(crate) mod slack;
+pub(crate) mod webhook;
 
 use claude::Launch;
-use run::{Provider, Run, valid_choice as valid};
+use run::{Claim, Provider, Run, valid_choice as valid};
+
+/// Owns the sandbox state of runs other machines start here: an id no bot has.
+const REMOTE_BOT: &str = "00000000-0000-0000-0000-000000000000";
 
 pub const CLOSE_AUTH: u16 = 4401;
 /// The header a hook presents its run's secret in.
@@ -50,7 +55,7 @@ fn runs() -> &'static Mutex<HashMap<String, Arc<Run>>> {
     RUNS.get_or_init(Mutex::default)
 }
 
-fn get(id: &str) -> Option<Arc<Run>> {
+pub(crate) fn get(id: &str) -> Option<Arc<Run>> {
     runs().lock().unwrap().get(id).cloned()
 }
 
@@ -83,7 +88,7 @@ fn write_runs(db: &mut Db, records: &[Value]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn start_writer(native: &Native) {
+pub fn start_writer(native: &Native) {
     let (tx, rx) = std::sync::mpsc::channel::<Write>();
     let native = native.clone();
     std::thread::spawn(move || {
@@ -208,7 +213,7 @@ pub async fn restore(native: &Native) -> usize {
             .as_str()
             .and_then(Provider::parse)
             .unwrap_or(Provider::Claude);
-        let history = history(native, provider, session).await;
+        let history = history(&native.sync, provider, session).await;
         let text = |k: &str| r[k].as_str().filter(|v| valid(v)).map(str::to_owned);
         let launch = Launch {
             mode: text("mode")
@@ -222,8 +227,12 @@ pub async fn restore(native: &Native) -> usize {
                 .or_else(|| crate::claude_accounts::holding(session))
                 .and_then(|a| a.config_dir().map(Path::to_path_buf))
                 .filter(|_| provider == Provider::Claude),
-            agy_sandbox: matches!(provider, Provider::Acp(p) if p.name == "agy")
-                && crate::settings::agy_sandbox_skip_permissions(&native.root),
+            agy_mode: if matches!(provider, Provider::Acp(p) if p.name == "agy") {
+                crate::settings::agy_mode(&native.root).for_start(r["startedFrom"].is_string())
+            } else {
+                crate::settings::AgyLaunchMode::Default
+            },
+            instructions: None,
         };
         let run = Run::new(
             id.to_owned(),
@@ -246,6 +255,9 @@ pub async fn restore(native: &Native) -> usize {
             }));
         }
         run.set_bot(r["bot"].as_str());
+        run.set_started_from(r["startedFrom"].as_str());
+        run.set_handoff(r["handoff"].as_str());
+        run.restore_move(&r["move"]);
         runs().lock().unwrap().insert(id.to_owned(), run);
         n += 1;
     }
@@ -253,18 +265,13 @@ pub async fn restore(native: &Native) -> usize {
 }
 
 /// The latest page of a conversation's transcript, shown above what a resumed run adds.
-async fn history(native: &Native, provider: Provider, session: &str) -> Vec<Value> {
+async fn history(sync: &crate::sync::Sync, provider: Provider, session: &str) -> Vec<Value> {
     if matches!(provider, Provider::Acp(_)) {
         return Vec::new();
     }
-    let (native, session) = (native.clone(), session.to_owned());
+    let (sync, session) = (sync.clone(), session.to_owned());
     crate::blocking::spawn(move || {
-        let db = Db::connect(
-            &native.root.join("socket"),
-            &native.origin,
-            Some(native.settings),
-        )
-        .ok()?;
+        let db = Db::connect(&sync.root.join("socket"), &sync.origin, Some(sync.settings)).ok()?;
         let path = crate::imports::transcript_path(&db, provider.name(), &session).ok()??;
         Some(
             crate::imports::history::before(
@@ -290,7 +297,9 @@ pub async fn bridge() {
         .unwrap_or(3000);
     loop {
         tokio::time::sleep(Duration::from_millis(every)).await;
-        let listener = runs().lock().unwrap().values().find(|r| r.relay()).cloned();
+        // one that went elsewhere leaves its messages on the relay
+        let listens = |r: &&Arc<Run>| r.relay() && !r.away();
+        let listener = runs().lock().unwrap().values().find(listens).cloned();
         let Some(run) = listener else {
             continue;
         };
@@ -332,8 +341,45 @@ pub fn shutdown() {
 
 /// Who else is writing to conversation `session`, if anyone: one writer per conversation.
 fn owner(provider: Provider, session: &str) -> Option<Value> {
+    if ARRIVING.lock().unwrap().contains(session) {
+        return Some(json!({"error":ARRIVES}));
+    }
+    held(provider, session)
+}
+
+/// Conversations another machine is sending here: nothing else may resume them meanwhile.
+static ARRIVING: Mutex<std::collections::BTreeSet<String>> =
+    Mutex::new(std::collections::BTreeSet::new());
+const ARRIVES: &str = "this conversation is arriving from another machine";
+
+/// Keeps a conversation for its arrival until dropped.
+pub(crate) struct Arrival(String);
+
+impl Drop for Arrival {
+    fn drop(&mut self) {
+        ARRIVING.lock().unwrap().remove(&self.0);
+    }
+}
+
+/// Reserves `session` for an arriving run; refused while it is open in the agent view or a terminal.
+pub(crate) fn expect(provider: Provider, session: &str) -> Result<Arrival, String> {
+    if !ARRIVING.lock().unwrap().insert(session.to_owned()) {
+        return Err(ARRIVES.to_owned());
+    }
+    // reserved first, then checked: a start that looked before this is seen here
+    let arrival = Arrival(session.to_owned());
+    match held(provider, session) {
+        Some(taken) => Err(taken["error"].as_str().unwrap_or(ARRIVES).to_owned()),
+        None => Ok(arrival),
+    }
+}
+
+fn held(provider: Provider, session: &str) -> Option<Value> {
     if let Some(run) = runs().lock().unwrap().values().find(|r| {
-        !session.is_empty() && r.provider == provider && r.running() && r.session() == session
+        !session.is_empty()
+            && r.provider == provider
+            && (r.running() || r.leaving())
+            && r.session() == session
     }) {
         return Some(
             json!({"error":"this conversation is already open in the agent view","run":run.id}),
@@ -365,17 +411,33 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
             Err(e) => e.into_response(),
         };
     }
-    let (token, hook, query) = {
+    let (token, hook, query, wh_headers) = {
         let header = |name: &str| {
             req.headers()
                 .get(name)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned)
         };
+        let mut wh = HashMap::new();
+        for name in [
+            "x-hub-signature-256",
+            "x-github-event",
+            "x-github-delivery",
+            "x-gitlab-token",
+            "x-gitlab-event",
+            "x-gitlab-event-uuid",
+            "x-gitlab-webhook-uuid",
+            HOOK_HEADER,
+        ] {
+            if let Some(val) = header(name) {
+                wh.insert(name.to_owned(), val);
+            }
+        }
         (
             header(TOKEN_HEADER),
             header(HOOK_HEADER),
             req.uri().query().unwrap_or_default().to_owned(),
+            wh,
         )
     };
     let method = req.method().clone();
@@ -453,6 +515,7 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
             rest,
             app,
             hook,
+            headers: &wh_headers,
             body: &body,
             query: &query,
             content_type: content_type.as_deref(),
@@ -500,30 +563,9 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
             let Some(run) = get(id) else {
                 return json_response(404, json!({"error":"no such run"}));
             };
-            if let Some(taken) = (!run.running())
-                .then(|| owner(run.provider, &run.session()))
-                .flatten()
-            {
-                return json_response(409, taken);
-            }
-            // a bot sandboxed since this run began restarts it sandboxed; a sandboxed run never bare
-            if let (false, Some(bot)) = (run.sandboxed(), run.bot()) {
-                let owned = bot.clone();
-                if let Ok(Some(found)) = with_db(&native, move |db| bots::get(db, &owned)).await
-                    && found.sandbox
-                {
-                    run.set_sandbox(Some(sandbox::Sandbox {
-                        root: native.root.clone(),
-                        bot,
-                    }));
-                }
-            }
-            match run.restart() {
-                Ok(()) => {
-                    save();
-                    json_response(200, json!({"ok":true}))
-                }
-                Err(e) => json_response(409, json!({"error":e})),
+            match restart(&native.sync, &run).await {
+                Ok(()) => json_response(200, json!({"ok":true})),
+                Err(e) => json_response(409, e),
             }
         }
         (Method::POST, ["", "api", "agent", "runs", id, "handoff"]) => {
@@ -561,6 +603,13 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
             None => json_response(404, json!({"error":"no such run"})),
         },
         (Method::DELETE, ["", "api", "agent", "runs", id]) => {
+            // closed on its way out, it could go on there and be resumed here
+            if let Some(to) = get(id).filter(|r| r.leaving()).and_then(|r| r.moving()) {
+                return json_response(
+                    409,
+                    json!({"error":format!("this run is moving to {}: close it once it arrived", to.label)}),
+                );
+            }
             let removed = runs().lock().unwrap().remove(*id);
             match removed {
                 Some(run) => {
@@ -573,6 +622,31 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
         }
         _ => json_response(404, json!({"error":"not found"})),
     }
+}
+
+/// Resumes a stopped or failed run on its conversation; the refusal is `{error, run?}`.
+pub(crate) async fn restart(sync: &crate::sync::Sync, run: &Arc<Run>) -> Result<(), Value> {
+    if let Some(taken) = (!run.running())
+        .then(|| owner(run.provider, &run.session()))
+        .flatten()
+    {
+        return Err(taken);
+    }
+    // a bot sandboxed since this run began restarts it sandboxed; a sandboxed run never bare
+    if let (false, Some(bot)) = (run.sandboxed(), run.bot()) {
+        let owned = bot.clone();
+        if let Ok(Some(found)) = sync.db(move |db| bots::get(db, &owned)).await
+            && found.sandbox
+        {
+            run.set_sandbox(Some(sandbox::Sandbox {
+                root: sync.root.clone(),
+                bot,
+            }));
+        }
+    }
+    run.restart().map_err(|e| json!({"error":e}))?;
+    save();
+    Ok(())
 }
 
 async fn send_peer(body: &Value) -> Response {
@@ -603,8 +677,9 @@ async fn send_peer(body: &Value) -> Response {
 
 /// Start or resume the selected provider in an existing directory.
 async fn start(native: &Native, body: &Value) -> Response {
-    let Some(provider) = Provider::parse(body["provider"].as_str().unwrap_or("claude")) else {
-        return json_response(400, json!({"error":"unknown provider"}));
+    let (provider, resume, launch) = match requested(body) {
+        Ok(asked) => asked,
+        Err(error) => return json_response(400, json!({"error":error})),
     };
     let Some(cwd) = body["cwd"]
         .as_str()
@@ -616,12 +691,35 @@ async fn start(native: &Native, body: &Value) -> Response {
             json!({"error":"cwd must be an existing absolute directory"}),
         );
     };
+    if let Some(taken) = resume.as_deref().and_then(|s| owner(provider, s)) {
+        return json_response(409, taken);
+    }
+    started(&start_run(&native.sync, provider, cwd, resume, launch, Asked::Here).await)
+}
+
+/// How long a moved conversation may take to load.
+const ADOPT_LIMIT: Duration = Duration::from_mins(1);
+
+fn started(run: &std::io::Result<Arc<Run>>) -> Response {
+    match run {
+        Ok(run) => json_response(201, run.summary()),
+        Err(e) => json_response(
+            500,
+            json!({"error":format!("could not start the agent: {e}")}),
+        ),
+    }
+}
+
+/// What a start asks for: the agent, the conversation it resumes, and how it launches.
+fn requested(body: &Value) -> Result<(Provider, Option<String>, Launch), &'static str> {
+    let provider =
+        Provider::parse(body["provider"].as_str().unwrap_or("claude")).ok_or("unknown provider")?;
     let resume = body["resume"].as_str().map(str::to_owned);
     if resume
         .as_deref()
         .is_some_and(|r| !provider.valid_session(r))
     {
-        return json_response(400, json!({"error":"resume must be a session id"}));
+        return Err("resume must be a session id");
     }
     let mode = body["mode"].as_str().map(str::to_owned);
     if let Some(m) = mode.as_deref() {
@@ -630,25 +728,22 @@ async fn start(native: &Native, body: &Value) -> Response {
             _ => provider.modes() && MODES.contains(&m),
         };
         if !ok {
-            return json_response(400, json!({"error":"unknown permission mode"}));
+            return Err("unknown permission mode");
         }
     }
     let (model, effort) = (body["model"].as_str(), body["effort"].as_str());
     if model.into_iter().chain(effort).any(|v| !valid(v)) {
-        return json_response(400, json!({"error":"unknown model or effort"}));
+        return Err("unknown model or effort");
     }
     if matches!(provider, Provider::Acp(_)) && effort.is_some() {
-        return json_response(
-            400,
-            json!({"error":"select an advertised choice after session setup"}),
-        );
+        return Err("select an advertised choice after session setup");
     }
     // an unknown account is refused rather than run on the default one
     let account = match body["account"].as_str() {
         None => None,
         Some(dir) => match crate::claude_accounts::find(dir) {
             Some(a) if provider == Provider::Claude => a.config_dir().map(Path::to_path_buf),
-            _ => return json_response(400, json!({"error":"unknown Claude account"})),
+            _ => return Err("unknown Claude account"),
         },
     };
     let launch = Launch {
@@ -656,21 +751,140 @@ async fn start(native: &Native, body: &Value) -> Response {
         model: model.map(str::to_owned),
         effort: effort.map(str::to_owned),
         account,
-        agy_sandbox: false,
+        agy_mode: crate::settings::AgyLaunchMode::Default,
+        instructions: None,
     };
-    if let Some(taken) = resume.as_deref().and_then(|s| owner(provider, s)) {
-        return json_response(409, taken);
+    Ok((provider, resume, launch))
+}
+
+/// Who asked for a run: this machine, or another one of the user's, maybe in the sandbox.
+enum Asked<'a> {
+    Here,
+    From(&'a str, Option<sandbox::Sandbox>),
+}
+
+/// Starts the agent the machine `from` asked for in `cwd`, a folder `remote` already vetted.
+pub(crate) async fn start_for(
+    sync: &crate::sync::Sync,
+    from: &str,
+    cwd: PathBuf,
+    body: &Value,
+    sandboxed: bool,
+) -> Result<Arc<Run>, String> {
+    if !enabled() {
+        return Err("the agent view is off on that machine".to_owned());
     }
-    start_run(native, provider, cwd, resume, launch).await
+    let (provider, resume, launch) = requested(body)?;
+    if resume.is_some() {
+        return Err("a past conversation is resumed on its own machine".to_owned());
+    }
+    let sandbox = sandboxed.then(|| sandbox::Sandbox {
+        root: sync.root.clone(),
+        bot: REMOTE_BOT.to_owned(),
+    });
+    if let Some(sandbox) = &sandbox {
+        sandbox::check(sandbox, provider, &cwd)?;
+    }
+    start_run(
+        sync,
+        provider,
+        cwd,
+        None,
+        launch,
+        Asked::From(from, sandbox),
+    )
+    .await
+    .map_err(|e| format!("could not start the agent: {e}"))
+}
+
+/// The run the move `handoff` of the machine `from` already became here, if any.
+pub(crate) fn adopted(from: &str, handoff: &str) -> Option<Arc<Run>> {
+    let runs = runs().lock().unwrap();
+    runs.values()
+        .find(|r| {
+            r.handoff().as_deref() == Some(handoff) && r.started_from().as_deref() == Some(from)
+        })
+        .cloned()
+}
+
+/// Goes on with a conversation another machine sent, its transcript and folder already in place.
+/// Returns once the agent takes prompts; one that doesn't start is forgotten.
+pub(crate) async fn adopt(
+    sync: &crate::sync::Sync,
+    from: &str,
+    handoff: &str,
+    cwd: PathBuf,
+    session: &str,
+    provider: &str,
+    launch: &Value,
+    note: String,
+) -> Result<Arc<Run>, String> {
+    // a mode this machine wouldn't start an agent in falls back to its default one
+    let mode = launch["mode"]
+        .as_str()
+        .filter(|m| provider == "claude" && MODES.contains(m));
+    let (provider, _, launch) = requested(
+        &json!({"provider":provider,"resume":session,"mode":mode,"model":launch["model"],"effort":launch["effort"]}),
+    )?;
+    let run = start_run(
+        sync,
+        provider,
+        cwd,
+        Some(session.to_owned()),
+        launch,
+        Asked::From(from, None),
+    )
+    .await
+    .map_err(|e| format!("could not start the agent: {e}"))?;
+    run.set_handoff(Some(handoff));
+    run.set_note(note);
+    if let Err(error) = run.started(ADOPT_LIMIT).await {
+        run.stop_and_wait(Duration::from_secs(6)).await;
+        runs().lock().unwrap().remove(&run.id);
+        save();
+        return Err(format!("{} could not go on: {error}", provider.label()));
+    }
+    // the run this conversation had here before it moved away, if it came back
+    runs().lock().unwrap().retain(|id, r| {
+        *id == run.id
+            || r.session() != session
+            || r.moving().is_none_or(|m| m.phase != run::Phase::Moved)
+    });
+    save();
+    Ok(run)
+}
+
+/// Records the runs' states now, as a move must survive a restart of Trame.
+pub(crate) fn record_runs() {
+    save();
+}
+
+/// The installed agents another machine may start here; `refused` says why one can't.
+pub(crate) fn offered(sandboxed: bool) -> Vec<Value> {
+    if !enabled() {
+        return Vec::new();
+    }
+    crate::pty::installed_agents()
+        .into_iter()
+        .filter_map(|a| {
+            let name = a["agentProvider"]
+                .as_str()
+                .or_else(|| a["command"].as_str())?;
+            let provider = Provider::parse(name)?;
+            let refused = sandboxed.then(|| sandbox::ready(provider).err()).flatten();
+            Some(json!({"provider":provider.name(),"label":a["label"],"account":a["account"],"refused":refused}))
+        })
+        .collect()
 }
 
 async fn start_run(
-    native: &Native,
+    sync: &crate::sync::Sync,
     provider: Provider,
     cwd: PathBuf,
     resume: Option<String>,
     mut launch: Launch,
-) -> Response {
+    asked: Asked<'_>,
+) -> std::io::Result<Arc<Run>> {
     // a conversation resumes on the account holding its transcript
     if provider == Provider::Claude
         && launch.account.is_none()
@@ -679,19 +893,42 @@ async fn start_run(
         launch.account = crate::claude_accounts::holding(session)
             .and_then(|a| a.config_dir().map(Path::to_path_buf));
     }
-    launch.agy_sandbox = matches!(provider, Provider::Acp(p) if p.name == "agy")
-        && crate::settings::agy_sandbox_skip_permissions(&native.root);
+    if provider == Provider::Codex
+        && let Some(session) = resume.clone()
+    {
+        let _ = sync
+            .db(move |db| {
+                crate::imports::ensure_codex_unarchived(db, &session);
+                Ok(())
+            })
+            .await;
+    }
+    launch.agy_mode = if matches!(provider, Provider::Acp(p) if p.name == "agy") {
+        crate::settings::agy_mode(&sync.root).for_start(matches!(asked, Asked::From(..)))
+    } else {
+        crate::settings::AgyLaunchMode::Default
+    };
     let history = match &resume {
-        Some(session) => history(native, provider, session).await,
+        Some(session) => history(sync, provider, session).await,
         None => Vec::new(),
     };
-    match launch_run(cwd, provider, resume, launch, history, None) {
-        Ok(run) => json_response(201, run.summary()),
-        Err(e) => json_response(
-            500,
-            json!({"error":format!("could not start the agent: {e}")}),
-        ),
+    let (from, sandbox) = match asked {
+        Asked::Here => (None, None),
+        Asked::From(from, sandbox) => (Some(from), sandbox),
+    };
+    // it may have begun to arrive while its history loaded
+    if from.is_none()
+        && let Some(session) = &resume
+        && ARRIVING.lock().unwrap().contains(session)
+    {
+        return Err(std::io::Error::other(ARRIVES));
     }
+    let run = launch_run(cwd, provider, resume, launch, history, sandbox)?;
+    if from.is_some() {
+        run.set_started_from(from);
+        save();
+    }
+    Ok(run)
 }
 
 fn launch_run(
@@ -739,12 +976,75 @@ fn db_failed() -> Response {
     json_response(500, json!({"error":"the bots could not be read or saved"}))
 }
 
+/// The archiveable provider name of an agent-view run matching session or run `id`.
+pub(crate) fn session_provider(id: &str) -> Option<&'static str> {
+    runs()
+        .lock()
+        .unwrap()
+        .values()
+        .find(|r| r.session() == id || r.id == id)
+        .map(|r| r.provider.name())
+        .filter(|name| matches!(*name, "claude" | "codex" | "agy" | "vibe"))
+}
+
+/// Closes agent-view runs for session `id`: stopped or another session immediately, the caller's own once idle.
+pub(crate) fn close_session(id: &str, is_self: bool) -> (usize, usize) {
+    let matching: Vec<Arc<Run>> = runs()
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|r| (r.session() == id || r.id == id) && !r.leaving())
+        .cloned()
+        .collect();
+    let (mut closed, mut deferred) = (0, 0);
+    for run in matching {
+        if !run.running() || !is_self {
+            if runs().lock().unwrap().remove(&run.id).is_some() {
+                run.stop();
+                closed += 1;
+            }
+        } else {
+            deferred += 1;
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let mut idle_ticks = 0u8;
+                for _ in 0..600 {
+                    if !run.running() {
+                        if runs().lock().unwrap().remove(&run.id).is_some() {
+                            save();
+                        }
+                        return;
+                    }
+                    if run.idle() && !run.asking() {
+                        idle_ticks += 1;
+                        if idle_ticks >= 2 {
+                            if runs().lock().unwrap().remove(&run.id).is_some() {
+                                run.stop();
+                                save();
+                            }
+                            return;
+                        }
+                    } else {
+                        idle_ticks = 0;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+            });
+        }
+    }
+    if closed > 0 {
+        save();
+    }
+    (closed, deferred)
+}
+
 /// A request under `/api/agent/bots/`: `rest` is the path after it, `raw` the body as sent.
 struct BotRequest<'a> {
     method: &'a Method,
     rest: &'a [&'a str],
     app: bool,
     hook: Option<String>,
+    headers: &'a HashMap<String, String>,
     body: &'a Value,
     query: &'a str,
     content_type: Option<&'a str>,
@@ -767,6 +1067,7 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
         rest,
         app,
         hook,
+        headers,
         body,
         query,
         content_type,
@@ -820,6 +1121,31 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
             }
             Err(e) => json_response(500, json!({"error":e})),
         };
+    }
+    if let (&Method::POST, [id, "webhooks", wid, "receive"]) = (method, rest) {
+        let (bid, wid) = ((*id).to_owned(), (*wid).to_owned());
+        let headers = headers.clone();
+        let raw = raw.to_vec();
+        let native_bg = native.clone();
+        let Ok(outcome) = with_db(native, move |db| {
+            let Some(bot) = bots::get(db, &bid)? else {
+                return Ok(None);
+            };
+            let Some(wh) = webhook::get(db, &bot.id, &wid)? else {
+                return Ok(None);
+            };
+            Ok(Some(webhook::receive(
+                db, &native_bg, &bot, &wh, &headers, &raw, "local",
+            )))
+        })
+        .await
+        else {
+            return db_failed();
+        };
+        let Some((status, payload)) = outcome else {
+            return json_response(404, json!({"error":"no such webhook"}));
+        };
+        return json_response(status, payload);
     }
     if !app {
         return json_response(401, json!({"error":"terminal token required"}));
@@ -910,6 +1236,215 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
             slack::own::route(native, method, id, &body).await
         }
         (&Method::POST, [id, "slack", "app"]) => slack::config::app(native, id, &body).await,
+        (&Method::GET, [id, "schedules"]) => {
+            let owned = (*id).to_owned();
+            match with_db(native, move |db| schedule::list(db, &owned)).await {
+                Ok(list) => json_response(
+                    200,
+                    Value::Array(list.iter().map(schedule::Schedule::summary).collect()),
+                ),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::POST, [id, "schedules"]) => {
+            let owned = (*id).to_owned();
+            match with_db(native, move |db| {
+                Ok(schedule::upsert(db, &owned, None, &body))
+            })
+            .await
+            {
+                Ok(Ok(s)) => json_response(201, s.summary()),
+                Ok(Err(r)) => refused(r),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::PATCH, [id, "schedules", sid]) => {
+            let (bid, sid) = ((*id).to_owned(), (*sid).to_owned());
+            match with_db(native, move |db| {
+                Ok(schedule::upsert(db, &bid, Some(&sid), &body))
+            })
+            .await
+            {
+                Ok(Ok(s)) => json_response(200, s.summary()),
+                Ok(Err(r)) => refused(r),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::DELETE, [id, "schedules", sid]) => {
+            let (bid, sid) = ((*id).to_owned(), (*sid).to_owned());
+            match with_db(native, move |db| schedule::remove(db, &bid, &sid)).await {
+                Ok(true) => json_response(200, json!({"ok":true})),
+                Ok(false) => json_response(404, json!({"error":"no such schedule"})),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::POST, [id, "schedules", sid, "run"]) => {
+            let (bid, sid) = ((*id).to_owned(), (*sid).to_owned());
+            let Ok(found) = with_db(native, move |db| {
+                let Some(bot) = bots::get(db, &bid)? else {
+                    return Ok(None);
+                };
+                let Some(s) = schedule::get(db, &bot.id, &sid)? else {
+                    return Ok(None);
+                };
+                Ok(Some((bot, s)))
+            })
+            .await
+            else {
+                return db_failed();
+            };
+            let Some((bot, sched)) = found else {
+                return json_response(404, json!({"error":"no such schedule"}));
+            };
+            match schedule::fire(native, &bot, &sched) {
+                Ok(run) => json_response(201, run),
+                Err(e @ "this bot already has as many runs as it may") => {
+                    json_response(429, json!({"error":e}))
+                }
+                Err(e) => json_response(500, json!({"error":e})),
+            }
+        }
+        (&Method::GET, [id, "webhooks"]) => {
+            let owned = (*id).to_owned();
+            let port = native.port;
+            match with_db(native, move |db| webhook::list(db, &owned)).await {
+                Ok(list) => json_response(
+                    200,
+                    Value::Array(list.iter().map(|w| w.summary(port)).collect()),
+                ),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::GET, [_id, "webhooks", "relay"]) => {
+            json_response(200, webhook::relay_status(native))
+        }
+        (&Method::POST, [_id, "webhooks", "fetch"]) => {
+            json_response(200, webhook::fetch_once(native).await)
+        }
+        (&Method::GET, [id, "webhooks", wid, "deliveries"]) => {
+            let (bid, wid, limit) = (
+                (*id).to_owned(),
+                (*wid).to_owned(),
+                query_int(query, "limit", 30, 1..=100),
+            );
+            match with_db(native, move |db| {
+                flush(Duration::from_secs(2));
+                webhook::deliveries(db, &bid, &wid, limit)
+            })
+            .await
+            {
+                Ok(Some(list)) => json_response(200, Value::Array(list)),
+                Ok(None) => json_response(404, json!({"error":"no such webhook"})),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::POST, [id, "webhooks"]) => {
+            let owned = (*id).to_owned();
+            let root = native.root.clone();
+            let port = native.port;
+            match with_db(native, move |db| {
+                Ok(webhook::upsert(db, &root, &owned, None, &body))
+            })
+            .await
+            {
+                Ok(Ok(wh)) => json_response(201, wh.summary(port)),
+                Ok(Err(r)) => refused(r),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::PATCH, [id, "webhooks", wid]) => {
+            let (bid, wid) = ((*id).to_owned(), (*wid).to_owned());
+            let root = native.root.clone();
+            let port = native.port;
+            match with_db(native, move |db| {
+                Ok(webhook::upsert(db, &root, &bid, Some(&wid), &body))
+            })
+            .await
+            {
+                Ok(Ok(wh)) => json_response(200, wh.summary(port)),
+                Ok(Err(r)) => refused(r),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::DELETE, [id, "webhooks", wid]) => {
+            let (bid, wid) = ((*id).to_owned(), (*wid).to_owned());
+            let root = native.root.clone();
+            match with_db(native, move |db| webhook::remove(db, &root, &bid, &wid)).await {
+                Ok(Some(wh)) => {
+                    if let Some(relay_id) = wh.hub_relay_id.as_deref() {
+                        let _ = webhook::revoke_hub_relay(native, relay_id).await;
+                    }
+                    json_response(200, json!({"ok":true}))
+                }
+                Ok(None) => json_response(404, json!({"error":"no such webhook"})),
+                Err(_) => db_failed(),
+            }
+        }
+        (&(Method::GET | Method::POST), [id, "webhooks", wid, "secret"]) => {
+            let (bid, wid, rotate) = ((*id).to_owned(), (*wid).to_owned(), *method == Method::POST);
+            let root = native.root.clone();
+            match with_db(native, move |db| {
+                webhook::secret(db, &root, &bid, &wid, rotate)
+            })
+            .await
+            {
+                Ok(Some(secret)) => json_response(200, json!({"secret":secret})),
+                Ok(None) => json_response(404, json!({"error":"no such webhook"})),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::POST, [id, "webhooks", wid, "hub"]) => {
+            let (bid, wid) = ((*id).to_owned(), (*wid).to_owned());
+            let exists = with_db(native, {
+                let (bid, wid) = (bid.clone(), wid.clone());
+                move |db| webhook::get(db, &bid, &wid)
+            })
+            .await;
+            let Ok(Some(prev)) = exists else {
+                return json_response(404, json!({"error":"no such webhook"}));
+            };
+            if let Some(old_id) = prev.hub_relay_id.as_deref() {
+                let _ = webhook::revoke_hub_relay(native, old_id).await;
+            }
+            match webhook::enable_hub_relay(native, &bid, &wid).await {
+                Ok((relay_id, hub_url)) => {
+                    let port = native.port;
+                    match with_db(native, move |db| {
+                        webhook::set_hub_relay(db, &bid, &wid, Some(&relay_id), Some(&hub_url))
+                    })
+                    .await
+                    {
+                        Ok(Some(wh)) => json_response(200, wh.summary(port)),
+                        Ok(None) => json_response(404, json!({"error":"no such webhook"})),
+                        Err(_) => db_failed(),
+                    }
+                }
+                Err(e) => json_response(502, json!({"error":e.to_string()})),
+            }
+        }
+        (&Method::DELETE, [id, "webhooks", wid, "hub"]) => {
+            let (bid, wid) = ((*id).to_owned(), (*wid).to_owned());
+            let prev = with_db(native, {
+                let (bid, wid) = (bid.clone(), wid.clone());
+                move |db| webhook::get(db, &bid, &wid)
+            })
+            .await;
+            if let Ok(Some(wh)) = prev
+                && let Some(relay_id) = wh.hub_relay_id.as_deref()
+            {
+                let _ = webhook::revoke_hub_relay(native, relay_id).await;
+            }
+            let port = native.port;
+            match with_db(native, move |db| {
+                webhook::set_hub_relay(db, &bid, &wid, None, None)
+            })
+            .await
+            {
+                Ok(Some(wh)) => json_response(200, wh.summary(port)),
+                Ok(None) => json_response(404, json!({"error":"no such webhook"})),
+                Err(_) => db_failed(),
+            }
+        }
         (&Method::GET, ["activity"]) => {
             let days = query_int(query, "days", 28, 1..=90);
             match with_db(native, move |db| bots::stats(db, None, days)).await {
@@ -1084,6 +1619,17 @@ fn bot_live(id: &str) -> usize {
         .count()
 }
 
+/// This device's Agent View runs, for the other devices.
+pub(crate) fn fleet_snapshot() -> Vec<Value> {
+    // a run that moved shows once, on the machine it moved to
+    let moved = |r: &Run| r.moving().is_some_and(|m| m.phase == run::Phase::Moved);
+    let runs = runs().lock().unwrap();
+    runs.values()
+        .filter(|r| !moved(r))
+        .map(|r| r.fleet())
+        .collect()
+}
+
 pub(crate) fn exists(id: &str) -> bool {
     get(id).is_some()
 }
@@ -1165,9 +1711,17 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
         mode: mode.or_else(|| default_mode(provider)),
         ..Launch::default()
     };
-    let started = start_run(native, provider, cwd, resume.clone(), launch).await;
+    let run = start_run(
+        &native.sync,
+        provider,
+        cwd,
+        resume.clone(),
+        launch,
+        Asked::Here,
+    )
+    .await;
     // the CLI has left the shell: resume the conversation there rather than lose it
-    if !started.status().is_success() {
+    if run.is_err() {
         let cmd = match resume.as_deref() {
             Some(id) => provider.resume_command(id),
             None => Some(agent.agent.to_owned()),
@@ -1181,7 +1735,7 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
             }
         }
     }
-    started
+    started(&run)
 }
 
 /// Move an idle run back to a Trame shell: stop it, then resume the same conversation there.
@@ -1200,6 +1754,12 @@ async fn to_terminal(native: &Native, id: &str) -> Response {
         return json_response(
             409,
             json!({"error":"the agent is working or waiting on you: finish that first"}),
+        );
+    }
+    if let Some(to) = run.moving().filter(|_| run.away()) {
+        return json_response(
+            409,
+            json!({"error":format!("this run went to {}: resume it here first", to.label)}),
         );
     }
     let Some(command) = run.terminal_command() else {
@@ -1261,20 +1821,27 @@ async fn session(mut ws: WebSocket, id: String) {
     let attached = run.attach(
         hello["epoch"].as_str(),
         hello["afterSeq"].as_u64(),
-        hello["role"] == "writer",
+        if hello["role"] == "writer" {
+            Claim::Take
+        } else {
+            Claim::Watch
+        },
+        None,
     );
+    let lease = attached.lease;
+    follow(&mut ws, &id, &run, attached).await;
+    run.release(lease);
+}
+
+async fn follow(ws: &mut WebSocket, id: &str, run: &Arc<Run>, attached: run::Attached) {
     let mut lease = attached.lease;
     let mut rx = attached.rx;
-    if !send_json(
-        &mut ws,
-        &json!({"type":"attached","runId":id,"lease":lease}),
-    )
-    .await
-    {
+    let hello = json!({"type":"attached","runId":id,"lease":lease,"writer":attached.writer,"writerOn":attached.writer_on});
+    if !send_json(ws, &hello).await {
         return;
     }
     for frame in &attached.first {
-        if !send_json(&mut ws, frame).await {
+        if !send_json(ws, frame).await {
             return;
         }
     }
@@ -1287,7 +1854,7 @@ async fn session(mut ws: WebSocket, id: String) {
                         lease = 0;
                     }
                 }
-                if !send_json(&mut ws, &event).await {
+                if !send_json(ws, &event).await {
                     return;
                 }
             },
@@ -1301,7 +1868,7 @@ async fn session(mut ws: WebSocket, id: String) {
                         Ok(()) => json!({"type":"reply","commandId":msg["commandId"],"accepted":true}),
                         Err(reason) => json!({"type":"reply","commandId":msg["commandId"],"accepted":false,"reason":reason}),
                     };
-                    if !send_json(&mut ws, &reply).await {
+                    if !send_json(ws, &reply).await {
                         return;
                     }
                 }

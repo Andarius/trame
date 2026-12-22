@@ -29,16 +29,55 @@ pub(crate) struct BufferedOutput {
 
 pub(crate) enum Update {
     Bytes(BufferedOutput),
-    Reset { skipped: u64 },
+    Reset {
+        skipped: u64,
+    },
     Connection(&'static str),
     Exit(Option<u32>),
+    /// Its agent was suspended (the screen stays as it left it) or woke.
+    Sleep(Option<Sleep>),
 }
+
+/// A suspended agent's screen ends at output offset `at`; `since`: when, in epoch seconds (`None`: restored at launch).
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sleep {
+    pub(crate) at: u64,
+    pub(crate) since: Option<u64>,
+}
+
+// output held behind a frozen screen past this is shown after all
+const HELD_BYTES: usize = REPLAY_BYTES;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum Control {
-    Attach { offset: u64, reset: bool },
-    Exit { code: Option<u32> },
+    Attach {
+        offset: u64,
+        reset: bool,
+        #[serde(default)]
+        sleep: Option<Sleep>,
+    },
+    Exit {
+        code: Option<u32>,
+    },
+    Sleep {
+        sleep: Option<Sleep>,
+        // woke: output before this offset is the shell's noise up to the agent's restart
+        #[serde(default)]
+        skip: Option<u64>,
+    },
+}
+
+// shown where a skipped resume picks up: the cursor back, below the frozen screen, the rest cleared
+const RESUMED: &[u8] = b"\x1b[?25h\r\n\x1b[J";
+
+/// How many of `len` bytes starting at output offset `start` are shown when the screen is frozen at `at`.
+fn shown(start: u64, len: usize, at: Option<u64>) -> usize {
+    at.map_or(len, |at| {
+        usize::try_from(at.saturating_sub(start))
+            .unwrap_or(len)
+            .min(len)
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,6 +120,9 @@ impl Attachment {
                 updates,
                 budget: Arc::new(Semaphore::new(BUFFER_BYTES)),
                 offset: None,
+                sleep: None,
+                held: Vec::new(),
+                skip: None,
             };
             let mut delay = Duration::from_millis(200);
             loop {
@@ -145,6 +187,11 @@ struct Stream {
     updates: Sender<Update>,
     budget: Arc<Semaphore>,
     offset: Option<u64>,
+    sleep: Option<Sleep>,
+    // output after a sleeping agent's screen, shown once it wakes
+    held: Vec<u8>,
+    // output before this offset is dropped: what the shell printed while the agent restarted
+    skip: Option<u64>,
 }
 
 enum SessionEnd {
@@ -154,6 +201,48 @@ enum SessionEnd {
 }
 
 impl Stream {
+    async fn emit(&self, bytes: Bytes) -> Result<()> {
+        // Charge small frames at least 1 KiB to bound queue overhead too.
+        let charge = bytes.len().max(1024);
+        let permit = self
+            .budget
+            .clone()
+            .acquire_many_owned(charge as u32)
+            .await?;
+        self.updates
+            .send(Update::Bytes(BufferedOutput {
+                bytes,
+                _permit: permit,
+            }))
+            .await?;
+        Ok(())
+    }
+
+    /// The agent woke (or the held output grew too big): show what was held back, past `skip` when given.
+    async fn wake(&mut self, skip: Option<u64>) -> Result<()> {
+        let Some(sleep) = self.sleep.take() else {
+            return Ok(());
+        };
+        let mut held = std::mem::take(&mut self.held);
+        if let Some(skip) = skip {
+            // held starts at the frozen screen's end
+            held.drain(..shown(sleep.at, held.len(), Some(skip)));
+            self.skip = Some(skip);
+            held.splice(0..0, RESUMED.iter().copied());
+        }
+        if !held.is_empty() {
+            self.emit(held.into()).await?;
+        }
+        self.updates.send(Update::Sleep(None)).await?;
+        Ok(())
+    }
+
+    async fn fall_asleep(&mut self, sleep: Sleep) -> Result<()> {
+        self.sleep = Some(sleep);
+        self.updates.send(Update::Sleep(Some(sleep))).await?;
+        Ok(())
+    }
+
     async fn connect(&mut self, url: &str, token: &str, delay: &mut Duration) -> Result<bool> {
         loop {
             match self.session(url, token, delay).await? {
@@ -201,7 +290,15 @@ impl Stream {
             while let Some(frame) = frames.next() {
                 match frame? {
                     Message::Text(text) => match serde_json::from_str::<Control>(&text)? {
-                        Control::Attach { offset, reset } => {
+                        Control::Sleep {
+                            sleep: Some(sleep), ..
+                        } => self.fall_asleep(sleep).await?,
+                        Control::Sleep { sleep: None, skip } => self.wake(skip).await?,
+                        Control::Attach {
+                            offset,
+                            reset,
+                            sleep,
+                        } => {
                             let skipped = self.offset.map_or(0, |from| offset.saturating_sub(from));
                             if trace {
                                 eprintln!(
@@ -213,7 +310,16 @@ impl Stream {
                             self.keyboard.send_replace(Some(input.clone()));
                             *delay = Duration::from_millis(200);
                             if reset {
+                                self.held.clear();
+                                self.skip = None;
                                 self.updates.send(Update::Reset { skipped }).await?;
+                            }
+                            match sleep {
+                                Some(sleep) if self.sleep != Some(sleep) => {
+                                    self.fall_asleep(sleep).await?;
+                                }
+                                Some(_) => {}
+                                None => self.wake(None).await?,
                             }
                             self.updates.send(Update::Connection("connected")).await?;
                         }
@@ -234,25 +340,32 @@ impl Stream {
                         }
                         let size = bytes.len() as u64;
                         if size != 0 {
-                            // Charge small frames at least 1 KiB to bound queue overhead too.
-                            let charge = bytes.len().max(1024);
+                            let mut start = self.offset.expect("attach offset");
+                            *self.offset.as_mut().expect("attach offset") += size;
+                            if let Some(skip) = self.skip {
+                                let dropped = shown(start, bytes.len(), Some(skip));
+                                bytes = bytes.slice(dropped..);
+                                start += dropped as u64;
+                                if start >= skip {
+                                    self.skip = None;
+                                }
+                            }
+                            let shown = shown(start, bytes.len(), self.sleep.map(|s| s.at));
+                            if shown < bytes.len() {
+                                self.held.extend_from_slice(&bytes[shown..]);
+                                bytes = bytes.slice(..shown);
+                            }
                             if trace {
                                 let available = self.budget.available_permits();
                                 high_water = high_water.max(BUFFER_BYTES - available);
-                                blocked += usize::from(available < charge);
+                                blocked += usize::from(available < bytes.len().max(1024));
                             }
-                            let permit = self
-                                .budget
-                                .clone()
-                                .acquire_many_owned(charge as u32)
-                                .await?;
-                            self.updates
-                                .send(Update::Bytes(BufferedOutput {
-                                    bytes,
-                                    _permit: permit,
-                                }))
-                                .await?;
-                            *self.offset.as_mut().expect("attach offset") += size;
+                            if !bytes.is_empty() {
+                                self.emit(bytes).await?;
+                            }
+                            if self.held.len() > HELD_BYTES {
+                                self.wake(None).await?;
+                            }
                         }
                     }
                     Message::Binary(_) => bail!("PTY output before attach"),
@@ -287,6 +400,78 @@ mod tests {
     use super::*;
     use tokio::net::TcpListener;
     use tokio_tungstenite::accept_async;
+
+    #[test]
+    fn output_past_a_frozen_screen_is_held() {
+        for (start, len, at, want) in [
+            (0, 5, None, 5),
+            (10, 5, Some(12), 2),
+            (10, 5, Some(10), 0),
+            (10, 5, Some(8), 0),
+            (10, 5, Some(40), 5),
+        ] {
+            assert_eq!(
+                shown(start, len, at),
+                want,
+                "{start}+{len} frozen at {at:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sleeping_agent_keeps_its_screen_until_it_wakes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(socket).await.unwrap();
+            ws.next().await.unwrap().unwrap();
+            let attach =
+                json!({"type":"attach","offset":10,"reset":false,"sleep":{"at":13,"since":7}});
+            ws.send(attach.to_string().into()).await.unwrap();
+            ws.send(Message::Binary(vec![1, 2, 3, 4, 5].into()))
+                .await
+                .unwrap();
+            // woke past offset 14: the 4 was the shell's noise
+            ws.send(r#"{"type":"sleep","sleep":null,"skip":14}"#.into())
+                .await
+                .unwrap();
+            ws.send(Message::Binary(vec![6].into())).await.unwrap();
+            ws.send(r#"{"type":"exit","code":0}"#.into()).await.unwrap();
+        });
+        let (keyboard, _keys) = watch::channel(None);
+        let (_resize, dimensions) = watch::channel(Size(80, 24));
+        let (updates, received) = async_channel::bounded(10);
+        let client = tokio::spawn(async move {
+            let mut stream = Stream {
+                keyboard,
+                dimensions,
+                updates,
+                budget: Arc::new(Semaphore::new(BUFFER_BYTES)),
+                offset: Some(10),
+                sleep: None,
+                held: Vec::new(),
+                skip: None,
+            };
+            let mut delay = Duration::ZERO;
+            assert!(stream.connect(&url, "private", &mut delay).await.unwrap());
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let asleep = Sleep { at: 13, since: Some(7) };
+            assert!(matches!(received.recv().await.unwrap(), Update::Sleep(Some(s)) if s == asleep));
+            assert!(matches!(received.recv().await.unwrap(), Update::Connection("connected")));
+            assert!(matches!(received.recv().await.unwrap(), Update::Bytes(b) if b.bytes[..] == [1, 2, 3]));
+            let resumed = [RESUMED, &[5]].concat();
+            assert!(matches!(received.recv().await.unwrap(), Update::Bytes(b) if b.bytes[..] == resumed[..]));
+            assert!(matches!(received.recv().await.unwrap(), Update::Sleep(None)));
+            assert!(matches!(received.recv().await.unwrap(), Update::Bytes(b) if b.bytes[..] == [6]));
+            assert!(matches!(received.recv().await.unwrap(), Update::Exit(Some(0))));
+            server.await.unwrap();
+            client.await.unwrap();
+        })
+        .await
+        .expect("sleep framing test timed out");
+    }
 
     #[tokio::test]
     async fn terminal_reconnect_resumes_binary_stream_and_resizes_the_pty() {
@@ -358,6 +543,9 @@ mod tests {
                 updates,
                 budget: Arc::new(Semaphore::new(BUFFER_BYTES)),
                 offset: None,
+                sleep: None,
+                held: Vec::new(),
+                skip: None,
             };
             let mut delay = Duration::ZERO;
             assert!(!stream.connect(&url, "private", &mut delay).await.unwrap());

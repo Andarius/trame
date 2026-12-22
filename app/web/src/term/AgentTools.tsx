@@ -5,7 +5,8 @@ import { keysOf, showCombo } from "../app/keymap";
 import { BranchIcon, CloseIcon, PinIcon, PrIcon } from "../ui/icons";
 import { Button, CountBadge, FIELD_LABEL, fmtMem, IconButton, Pill } from "../ui/ui";
 import { type FollowUp, followUpsOf, startFollowUp, useFollowStarted } from "./follow-ups";
-import { revealTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
+import { forkCommand } from "./shell-quote";
+import { liveCwd, revealTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 import { AdviceCard, ForkCard, SubagentCard, WorkerCard } from "./ChildCard";
 import { runsBySession, usePolledRuns } from "./children";
 import { ADVISOR_HARNESS, ForkState } from "./TermCards";
@@ -71,6 +72,23 @@ export function useWide(px = 1360) {
     return () => m.removeEventListener("change", on);
   }, [query]);
   return wide;
+}
+
+// the folder shell `term` is in now (`start` until read), re-read every 10 s: an agent may have cd'd since
+export function useLiveCwd(term: string | null, start: string | null) {
+  const [cwd, setCwd] = useState<{ term: string | null; cwd: string | null }>({ term, cwd: start });
+  useEffect(() => {
+    if (!term) return;
+    let gone = false;
+    const load = () => void liveCwd(term).then((c) => !gone && setCwd({ term, cwd: c ?? start }));
+    load();
+    const t = setInterval(load, 10_000);
+    return () => {
+      gone = true;
+      clearInterval(t);
+    };
+  }, [term, start]);
+  return cwd.term === term ? cwd.cwd : start;
 }
 
 // the PR of the branch checked out in `cwd`, refreshed every minute (the backend caches as long)
@@ -184,6 +202,7 @@ export function FollowUpsPanel({ x, footer, onClose }: { x: TermSession; footer?
   const done = [...(x.follow_ups_done ?? []), ...fu.filter((f) => f.state === "done").map((f) => f.item)];
   const open = fu.filter((f) => f.state !== "done");
   const from = terms[x.term];
+  const fork = !!forkCommand(x);
   return (
     <ToolWindow
       label="Follow-ups"
@@ -209,7 +228,7 @@ export function FollowUpsPanel({ x, footer, onClose }: { x: TermSession; footer?
                     item={item}
                     state={state}
                     started={!!term}
-                    fork={x.agent === "claude"}
+                    fork={fork}
                     onClick={() => void (term ? revealTerminal(term) : startFollowUp(x, item, { cwd: from?.cwd, card: from?.card, project: from?.project }))}
                   />
                 </li>

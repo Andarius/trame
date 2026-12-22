@@ -39,7 +39,7 @@ fn mutation(m: &Value) -> Check<Mutation> {
         .map(|e| e.name.as_str())
         .collect();
     let entity = validate::option(m.get("entity"), &names)?;
-    let id = validate::uuid(m.get("id"))?;
+    let id = validate::row_id(m.get("id"))?;
     let op = validate::option(m.get("op"), &["upsert", "delete"])?;
     let value = &m["value"];
     validate::record(m.get("value"))?;
@@ -500,6 +500,12 @@ mod tests {
             ),
             (
                 headers(&token),
+                json!({"cursor": 0, "mutations": [{"mutationId": "m", "entity": "pages", "id": "nope", "op": "upsert", "value": {}}]}),
+                400,
+                "invalid sync request: Invalid UUID",
+            ),
+            (
+                headers(&token),
                 json!({"cursor": 0, "mutations": [], "limit": 5000}),
                 400,
                 "invalid sync request: Too big: expected number to be <=2000",
@@ -714,13 +720,16 @@ mod tests {
                  insert into project_repos (project_id, name, remote, origin) values
                    ('{shared}', 'web', 'github.com/acme/web', 'm'), ('{private}', 'secret', 'github.com/acme/secret', 'm');
                  insert into page_comments (page_id, block_id, body, author_id, origin)
-                   values ('{shared}', 'b1', 'root note', '{MEMBER}', 'm');"
+                   values ('{shared}', 'b1', 'root note', '{MEMBER}', 'm');
+                 insert into user_project_agents (id, user_id, project_id, provider, origin) values
+                   ('5d41402a-bc4b-ea76-39d9-11c5d3a7c0f1', '{guest_id}', '{private}', 'codex', 'g'),
+                   ('00000000-0000-4000-8000-0000000000f2', '{MEMBER}', '{private}', 'claude', 'm');"
             ))
             .unwrap();
         let snapshot = json!({"cursor": null, "mutations": []});
         let now = || chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
-        // unshared: profiles and its own device only
+        // unshared: profiles, its own device and its own agent picks only (their ids are md5, with no UUID version)
         let r = sync(&t, &api, &guest, &snapshot);
         let mut entities: Vec<_> = r["changes"]
             .as_array()
@@ -729,7 +738,11 @@ mod tests {
             .map(|c| c["entity"].as_str().unwrap())
             .collect();
         entities.dedup();
-        assert_eq!(entities, ["users", "devices"]);
+        assert_eq!(entities, ["users", "devices", "user_project_agents"]);
+        assert_eq!(
+            ids(&r, "user_project_agents"),
+            ["5d41402a-bc4b-ea76-39d9-11c5d3a7c0f1"]
+        );
 
         // a share exposes exactly the subtree and its attached database
         client
@@ -749,6 +762,12 @@ mod tests {
                 "author_avatar": "", "author_id": author, "resolved": false, "origin": "guest-dev", "updated_at": now(), "deleted": false,
             }})
         };
+        let agent = |id: &str, user: &str| {
+            json!({"mutationId": format!("g:agent:{id}"), "entity": "user_project_agents", "id": id, "op": "upsert", "value": {
+                "id": id, "user_id": user, "project_id": private, "provider": "pi", "account": "",
+                "origin": "guest-dev", "updated_at": now(), "deleted": false,
+            }})
+        };
         let grab = json!({"mutationId": "g:share", "entity": "page_shares", "id": "00000000-0000-4000-8000-0000000000e1", "op": "upsert", "value": {
             "id": "00000000-0000-4000-8000-0000000000e1", "page_id": private, "user_id": guest_id, "role": "editor",
             "origin": "guest-dev", "updated_at": now(), "deleted": false,
@@ -763,16 +782,18 @@ mod tests {
                 page("00000000-0000-4000-8000-0000000000d6", "escape", &now(), MEMBER, &json!({"parent_id": private})),
                 grab,
                 comment("00000000-0000-4000-8000-0000000000c2", MEMBER),
+                agent("5d41402a-bc4b-ea76-39d9-11c5d3a7c0f1", &guest_id),
+                agent("00000000-0000-4000-8000-0000000000f2", MEMBER),
             ]}),
         );
-        assert_eq!(r["acknowledgements"].as_array().unwrap().len(), 2);
+        assert_eq!(r["acknowledgements"].as_array().unwrap().len(), 3);
         let reasons: Vec<_> = r["rejectedMutations"]
             .as_array()
             .unwrap()
             .iter()
             .map(|m| m["reason"].clone())
             .collect();
-        assert_eq!(reasons, vec![json!("forbidden"); 3]);
+        assert_eq!(reasons, vec![json!("forbidden"); 4]);
 
         // a viewer reads but cannot write
         client

@@ -12,6 +12,10 @@ use std::{cell::Cell, collections::HashMap, ffi::CStr, rc::Rc};
 
 pub(super) type Mounted = HashMap<Id, Pane>;
 
+// mouse reporting, focus reports and the cursor off: selection and scrolling work on a frozen screen
+const FROZEN_MODES: &[u8] =
+    b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1004l\x1b[?25l";
+
 pub(super) struct Pane {
     term_id: Rc<str>,
     // the node showing it: a shell moved to another window keeps its pane under a new node
@@ -106,6 +110,18 @@ impl Pane {
                             }
                             Update::Exit(code) => {
                                 events.dispatch(c"onExit", json!({"code":code}), cx);
+                            }
+                            Update::Sleep(sleep) => {
+                                if sleep.is_some() {
+                                    // the stopped agent's mouse modes and cursor: off on its frozen screen
+                                    view.output(FROZEN_MODES, cx);
+                                }
+                                let since = sleep.and_then(|s| s.since);
+                                events.dispatch(
+                                    c"onSleep",
+                                    json!({"asleep":sleep.is_some(),"since":since}),
+                                    cx,
+                                );
                             }
                         }
                     }

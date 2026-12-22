@@ -28,6 +28,18 @@ fn installed() -> &'static str {
         .unwrap_or_else(crate::runtime::version)
 }
 const AUTO_EVERY: Duration = Duration::from_hours(6);
+/// A GitHub token for a private release repo: `TRAME_UPDATE_TOKEN`, else settings' `updateToken`.
+fn token(settings: &Path) -> Option<String> {
+    std::env::var("TRAME_UPDATE_TOKEN")
+        .ok()
+        .or_else(|| {
+            crate::settings::read(settings)["updateToken"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .map(|t| trame_core::trim(&t).to_owned())
+        .filter(|t| !t.is_empty())
+}
 
 /// What a self-update replaces: the running `AppImage` file, the macOS `.app` bundle, or the desktop app its launcher starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,11 +56,13 @@ pub struct Updater {
     asset: Option<String>,
     // version now in place; the next launch runs it
     applied: Option<String>,
+    token: Option<String>,
 }
 static UPDATER: Mutex<Updater> = Mutex::const_new(Updater {
     cache: None,
     asset: None,
     applied: None,
+    token: None,
 });
 
 /// The `.app` enclosing a macOS executable path (`X.app/Contents/MacOS/<exe>`), or `None`.
@@ -130,15 +144,15 @@ impl Updater {
         }
         let mut reached = false;
         let mut error = "GitHub unreachable".to_owned();
-        let client = reqwest::Client::new();
-        match client
+        let mut request = reqwest::Client::new()
             .get(endpoint)
             .header("accept", "application/vnd.github+json")
             .header("user-agent", "Trame")
-            .timeout(Duration::from_secs(8))
-            .send()
-            .await
-        {
+            .timeout(Duration::from_secs(8));
+        if let Some(token) = &self.token {
+            request = request.bearer_auth(token);
+        }
+        match request.send().await {
             Err(e) if e.is_timeout() => error = "GitHub timed out".into(),
             Err(_) => {}
             Ok(response) if !response.status().is_success() => {
@@ -174,7 +188,15 @@ impl Updater {
                             a.iter()
                                 .find(|a| re.is_match(a["name"].as_str().unwrap_or("")))
                         })
-                        .and_then(|a| a["browser_download_url"].as_str())
+                        // a private repo's assets download only through the API, with the token
+                        .and_then(|a| {
+                            a[if self.token.is_some() {
+                                "url"
+                            } else {
+                                "browser_download_url"
+                            }]
+                            .as_str()
+                        })
                         .map(str::to_owned);
                 }
             }
@@ -205,8 +227,8 @@ impl Updater {
             return json!({"ok":false,"error":"no build for this platform on the latest release"});
         };
         let result = match target {
-            Target::AppImage(path) => replace_appimage(&asset, path).await,
-            Target::App(bundle) => replace_app(&asset, bundle).await,
+            Target::AppImage(path) => replace_appimage(&asset, path, self.token.as_deref()).await,
+            Target::App(bundle) => replace_app(&asset, bundle, self.token.as_deref()).await,
             Target::Launcher(_) => Err("the desktop app updates by rebuilding".to_owned()),
         };
         match result {
@@ -231,12 +253,20 @@ fn io_error(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
 }
 
 /// Streams `url` into a new file at `dest`; never touches a file that already exists there.
-async fn download(url: &str, dest: &Path) -> Result<(), String> {
+async fn download(url: &str, dest: &Path, token: Option<&str>) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
     use tokio::io::AsyncWriteExt;
-    let response = reqwest::Client::new()
+    let mut request = reqwest::Client::new()
         .get(url)
-        .timeout(Duration::from_mins(10))
+        .header("user-agent", "Trame")
+        .timeout(Duration::from_mins(10));
+    // reqwest drops the token on the redirect to the storage host
+    if let Some(token) = token {
+        request = request
+            .bearer_auth(token)
+            .header("accept", "application/octet-stream");
+    }
+    let response = request
         .send()
         .await
         .map_err(|_| "download failed".to_owned())?;
@@ -269,9 +299,9 @@ async fn download(url: &str, dest: &Path) -> Result<(), String> {
     result
 }
 
-async fn replace_appimage(asset: &str, target: &Path) -> Result<(), String> {
+async fn replace_appimage(asset: &str, target: &Path, token: Option<&str>) -> Result<(), String> {
     let tmp = PathBuf::from(format!("{}.new", target.display()));
-    download(asset, &tmp).await?;
+    download(asset, &tmp, token).await?;
     // atomic: the running image keeps its inode
     if let Err(e) = tokio::fs::rename(&tmp, target).await {
         let _ = tokio::fs::remove_file(&tmp).await;
@@ -298,7 +328,7 @@ async fn run(cmd: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
 }
 
 /// Mounts the release dmg, copies its `.app` next to `bundle`, then swaps the two by rename.
-async fn replace_app(asset: &str, bundle: &Path) -> Result<(), String> {
+async fn replace_app(asset: &str, bundle: &Path, token: Option<&str>) -> Result<(), String> {
     let tmp = std::env::temp_dir().join(format!("trame-update-{}", uuid::Uuid::new_v4().simple()));
     tokio::fs::create_dir(&tmp)
         .await
@@ -306,7 +336,7 @@ async fn replace_app(asset: &str, bundle: &Path) -> Result<(), String> {
     let (staged, retired) = (sibling(bundle, "new"), sibling(bundle, "old"));
     let result = async {
         let (dmg, mnt) = (tmp.join("Trame.dmg"), tmp.join("mnt"));
-        download(asset, &dmg).await?;
+        download(asset, &dmg, token).await?;
         run(
             "hdiutil",
             &[
@@ -364,7 +394,7 @@ async fn replace_app(asset: &str, bundle: &Path) -> Result<(), String> {
 }
 
 /// Desktop background loop: download and stage new releases so the next launch runs them.
-pub async fn background() {
+pub async fn background(settings: PathBuf) {
     if std::env::var("TRACKER_UPDATE_CHECK").as_deref() == Ok("0")
         || std::env::var("TRACKER_AUTO_UPDATE").as_deref() == Ok("0")
     {
@@ -385,6 +415,7 @@ pub async fn background() {
     loop {
         {
             let mut updater = UPDATER.lock().await;
+            updater.token = token(&settings);
             let info = updater.check(true, repo, &endpoint, Some(&target)).await;
             if info["available"] == true {
                 let result = updater.apply(repo, &endpoint, Some(&target)).await;
@@ -559,7 +590,7 @@ fn build_progress(log: &Path, since: Instant) -> Value {
 /// The command that rebuilds `target` with its plugins at Trame's latest release and installs it in place.
 fn rebuild_command(target: &Target) -> Result<tokio::process::Command, String> {
     let next_to_exe = |name: &str| {
-        std::env::current_exe()
+        crate::exe()
             .ok()
             .map(|exe| exe.with_file_name(name))
             .filter(|path| path.is_file())
@@ -680,11 +711,12 @@ pub async fn serve(
         let rebuilt = target
             .clone()
             .filter(|t| matches!(t, Target::AppImage(_) | Target::Launcher(_)));
-        let mut info = UPDATER
-            .lock()
-            .await
+        let mut updater = UPDATER.lock().await;
+        updater.token = token(settings);
+        let mut info = updater
             .check(force, repo, &endpoint, rebuilt.as_ref())
             .await;
+        drop(updater);
         let plugins = pending_plugins(root, settings).await;
         let trame_newer = info["available"] == true;
         if !(plugins.is_empty() && missing.is_empty()) && info["applied"] != true {
@@ -716,6 +748,7 @@ pub async fn serve(
         return (200, rebuild(&rebuilt, root, latest).await);
     }
     let mut updater = UPDATER.lock().await;
+    updater.token = token(settings);
     (
         200,
         if post {
@@ -915,6 +948,99 @@ mod tests {
             true
         );
         server.abort();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    // a private repo: the token reaches GitHub's API, never the storage host it redirects to
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn private_release_downloads_with_the_token_and_drops_it_on_redirect() {
+        use axum::{
+            Router,
+            http::{HeaderMap, StatusCode, header},
+            response::{IntoResponse, Redirect},
+            routing::get,
+        };
+        use std::future::IntoFuture;
+        let root = crate::scratch_root(
+            &crate::workspace().join(format!(".scratch/update-{}", uuid::Uuid::new_v4())),
+        )
+        .unwrap();
+        let path = root.join("Trame.AppImage");
+        std::fs::write(&path, "old").unwrap();
+        let authed = |h: &HeaderMap| {
+            h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+                == Some("Bearer fixture-token")
+        };
+        let storage = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let blob = format!("http://{}/blob", storage.local_addr().unwrap());
+        let storage = tokio::spawn(
+            axum::serve(
+                storage,
+                Router::new().route(
+                    "/blob",
+                    get(|h: HeaderMap| async move {
+                        if h.contains_key(header::AUTHORIZATION) {
+                            (StatusCode::BAD_REQUEST, "token leaked").into_response()
+                        } else {
+                            "private image".into_response()
+                        }
+                    }),
+                ),
+            )
+            .into_future(),
+        );
+        let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", api.local_addr().unwrap());
+        let asset = format!("{base}/asset");
+        let api = tokio::spawn(
+            axum::serve(
+                api,
+                Router::new()
+                    .route(
+                        "/latest",
+                        get(move |h: HeaderMap| {
+                            let asset = asset.clone();
+                            async move {
+                                if !authed(&h) {
+                                    return StatusCode::NOT_FOUND.into_response();
+                                }
+                                axum::Json(json!({"tag_name":"v99.0.0","assets":[{"name":"Trame-v99.0.0-native-x64.AppImage","url":asset,"browser_download_url":"http://127.0.0.1:1/public"}]})).into_response()
+                            }
+                        }),
+                    )
+                    .route(
+                        "/asset",
+                        get(move |h: HeaderMap| {
+                            let blob = blob.clone();
+                            async move {
+                                let binary = h.get(header::ACCEPT).and_then(|v| v.to_str().ok())
+                                    == Some("application/octet-stream");
+                                if authed(&h) && binary {
+                                    Redirect::temporary(&blob).into_response()
+                                } else {
+                                    StatusCode::NOT_FOUND.into_response()
+                                }
+                            }
+                        }),
+                    ),
+            )
+            .into_future(),
+        );
+        let endpoint = format!("{base}/latest");
+        let target = Target::AppImage(path.clone());
+        let mut updater = Updater::default();
+        assert_eq!(
+            updater.check(true, "o/r", &endpoint, Some(&target)).await["error"],
+            "GitHub answered 404"
+        );
+        updater.token = Some("fixture-token".into());
+        assert_eq!(
+            updater.apply("o/r", &endpoint, Some(&target)).await,
+            json!({"ok":true})
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "private image");
+        api.abort();
+        storage.abort();
         std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]

@@ -20,11 +20,14 @@ use crate::db::Db;
 const MAX_LIVE: usize = 4;
 const MAX_BOTS: i64 = 64;
 const COLUMNS: &str =
-    "id, name, provider, cwd, mode, model, effort, slack, hook, role, face, hue, sandbox,
+    "id, name, provider, cwd, mode, model, effort, slack, hook, role, face, hue, sandbox, project_id, instructions,
     exists (select 1 from agent_bot_images i where i.bot_id = agent_bots.id) as has_image,
     (select json_build_object('botUser', s.bot_user_id, 'botName', s.bot_user_name,
                               'teamName', s.team_name)
        from agent_bot_slack s where s.bot_id = agent_bots.id) as slack_app";
+/// Largest system prompt a bot may keep.
+const MAX_INSTRUCTIONS: usize = 32 << 10;
+const INSTRUCTION_FILES: &[&str] = &["CLAUDE.md", "AGENTS.md", "GEMINI.md"];
 /// A style letter (flat face, sprite, chip, blot) and a variant.
 const FACES: &[&str] = &[
     "f1", "f2", "f3", "f4", "s1", "s2", "s3", "s4", "c1", "c2", "c3", "c4", "b1", "b2", "b3", "b4",
@@ -51,6 +54,10 @@ pub(crate) struct Bot {
     pub role: Option<String>,
     pub face: Option<String>,
     pub hue: Option<i64>,
+    /// the project page it works for
+    pub project: Option<String>,
+    /// appended to the agent's built-in system prompt on every run
+    pub instructions: Option<String>,
     pub has_image: bool,
     /// its own Slack app, `{botUser, teamName}`, when it has one
     pub slack_app: Option<Value>,
@@ -75,6 +82,8 @@ impl Bot {
             "sandboxProblem":super::sandbox::ready(self.provider).err(),
             "live":load.live,"working":load.working,"waiting":load.waiting,
             "role":self.role,"face":self.face,"hue":self.hue.unwrap_or_else(|| name_hue(&self.name)),
+            "project":self.project,"instructions":self.instructions,
+            "instructionFiles":instruction_files(root, &self.id, self.cwd.as_deref()),
             "hasImage":self.has_image,
             "slackApp":self.slack_app.as_ref().map(|a| json!({
                 "connected":true,"botUser":a["botUser"],"botName":a["botName"],"teamName":a["teamName"],
@@ -82,11 +91,16 @@ impl Bot {
         })
     }
 
-    fn from_row(r: &Value) -> Option<Self> {
+    fn from_row(r: &Value, root: &Path) -> Option<Self> {
         let text = |k: &str| r[k].as_str().map(str::to_owned);
+        let id = text("id")?;
+        let name = text("name")?;
+        let hook = crate::secrets::bot_hook(root, &name, &id)
+            .or_else(|| text("hook").filter(|h| !h.is_empty()))
+            .unwrap_or_default();
         Some(Self {
-            id: text("id")?,
-            name: text("name")?,
+            id,
+            name,
             provider: provider(r["provider"].as_str()?)?,
             cwd: Some(r["cwd"].as_str()?)
                 .filter(|c| !c.is_empty())
@@ -96,10 +110,12 @@ impl Bot {
             effort: text("effort"),
             slack: r["slack"] == true,
             sandbox: r["sandbox"] == true,
-            hook: text("hook")?,
+            hook,
             role: text("role"),
             face: text("face"),
             hue: r["hue"].as_i64(),
+            project: text("project_id"),
+            instructions: text("instructions").filter(|s| !s.trim().is_empty()),
             has_image: r["has_image"] == true,
             slack_app: Some(r["slack_app"].clone()).filter(Value::is_object),
         })
@@ -110,6 +126,7 @@ impl Bot {
             mode: self.mode.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
+            instructions: self.instructions.clone(),
             ..Launch::default()
         }
     }
@@ -135,6 +152,22 @@ pub(crate) fn valid_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok()
 }
 
+/// Existing disk instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) in the bot's working folder.
+fn instruction_files(root: &Path, id: &str, cwd: Option<&Path>) -> Vec<Value> {
+    let dir = match cwd {
+        Some(c) => c.to_path_buf(),
+        None => workspace(root, id),
+    };
+    INSTRUCTION_FILES
+        .iter()
+        .filter_map(|name| {
+            let meta = std::fs::metadata(dir.join(name)).ok()?;
+            meta.is_file()
+                .then(|| json!({"name": name, "bytes": meta.len()}))
+        })
+        .collect()
+}
+
 /// Where the runs of bot `id` work when it has no folder.
 pub(crate) fn workspace(root: &Path, id: &str) -> PathBuf {
     root.join("bots").join(id)
@@ -145,22 +178,27 @@ fn new_secret() -> String {
 }
 
 pub(crate) fn list(db: &mut Db) -> Result<Vec<Bot>> {
+    let root = db.root_path()?.to_path_buf();
     let rows = db.query(
         &format!("select {COLUMNS} from agent_bots order by name"),
         &[],
     )?;
-    Ok(rows.iter().filter_map(Bot::from_row).collect())
+    Ok(rows
+        .iter()
+        .filter_map(|r| Bot::from_row(r, &root))
+        .collect())
 }
 
 pub(crate) fn get(db: &mut Db, id: &str) -> Result<Option<Bot>> {
     if !valid_id(id) {
         return Ok(None);
     }
+    let root = db.root_path()?.to_path_buf();
     let rows = db.query(
         &format!("select {COLUMNS} from agent_bots where id = $1::uuid"),
         &[json!(id)],
     )?;
-    Ok(rows.first().and_then(Bot::from_row))
+    Ok(rows.first().and_then(|r| Bot::from_row(r, &root)))
 }
 
 /// Why a create or update was refused: the user's mistake, or the database's.
@@ -276,6 +314,32 @@ pub(crate) fn upsert(
                 .ok_or_else(|| invalid("a hue is a whole number from 0 to 359"))?,
         ),
     };
+    let project = match body.get("project") {
+        None => current.as_ref().and_then(|b| b.project.clone()),
+        Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) if valid_id(s) => {
+            let found = db.query(
+                "select 1 from pages where id = $1::uuid and kind = 'project' and not deleted",
+                &[json!(s)],
+            )?;
+            if found.is_empty() {
+                return Err(invalid("no such project"));
+            }
+            Some(s.clone())
+        }
+        Some(_) => return Err(invalid("a project is a project page id")),
+    };
+    let instructions = match body.get("instructions") {
+        None => current.as_ref().and_then(|b| b.instructions.clone()),
+        Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() => None,
+        Some(Value::String(s)) if s.len() <= MAX_INSTRUCTIONS => Some(s.clone()),
+        Some(Value::String(_)) => {
+            return Err(invalid("instructions can be at most 32 KiB"));
+        }
+        Some(_) => return Err(invalid("instructions must be text")),
+    };
     let taken = db.query(
         "select 1 from agent_bots where name = $1 and id::text is distinct from $2",
         &[json!(name), json!(current.as_ref().map(|b| &b.id))],
@@ -295,16 +359,23 @@ pub(crate) fn upsert(
         json!(face),
         json!(hue),
         json!(sandbox),
+        json!(project),
+        json!(instructions),
     ];
     let rows = if let Some(bot) = &current {
-        db.query(
+        let rows = db.query(
             &format!(
                 "update agent_bots set name = $1, provider = $2, cwd = $3, mode = $4, model = $5,
-                        effort = $6, slack = $7, role = $8, face = $9, hue = $10::int, sandbox = $11
-                  where id = $12::uuid returning {COLUMNS}"
+                        effort = $6, slack = $7, role = $8, face = $9, hue = $10::int, sandbox = $11,
+                        project_id = $12::uuid, instructions = $13
+                  where id = $14::uuid returning {COLUMNS}"
             ),
             &[values.as_slice(), &[json!(bot.id)]].concat(),
-        )?
+        )?;
+        if bot.name != name {
+            crate::secrets::rename_bot(root, &bot.name, &name)?;
+        }
+        rows
     } else {
         let count = db.query("select count(*) as n from agent_bots", &[])?;
         if count
@@ -315,25 +386,38 @@ pub(crate) fn upsert(
         {
             return Err(invalid("too many bots"));
         }
-        db.query(
+        let rows = db.query(
             &format!(
-                "insert into agent_bots (name, provider, cwd, mode, model, effort, slack, role, face, hue, sandbox, hook)
-                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::int, $11, $12) returning {COLUMNS}"
+                "insert into agent_bots (name, provider, cwd, mode, model, effort, slack, role, face, hue, sandbox,
+                                         project_id, instructions, hook)
+                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::int, $11, $12::uuid, $13, '') returning {COLUMNS}"
             ),
-            &[values.as_slice(), &[json!(new_secret())]].concat(),
-        )?
+            &values,
+        )?;
+        if let Some(id) = rows.first().and_then(|r| r["id"].as_str())
+            && crate::secrets::bot_hook(root, &name, id).is_none()
+        {
+            crate::secrets::set_bot_hook(root, &name, id, &new_secret())?;
+        }
+        rows
     };
-    rows.first().and_then(Bot::from_row).ok_or(Refused::Missing)
+    rows.first()
+        .and_then(|r| Bot::from_row(r, root))
+        .ok_or(Refused::Missing)
 }
 
 pub(crate) fn remove(db: &mut Db, id: &str) -> Result<bool> {
     if !valid_id(id) {
         return Ok(false);
     }
+    let root = db.root_path()?.to_path_buf();
     let rows = db.query(
-        "delete from agent_bots where id = $1::uuid returning id",
+        "delete from agent_bots where id = $1::uuid returning name",
         &[json!(id)],
     )?;
+    if let Some(name) = rows.first().and_then(|r| r["name"].as_str()) {
+        crate::secrets::remove_bot(&root, name, id)?;
+    }
     Ok(!rows.is_empty())
 }
 
@@ -342,14 +426,17 @@ pub(crate) fn rotate_hook(db: &mut Db, id: &str) -> Result<Option<String>> {
     if !valid_id(id) {
         return Ok(None);
     }
+    let root = db.root_path()?.to_path_buf();
     let rows = db.query(
-        "update agent_bots set hook = $1 where id = $2::uuid returning hook",
-        &[json!(new_secret()), json!(id)],
+        "update agent_bots set hook = '' where id = $1::uuid returning name",
+        &[json!(id)],
     )?;
-    Ok(rows
-        .first()
-        .and_then(|r| r["hook"].as_str())
-        .map(str::to_owned))
+    let Some(name) = rows.first().and_then(|r| r["name"].as_str()) else {
+        return Ok(None);
+    };
+    let secret = new_secret();
+    crate::secrets::set_bot_hook(&root, name, id, &secret)?;
+    Ok(Some(secret))
 }
 
 pub(crate) fn offered_to_slack(db: &mut Db) -> Result<Vec<Bot>> {
@@ -360,7 +447,7 @@ pub(crate) fn offered_to_slack(db: &mut Db) -> Result<Vec<Bot>> {
 pub(crate) type Routed = (String, String, Option<Provider>);
 
 pub(crate) fn provider(name: &str) -> Option<Provider> {
-    Provider::parse(name).filter(|p| !matches!(p, Provider::Acp(_)))
+    Provider::parse(name)
 }
 
 /// The Slack bot name a mention is for and its task: `name: task` or `name with codex: task` names
@@ -470,12 +557,14 @@ pub(crate) fn start(
     }
     let cwd = folder(bot, root, overrides.cwd)?;
     let provider = overrides.provider.unwrap_or(bot.provider);
-    // the bot's model and effort are its own agent's; another agent starts on its defaults
+    // the bot's model and effort are its own agent's; another agent starts on its defaults,
+    // while the bot's instructions always follow
     let mut launch = if provider == bot.provider {
         bot.launch()
     } else {
         Launch {
             mode: Some("auto".into()),
+            instructions: bot.instructions.clone(),
             ..Launch::default()
         }
     };
@@ -565,6 +654,7 @@ pub(crate) fn stats(db: &mut Db, bot: Option<&str>, days: i64) -> Result<Vec<Val
                   count(r.run_id) filter (where r.source = 'hook') as hook,
                   count(r.run_id) filter (where r.source = 'app') as app,
                   count(r.run_id) filter (where r.source = 'relay') as relay,
+                  count(r.run_id) filter (where r.source = 'schedule') as schedule,
                   round(percentile_cont(0.5) within group
                         (order by extract(epoch from r.ended_at - r.started_at)::float8)
                         filter (where r.ended_at is not null))::bigint as median,
@@ -598,7 +688,7 @@ pub(crate) fn stats(db: &mut Db, bot: Option<&str>, days: i64) -> Result<Vec<Val
             json!({
                 "bot":t["bot"],"runs":n("runs"),"success":n("success"),"error":n("error"),
                 "interrupted":n("interrupted"),"medianSeconds":t["median"],"daily":days,
-                "sources":{"slack":n("slack"),"hook":n("hook"),"app":n("app"),"relay":n("relay")},
+                "sources":{"slack":n("slack"),"hook":n("hook"),"app":n("app"),"relay":n("relay"),"schedule":n("schedule")},
                 "lastStartedAt":t["last"],
             })
         })
@@ -683,6 +773,8 @@ mod tests {
     #[test]
     fn a_task_names_its_bot_before_a_colon_or_not_at_all() {
         let codex = Some(Provider::Codex);
+        let agy = Provider::parse("agy");
+        let vibe = Provider::parse("vibe");
         for (text, want) in [
             ("trame: fix the test", (Some("trame"), None, "fix the test")),
             ("  web-2 :  deploy ", (Some("web-2"), None, "deploy")),
@@ -694,6 +786,12 @@ mod tests {
             (
                 " web  with  claude : go",
                 (Some("web"), Some(Provider::Claude), "go"),
+            ),
+            ("trame with agy: fix", (Some("trame"), agy, "fix")),
+            ("trame with vibe: fix", (Some("trame"), vibe, "fix")),
+            (
+                "trame with pi: fix",
+                (Some("trame"), Some(Provider::Pi), "fix"),
             ),
             ("trame with gpt: fix", (None, None, "trame with gpt: fix")),
             (

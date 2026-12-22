@@ -68,7 +68,7 @@ impl Provider {
         }
     }
 
-    pub(super) fn valid_session(self, id: &str) -> bool {
+    pub(crate) fn valid_session(self, id: &str) -> bool {
         match self {
             Self::Acp(_) => acp::valid_session(id),
             _ => uuid::Uuid::parse_str(id).is_ok(),
@@ -203,10 +203,12 @@ struct Inner {
     seq: u64,
     ring: VecDeque<Value>,
     state: State,
-    seen: VecDeque<String>,
-    seen_set: HashSet<String>,
-    /// the attachment allowed to send commands; a newer writer takes it over
+    /// the latest command ids and their answers, `None` while one runs
+    seen: VecDeque<(String, Option<Reply>)>,
+    /// the attachment allowed to send commands, 0 for none; a newer writer takes it over
     writer: u64,
+    /// the other machine that attachment is on, if any
+    writer_on: Option<String>,
     next_lease: u64,
     stdin: Option<mpsc::Sender<String>>,
     child_pid: Option<i32>,
@@ -227,6 +229,12 @@ struct Inner {
     relay: bool,
     /// the bot that started it, if any
     bot: Option<String>,
+    /// The machine that started this run from afar.
+    started_from: Option<String>,
+    /// The move that brought this run here, so a repeated one finds it.
+    handoff: Option<String>,
+    /// Told to the agent with its next prompt, once; the transcript shows the prompt alone.
+    note: Option<String>,
     /// Outgoing JSON-RPC requests shared by Codex and ACP
     rpc: HashMap<u64, Rpc>,
     rpc_next: u64,
@@ -240,6 +248,88 @@ struct Inner {
     /// set: the agent runs in this sandbox, behind `guard`'s proxy while it lives
     sandbox: Option<Sandbox>,
     guard: Option<sandbox::Guard>,
+}
+
+/// How far a run's move to another machine is; from `Sending` to `Starting` nothing may run it here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// for the turn to end
+    Waiting,
+    Sending,
+    Starting,
+    Moved,
+    /// that machine stopped answering: it may run there
+    Unsure,
+    Failed,
+}
+
+impl Phase {
+    const ALL: [(Self, &'static str); 6] = [
+        (Self::Waiting, "waiting"),
+        (Self::Sending, "sending"),
+        (Self::Starting, "starting"),
+        (Self::Moved, "moved"),
+        (Self::Unsure, "unsure"),
+        (Self::Failed, "failed"),
+    ];
+
+    fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(p, _)| *p == self)
+            .map_or("", |(_, n)| n)
+    }
+}
+
+/// What asking a waiting move to go came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leave {
+    CalledOff,
+    NotYet,
+    /// it is on its way; `ran` tells whether the agent was running
+    Gone {
+        ran: bool,
+    },
+}
+
+/// A run's move to the machine `to`, shown as `label`.
+#[derive(Clone, Debug)]
+pub struct Move {
+    /// tells this move from one called off just before
+    pub ticket: uuid::Uuid,
+    pub to: String,
+    pub label: String,
+    pub phase: Phase,
+    /// its package on the hub, once sent
+    pub handoff: Option<String>,
+    /// the run it became there
+    pub run: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Move {
+    fn to_json(&self) -> Value {
+        json!({"to":self.to,"label":self.label,"phase":self.phase.name(),"handoff":self.handoff,"runId":self.run,"error":self.error})
+    }
+
+    /// A saved move after a restart of Trame: one cut off before it reached the other machine never happened.
+    fn restored(v: &Value) -> Option<Self> {
+        let text = |k: &str| v[k].as_str().map(str::to_owned);
+        let phase = match v["phase"].as_str()? {
+            "moved" => Phase::Moved,
+            "starting" | "unsure" => Phase::Unsure,
+            _ => return None,
+        };
+        Some(Self {
+            ticket: uuid::Uuid::new_v4(),
+            to: text("to")?,
+            label: text("label")?,
+            phase,
+            handoff: text("handoff"),
+            run: text("runId"),
+            error: text("error"),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -259,7 +349,8 @@ struct State {
     commands: Vec<Value>,
     can_load: Option<bool>,
     terminal_resume: bool,
-    agy_sandbox: bool,
+    agy_mode: crate::settings::AgyLaunchMode,
+    pub(super) instructions: Option<String>,
     queued: u64,
     relay: bool,
     relay_error: Option<String>,
@@ -272,9 +363,18 @@ struct State {
     stderr: VecDeque<String>,
     interactions: Vec<Value>,
     sandboxed: bool,
+    moving: Option<Move>,
 }
 
 impl State {
+    /// Why nothing may run here now: its work is on the way to another machine.
+    fn moving_away(&self) -> Reply {
+        match self.moving.as_ref().map(|m| m.phase) {
+            Some(Phase::Sending | Phase::Starting) => Err("moving to another machine"),
+            _ => Ok(()),
+        }
+    }
+
     fn capabilities(&self) -> Value {
         let claude = self.provider == "claude";
         json!({"modes": claude || !self.modes.is_empty(), "effortRestarts": claude,
@@ -306,6 +406,7 @@ impl State {
             "error": self.error,
             "interactions": self.interactions,
             "sandboxed": self.sandboxed,
+            "move": self.moving.as_ref().map(Move::to_json),
         })
     }
 }
@@ -313,8 +414,19 @@ impl State {
 /// What a client gets on attach: either the missed events or a snapshot, then live updates.
 pub struct Attached {
     pub lease: u64,
+    /// who holds the lease now, and the other machine it is on, if any
+    pub writer: u64,
+    pub writer_on: Option<String>,
     pub first: Vec<Value>,
     pub rx: broadcast::Receiver<Value>,
+}
+
+/// Whether a new attachment takes the run's writer lease.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Claim {
+    Watch,
+    IfFree,
+    Take,
 }
 
 /// A command's outcome, sent back as `{type:"reply"}`.
@@ -381,13 +493,14 @@ impl Run {
                     model: launch.model,
                     effort: launch.effort,
                     account: launch.account,
-                    agy_sandbox: launch.agy_sandbox,
+                    agy_mode: launch.agy_mode,
+                    instructions: launch.instructions,
                     items,
                     ..State::default()
                 },
                 seen: VecDeque::new(),
-                seen_set: HashSet::new(),
                 writer: 0,
+                writer_on: None,
                 next_lease: 1,
                 stdin: None,
                 child_pid: None,
@@ -402,6 +515,9 @@ impl Run {
                 hook: hook.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()),
                 relay: false,
                 bot: None,
+                started_from: None,
+                handoff: None,
+                note: None,
                 rpc: HashMap::new(),
                 rpc_next: 0,
                 codex_turn: None,
@@ -431,6 +547,7 @@ impl Run {
     pub fn restart(self: &Arc<Self>) -> Result<(), &'static str> {
         let resume = {
             let inner = self.inner.lock().unwrap();
+            inner.state.moving_away()?;
             if inner.stdin.is_some() {
                 return Err("still running");
             }
@@ -443,19 +560,157 @@ impl Run {
             }
             !inner.state.session.is_empty()
         };
-        self.spawn(resume).map_err(|_| "spawn failed")
+        self.spawn(resume).map_err(|_| "spawn failed")?;
+        // it runs here again: where it had moved no longer matters
+        if self.moving().is_some_and(|m| m.phase != Phase::Failed) {
+            self.set_move(None);
+        }
+        Ok(())
+    }
+
+    pub fn moving(&self) -> Option<Move> {
+        self.inner.lock().unwrap().state.moving.clone()
+    }
+
+    /// Whether it went, or may have gone, to another machine.
+    pub fn away(&self) -> bool {
+        self.moving()
+            .is_some_and(|m| !matches!(m.phase, Phase::Waiting | Phase::Failed))
+    }
+
+    /// Whether its work is on the way to another machine.
+    pub fn leaving(&self) -> bool {
+        self.inner.lock().unwrap().state.moving_away().is_err()
+    }
+
+    pub fn set_move(&self, to: Option<Move>) {
+        let mut inner = self.inner.lock().unwrap();
+        self.show_move(&mut inner, to);
+    }
+
+    fn show_move(&self, inner: &mut Inner, to: Option<Move>) {
+        let shown = to.as_ref().map(Move::to_json);
+        inner.state.moving = to;
+        self.emit(inner, "move.state", json!({"move":shown}));
+    }
+
+    /// Makes `to` this run's one move, in one step so two requests can't both start one.
+    /// After an unsure end the same machine is asked again; until then no other may get the run.
+    pub fn claim_move(&self, mut to: Move) -> Result<Move, String> {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(old) = &inner.state.moving {
+            match old.phase {
+                Phase::Failed => {}
+                Phase::Waiting | Phase::Sending | Phase::Starting => {
+                    return Err(format!("already moving to {}", old.label));
+                }
+                Phase::Unsure if old.to == to.to && old.handoff.is_some() => {
+                    to.handoff.clone_from(&old.handoff);
+                    to.phase = Phase::Starting;
+                }
+                Phase::Unsure | Phase::Moved => {
+                    return Err(format!("it went to {}: resume it here first", old.label));
+                }
+            }
+        }
+        self.show_move(&mut inner, Some(to.clone()));
+        Ok(to)
+    }
+
+    /// Takes the waiting move `ticket` to `Sending` once nothing runs or waits here.
+    pub fn leave(&self, ticket: uuid::Uuid) -> Leave {
+        let mut inner = self.inner.lock().unwrap();
+        let waiting = |m: &Move| m.phase == Phase::Waiting && m.ticket == ticket;
+        let Some(mut to) = inner.state.moving.clone().filter(waiting) else {
+            return Leave::CalledOff;
+        };
+        let quiet = inner.pending.is_empty() && inner.inbox.is_empty() && inner.relay_slots == 0;
+        if inner.stdin.is_some() && !(inner.state.status == "ready" && quiet) {
+            return Leave::NotYet;
+        }
+        to.phase = Phase::Sending;
+        self.show_move(&mut inner, Some(to));
+        // a child still being reaped, say to change its effort, was running too
+        Leave::Gone {
+            ran: inner.stdin.is_some() || inner.child_pid.is_some(),
+        }
+    }
+
+    /// Waits, up to `limit`, for a just started agent to take prompts.
+    pub async fn started(&self, limit: Duration) -> Result<(), String> {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            {
+                let inner = self.inner.lock().unwrap();
+                match inner.state.status {
+                    // a message can reach it before this looks: working is started too
+                    "ready" | "busy" | "interrupting" => return Ok(()),
+                    "failed" | "stopped" => {
+                        return Err(inner
+                            .state
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "it stopped at once".into()));
+                    }
+                    _ => {}
+                }
+            }
+            if tokio::time::Instant::now() > deadline {
+                return Err("it did not get ready in time".into());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Told to the agent with its next prompt.
+    pub fn set_note(&self, note: String) {
+        self.inner.lock().unwrap().note = Some(note);
+    }
+
+    /// Sends `text`, typed on the machine `from`, now or once the agent is free.
+    pub fn say(&self, from: &str, text: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        if !text.trim().is_empty() && self.send_prompt(&mut inner, text, None).is_err() {
+            inner.inbox.push_back((from.to_owned(), text.to_owned()));
+            self.emit(&mut inner, "inbox.queued", json!({"from":from,"text":text}));
+        }
+    }
+
+    pub fn started_from(&self) -> Option<String> {
+        self.inner.lock().unwrap().started_from.clone()
+    }
+
+    pub fn handoff(&self) -> Option<String> {
+        self.inner.lock().unwrap().handoff.clone()
+    }
+
+    pub fn set_handoff(&self, id: Option<&str>) {
+        self.inner.lock().unwrap().handoff = id.map(str::to_owned);
+    }
+
+    /// The move a saved record holds, back after a restart of Trame.
+    pub(super) fn restore_move(&self, saved: &Value) {
+        self.inner.lock().unwrap().state.moving = Move::restored(saved);
+    }
+
+    /// How another machine starts this run the same way.
+    pub fn launch(&self) -> Value {
+        let inner = self.inner.lock().unwrap();
+        json!({"mode":inner.state.mode,"model":inner.state.model,"effort":inner.state.effort})
     }
 
     fn spawn(self: &Arc<Self>, resume: bool) -> std::io::Result<()> {
         let (session, launch) = {
             let inner = self.inner.lock().unwrap();
+            inner.state.moving_away().map_err(std::io::Error::other)?;
             let st = &inner.state;
             let launch = Launch {
                 mode: st.mode.clone(),
                 model: st.model.clone(),
                 effort: st.effort.clone(),
                 account: st.account.clone(),
-                agy_sandbox: st.agy_sandbox,
+                agy_mode: st.agy_mode,
+                instructions: st.instructions.clone(),
             };
             (st.session.clone(), launch)
         };
@@ -465,12 +720,8 @@ impl Run {
             Provider::Codex => vec!["app-server".into()],
             Provider::Acp(p) => {
                 let mut args: Vec<String> = p.args.iter().map(|a| (*a).to_owned()).collect();
-                if p.name == "agy" && launch.agy_sandbox {
-                    args.extend(
-                        crate::settings::AGY_SANDBOX_ARGS
-                            .iter()
-                            .map(|a| (*a).to_owned()),
-                    );
+                if p.name == "agy" {
+                    args.extend(launch.agy_mode.acp_args().iter().map(|a| (*a).to_owned()));
                 }
                 args
             }
@@ -676,6 +927,7 @@ impl Run {
 
     /// Start a turn with `text`; `from` names who sent it when it came through the inbox.
     fn send_prompt(&self, inner: &mut Inner, text: &str, from: Option<&str>) -> Reply {
+        inner.state.moving_away()?;
         if inner.state.status != "ready" || !inner.pending.is_empty() || inner.stopping {
             return Err("busy");
         }
@@ -686,15 +938,25 @@ impl Run {
             Some(from) => format!("Message from {from}:\n\n{text}"),
             None => text.to_owned(),
         };
+        let said = match inner.note.take() {
+            Some(note) => format!("{note}\n\n{said}"),
+            None => said,
+        };
         let line = match self.provider {
             Provider::Claude => claude::user_message(&said),
             Provider::Acp(_) => {
                 inner.rpc_next += 1;
                 inner.rpc.insert(inner.rpc_next, Rpc::Turn);
+                let prompt_text = match inner.acp.pending_instructions.take() {
+                    Some(extra) => {
+                        format!("<bot-instructions>\n{extra}\n</bot-instructions>\n\n{said}")
+                    }
+                    None => said,
+                };
                 acp::request(
                     inner.rpc_next,
                     "session/prompt",
-                    json!({"sessionId":inner.state.session,"prompt":[{"type":"text","text":said}]}),
+                    json!({"sessionId":inner.state.session,"prompt":[{"type":"text","text":prompt_text}]}),
                 )
             }
             Provider::Codex => {
@@ -716,10 +978,12 @@ impl Run {
             self.acp_flush(inner);
         }
         self.emit(inner, "turn.started", json!({}));
+        // the transcript names the machine a prompt came from; the agent isn't told
+        let shown = from.map(str::to_owned).or_else(|| inner.writer_on.clone());
         self.emit(
             inner,
             "item.completed",
-            json!({"kind":"user","text":text,"truncated":false,"ts":now(),"from":from}),
+            json!({"kind":"user","text":text,"truncated":false,"ts":now(),"from":shown}),
         );
         Ok(())
     }
@@ -732,6 +996,11 @@ impl Run {
         sender: Option<&str>,
     ) -> Result<usize, &'static str> {
         let mut inner = self.inner.lock().unwrap();
+        // accepted here it would never be read: the sender must know
+        let away = |m: &Move| !matches!(m.phase, Phase::Waiting | Phase::Failed);
+        if inner.state.moving.as_ref().is_some_and(away) {
+            return Err("this run went to another machine");
+        }
         if sender.is_some() && inner.inbox.len() + inner.relay_slots >= INBOX {
             return Err("inbox full");
         }
@@ -788,6 +1057,10 @@ impl Run {
         self.inner.lock().unwrap().bot = bot.map(str::to_owned);
     }
 
+    pub fn set_started_from(&self, node: Option<&str>) {
+        self.inner.lock().unwrap().started_from = node.map(str::to_owned);
+    }
+
     pub fn bot(&self) -> Option<String> {
         self.inner.lock().unwrap().bot.clone()
     }
@@ -829,14 +1102,23 @@ impl Run {
     }
 
     /// Register a client: events after `after` in `epoch` when the ring still has them, else a snapshot.
-    pub fn attach(&self, epoch: Option<&str>, after: Option<u64>, writer: bool) -> Attached {
+    /// `on` names the other machine it is on, if any.
+    pub fn attach(
+        &self,
+        epoch: Option<&str>,
+        after: Option<u64>,
+        claim: Claim,
+        on: Option<&str>,
+    ) -> Attached {
         let mut inner = self.inner.lock().unwrap();
         let rx = self.tx.subscribe();
-        let lease = if writer {
+        let writes = claim == Claim::Take || (claim == Claim::IfFree && inner.writer == 0);
+        let lease = if writes {
             let lease = inner.next_lease;
             inner.next_lease += 1;
             inner.writer = lease;
-            let _ = self.tx.send(json!({"type":"lease","writer":lease}));
+            inner.writer_on = on.map(str::to_owned);
+            let _ = self.tx.send(lease_frame(&inner));
             lease
         } else {
             0
@@ -858,7 +1140,28 @@ impl Run {
             }
             _ => vec![snapshot(&inner)],
         };
-        Attached { lease, first, rx }
+        Attached {
+            lease,
+            writer: inner.writer,
+            writer_on: inner.writer_on.clone(),
+            first,
+            rx,
+        }
+    }
+
+    /// An attachment ended: its lease, if it still holds the run, is free again.
+    pub fn release(&self, lease: u64) {
+        let mut inner = self.inner.lock().unwrap();
+        if lease != 0 && inner.writer == lease {
+            inner.writer = 0;
+            inner.writer_on = None;
+            let _ = self.tx.send(lease_frame(&inner));
+        }
+    }
+
+    /// Whether `lease` is the one allowed to send commands.
+    pub fn writes(&self, lease: u64) -> bool {
+        lease != 0 && self.inner.lock().unwrap().writer == lease
     }
 
     /// Replace an overrun subscription at the same watermark as its recovery snapshot.
@@ -934,24 +1237,35 @@ impl Run {
             .as_str()
             .ok_or("commandId required")?
             .to_owned();
-        let text;
         {
             let mut inner = self.inner.lock().unwrap();
             if lease == 0 || lease != inner.writer {
                 return Err("not the writer");
             }
+            // a retry after a lost answer gets that answer: a command never runs twice
+            if let Some((_, reply)) = inner.seen.iter().find(|(seen, _)| *seen == id) {
+                return reply.unwrap_or(Err("already running this command"));
+            }
             if cmd["epoch"].as_str() != Some(inner.epoch.as_str()) {
                 return Err("stale epoch");
             }
-            // accept a command once; a retry after a lost ACK must not run it twice
-            if !inner.seen_set.insert(id.clone()) {
-                return Err("duplicate command");
-            }
-            inner.seen.push_back(id);
+            inner.seen.push_back((id.clone(), None));
             if inner.seen.len() > SEEN_COMMANDS {
-                let old = inner.seen.pop_front().unwrap();
-                inner.seen_set.remove(&old);
+                inner.seen.pop_front();
             }
+        }
+        let reply = self.execute(cmd);
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(entry) = inner.seen.iter_mut().rfind(|(seen, _)| *seen == id) {
+            entry.1 = Some(reply);
+        }
+        reply
+    }
+
+    fn execute(self: &Arc<Self>, cmd: &Value) -> Reply {
+        let text;
+        {
+            let mut inner = self.inner.lock().unwrap();
             if inner.stdin.is_none() {
                 return Err("not running");
             }
@@ -1217,7 +1531,8 @@ impl Run {
             "id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"sessionId":inner.state.session,
             "canLoad":inner.state.can_load,
             "mode":inner.state.mode,"model":inner.state.model,"effort":inner.state.effort,"account":inner.state.account,"hook":inner.hook,"relay":inner.relay,"bot":inner.bot,
-            "sandbox":inner.sandbox.as_ref().map(|s| &s.bot),
+            "sandbox":inner.sandbox.as_ref().map(|s| &s.bot),"startedFrom":inner.started_from,
+            "handoff":inner.handoff,"move":inner.state.moving.as_ref().map(Move::to_json),
         })
     }
 
@@ -1265,6 +1580,22 @@ impl Run {
         true
     }
 
+    /// This run in the fleet's agent shape: its folder's name only, never the path.
+    pub fn fleet(&self) -> Value {
+        let inner = self.inner.lock().unwrap();
+        let folder = self.cwd.file_name().unwrap_or_default().to_string_lossy();
+        let status = inner.state.status;
+        json!({
+            "id": self.id,
+            "kind": "run",
+            "agent": self.provider.name(),
+            "title": folder,
+            "busy": matches!(status, "busy" | "starting"),
+            "asleep": status == "stopped",
+            "waiting": (!inner.pending.is_empty()).then_some("waiting on you"),
+        })
+    }
+
     pub fn summary(&self) -> Value {
         let inner = self.inner.lock().unwrap();
         let state = &inner.state;
@@ -1276,7 +1607,7 @@ impl Run {
         json!({
             "id":self.id, "provider":self.provider.name(), "cwd":self.cwd, "epoch":inner.epoch,
             "status":state.status, "sessionId":state.session, "bot":inner.bot, "account":state.account,
-            "model":state.model, "waiting":waiting,
+            "model":state.model, "waiting":waiting, "move":state.moving.as_ref().map(Move::to_json),
         })
     }
 
@@ -1509,14 +1840,16 @@ impl Run {
                 match (purpose, error) {
                     (Some(Rpc::Initialize), None) => {
                         self.send(&codex::notify("initialized"));
-                        let (cwd, resume) = {
+                        let (cwd, resume, instructions) = {
                             let inner = self.inner.lock().unwrap();
                             (
                                 inner.state.cwd.clone(),
                                 inner.resuming.then(|| inner.state.session.clone()),
+                                inner.state.instructions.clone(),
                             )
                         };
-                        let (method, params) = codex::thread(&cwd, resume.as_deref());
+                        let (method, params) =
+                            codex::thread(&cwd, resume.as_deref(), instructions.as_deref());
                         self.send(&codex::request(self.rpc(Rpc::Thread), method, &params));
                     }
                     (Some(Rpc::Thread), None) => {
@@ -1818,7 +2151,11 @@ fn now() -> String {
 }
 
 fn snapshot(inner: &Inner) -> Value {
-    json!({"type":"snapshot","epoch":inner.epoch,"seq":inner.seq,"writer":inner.writer,"state":inner.state.to_json()})
+    json!({"type":"snapshot","epoch":inner.epoch,"seq":inner.seq,"writer":inner.writer,"writerOn":inner.writer_on,"state":inner.state.to_json()})
+}
+
+fn lease_frame(inner: &Inner) -> Value {
+    json!({"type":"lease","writer":inner.writer,"writerOn":inner.writer_on})
 }
 
 /// The reducer: what each event changes in the state a snapshot carries.
@@ -2037,6 +2374,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_lease_is_taken_only_when_free_or_claimed_outright() {
+        let run = Run::new(
+            "test".into(),
+            PathBuf::new(),
+            Provider::Claude,
+            None,
+            Launch::default(),
+            None,
+            vec![],
+        );
+        let attach = |claim, on| run.attach(None, None, claim, on).lease;
+        assert_eq!(attach(Claim::Watch, None), 0);
+        let mac = attach(Claim::IfFree, Some("mac"));
+        assert!(run.writes(mac));
+        assert_eq!(run.snapshot()["writerOn"], "mac");
+        assert_eq!(attach(Claim::IfFree, Some("laptop")), 0);
+        let window = attach(Claim::Take, None);
+        assert!(run.writes(window) && !run.writes(mac));
+        assert_eq!(run.snapshot()["writerOn"], Value::Null);
+        // the one that lost it can't free it for the one that has it
+        run.release(mac);
+        assert!(run.writes(window));
+        run.release(window);
+        assert!(!run.writes(window) && !run.writes(0));
+        assert!(run.writes(attach(Claim::IfFree, Some("laptop"))));
+    }
+
     #[tokio::test]
     async fn lagging_writer_recovers_at_the_snapshot_watermark() {
         let run = Run::new(
@@ -2048,8 +2413,8 @@ mod tests {
             None,
             vec![],
         );
-        let mut slow = run.attach(None, None, true);
-        let current = run.attach(None, None, true);
+        let mut slow = run.attach(None, None, Claim::Take, None);
+        let current = run.attach(None, None, Claim::Take, None);
         let count = BROADCAST_CAPACITY + 1;
         for _ in 0..count {
             run.publish("item.delta", json!({"text":"x"}));

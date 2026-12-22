@@ -546,6 +546,23 @@ fn session_ending_says_asked_done_or_stopped() {
         transcript::agy_live_state(&jsonl(&[agy_user.clone(), agy_ask])),
         (false, Some("Deploy to staging?".into()))
     );
+    // a typed `/compact` ends at its checkpoint; a compaction during a turn leaves it working
+    let checkpoint =
+        json!({"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","content":"# Resuming"});
+    let compact = json!({"type":"USER_INPUT","status":"DONE",
+        "content":"<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>…"});
+    assert_eq!(
+        transcript::agy_live_state(&jsonl(std::slice::from_ref(&compact))),
+        (true, None)
+    );
+    assert_eq!(
+        transcript::agy_live_state(&jsonl(&[compact, checkpoint.clone()])),
+        (false, None)
+    );
+    assert_eq!(
+        transcript::agy_live_state(&jsonl(&[agy_user.clone(), checkpoint])),
+        (true, None)
+    );
     assert_eq!(
         transcript::agy_live_state(&jsonl(&[agy_user, agy_said("All set.")])),
         (false, None)
@@ -751,4 +768,247 @@ fn history_pages_back_and_follows_whole_lines_only() {
     let next = history::after(&path, last.end, transcript::Source::Claude).unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     assert_eq!(texts(&next), ["hal"]);
+}
+
+#[test]
+fn native_archive_syncs_agy_pbtxt_codex_archived_sessions_and_claude_desktop() {
+    use std::fs;
+    let mut t = TestDb::new();
+    let now = chrono::Utc::now().to_rfc3339();
+
+    // 1. Antigravity: single-line .pbtxt title + archive round-trip preserving other fields
+    let agy_id = "aaaa1111-1111-4111-8111-111111111111";
+    let agy_root = t.root.join("agy-sessions");
+    let agy_logs = agy_root
+        .join("brain")
+        .join(agy_id)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&agy_logs).unwrap();
+    fs::create_dir_all(agy_root.join("annotations")).unwrap();
+    fs::write(
+        agy_root.join("history.jsonl"),
+        jsonl(&[json!({"conversationId": agy_id, "workspace": "/repo/alpha"})]),
+    )
+    .unwrap();
+    fs::write(
+        agy_logs.join("transcript.jsonl"),
+        jsonl(&[json!({"type": "PLANNER_RESPONSE", "created_at": now})]),
+    )
+    .unwrap();
+    let pbtxt = agy_root.join("annotations").join(format!("{agy_id}.pbtxt"));
+    fs::write(&pbtxt, r#"title:"Keep \"this\" title" pinned:true"#).unwrap();
+
+    // 2. Codex: rollout in archived_sessions is scanned as archived and still readable via tail
+    let codex_id = "bbbb2222-2222-4222-8222-222222222222";
+    let codex_arch = t.root.join("codex-archived-sessions");
+    fs::create_dir_all(&codex_arch).unwrap();
+    fs::write(
+        codex_arch.join(format!("rollout-2026-12-19-{codex_id}.jsonl")),
+        jsonl(&[
+            json!({"timestamp": now, "type": "session_meta", "payload": {"id": codex_id, "cwd": "/repo/alpha", "thread_source": "user"}}),
+            json!({"timestamp": now, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "archived codex prompt"}]}}),
+        ]),
+    )
+    .unwrap();
+
+    // 3. Claude Desktop: local_*.json carries isArchived for cliSessionId
+    let claude_id = "cccc3333-3333-4333-8333-333333333333";
+    let claude_proj = t.root.join("claude-projects/-repo-alpha");
+    fs::create_dir_all(&claude_proj).unwrap();
+    fs::write(
+        claude_proj.join(format!("{claude_id}.jsonl")),
+        jsonl(&[
+            json!({"cwd": "/repo/alpha", "timestamp": now}),
+            json!({"type": "user", "message": {"content": "desktop claude prompt"}}),
+        ]),
+    )
+    .unwrap();
+    let desktop_dir = t.root.join("claude-desktop-sessions/org1/acc1");
+    fs::create_dir_all(&desktop_dir).unwrap();
+    let desktop_file = desktop_dir.join("local_1.json");
+    fs::write(
+        &desktop_file,
+        json!({"cliSessionId": claude_id, "isArchived": false, "title": "keep me"}).to_string(),
+    )
+    .unwrap();
+
+    let find = |db: &mut trame_local::db::Db, id: &str| {
+        let (_, scan) = imports::handle(db, "GET", "/api/import/claude", "days=7", &Value::Null)
+            .unwrap()
+            .unwrap();
+        scan["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|g| g["sessions"].as_array().unwrap())
+            .find(|s| s["claudeId"] == id)
+            .cloned()
+            .unwrap()
+    };
+
+    // Archive agy via API: preserves title + pinned in .pbtxt, does not add to sessionIgnored
+    let (st, _) = imports::handle(
+        &mut t.db,
+        "POST",
+        "/api/import/claude/ignore",
+        "",
+        &json!({"claudeId": agy_id, "ignored": true, "source": "agy"}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(st, 200);
+    let raw_pbtxt = fs::read_to_string(&pbtxt).unwrap();
+    assert!(
+        raw_pbtxt.contains("pinned:true"),
+        "lost pinned: {raw_pbtxt}"
+    );
+    assert!(
+        raw_pbtxt.contains("archived:true"),
+        "missing archived: {raw_pbtxt}"
+    );
+    let agy_item = find(&mut t.db, agy_id);
+    assert_eq!(agy_item["ignored"], true);
+    assert_eq!(agy_item["title"], "alpha — Keep \"this\" title");
+    assert!(trame_local::settings::read(&t.root.join("settings.json"))["sessionIgnored"].is_null());
+
+    // Unarchive agy via API
+    imports::handle(
+        &mut t.db,
+        "POST",
+        "/api/import/claude/ignore",
+        "",
+        &json!({"claudeId": agy_id, "ignored": false, "source": "agy"}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(find(&mut t.db, agy_id)["ignored"], false);
+    assert_eq!(
+        find(&mut t.db, agy_id)["title"],
+        "alpha — Keep \"this\" title"
+    );
+
+    // Codex archived session shows as ignored=true and its transcript tail is still readable
+    let codex_item = find(&mut t.db, codex_id);
+    assert_eq!(codex_item["ignored"], true);
+    let (tail_st, tail) = imports::handle(
+        &mut t.db,
+        "GET",
+        "/api/import/claude/tail",
+        &format!("source=codex&id={codex_id}"),
+        &Value::Null,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(tail_st, 200);
+    assert_eq!(tail["steps"].as_array().unwrap().len(), 1);
+
+    // Archive Claude Desktop session via API: updates local_*.json in place and reflects in scan
+    imports::handle(
+        &mut t.db,
+        "POST",
+        "/api/import/claude/ignore",
+        "",
+        &json!({"claudeId": claude_id, "ignored": true, "source": "claude"}),
+    )
+    .unwrap()
+    .unwrap();
+    let updated: Value = serde_json::from_str(&fs::read_to_string(&desktop_file).unwrap()).unwrap();
+    assert_eq!(updated["isArchived"], true);
+    assert_eq!(updated["title"], "keep me");
+    assert_eq!(find(&mut t.db, claude_id)["ignored"], true);
+
+    // Unarchive Claude Desktop session via API
+    imports::handle(
+        &mut t.db,
+        "POST",
+        "/api/import/claude/ignore",
+        "",
+        &json!({"claudeId": claude_id, "ignored": false, "source": "claude"}),
+    )
+    .unwrap()
+    .unwrap();
+    let restored: Value =
+        serde_json::from_str(&fs::read_to_string(&desktop_file).unwrap()).unwrap();
+    assert_eq!(restored["isArchived"], false);
+    assert_eq!(find(&mut t.db, claude_id)["ignored"], false);
+}
+
+#[test]
+fn archive_session_gates_on_open_cards_and_infers_source() {
+    use std::fs;
+    let mut t = TestDb::new();
+    let agy_id = "22222222-2222-4222-8222-222222222222";
+    let claude_id = "33333333-3333-4333-8333-333333333333";
+
+    // Untracked AGY session: source inferred from annotations/<id>.pbtxt, archives cleanly
+    let agy_dir = t.root.join("agy-sessions");
+    fs::create_dir_all(agy_dir.join("annotations")).unwrap();
+    let agy_pbtxt = agy_dir.join("annotations").join(format!("{agy_id}.pbtxt"));
+    fs::write(&agy_pbtxt, "title:\"Quick fix\"").unwrap();
+
+    let (st, res) = imports::archive_session(&mut t.db, &json!({"id": agy_id})).unwrap();
+    assert_eq!(st, 200);
+    assert_eq!(res["source"], "agy");
+    assert_eq!(res["archived"], true);
+    assert!(
+        fs::read_to_string(&agy_pbtxt)
+            .unwrap()
+            .contains("archived:true")
+    );
+
+    // Tracked Claude session with an active card: refused with 409 + open_cards
+    let card = trame_local::sessions::upsert(
+        &mut t.db,
+        &json!({
+            "title": "Finish PR",
+            "status": "active",
+            "repo_path": "/tmp/demo",
+            "branch": "feat/demo",
+            "agent": "claude",
+            "agent_id": claude_id
+        }),
+        None,
+    )
+    .unwrap();
+    let card_id = card.as_str().unwrap().to_owned();
+
+    let (st, conflict) = imports::archive_session(&mut t.db, &json!({"id": claude_id})).unwrap();
+    assert_eq!(st, 409);
+    assert_eq!(conflict["open_cards"][0]["id"], card_id);
+    assert_eq!(conflict["open_cards"][0]["status"], "active");
+    assert!(
+        trame_local::settings::read(&t.root.join("settings.json"))["sessionIgnored"].is_null(),
+        "refused archive must not mark session ignored"
+    );
+
+    // --force overrides the open-card gate
+    let (st, forced) =
+        imports::archive_session(&mut t.db, &json!({"id": claude_id, "force": true})).unwrap();
+    assert_eq!(st, 200);
+    assert_eq!(forced["source"], "claude");
+    assert_eq!(forced["archived"], true);
+    assert_eq!(
+        trame_local::settings::read(&t.root.join("settings.json"))["sessionIgnored"],
+        json!([format!("claude:{claude_id}")])
+    );
+
+    // --restore unarchives even while the linked card is still open
+    let (st, restored) =
+        imports::archive_session(&mut t.db, &json!({"id": claude_id, "restore": true})).unwrap();
+    assert_eq!(st, 200);
+    assert_eq!(restored["archived"], false);
+    assert_eq!(
+        trame_local::settings::read(&t.root.join("settings.json"))["sessionIgnored"],
+        json!([])
+    );
+
+    // Marking the linked card done (terminal) lets archive succeed without --force
+    trame_local::sessions::set_status(&mut t.db, &card_id, &json!("done")).unwrap();
+    let (st, done_res) = imports::archive_session(&mut t.db, &json!({"id": claude_id})).unwrap();
+    assert_eq!(st, 200);
+    assert_eq!(done_res["archived"], true);
+    assert_eq!(
+        trame_local::settings::read(&t.root.join("settings.json"))["sessionIgnored"],
+        json!([format!("claude:{claude_id}")])
+    );
 }

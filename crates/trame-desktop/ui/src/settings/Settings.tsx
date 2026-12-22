@@ -1,10 +1,11 @@
 // Adapted from Trame app/web/src/app/Settings.tsx at v0.38.0 (licenses/trame-MIT.txt).
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AgentRunCard, ClaudeAccountsCard, RelayCard } from "../agents/AgentViewSettings";
+import { downloadConfig, formatImportSummary, importConfig, readJsonFile, reloadBots } from "../agents/bot-api";
 import { notifyPresenceSettings } from "../agents/presence";
 import {
   type AppStatus, applyUpdate, completePath, getPlugins, getSettings, getUpdate, openInBrowser, type PluginManifest, restartApp,
-  type Settings as Config, syncNow, testHub, type UpdateInfo, updateLabel,
+  type RemoteControl, type Settings as Config, syncNow, testHub, type UpdateInfo, updateLabel,
 } from "../api";
 import { DemoLauncher, useDemoAvailable } from "../app/Demo";
 import { ACTIONS } from "../app/keymap";
@@ -69,11 +70,26 @@ const S = {
   activity: { page: "agents", label: "Activity line", help: "Under the todo: what the agent is doing.", words: "presence" },
   rowStyle: { page: "agents", label: "Row", help: "How the todo's row moves while an agent works.", words: "presence tint timer animation" },
   liveStale: { page: "agents", label: "Live, then stale", help: "Minutes since an agent was last seen before it shows as live, then as stale.", words: "presence" },
+  remoteControl: {
+    page: "agents",
+    label: "Your other machines",
+    help: "What your other machines on this hub may do with this machine's agent view runs. Watch shows their conversation and pending approvals there. Control also lets them send prompts, answer approvals, stop and resume them, and start new agents here.",
+  },
+  remoteRoots: {
+    page: "agents", label: "Folders they may start agents in",
+    help: "Besides the checkouts and worktrees of your projects' repos. Every repo inside is offered. Only folders inside your home, never the home itself or a hidden folder.",
+    words: "remote allowed roots start",
+  },
+  remoteSandbox: {
+    page: "agents", label: "Sandbox the agents they start",
+    help: "Linux, Claude and Codex only. A sandboxed agent reads the folder but can't change it, and has no access to the rest of your home.",
+    words: "remote bubblewrap isolate",
+  },
   agySandbox: {
     page: "agents",
-    label: "Gemini sandbox + skip permissions",
-    help: "Start Gemini with --sandbox --dangerously-skip-permissions. Right-click a Gemini agent › Restart with… to change one.",
-    words: "agy gemini sandbox yolo dangerously skip permissions approve",
+    label: "Gemini launch mode",
+    help: "Default flags for Gemini: Auto passes --sandbox --mode auto (keeps /grill-me working); Skip passes --sandbox --dangerously-skip-permissions. Right-click a Gemini agent › Restart with… to change one.",
+    words: "agy gemini sandbox mode auto yolo dangerously skip permissions approve grill",
   },
   foldOlder: { page: "agents", label: "Fold idle agents after", help: "In the sidebar, agents idle longer than this fold into one row at the bottom of their project.", words: "older hide collapse sidebar stale" },
   relay: { page: "agents", label: "Manage the relay with Trame", words: "agent relay" },
@@ -83,6 +99,12 @@ const S = {
   ignore: { page: "explore", label: "Ignore", words: "explore exclude skip" },
   embedHosts: { page: "embeds", label: "Allowed hosts", words: "iframe embed" },
   version: { page: "about", label: "Version", words: "update release" },
+  config: {
+    page: "about",
+    label: "Configuration backup",
+    help: "Export or import settings, board rules, and bots (with avatars and workspaces). Secrets stay in ~/.config/trame/secrets.json.",
+    words: "export import backup json settings rules bots",
+  },
   diagnostics: { page: "about", label: "Diagnostics", help: "Memory, CPU, traffic and database figures.", words: "memory cpu" },
   demo: { page: "about", label: "Demo workspace", help: "Sample projects, pages and databases, apart from your data." },
 } satisfies Record<string, Def>;
@@ -414,10 +436,15 @@ function AgentsPage({ data, saver, local }: PageProps) {
       {data && <PresenceCard value={data.agentPresence} status={saver.status}
         onSave={(id, agentPresence) => void saver.save(id, { agentPresence }).then((ok) => ok && notifyPresenceSettings(agentPresence))} />}
       {data && (
+        <RemoteCard data={data} saver={saver} />
+      )}
+      {data && (
         <Card title="GEMINI">
           <Row id="agySandbox" label={S.agySandbox.label} help={S.agySandbox.help} scope="machine" status={saver.status("agySandbox")}>
-            <AgySandboxToggle on={!!data.agySandboxSkipPermissions}
-              onChange={(v) => void saver.save("agySandbox", { agySandboxSkipPermissions: v })} />
+            <AgyModePicker
+              mode={data.agyMode ?? (data.agySandboxSkipPermissions ? "skip" : "default")}
+              onChange={(v) => void saver.save("agySandbox", { agyMode: v })}
+            />
           </Row>
         </Card>
       )}
@@ -442,9 +469,64 @@ function AgentsPage({ data, saver, local }: PageProps) {
 }
 
 // shown at once, then saved; the saved settings come back on the next load
-function AgySandboxToggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
-  const [value, setValue] = useState(on);
-  return <Toggle id="settings-agy-sandbox" on={value} onChange={(v) => (setValue(v), onChange(v))} />;
+const REMOTE_CONTROL: [RemoteControl, string][] = [["off", "Nothing"], ["observe", "Watch"], ["control", "Control"]];
+
+function RemoteCard({ data, saver }: { data: NonNullable<PageProps["data"]>; saver: PageProps["saver"] }) {
+  const [control, setControl] = useState(data.remoteControl ?? "off");
+  const [sandbox, setSandbox] = useState(!!data.remoteSandbox);
+  return (
+    <Card title="REMOTE">
+      <Row id="remoteControl" label={S.remoteControl.label} help={S.remoteControl.help} scope="machine" status={saver.status("remoteControl")}>
+        <RemoteControlChoice value={control}
+          onChange={(remoteControl) => (setControl(remoteControl), void saver.save("remoteControl", { remoteControl }))} />
+      </Row>
+      {control === "control" && (
+        <>
+          <Row id="remoteRoots" label={S.remoteRoots.label} help={S.remoteRoots.help} scope="machine" status={saver.status("remoteRoots")} wide>
+            <PathList name="remote-root" saved={data.remoteAllowedRoots ?? []} placeholder="~/Projects" addLabel="＋ Add folder" suggest
+              onCommit={(remoteAllowedRoots) => void saver.save("remoteRoots", { remoteAllowedRoots })} />
+          </Row>
+          <Row id="remoteSandbox" label={S.remoteSandbox.label} help={S.remoteSandbox.help} scope="machine" status={saver.status("remoteSandbox")}>
+            <Toggle id="settings-remote-sandbox" on={sandbox}
+              onChange={(remoteSandbox) => (setSandbox(remoteSandbox), void saver.save("remoteSandbox", { remoteSandbox }))} />
+          </Row>
+        </>
+      )}
+    </Card>
+  );
+}
+
+function RemoteControlChoice({ value, onChange }: { value: RemoteControl; onChange: (v: RemoteControl) => void }) {
+  const [current, setCurrent] = useState(value);
+  return (
+    <div className={track}>
+      {REMOTE_CONTROL.map(([v, name]) => (
+        <button key={v} id={`settings-remote-control-${v}`} type="button" aria-pressed={v === current} className={seg(v === current)}
+          onClick={() => (setCurrent(v), onChange(v))}>{name}</button>
+      ))}
+    </div>
+  );
+}
+
+const AGY_MODES: [import("../api").AgyMode, string, string][] = [
+  ["default", "Default", "agy (no extra flags)"],
+  ["auto", "Sandbox + auto", "agy --sandbox --mode auto"],
+  ["skip", "Sandbox + skip", "agy --sandbox --dangerously-skip-permissions"],
+];
+
+function AgyModePicker({ mode, onChange }: { mode: import("../api").AgyMode; onChange: (v: import("../api").AgyMode) => void }) {
+  const [value, setValue] = useState(mode);
+  useEffect(() => setValue(mode), [mode]);
+  return (
+    <div className={track}>
+      {AGY_MODES.map(([v, label, hint]) => (
+        <button key={v} id={`settings-agy-mode-${v}`} type="button" title={hint} aria-pressed={v === value} className={seg(v === value)}
+          onClick={() => (setValue(v), onChange(v))}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 // connecting tests the hub first, then saves and syncs: a half-typed address is never saved
@@ -617,6 +699,32 @@ function RebuildProgress({ building }: { building: NonNullable<UpdateInfo["build
 
 function AboutPage({ status, onOpenDiagnostics }: { status?: AppStatus | null; onOpenDiagnostics: () => void }) {
   const demoAvailable = useDemoAvailable();
+  const configFile = useRef<HostRef>(null);
+  const [cfgMsg, setCfgMsg] = useState<string | null>(null);
+  const [cfgErr, setCfgErr] = useState<string | null>(null);
+  const [cfgWarnings, setCfgWarnings] = useState<string[]>([]);
+  const onExport = () => {
+    setCfgErr(null);
+    setCfgWarnings([]);
+    void downloadConfig("trame-config.json").then(
+      (saved) => saved && setCfgMsg("Exported config (no secrets)."),
+      (e) => setCfgErr(e instanceof Error ? e.message : String(e)),
+    );
+  };
+  const onImport = async (picked: File | undefined) => {
+    if (!picked) return;
+    setCfgErr(null);
+    setCfgMsg(null);
+    setCfgWarnings([]);
+    try {
+      const res = await importConfig(await readJsonFile(picked));
+      reloadBots();
+      setCfgMsg(formatImportSummary(res));
+      setCfgWarnings(res.warnings);
+    } catch (e) {
+      setCfgErr(e instanceof Error ? e.message : String(e));
+    }
+  };
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [checking, setChecking] = useState(false);
   const [updateError, setUpdateError] = useState("");
@@ -701,6 +809,36 @@ function AboutPage({ status, onOpenDiagnostics }: { status?: AppStatus | null; o
           </div>
         )}
         {updateError && <span role="alert" className="px-4 py-2 text-[11.5px] text-blocked">{updateError}</span>}
+        <Row id="config" label={S.config.label} help={S.config.help}>
+          <div className="flex flex-row items-center gap-1.5">
+            <button
+              id="settings-config-export"
+              type="button"
+              className="rounded-md border border-chipline px-2.5 py-1 text-[11.5px] text-ink-muted hover:text-ink-soft"
+              onClick={onExport}
+            >
+              Export config
+            </button>
+            <button
+              id="settings-config-import"
+              type="button"
+              className="rounded-md border border-chipline px-2.5 py-1 text-[11.5px] text-ink-muted hover:text-ink-soft"
+              onClick={() => configFile.current?.click()}
+            >
+              Import config…
+            </button>
+            <input
+              ref={configFile}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={(e) => (void onImport(e.target.files?.[0]), (e.target.value = ""))}
+            />
+          </div>
+        </Row>
+        {cfgMsg && <span className="px-4 py-2 text-[11.5px] text-ink-soft">{cfgMsg}</span>}
+        {cfgWarnings.map((w) => <span key={w} className="px-4 py-1 text-[11px] text-ink-muted">Warning: {w}</span>)}
+        {cfgErr && <span role="alert" className="px-4 py-2 text-[11.5px] text-blocked">{cfgErr}</span>}
         <Row id="diagnostics" label={S.diagnostics.label} help={S.diagnostics.help}>
           <button
             id="settings-open-diagnostics"

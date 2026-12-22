@@ -121,6 +121,41 @@ export const getDiagnostics = () =>
     return r.json() as Promise<Diagnostics>;
   });
 
+export type ViewUsageEntry = {
+  visits: number;
+  dwellMs: number;
+  firstSeen?: string;
+  lastSeen?: string;
+  days: string[];
+};
+export type ViewUsageStore = {
+  version?: number;
+  since: string | null;
+  views: Record<string, ViewUsageEntry>;
+};
+export type ViewUsageEvent =
+  | { view: string; kind: "visit"; at: string; day: string }
+  | { view: string; kind: "dwell"; ms: number; at: string; day: string };
+
+export const getViewUsage = () =>
+  fetch("/api/view-usage").then((r) => {
+    if (!r.ok) throw new Error(`view-usage: ${r.status}`);
+    return r.json() as Promise<ViewUsageStore>;
+  });
+export const postViewUsage = (events: ViewUsageEvent[]) =>
+  fetch("/api/view-usage", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ events }),
+  }).then((r) => {
+    if (!r.ok) throw new Error(`view-usage: ${r.status}`);
+  });
+export const resetViewUsage = () =>
+  fetch("/api/view-usage/reset", { method: "POST" }).then((r) => {
+    if (!r.ok) throw new Error(`view-usage reset: ${r.status}`);
+    return r.json() as Promise<ViewUsageStore>;
+  });
+
 export type DemoState = {
   available: boolean; // desktop app: the backend can switch to the demo root
   active: boolean;
@@ -164,6 +199,9 @@ export type SearchHit = {
   color: string; // project (client) chip color, "" elsewhere
   at: string;
   mark_role?: "ticket" | "linked-story" | null;
+  project?: string;
+  match_in?: "title" | "sub" | "body" | "id" | "";
+  excerpt?: string;
 };
 export const search = (q: string) =>
   fetch(`/api/search?q=${encodeURIComponent(q)}`).then((r) =>
@@ -220,6 +258,38 @@ export const getPageEvents = (id: string) =>
 export type FileHit = { path: string; name: string; mtime: string };
 export type Group = "none" | "story" | "project";
 export type BoardView = { name: string; q: string; group: Group };
+export type ProjectShell = "mission";
+export type ProjectRange = "7" | "30" | "90" | "365";
+export type ProjectWidgetId =
+  | "triage"
+  | "kpis"
+  | "open-us"
+  | "open-tickets"
+  | "oldest"
+  | "age-radar"
+  | "in-progress"
+  | "repos"
+  | "notes-docs"
+  | "graph"
+  | "timeline"
+  | "time"
+  | "insights.heatmap"
+  | "insights.spend"
+  | "insights.models"
+  | "insights.top-cards"
+  | "insights.tags";
+export type ProjectViewConfig = {
+  shell: ProjectShell;
+  range: ProjectRange;
+  stalledDays: number;
+  triageCollapsed: boolean;
+  slots?: Record<string, ProjectWidgetId[]>;
+};
+export type ProjectViewPatch = Partial<ProjectViewConfig>;
+export type ProjectViewsSettings = {
+  default: ProjectViewConfig;
+  overrides: Record<string, ProjectViewPatch>;
+};
 export type Settings = {
   embedHosts: string[]; // hostnames the embed block may frame; empty = embeds off
   paths: string[];
@@ -235,9 +305,15 @@ export type Settings = {
   agentPresence: AgentPresenceSettings;
   terminalLimit: number; // the most awake shells at once (suspended tabs don't count); the server clamps it to 8–256
   autoSuspendMinutes?: number; // idle minutes before an agent is suspended; 0: never
-  agySandboxSkipPermissions?: boolean; // Gemini starts with --sandbox --dangerously-skip-permissions
+  agyMode?: AgyMode; // default Gemini flags: none, --sandbox --mode auto, or --sandbox --dangerously-skip-permissions
+  agySandboxSkipPermissions?: boolean; // legacy mirror of agyMode === "skip"
+  remoteControl?: RemoteControl; // what this user's other machines may do with this machine's runs
+  remoteAllowedRoots?: string[]; // folders they may start agents in, besides the projects' checkouts
+  remoteSandbox?: boolean; // agents they start run sandboxed
   boardViews: BoardView[]; // saved session queries, this machine only
+  projectViews?: ProjectViewsSettings; // configurable project page layouts + per-project overrides
 };
+export type AgyMode = "default" | "auto" | "skip";
 // mirrors app/files.ts — the server fills defaults and clamps
 export type AgentPresenceSettings = {
   marker: "ring" | "rail";
@@ -332,8 +408,13 @@ export const patchSettings = (
     agentPresence?: AgentPresenceSettings;
     terminalLimit?: number;
     autoSuspendMinutes?: number;
+    agyMode?: AgyMode;
     agySandboxSkipPermissions?: boolean;
+    remoteControl?: RemoteControl;
+    remoteAllowedRoots?: string[];
+    remoteSandbox?: boolean;
     boardViews?: BoardView[];
+    projectViews?: ProjectViewsSettings;
   },
 ) =>
   fetch("/api/settings", {
@@ -341,6 +422,7 @@ export const patchSettings = (
     headers: { "content-type": "application/json" },
     body: JSON.stringify(patch),
   }).then((r) => r.json() as Promise<Settings>);
+export type RemoteControl = "off" | "observe" | "control";
 export const saveSettings = (reportPaths: string[], ignorePaths: string[]) =>
   patchSettings({ reportPaths, ignorePaths });
 export const getReportFiles = (force = false) =>
@@ -394,6 +476,11 @@ export const uploadAsset = (file: Blob) =>
 
 export const saveSession = (s: Record<string, unknown>) =>
   post("/api/sessions", s);
+// moves a card to another project (only that field: a stale snapshot never clobbers an agent's edit)
+export const moveCardToProject = (card: { id: string; branch: string | null }, project: string) =>
+  saveSession({ card: card.id, no_event: true, branch: card.branch, client_id: project }).then(jsonOrThrow).then(() =>
+    notifyApiChange(PAGES_CHANGED)
+  );
 // find-or-create the session's spec page (deterministic id server-side)
 export const ensureSpecsPage = (id: string) =>
   post(`/api/sessions/${id}/specs-page`, {}).then((r) =>
@@ -450,11 +537,16 @@ export type BranchPr = {
   additions: number;
   deletions: number;
   checks: PrCheck[];
+  author?: { login: string; avatar: string | null } | null;
 };
 export const branchPr = (cwd: string) =>
   post("/api/pr-branch", { cwd })
     .then((r) => r.json() as Promise<BranchPr | null>)
     .catch(() => null);
+export const sessionPrs = (session: string) =>
+  post("/api/pr-session", { session })
+    .then((r) => (r.ok ? r.json() as Promise<BranchPr[]> : []))
+    .catch(() => [] as BranchPr[]);
 export const completePath = (path: string) =>
   fetch(`/api/fs/complete?path=${encodeURIComponent(path)}`)
     .then((r) => r.json() as Promise<{ dirs: string[] }>)
@@ -536,6 +628,13 @@ export const removeRepo = (id: string) => repoPost(`/api/repos/${id}/delete`);
 // checkouts this project's cards worked in that it doesn't list yet
 export const repoSuggestions = (project: string): Promise<{ path: string; remote: string; name: string }[]> =>
   fetch(`/api/repos/suggest?project=${project}`).then((r) => (r.ok ? r.json() : []));
+
+// this user's agent per project, synced through the hub: provider + Claude account name ("" = default)
+export type ProjectAgent = { provider: string; account: string };
+export const projectAgents = (): Promise<Record<string, ProjectAgent>> =>
+  fetch("/api/project-agents").then((r) => (r.ok ? r.json() : {}), () => ({}));
+export const saveProjectAgent = (project_id: string, agent: ProjectAgent) =>
+  repoPost("/api/project-agents", { project_id, ...agent });
 
 export const setStatus = (id: string, status: Status) =>
   fetch(`/api/sessions/${id}/status`, {
@@ -996,9 +1095,11 @@ export const importPage = (parentId: string | null = null) =>
       r.json() as Promise<{ id?: string; cancelled?: boolean; error?: string }>
     );
 
-// Claude Code + Codex import
+export type SessionSource = "claude" | "codex" | "agy" | "vibe";
+
+// Claude Code + Codex + Gemini import
 export type ClaudeSession = {
-  source: "claude" | "codex";
+  source: SessionSource;
   claudeId: string;
   title: string;
   repoPath: string | null;
@@ -1029,7 +1130,7 @@ export type ClaudeScan = {
   node: string;
 };
 export type ClaudeImportItem = {
-  source: "claude" | "codex";
+  source: SessionSource;
   claudeId: string;
   title: string;
   repoPath: string | null;
@@ -1075,12 +1176,12 @@ export const runClaudeImport = (items: ClaudeImportItem[]) =>
   post("/api/import/claude", { items }).then((r) =>
     r.json() as Promise<{ imported: number; skipped: number }>
   );
-export const setClaudeStarred = (claudeId: string, starred: boolean, source: "claude" | "codex" = "claude") =>
+export const setClaudeStarred = (claudeId: string, starred: boolean, source: SessionSource = "claude") =>
   post("/api/import/claude/star", { claudeId, starred, source });
 export const setClaudeIgnored = (
   claudeId: string,
   ignored: boolean,
-  source: "claude" | "codex" = "claude",
+  source: SessionSource = "claude",
 ) => post("/api/import/claude/ignore", { claudeId, ignored, source });
 
 // Plugins — first-party panels, compile-time registered (web/src/plugins/),
@@ -1124,7 +1225,8 @@ export type StatsRow = {
   prs: number;
   merged: number;
   reopened: number; // cards moved out of a done column
-  // this machine's split of `tokens` (zero on other devices' rows): output, cache reads, cache writes
+  // this machine's split of `tokens` (zero on other devices' rows): local input+output, output, cache reads, cache writes
+  local?: number;
   out: number;
   cached: number;
   written: number;
@@ -1141,6 +1243,7 @@ export type CardUsage = {
   prompts: number;
   sub: number; // of `tokens`, spent in subagents
 };
+import type { Sitting } from "./screens/time/model";
 export const getStats = () =>
   fetch("/api/stats").then(async (r) => {
     if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? r.statusText);
@@ -1151,8 +1254,9 @@ export const getStats = () =>
       cards: CardUsage[]; // this machine's transcripts, by the card they link to
       hours: { d: string; h: number; n: number }[]; // prompts per day and local hour
       closed: { s: string; p: string | null; d: string; days: number }[]; // closed cards and how long they were open
-      agent_time: { d: string; a: string; ms: number }[]; // agent time on cards, from presence
+      agent_time: { d: string; p?: string | null; a: string; ms: number }[]; // agent time on cards, from presence
       parallel: { d: string; peak: number; ms: number }[]; // most agents at once, and time with two or more
+      sittings: Sitting[]; // estimated work on cards: worklog entries and agent joins clustered into sittings
       scan: { files: number; parsed: number; ms: number };
       prs: { pending: boolean; fetched: boolean }; // merged PRs come from GitHub/GitLab in the background
       // other devices' prompts and tokens, from the hub in the background

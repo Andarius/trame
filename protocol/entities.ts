@@ -11,7 +11,8 @@
 // v10: project_repos entity + sessions.repo_id (a project's repos, matched by git remote).
 // v11: artifacts, artifact_versions and artifact_state entities (HTML apps agents publish).
 // v12: status_rules entity (WIP limits and transition rules on card status changes).
-export const PROTOCOL_VERSION = 12;
+// v13: user_project_agents entity (each user's agent per project, for New terminal).
+export const PROTOCOL_VERSION = 13;
 
 export const ENTITIES = [
   {
@@ -59,6 +60,10 @@ export const ENTITIES = [
   {
     name: "project_repos",
     cols: ["id", "project_id", "name", "remote", "sort_key", "origin", "updated_at", "deleted"],
+  },
+  {
+    name: "user_project_agents",
+    cols: ["id", "user_id", "project_id", "provider", "account", "origin", "updated_at", "deleted"],
   },
   {
     name: "page_shares",

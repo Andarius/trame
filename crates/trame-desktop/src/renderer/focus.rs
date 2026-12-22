@@ -175,6 +175,7 @@ impl Host {
                     | Command::SetCaretAtPoint { .. }
                     | Command::SetCaretOnLine { .. }
                     | Command::TerminalSelection { .. }
+                    | Command::TerminalPaste
             );
             let owner = tree.window_of(id);
             if windowed && tree.nodes.contains_key(&id) && owner != root {
@@ -215,6 +216,13 @@ impl Host {
                     if let Some(pane) = self.terminals.get(&id) {
                         pane.view
                             .update(cx, |view, cx| view.act_on_selection(reply, cx));
+                        window.focus(&pane.focus, cx);
+                    }
+                }
+                Command::TerminalPaste => {
+                    if let Some(pane) = self.terminals.get(&id) {
+                        pane.view
+                            .update(cx, crate::terminal::Terminal::paste_clipboard);
                         window.focus(&pane.focus, cx);
                     }
                 }
@@ -289,6 +297,11 @@ impl Host {
                     size,
                     file_name,
                 } => self.save_image(request, data, mime, size, file_name, cx),
+                Command::SaveFile {
+                    request,
+                    data,
+                    file_name,
+                } => self.save_file(request, data, file_name, cx),
                 Command::ClipboardWrite { request, text } => {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                     self.turn(

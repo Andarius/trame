@@ -106,6 +106,7 @@ pub(crate) fn visible(access: &Access, entity: &str, row: &Value) -> bool {
             g.pages.contains_key(&key(row, "page_id"))
         }
         "project_repos" => g.pages.contains_key(&key(row, "project_id")),
+        "user_project_agents" => row.get("user_id").and_then(Value::as_str) == Some(&g.user),
         "udb_databases" => g.dbs.contains_key(&key(row, "id")),
         "udb_properties" | "udb_rows" => g.dbs.contains_key(&key(row, "db_id")),
         "udb_links" => g.props.contains_key(&key(row, "prop_id")),
@@ -144,6 +145,7 @@ impl Guest {
             }
             "comment_agent_status" => Self::editor(&self.pages, row, "page_id"),
             "project_repos" => Self::editor(&self.pages, row, "project_id"),
+            "user_project_agents" => self.is_me(row, "user_id"),
             "udb_databases" => Self::editor(&self.pages, row, "page_id"),
             "udb_properties" | "udb_rows" => Self::editor(&self.dbs, row, "db_id"),
             "udb_links" => Self::editor(&self.props, row, "prop_id"),
@@ -170,6 +172,7 @@ fn parents(entity: &str) -> &'static [&'static str] {
         "pages" => &["parent_id"],
         "page_comments" | "comment_agent_status" | "udb_databases" => &["page_id"],
         "project_repos" => &["project_id"],
+        "user_project_agents" => &["user_id"],
         "udb_properties" | "udb_rows" => &["db_id"],
         "udb_links" => &["prop_id"],
         _ => &[],

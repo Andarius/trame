@@ -18,7 +18,7 @@ import TerminalDock from "./TerminalDock";
 import { TermPopout } from "./TermPopout";
 import {
   adoptTerminals, ALL_AGENTS, closeWindow, GROUP_POPOUT, TERM_POPOUT, listTerms, NEW_TERMINAL, useRepoNames, savedShells,
-  type TermInfo, useTermDock, useTermSessions,
+  type TermInfo, useHandoffTarget, useTermDock, useTermSessions,
 } from "./term-api";
 
 const POLL_MS = 3000;
@@ -51,6 +51,7 @@ export function TermWindows(props: Props) {
 // a project's agents in a window of their own (`g-<project>`), or every agent (`g-all`): their list, and their shells
 // in a dock of this window's own (tabs, splits), laid out as it was left
 export function TermGroupPopout({ project, board, presence, onLink, card }: { project: string } & Props) {
+  const takeHandoff = useHandoffTarget();
   const all = project === ALL_AGENTS;
   const [terms, setTerms] = useState<Record<string, TermInfo>>({});
   const sessions = useTermSessions();
@@ -87,6 +88,7 @@ export function TermGroupPopout({ project, board, presence, onLink, card }: { pr
   return (
     <div
       systemTheme={theme === "system"}
+      onMouseMove={takeHandoff}
       uiScale={scale}
       className={`flex h-screen w-full flex-row bg-panel text-ink ${theme === "dark" ? "dark" : ""}`}
     >

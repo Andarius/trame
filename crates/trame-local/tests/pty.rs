@@ -196,7 +196,7 @@ fn terminal_requires_token_and_streams_reattaches_and_closes() {
 }
 
 #[test]
-fn restored_agent_resumes_only_once_its_shell_is_shown() {
+fn restored_agent_stays_asleep_when_shown_and_resumes_on_enter() {
     let (term, session) = (
         "6f0a2c1e-0000-4000-8000-000000000001",
         "6f0a2c1e-0000-4000-8000-0000000000aa",
@@ -209,26 +209,50 @@ fn restored_agent_resumes_only_once_its_shell_is_shown() {
     ));
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(bin.join("claude"), "#!/bin/sh\necho \"resumed:$1:$2\"\n").unwrap();
+    let codex_home = bin.join(".codex");
+    let standalone = codex_home.join("packages/standalone");
+    let codex = standalone.join("current/bin/codex");
+    std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    std::fs::write(
+        &codex,
+        r#"#!/bin/sh
+set -eu
+if [ ! -e updated ]; then
+    printf '\033]7501;state=clear:id=startup/update\033\\\r\nUpdating Codex via `test`...\n'
+    read -r answer
+    touch updated
+    exit 0
+fi
+printf 'resumed:%s:%s\n' "$1" "$2"
+"#,
+    )
+    .unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        for program in [bin.join("claude"), codex] {
+            std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let osc_term = "6f0a2c1e-0000-4000-8000-000000000002";
+    let codex_term = "6f0a2c1e-0000-4000-8000-000000000003";
     let saved = json!([
         {"id":term,"title":"api","cwd":dir,"card":null,"project":null,
          "agent":{"kind":"claude","session":session,"name":"billing-docs","named":true}},
         {"id":osc_term,"title":"osc","cwd":bin.join("gone"),"card":null,"project":null,
          "agent":{"kind":"claude","session":session,"osc":{
-             "pid":111,"argv":["claude","from-osc","two words"],"cwd":bin}}}
+             "pid":111,"argv":["claude","from-osc","two words"],"cwd":bin}}},
+        {"id":codex_term,"title":"codex","cwd":dir,"card":CARD,"project":null,
+         "agent":{"kind":"codex","session":session,"osc":{
+             "pid":112,"argv":[standalone.join("releases/old/bin/codex"),"resume",session],"cwd":bin}}}
     ]);
     let t = TestDb::with_files(
         &[
             ("SHELL", "/bin/sh"),
             ("PATH", &path),
             ("HOME", bin.to_str().unwrap()),
+            ("CODEX_HOME", codex_home.to_str().unwrap()),
         ],
         &[("terms.json", saved.to_string().as_bytes())],
     );
@@ -260,7 +284,7 @@ fn restored_agent_resumes_only_once_its_shell_is_shown() {
         // listed under its name, not started
         let before = sessions().await;
         let before = before.as_array().unwrap();
-        assert_eq!(before.len(), 2);
+        assert_eq!(before.len(), 3);
         assert!(before.iter().all(|r| r["asleep"] == true));
         let legacy = before.iter().find(|r| r["term"] == term).unwrap();
         assert_eq!(legacy["id"], session);
@@ -269,18 +293,45 @@ fn restored_agent_resumes_only_once_its_shell_is_shown() {
         for (id, expected) in [
             (term, format!("resumed:--resume:{session}")),
             (osc_term, "resumed:from-osc:two words".to_owned()),
+            (codex_term, format!("resumed:resume:{session}")),
         ] {
             let mut ws = attach(&base, id, &token, None).await;
+            // shown, it stays asleep: the pane is told to keep its screen, and Enter wakes it
+            let shown = read_until(&mut ws, |f| !f.control.is_empty()).await;
+            assert!(
+                shown.control[0]["sleep"]["since"].is_null(),
+                "{}",
+                shown.control[0]
+            );
+            assert!(
+                sessions()
+                    .await
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["term"] == id && r["asleep"] == true)
+            );
+            ws.send(Message::Binary(b"\r".to_vec().into()))
+                .await
+                .unwrap();
+            if id == codex_term {
+                let updating = read_until(&mut ws, |f| has(f, "Updating Codex via")).await;
+                assert!(has(&updating, "Updating Codex via"));
+                ws.send(Message::Binary(b"\r".to_vec().into()))
+                    .await
+                    .unwrap();
+            }
             let output = read_until(&mut ws, |f| has(f, &expected)).await;
             assert!(has(&output, &expected));
         }
+        assert!(bin.join("updated").is_file());
         assert_eq!(sessions().await, json!([]));
     });
     let _ = std::fs::remove_dir_all(&bin);
 }
 
 #[test]
-fn suspended_agent_stops_and_resumes_on_a_key() {
+fn suspended_agent_stops_and_resumes_on_enter() {
     let session = "6f0a2c1e-0000-4000-8000-0000000000bb";
     let dir = std::env::temp_dir().join(format!("trame-suspend-{}", uuid::Uuid::new_v4().simple()));
     let (bin, claude) = (dir.join("bin"), dir.join("claude"));
@@ -385,14 +436,45 @@ fn suspended_agent_stops_and_resumes_on_a_key() {
             .await
             .unwrap();
         assert_eq!(again.status(), 409);
-        read_until(&mut ws, |f| has(f, "suspended to free memory")).await;
+        let note = read_until(&mut ws, |f| has(f, "\x1b[?1003l")).await;
+        let at = note
+            .control
+            .iter()
+            .find(|c| c["type"] == "sleep")
+            .expect("panes are told where the frozen screen ends")["sleep"]["at"]
+            .as_u64()
+            .unwrap();
 
-        // a typed key resumes the same conversation instead of reaching the shell
+        // a pane opened on it (here taking it over) stays asleep and freezes at the same point
+        let mut ws = attach(&base, &term, &token, None).await;
+        let opened = read_until(&mut ws, |f| !f.control.is_empty()).await;
+        assert_eq!(opened.control[0]["sleep"]["at"], at);
+        assert_eq!(sessions().await[0]["asleep"], true);
+
+        // keys but Enter are dropped; Enter resumes the same conversation instead of reaching the shell
         ws.send(Message::Binary(b"x".to_vec().into()))
             .await
             .unwrap();
+        ws.send(Message::Binary(b"\r".to_vec().into()))
+            .await
+            .unwrap();
         let resumed = format!("resumed:--resume:{session}");
-        read_until(&mut ws, |f| has(f, &resumed)).await;
+        let woke = read_until(&mut ws, |f| {
+            has(f, &resumed)
+                && f.control
+                    .iter()
+                    .any(|c| c["type"] == "sleep" && c["sleep"].is_null())
+        })
+        .await;
+        let wake = woke
+            .control
+            .iter()
+            .find(|c| c["type"] == "sleep" && c["sleep"].is_null())
+            .expect("panes are told it woke");
+        assert!(
+            wake["skip"].as_u64().unwrap() > at,
+            "panes skip the shell's noise up to the restart"
+        );
     });
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -542,7 +624,7 @@ exec sleep 600
             }
 
             if mode == "key" {
-                ws.send(Message::Binary(b"x".to_vec().into()))
+                ws.send(Message::Binary(b"\r".to_vec().into()))
                     .await
                     .unwrap();
                 let resumed = read_until(&mut ws, |f| has(f, "osc-resumed\r\n")).await;
@@ -582,4 +664,138 @@ exec sleep 600
             assert!(saved_terms().iter().all(|r| r["id"] != term));
         }
     });
+}
+
+#[test]
+fn pi_agents_in_one_folder_each_show_their_own_session_state_and_model() {
+    let dir = std::env::temp_dir().join(format!("trame-pi-{}", uuid::Uuid::new_v4().simple()));
+    let (bin, agent, work) = (dir.join("bin"), dir.join("pi-agent"), dir.join("work"));
+    for d in [&bin, &agent, &work] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let node = String::from_utf8(
+        std::process::Command::new("sh")
+            .args(["-c", "command -v node"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    // a stand-in `pi`: titled "pi" as pi is, it writes its session the way pi does once prompted, then waits
+    let script = format!(
+        "#!{}\nprocess.title = 'pi';\nconst fs = require('fs');\n\
+         const cwd = process.cwd();\n\
+         const dir = `${{process.env.PI_CODING_AGENT_DIR}}/sessions/--${{cwd.replace(/^\\//, '').replace(/[/\\\\:]/g, '-')}}--`;\n\
+         fs.mkdirSync(dir, {{ recursive: true }});\n\
+         const id = require('crypto').randomUUID();\n\
+         const at = new Date().toISOString().replace(/[:.]/g, '-');\n\
+         const line = (o) => JSON.stringify(o) + '\\n';\n\
+         fs.writeFileSync(`${{dir}}/${{at}}_${{id}}.jsonl`, line({{ type: 'session', id, cwd }})\n\
+           + line({{ type: 'model_change', provider: 'zai', modelId: 'glm-5.4' }})\n\
+           + line({{ type: 'message', message: {{ role: 'user', content: [] }} }}));\n\
+         setInterval(() => {{}}, 1000);\n",
+        node.trim()
+    );
+    std::fs::write(bin.join("pi"), script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(bin.join("pi"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:/usr/bin:/bin:/usr/sbin", bin.display());
+    let t = TestDb::with_files(
+        &[
+            ("SHELL", "/bin/sh"),
+            ("PATH", &path),
+            ("HOME", dir.to_str().unwrap()),
+            ("PI_CODING_AGENT_DIR", agent.to_str().unwrap()),
+        ],
+        &[],
+    );
+    let base = t.base_url();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let client = reqwest::Client::new();
+        let token = client
+            .get(format!("{base}/api/term/token"))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let sessions = || async {
+            client
+                .get(format!("{base}/api/term/sessions"))
+                .header(TOKEN_HEADER, &token)
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        };
+        let files = || {
+            let mut files: Vec<_> = std::fs::read_dir(agent.join("sessions"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .flat_map(|d| std::fs::read_dir(d.path()).unwrap().flatten().map(|f| f.path()))
+                .collect();
+            files.sort();
+            files
+        };
+        // two pi runs in the same folder, started apart (process start times are to the second on macOS)
+        let mut terms = Vec::new();
+        for n in 1..=2 {
+            let opened = client
+                .post(format!("{base}/api/term"))
+                .header(TOKEN_HEADER, &token)
+                .json(&json!({"cwd":work,"command":"pi"}))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            terms.push(opened["id"].as_str().unwrap().to_owned());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            while files().len() < n {
+                assert!(tokio::time::Instant::now() < deadline, "pi {n} never wrote its session");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        let ids: Vec<String> = files()
+            .iter()
+            .map(|f| f.file_stem().unwrap().to_str().unwrap().rsplit_once('_').unwrap().1.to_owned())
+            .collect();
+        let state = |listed: &Value, term: &str| {
+            let row = listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["term"] == term)
+                .unwrap_or_else(|| panic!("{term} not listed in {listed}"))
+                .clone();
+            (row["agent"].clone(), row["id"].clone(), row["busy"].clone(), row["model"].clone())
+        };
+        let listed = sessions().await;
+        for (term, id) in terms.iter().zip(&ids) {
+            assert_eq!(state(&listed, term), (json!("pi"), json!(id), json!(true), json!("glm-5.4")));
+        }
+        // the first one replies: only it goes idle
+        let mut first = std::fs::OpenOptions::new().append(true).open(&files()[0]).unwrap();
+        std::io::Write::write_all(
+            &mut first,
+            b"{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"model\":\"glm-5.4\"}}\n",
+        )
+        .unwrap();
+        let listed = sessions().await;
+        assert_eq!(state(&listed, &terms[0]).2, json!(false));
+        assert_eq!(state(&listed, &terms[1]).2, json!(true));
+    });
+    std::fs::remove_dir_all(&dir).ok();
 }

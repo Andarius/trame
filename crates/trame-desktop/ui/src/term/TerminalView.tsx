@@ -5,11 +5,16 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { pressed } from "../app/keymap";
-import { createPortal, type HostRef } from "../reconciler";
+import { createPortal, type HostRef, useView } from "../reconciler";
 import { command } from "../reconciler/services";
 import { BINDINGS_CODEC, DEFAULT_BINDINGS } from "../settings/TerminalPreferences";
-import { closeTerminal, setTermTitle, termImage, type TermTheme, termTheme } from "./term-api";
+import { openPath } from "../api";
+import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
+import { CopyIcon, FolderIcon, PasteIcon, PopOutIcon, SplitDownIcon, SplitRightIcon } from "../ui/icons";
+import { Popover } from "./controls";
+import { closeTerminal, liveCwd, popOut, setTermTitle, splitTerminal, termImage, type TermTheme, termTheme } from "./term-api";
 import { useSelectionBubble } from "./selection-bubble";
+import { SleepIsland } from "./SleepIsland";
 import { Floating, LinkPreview, type LinkHover, previewable } from "./LinkPreview";
 import { BOOL_CODEC, FONT_STEPS, FONT_STEP_CODEC, HINTING_CODEC, useClickLinks, useLocalStorage } from "./preferences";
 
@@ -122,10 +127,16 @@ export function TerminalView({ id, visible, focused, fontSize, theme, glyphHinti
   const [clickLinks] = useClickLinks();
   const [connection, setConnection] = useState<TermConnection>("connected");
   const [skipped, setSkipped] = useState(0);
+  // its agent suspended: the screen stays as it left it (`since`: epoch s, null when restored at launch)
+  const [sleep, setSleep] = useState<{ since: number | null } | null>(null);
   // a selection's Copy / Reply bubble, where the mouse let go (px in the pane); `paste`: Reply is safe
   const [bubble, setBubble] = useState<{ x: number; y: number; paste: boolean } | null>(null);
   const [bubbleWidth, setBubbleWidth] = useState(0);
   const [bubbleOn] = useSelectionBubble();
+  const [selected, setSelected] = useState(false);
+  // the right-click menu, where it was clicked
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const win = useView();
   const [preview, setPreview] = useState<Preview | null>(null);
   const [pr, setPr] = useState<LinkHover | null>(null); // a PR or Trame link hovered
   useEffect(() => {
@@ -150,8 +161,29 @@ export function TerminalView({ id, visible, focused, fontSize, theme, glyphHinti
     command(node, "terminalReconnect");
   };
 
+  const paste = () => {
+    const node = terminal.current?.id;
+    if (node !== undefined) command(node, "terminalPaste");
+  };
+  // as Konsole's, with fewer entries; a program that takes the mouse keeps its right clicks (Shift opens this)
+  const items: ActionItem[] = [
+    { id: "copy", label: "Copy", icon: <CopyIcon size={14} />, combo: { key: "c", shift: true, mod: true, label: `${MOD}Shift+C` },
+      run: selected ? () => act(false) : undefined, group: 0 },
+    { id: "paste", label: "Paste", icon: <PasteIcon size={14} />, combo: { key: "v", shift: true, mod: true, label: `${MOD}Shift+V` },
+      run: paste, group: 0 },
+    { id: "split-right", label: "Split right", icon: <SplitRightIcon size={14} />, run: () => void splitTerminal("row", win), group: 1 },
+    { id: "split-down", label: "Split down", icon: <SplitDownIcon size={14} />, run: () => void splitTerminal("col", win), group: 1 },
+    { id: "pop-out", label: "Open in its own window", icon: <PopOutIcon size={12} />, run: () => popOut(id), group: 1 },
+    { id: "folder", label: "Open folder", icon: <FolderIcon size={14} />,
+      run: () => void liveCwd(id).then((cwd) => { if (cwd) void openPath(cwd); }), group: 2 },
+  ];
+
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 flex-1 flex-col" onContextMenu={(e) => {
+      e.preventDefault();
+      setBubble(null);
+      setMenu({ x: e.clientX, y: e.clientY });
+    }}>
       <terminal id={`term-shell-${id}`} ref={terminal} terminalId={id} visible={visible}
         className="min-h-0 flex-1" tabIndex={visible ? 0 : -1} fontSize={fontSize} theme={theme}
         glyphHinting={glyphHinting} glyphContrast={glyphContrast} keyBindings={BINDINGS_CODEC.stringify(bindings)}
@@ -179,8 +211,13 @@ export function TerminalView({ id, visible, focused, fontSize, theme, glyphHinti
           setPreview({ path, x: 0, y: 0, full: true });
         }}
         onExit={() => void closeTerminal(id)}
-        onSelection={bubbleOn ? ({ x, y, paste }) => setBubble(x === undefined ? null : { x, y: y ?? 0, paste: !!paste }) : undefined}
+        onSelection={({ x, y, paste }) => {
+          setSelected(x !== undefined);
+          if (bubbleOn) setBubble(x === undefined ? null : { x, y: y ?? 0, paste: !!paste });
+        }}
+        onSleep={({ asleep, since }) => setSleep(asleep ? { since: since ?? null } : null)}
         onConnection={({ state }) => setConnection(state)} />
+      {sleep && connection === "connected" && <SleepIsland id={id} since={sleep.since} />}
       {bubble && bubbleOn && (
         <div
           className={`absolute z-20 flex flex-row items-center overflow-hidden rounded-md border border-chipline bg-panel-modal text-[11.5px] text-ink-soft shadow-lg ${bubbleWidth ? "" : "opacity-0"}`}
@@ -206,6 +243,11 @@ export function TerminalView({ id, visible, focused, fontSize, theme, glyphHinti
             Reply
           </button>
         </div>
+      )}
+      {menu && (
+        <Popover point={menu} onClose={() => setMenu(null)} className="w-60 p-1">
+          <ActionMenu items={items} done={() => setMenu(null)} />
+        </Popover>
       )}
       {preview && <ImagePreview p={preview} onClose={() => setPreview(null)} />}
       {pr && <LinkPreview {...pr} />}

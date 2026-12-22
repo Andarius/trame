@@ -99,6 +99,10 @@ pub(crate) struct Props {
     pub tab_index: Option<i32>,
     pub measure: bool,
     pub on_scroll: bool,
+    // find in this box: the text sought, which match is current, and whether it hears the count
+    pub find_query: Option<String>,
+    pub find_current: Option<usize>,
+    pub on_find: bool,
     pub virtual_row_height: Option<f32>,
     pub draggable: bool,
     pub drag_preview: Option<String>,
@@ -206,12 +210,21 @@ pub(crate) enum Command {
         size: u32,
         file_name: String,
     },
+    /// Asks where to save raw UTF-8 text (e.g. an exported config JSON) and writes it.
+    #[serde(rename_all = "camelCase")]
+    SaveFile {
+        request: u64,
+        data: String,
+        file_name: String,
+    },
     Activate,
     /// Recreates the JS engine and re-renders; the backend and the shells stay up.
     Reload,
     TerminalSelection {
         reply: bool,
     },
+    /// Pastes the clipboard into a terminal, as Ctrl+Shift+V does.
+    TerminalPaste,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]

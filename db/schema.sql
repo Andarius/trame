@@ -370,6 +370,17 @@ create table if not exists project_repos (
   deleted boolean not null default false
 );
 create index if not exists project_repos_remote on project_repos (remote) where not deleted;
+-- Each user's agent per project (New terminal preselects it); id derived from (user, project)
+create table if not exists user_project_agents (
+  id uuid primary key,                    -- md5(user_id || project_id)::uuid: one row per pair on every node
+  user_id uuid not null,
+  project_id uuid not null,               -- the project page; no FK (LWW pull order)
+  provider text not null default '',      -- claude | codex | shell | ...
+  account text not null default '',       -- Claude account name; '' = the default account
+  origin text not null default 'seed',
+  updated_at timestamptz not null default now(),
+  deleted boolean not null default false
+);
 alter table sessions add column if not exists repo_id uuid;
 -- Interactive HTML apps agents publish: every version kept, state saved per key
 create table if not exists artifacts (
@@ -427,6 +438,8 @@ alter table agent_bots add column if not exists role text;   -- one line, up to 
 alter table agent_bots add column if not exists face text;   -- style f, s, c or b + 1..4; null = f1
 alter table agent_bots add column if not exists hue integer; -- 0-359; null = derived from the name
 alter table agent_bots add column if not exists sandbox boolean not null default false; -- runs start sandboxed or not at all
+alter table agent_bots add column if not exists project_id uuid; -- a project page; no FK, pages sync and may vanish
+alter table agent_bots add column if not exists instructions text; -- system prompt appended at run start, up to 32 KiB
 -- a bot's uploaded avatar (NOT synced)
 create table if not exists agent_bot_images (
   bot_id uuid primary key references agent_bots (id) on delete cascade,
@@ -437,7 +450,7 @@ create table if not exists agent_bot_images (
 create table if not exists agent_bot_runs (
   run_id text primary key,
   bot_id uuid not null references agent_bots (id) on delete cascade,
-  source text not null,                   -- slack | hook | app | relay
+  source text not null,                   -- slack | hook | app | relay | schedule
   requester text not null,
   summary text not null,                  -- the task's first 200 characters
   started_at timestamptz not null default now(),
@@ -447,6 +460,54 @@ create table if not exists agent_bot_runs (
 create index if not exists agent_bot_runs_bot on agent_bot_runs (bot_id, started_at);
 alter table agent_bot_runs add column if not exists cwd text;      -- the folder the run worked in
 alter table agent_bot_runs add column if not exists provider text; -- claude | codex; null = before it was kept
+-- local cron schedules for bots (NOT synced)
+create table if not exists agent_bot_schedules (
+  id uuid primary key default uuidv7(),
+  bot_id uuid not null references agent_bots (id) on delete cascade,
+  name text not null,
+  cron text not null,                     -- 5-field cron (min hour dom month dow) or @hourly/@daily/@weekly
+  prompt text not null,
+  enabled boolean not null default true,
+  last_run_at timestamptz,
+  last_run_id text,
+  last_error text,
+  created_at timestamptz not null default now(),
+  unique (bot_id, name)
+);
+-- local and hub-relayed webhooks for bots (NOT synced; signing secrets live in secrets.json)
+create table if not exists agent_bot_webhooks (
+  id uuid primary key default uuidv7(),
+  bot_id uuid not null references agent_bots (id) on delete cascade,
+  name text not null,
+  provider text not null,                 -- github | gitlab | generic
+  events jsonb not null default '[]'::jsonb,
+  author_filter text not null default '',
+  branch_filter text not null default '',
+  failing_only boolean not null default false,
+  prompt_prefix text not null default '',
+  enabled boolean not null default true,
+  hub_relay_id text,
+  hub_url text,
+  last_event_at timestamptz,
+  last_status text,
+  last_error text,
+  created_at timestamptz not null default now(),
+  unique (bot_id, name)
+);
+-- local log of recent incoming webhook deliveries (NOT synced; capped per webhook)
+create table if not exists agent_bot_webhook_deliveries (
+  id uuid primary key default uuidv7(),
+  webhook_id uuid not null references agent_bot_webhooks (id) on delete cascade,
+  via text not null,                      -- local | hub
+  event text not null default '',
+  delivery_id text,
+  status text not null,                   -- started | ignored | pong | rejected | duplicate | disabled | error
+  reason text,
+  run_id text,
+  received_at timestamptz not null default now()
+);
+create index if not exists agent_bot_webhook_deliveries_wh
+on agent_bot_webhook_deliveries (webhook_id, received_at desc);
 -- this machine's agent-view runs, listed stopped after a restart (NOT synced)
 create table if not exists agent_runs (
   id text primary key,
@@ -580,7 +641,7 @@ declare t text;
 begin
   foreach t in array array['users','devices','pages','page_shares','page_links','page_comments','comment_agent_status','statuses','status_rules','tags','sessions',
                            'session_events','reports','udb_databases','udb_properties','udb_rows','udb_links','project_repos',
-                           'artifacts','artifact_versions','artifact_state'] loop
+                           'artifacts','artifact_versions','artifact_state','user_project_agents'] loop
     execute format(
       'create or replace trigger %I after insert or update or delete on %I for each row execute function trame_log_change()',
       t || '_change_log', t
@@ -689,7 +750,7 @@ declare t text;
 begin
   foreach t in array array['pages','page_comments','comment_agent_status','statuses','status_rules','sessions','session_events','reports',
                            'udb_databases','udb_properties','udb_rows','udb_links','users','devices','page_shares','page_links','project_repos',
-                           'artifacts','artifact_versions','artifact_state'] loop
+                           'artifacts','artifact_versions','artifact_state','user_project_agents'] loop
     execute format('comment on column %I.id is %L', t, 'PK. uuidv7() on newer tables (time-ordered), gen_random_uuid() v4 on the originals — minted per node, no sequence (offline multi-writer).');
     execute format('comment on column %I.origin is %L', t, 'NODE_ID that wrote the row — push only sends own-origin rows (not ones just pulled).');
     execute format('comment on column %I.updated_at is %L', t, 'LWW clock: on conflict the newer updated_at wins, on both ends of the sync.');

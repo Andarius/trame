@@ -71,7 +71,7 @@ import { DatabaseView } from "../udb/DatabaseTable";
 import { buildClock } from "../build-info";
 import { resumeInTerminals } from "../term/resume-cards";
 import { TermCards } from "../term/TermCards";
-import { ciState, ContextRing, FollowUpsPanel, PrLine, PrPanel, RunsPanel, SessionPanel, type Tool, type ToolButton, TOOLS, ToolStripe, useBranchPr, useWide } from "../term/AgentTools";
+import { ciState, ContextRing, FollowUpsPanel, PrLine, PrPanel, RunsPanel, SessionPanel, type Tool, type ToolButton, TOOLS, ToolStripe, useBranchPr, useLiveCwd, useWide } from "../term/AgentTools";
 import { liveRuns, runsBySession, usePolledRuns } from "../term/children";
 import { followUpsOf, openCount, useFollowStarted } from "../term/follow-ups";
 import { CardIcon, ChecklistIcon, FolderIcon, PrIcon, RunsIcon } from "../ui/icons";
@@ -814,7 +814,7 @@ export function App() {
     (toolAgent
       ? board?.sessions.find((s) => s.id === termDock.terms[toolAgent.term]?.card || s.claude_id === toolAgent.id) ?? null
       : null);
-  const toolCwd = toolAgent ? termDock.terms[toolAgent.term]?.cwd ?? null : null;
+  const toolCwd = useLiveCwd(terminals && toolAgent ? toolAgent.term : null, toolAgent ? termDock.terms[toolAgent.term]?.cwd ?? null : null);
   const toolPr = useBranchPr(terminals ? toolCwd : null);
   const toolRuns = runsBySession(usePolledRuns(toolAgent?.agent === "claude" ? [toolAgent.id] : []), toolAgent ? [toolAgent] : []);
   const ci = toolPr && ciState(toolPr);

@@ -3,6 +3,9 @@
 
 // Adapted from Trame app/web/src/agents/BotPage.tsx (licenses/trame-MIT.txt).
 import { type ReactNode, useMemo, useRef, useState } from "react";
+import { clientColor } from "../components/client-color";
+import { Select } from "../plugins/web-api-overlays";
+import { projectFor } from "../term/project-for";
 import { appConfirm } from "../term/controls";
 import type { HostRef } from "../reconciler";
 import { pickTermFolder } from "../term/term-api";
@@ -22,6 +25,7 @@ import {
   createBot,
   deleteBot,
   deleteBotImage,
+  downloadConfig,
   type Face,
   fitBotImage,
   hookCommand,
@@ -48,20 +52,24 @@ import {
   startOptions,
 } from "./bot-stats.ts";
 import { Button, Chevron, Dropdown, EmptyState, ErrorNote, Field, HueSlider, MenuRow, SegToggle, TextArea, TextInput, timeAgo } from "./bot-ui.tsx";
+import { useBotsBoard } from "./Bots.tsx";
+import { BotInstructions, approxTokens } from "./BotInstructions.tsx";
 import { BotSlackSetup } from "./BotSlack.tsx";
 import { BotWiring } from "./BotWiring.tsx";
 
-type Tab = "overview" | "wiring" | "settings";
+type Tab = "overview" | "instructions" | "wiring" | "settings";
 const TABS: { value: Tab; label: string }[] = [
   { value: "overview", label: "Overview" },
+  { value: "instructions", label: "Instructions" },
   { value: "wiring", label: "Wiring" },
   { value: "settings", label: "Settings" },
 ];
-export const SOURCE: Record<RunSource, { glyph: "slack" | "hook" | "relay" | "hand"; label: string }> = {
+export const SOURCE: Record<RunSource, { glyph: "slack" | "hook" | "relay" | "hand" | "clock"; label: string }> = {
   slack: { glyph: "slack", label: "Slack" },
   hook: { glyph: "hook", label: "Hook" },
   app: { glyph: "hand", label: "Trame" },
   relay: { glyph: "relay", label: "Relay" },
+  schedule: { glyph: "clock", label: "Schedule" },
 };
 // what Recent runs is narrowed to, from a Wiring node
 export type RunFilter = { source: RunSource } | { outcome: "success" | "error" } | null;
@@ -147,7 +155,7 @@ function QuickCreate({ onCreated }: { onCreated: (b: Bot) => void }) {
       .then(onCreated, (e) => (setBusy(false), fail(setError)(e)));
   };
   return (
-    <div id="bot-create" className="flex min-h-full flex-col items-center justify-center bg-canvas px-7 py-10" style={hueWash(shownHue, 0.1)}>
+    <div id="bot-create" className="flex min-h-full w-full shrink-0 flex-col items-center justify-center bg-canvas px-7 py-10" style={hueWash(shownHue, 0.1)}>
       <div className="flex w-full max-w-[460px] flex-col gap-[18px]">
         <div className="flex flex-col items-center gap-2.5">
           <Dropdown
@@ -605,12 +613,23 @@ function BotView(
   const [width, setWidth] = useState(Infinity);
   const state = botState(bot, runs.data);
   return (
-    <div id="bot-page" className="min-h-full bg-canvas" onLayout={(box) => setWidth(box.width)}>
+    <div id="bot-page" className="flex min-h-full w-full shrink-0 flex-col bg-canvas" onLayout={(box) => setWidth(box.width)}>
       <div className="border-b border-line px-7 pb-[18px] pt-[26px]" style={hueWash(bot.hue)}>
         <div className="flex flex-row items-center gap-[18px]">
           <AvatarMenu bot={bot} state={state} reload={reload} />
           <div className="min-w-0 flex-1">
             <HeroIdentity bot={bot} reload={reload}>
+              {bot.instructions && (
+                <button
+                  id="bot-prompt-chip"
+                  type="button"
+                  title="Edit system instructions"
+                  className={`${CHIP_SHAPE} border-copper/55 bg-copper/10 text-copper hover:border-copper`}
+                  onClick={() => setTab("instructions")}
+                >
+                  ~{approxTokens(bot.instructions)} tok prompt
+                </button>
+              )}
               {state !== "idle" && (
                 <span className={CHIP}>
                   <Dot label={state === "working" ? "working" : "needs you"} />
@@ -649,6 +668,7 @@ function BotView(
           >
             {t.label}
             {t.value === "overview" && stats.data ? <span className="ml-1.5 text-ink-faint">{stats.data.runs}</span> : null}
+            {t.value === "instructions" && bot.instructions ? <span className="ml-1.5 h-1.5 w-1.5 rounded-full bg-copper" /> : null}
           </button>
         ))}
       </div>
@@ -665,6 +685,14 @@ function BotView(
           width={width}
         />
       )}
+      {tab === "instructions" && (
+        <BotInstructions
+          key={`${bot.id}:${bot.instructions ?? ""}`}
+          bot={bot}
+          onSaved={reload}
+          width={width}
+        />
+      )}
       {tab === "wiring" && (
         <BotWiring
           bot={bot}
@@ -673,10 +701,12 @@ function BotView(
           stats={stats.data}
           reload={reload}
           onShow={(f) => (setFilter(f), setTab("overview"))}
+          onOpenRun={onOpenRun}
           onSettings={() => setTab("settings")}
+          width={width}
         />
       )}
-      {tab === "settings" && <Settings key={[bot.name, bot.role, bot.provider, bot.mode, bot.cwd].join("|")} bot={bot} onSaved={reload} onDeleted={onDeleted} reload={reload} width={width} />}
+      {tab === "settings" && <Settings key={[bot.name, bot.role, bot.provider, bot.mode, bot.cwd, bot.project].join("|")} bot={bot} onSaved={reload} onDeleted={onDeleted} reload={reload} width={width} />}
     </div>
   );
 }
@@ -1044,7 +1074,7 @@ function StartedBy({ bot, runs, reload }: { bot: Bot; runs: BotRun[] | null; rel
               </Button>
             </div>
             <div className="mt-1.5">
-              its body may also set <span className="font-mono">"agent"</span> (claude, codex) and <span className="font-mono">"mode"</span>
+              its body may also set <span className="font-mono">"agent"</span> ({AGENTS.join(", ")}) and <span className="font-mono">"mode"</span>
             </div>
             {notice && <div className="mt-1.5 text-ink-muted">{notice}</div>}
             {error && <ErrorNote className="mt-1.5">{error}</ErrorNote>}
@@ -1089,6 +1119,13 @@ function Settings(
   const [role, setRole] = useState(bot.role ?? "");
   const [face, setFace] = useState<Face>(bot.face ?? "f1");
   const [hue, setHue] = useState(bot.hue);
+  const [project, setProject] = useState(bot.project ?? "");
+  const board = useBotsBoard();
+  const folderProject = projectFor(board, cwd || null);
+  const projectOptions = [
+    { value: "", label: folderProject ? `its folder's: ${folderProject.name}` : "none" },
+    ...(board?.projects ?? []).map((p) => ({ value: p.id, label: p.name, dot: clientColor(p.name, p.color), icon: p.icon })),
+  ];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1096,7 +1133,7 @@ function Settings(
   const valid = BOT_NAME.test(name) && (!cwd || cwd.startsWith("/"));
   const onError = fail((e) => (setNotice(null), setError(e)));
   const dirty = name !== bot.name || cwd !== (bot.cwd ?? "") || provider !== bot.provider
-    || role.trim() !== (bot.role ?? "") || face !== (bot.face ?? "f1") || hue !== bot.hue
+    || role.trim() !== (bot.role ?? "") || project !== (bot.project ?? "") || face !== (bot.face ?? "f1") || hue !== bot.hue
     || (provider === "claude" && mode !== (modeOf(bot.mode ?? "auto")?.mode ?? "auto"));
 
   const choose = async () => {
@@ -1117,6 +1154,7 @@ function Settings(
       provider,
       mode: provider === "claude" ? mode : null,
       role: role.trim(),
+      project: project || null,
       face,
       ...(hue !== bot.hue ? { hue } : {}),
     };
@@ -1167,6 +1205,11 @@ function Settings(
               onKeyDown={enter}
             />
           </Field>
+          <Field label="PROJECT" hint="groups it with the project's bots">
+            <div id="bot-settings-project" className="flex flex-col">
+              <Select value={project} options={projectOptions} onChange={setProject} />
+            </div>
+          </Field>
           <Field label="DEFAULT AGENT" group>
             <div className="flex flex-row flex-wrap gap-1">
               <SegToggle options={PROVIDERS} value={provider} onChange={setProvider} />
@@ -1213,6 +1256,14 @@ function Settings(
       </div>
       <div className="flex flex-row items-center gap-2">
         <Button id="bot-delete" variant="danger" className="border border-blocked/40 text-blocked" onClick={() => void remove()}>Delete bot</Button>
+        <Button
+          id="bot-export"
+          onClick={() =>
+            void downloadConfig(`${bot.name}.bot.json`, { bot: bot.id })
+              .then((saved) => (setError(null), saved && setNotice("Exported")), onError)}
+        >
+          Export
+        </Button>
         {error && <ErrorNote className="min-w-0 flex-1">{error}</ErrorNote>}
         <span className="ml-auto text-[11.5px] text-ink-muted">{dirty ? "unsaved changes" : notice}</span>
         <Button id="bot-save" variant="primary" disabled={!valid || busy || !dirty} onClick={() => void save()}>

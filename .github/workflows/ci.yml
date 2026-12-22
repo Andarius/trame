@@ -40,10 +40,12 @@ jobs:
           TRAME_PG_BIN: ${{ github.workspace }}/.scratch/package/pg/usr/lib/postgresql/18/bin
         run: cargo fmt --all -- --check && cargo clippy --workspace --exclude trame-desktop --exclude trame-desktop-shell --all-targets --locked -- -D warnings && cargo test --workspace --exclude trame-desktop --exclude trame-desktop-shell --locked
 
-      - name: Dependency licenses are on the allow list
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
-          command: check licenses
+          tool: cargo-deny@0.22.2
+
+      - name: Dependency licenses are on the allow list
+        run: cargo deny --all-features check licenses
 
       - name: Builds without the WebAssembly plugin runtime
         run: cargo clippy -p trame-local --no-default-features --all-targets --locked -- -D warnings
