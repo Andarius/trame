@@ -57,7 +57,7 @@ export function PluginsPage({ id, plugins, onOpen, changed }: {
         {cur ? cur.error ? <>
           <span className="text-[14px] font-semibold">{cur.label}</span>
           <span className="whitespace-pre-wrap text-xs text-blocked">Failed to load: {cur.error}</span>
-          <Prose className="text-[11.5px] text-ink-muted">Fix or remove the package folder under `plugins/wasm/`, then restart Trame.</Prose>
+          <Prose className="text-[11.5px] text-ink-muted">Fix or remove the package folder under `plugins/native/` or `plugins/wasm/`, then restart Trame.</Prose>
         </> : <>
           <div className="flex flex-row items-center gap-2.5">
             <span className="text-[13px] text-copper">{cur.glyph}</span>
@@ -77,7 +77,9 @@ export function PluginsPage({ id, plugins, onOpen, changed }: {
                 }).catch((error) => setError(String(error)));
               }}>Release notes ↗</button>}
             </div>
-            <Prose className="text-[11.5px] text-ink-muted">To install: `git pull` in the plugin's checkout, run `just plugins-install` in Trame's, then restart Trame.</Prose>
+            <Prose className="text-[11.5px] text-ink-muted">{cur.process
+              ? "To install: `git pull`, then `just install` in the plugin's checkout."
+              : "To install: `git pull` in the plugin's checkout, run `just plugins-install` in Trame's, then restart Trame."}</Prose>
           </div>}
           {cur.hosts && <span className="text-[11.5px] text-ink-muted">WebAssembly plugin · reaches {cur.hosts.length ? cur.hosts.join(", ") : "no network"}</span>}
           {error && <span className="text-xs text-blocked">{error}</span>}

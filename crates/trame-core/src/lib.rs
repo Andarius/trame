@@ -1,5 +1,6 @@
 pub mod board_link;
 pub mod due;
+pub mod json;
 pub mod page_markdown;
 pub mod page_merge;
 pub mod query;
@@ -47,6 +48,41 @@ pub fn js_string(value: &Value) -> String {
         Value::Object(_) => "[object Object]".into(),
         _ => value.to_string(),
     }
+}
+
+/// A lowercase ASCII slug of `label`, accents folded, or `fallback` when nothing is left.
+pub fn slug(label: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    for c in label.chars() {
+        if ('\u{0300}'..='\u{036f}').contains(&c) {
+            continue;
+        }
+        let c = match c {
+            'à' | 'á' | 'â' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' => 'i',
+            'ô' | 'ö' => 'o',
+            'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            _ => c.to_ascii_lowercase(),
+        };
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches('-');
+    if out.is_empty() {
+        fallback.into()
+    } else {
+        out.into()
+    }
+}
+
+/// The key of a tag label.
+pub fn tag_key(label: &str) -> String {
+    slug(label, "")
 }
 
 pub fn evaluate_value(request: &Value) -> Result<Value, String> {

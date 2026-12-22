@@ -25,8 +25,17 @@ fn rules() -> &'static Mutex<Vec<MarkRule>> {
     RULES.get_or_init(|| Mutex::new(crate::plugins::mark_roles()))
 }
 
+/// A rule already there is skipped: a plugin that reloads brings its own again.
 pub fn add_mark_roles(add: Vec<MarkRule>) {
-    rules().lock().unwrap().extend(add);
+    let mut rules = rules().lock().unwrap();
+    for new in add {
+        let same = |r: &MarkRule| {
+            (&r.mark, r.value.as_str(), &r.role) == (&new.mark, new.value.as_str(), &new.role)
+        };
+        if !rules.iter().any(same) {
+            rules.push(new);
+        }
+    }
 }
 
 fn has_role(page: &Value, role: &str) -> bool {
@@ -203,7 +212,10 @@ pub fn get(db: &mut Db, id: &str) -> Result<Value> {
     }
     let Some(mut page) = db
         .query(
-            "select * from pages where id=$1 and not deleted",
+            &format!(
+                "select *, {} from pages where id=$1 and not deleted",
+                mark_role_col()
+            ),
             &[json!(id)],
         )?
         .into_iter()

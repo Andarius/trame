@@ -3,6 +3,57 @@
 Starting points for a plugin with id `demo`. Replace `demo`, `Demo` and `owner/trame-demo`.
 Each block is the whole file unless marked otherwise.
 
+## Cargo.toml
+
+```toml
+# its own workspace, wherever the checkout sits
+[workspace]
+
+[package]
+name = "trame-demo"
+version = "0.1.0" # as in version.ts
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "plugin"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+trame-plugin = { git = "https://github.com/Andarius/trame", branch = "master" }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+
+# the edit loop: `just install --fast`
+[profile.fast]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 256
+incremental = true
+```
+
+## src/main.rs
+
+```rust
+// The plugin as its own program; composed into Trame, `mod.rs` is used alone.
+mod plugins {
+    pub(crate) use trame_plugin as api;
+}
+#[path = "mod.rs"]
+mod plugin;
+
+fn main() -> std::process::ExitCode {
+    trame_plugin::serve(&plugin::PLUGIN)
+}
+```
+
 ## src/mod.rs
 
 ```rust
@@ -371,7 +422,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: trame
+          workspaces: |
+            trame
+            trame-demo
 
       - name: Compose the plugin into Trame
         run: |
@@ -383,6 +436,9 @@ jobs:
           cd trame && mkdir -p .scratch
           cargo clippy -p trame-local --all-targets --locked -- -D warnings
           cargo test -p trame-local --locked --lib local_gen::
+
+      - name: Test and package the plugin as its own program
+        run: node trame/scripts/package-plugin.ts trame-demo --fast --local --test
 
       - name: Web typecheck, lint and tests
         run: |

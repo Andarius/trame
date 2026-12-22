@@ -4,7 +4,7 @@ A Trame frontend plugin ships the same classic JavaScript bundle to the browser 
 
 ## Loading and compatibility
 
-Before mounting the workspace, the host sets `globalThis.__trame = { React, jsxRuntime, webApi }`. A build made by `scripts/compose-plugins.sh` compiles its plugins bundle into the binary, and that bundle registers first. The host then fetches `/api/plugins/web/plugins.js`, then the script at `/api/plugins/web/wasm/<id>.js` for each `web: true` manifest from `GET /api/plugins`. A missing composed bundle is normal. `hostEvalScript(name, code)` evaluates each response in the app's Hermes runtime with its route as the source name. The release UI itself still loads from embedded bytecode.
+Before mounting the workspace, the host sets `globalThis.__trame = { React, jsxRuntime, webApi }`. A build made by `scripts/compose-plugins.sh` compiles its plugins bundle into the binary, and that bundle registers first. The host then fetches the script at `/api/plugins/web/wasm/<id>.js` for each `web: true` manifest from `GET /api/plugins`: the installed programs and WASM components. `/api/plugins/web/plugins.js` comes last, so a bundle left by an old install never replaces a package's frontend. A missing composed bundle is normal. `hostEvalScript(name, code)` evaluates each response in the app's Hermes runtime with its route as the source name. The release UI itself still loads from embedded bytecode.
 
 A script appends frontend registrations to `window.__trameRuntimePlugins`. The first registration for an ID wins, including built-ins. A script that throws loses its registrations. Later scripts still load. A composed file is one evaluation unit. Its author must split packages or catch exceptions internally to recover from an exception halfway through its own initialization.
 
@@ -39,6 +39,38 @@ The renderer resolves its Tailwind `className` subset and inline styles. Plugin 
 
 The built-in `notebook` uses the notebook backend's Jupyter proxy. It starts or attaches to Jupyter, browses notebooks and runs code cells on a per-document kernel. Native output lasts for the panel session. Exports read the saved notebook. Open in JupyterLab provides editing and interactive widgets. The separate `notebook-cells` plugin adds code-cell blocks to pages; it has no panel, so the two never share a rail entry.
 
+## Plugins that run as their own process
+
+A package in `<data>/plugins/native/<id>/` (`plugin`, `plugin.json`, optional `plugin.js`, `plugin.css` and `mark-roles.json`) needs no composed build. `trame-local` starts the program at boot, restarts it after a crash and stops it on exit. `just plugin-install DIR` builds and installs one. The frontend loads at the next app start.
+
+Two Unix sockets under `<data>/socket` connect them. Trame binds the first and hands it to the program as stdin, so requests wait in it across a restart; it carries `/api/plugins/<id>/*`, WebSockets included. The second serves the plugin's settings reads and database sessions, which run inside Trame's own transactions. A plugin that dies loses its session and its transaction rolls back. The program stops by itself when Trame disappears.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Starting
+  Starting --> Ready: first line of the events stream
+  Ready --> Starting: exits, fewer than 3 quick crashes
+  Starting --> Refused: no answer in 10 s, cannot start, 3rd quick crash
+  Ready --> Refused: 3rd quick crash
+  Refused --> Ready: a later try answers
+```
+
+Requests queue while a plugin is Starting, reach it when Ready, and get a 503 with the reason when Refused. A crash is quick when the program served for less than 10 s.
+
+`POST /api/plugins/<id>/reload` runs what the package folder now holds. It answers once the outcome is known:
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| 200 | the plugin's manifest | the new program answers |
+| 200 | `{"removed": id}` | the folder is gone and the plugin stopped |
+| 400 | `{"error"}` | the package is not valid; the running plugin was left alone |
+| 404 | `{"error"}` | no such package, running or on disk |
+| 502 | `{"error"}` | the old program stopped and the new one does not answer |
+
+Only one program per id runs, so the old one stops before the new one starts, and requests get a 503 in between. `scripts/package-plugin.ts` holds the previous package in `plugins/native/.staging-<id>/` until the reload succeeds. On an error it renames that package back and reloads again.
+
+A database session that holds Trame's write lock (`exclusive`, `transaction`, `rehearse`) is dropped after 10 s without a call, after 10 s with a reply the plugin does not read, and after 30 s in total. The total is checked between calls: one slow query runs to its end.
+
 ## Composing the live app's plugins
 
 `scripts/compose-plugins.sh` builds a release binary with the native plugins of a `plugins.json`, the live app's format, composed into its backend and their frontend compiled in. Each plugin is taken at the tag `plugins.json` pins, else at its latest release; `--lock` pins the tags and commits a previous build recorded instead.
@@ -59,7 +91,7 @@ The script needs `git`, `cargo`, Node 22.18 or later with `npm`, `cmake`, `ninja
 
 The script stages this checkout, or with `--backend REF` Trame at that ref with this checkout's `crates/trame-desktop` laid over it. It clones each plugin at its tag and checks the locked commit, runs `gen-plugins.ts` and builds `vite.plugins.config.ts`. It then builds `trame-desktop` in the staged workspace with the bundle in `TRAME_DESKTOP_PLUGINS_BUNDLE`. The stage, `.build/compose-plugins` in the main checkout by default, persists: an isolated run's `.scratch` root lives there, and the next build is incremental. `--reference` also builds the web app with the same plugins, before any GPUI patch.
 
-Frontend code that only works in a browser gets a patch per plugin release, `compat/plugins/OWNER__REPO@TAG.patch`, applied before the GPUI bundle is built. A release without a patch builds unpatched, with a warning. The current patches cover the following code.
+Frontend code that only works in a browser carries both views and picks one by `webApi.capabilities`, or gets a patch per plugin release, `compat/plugins/OWNER__REPO@TAG.patch`, applied before the GPUI bundle is built. A release without a patch builds unpatched, with a warning. The current patches cover the following code.
 
 | Plugin | Patched for GPUI |
 | --- | --- |
