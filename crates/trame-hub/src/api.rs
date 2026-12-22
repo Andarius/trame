@@ -1,6 +1,7 @@
 use crate::{
     auth::{self, Caller},
     comment_links::{self, Gate, Limiter},
+    handoffs::{self, Handoffs},
     links::Bundle,
     realtime::{self, Realtime},
     sync, usage,
@@ -32,6 +33,7 @@ pub(crate) struct Hub {
     pub(crate) realtime: Realtime,
     links: Option<Bundle>,
     limiter: Limiter,
+    pub(crate) handoffs: Handoffs,
 }
 
 impl Hub {
@@ -51,6 +53,7 @@ impl Hub {
             realtime: Realtime::new(),
             links,
             limiter: Limiter::new(limits),
+            handoffs: Handoffs::default(),
         })
     }
 }
@@ -76,6 +79,11 @@ pub(crate) fn routers(hub: &Arc<Hub>) -> (Router, Router) {
         .route("/sync", post(sync_route))
         .route("/usage", get(usage_route).put(usage_route))
         .route("/ws", get(ws))
+        .route("/api/handoffs", post(handoff_put))
+        .route(
+            "/api/handoffs/{id}",
+            get(handoff_get).delete(handoff_delete),
+        )
         .route("/api/{*path}", any(api))
         .route("/api", any(api))
         .route("/api/", any(api))
@@ -133,7 +141,11 @@ const PUBLIC_BODY_LIMIT: usize = 64 * 1024;
 
 /// Reads a request body of at most `limit` bytes before any database slot is taken.
 async fn read_body(body: Body, limit: usize) -> Result<Bytes, Reply> {
-    tokio::time::timeout(Duration::from_secs(30), to_bytes(body, limit))
+    read_body_within(body, limit, Duration::from_secs(30)).await
+}
+
+async fn read_body_within(body: Body, limit: usize, within: Duration) -> Result<Bytes, Reply> {
+    tokio::time::timeout(within, to_bytes(body, limit))
         .await
         .map_err(|_| error(408, "request body timed out"))?
         .map_err(|_| error(413, "request body unavailable or too large"))
@@ -355,6 +367,73 @@ async fn usage_route(
     })
     .await;
     respond(reply.unwrap_or_else(|e| failed(&e)))
+}
+
+/// The member and machine a handoff request comes from.
+async fn mover(hub: &Arc<Hub>, headers: &HeaderMap) -> Result<(String, String), Reply> {
+    let Some(token) = bearer(headers).map(str::to_owned) else {
+        return Err(error(401, "invalid or missing token"));
+    };
+    let caller = with_db(Arc::clone(hub), move |db| authed(db, &token))
+        .await
+        .map_err(|e| failed(&e))??;
+    let node = caller.node;
+    caller
+        .member
+        .map(|member| (member, node))
+        .ok_or_else(|| error(403, "moving a run is for members only"))
+}
+
+/// `POST /api/handoffs?to=<machine>`: holds a run's package until that machine picks it up.
+async fn handoff_put(
+    State(hub): State<Arc<Hub>>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let (member, node) = match mover(&hub, &headers).await {
+        Ok(mover) => mover,
+        Err(reply) => return respond(reply),
+    };
+    let Some(to) = query.get("to").filter(|to| !to.is_empty() && **to != node) else {
+        return respond(error(400, "to must name another machine"));
+    };
+    let bytes = match read_body_within(body, handoffs::MAX_PACKAGE, Duration::from_mins(5)).await {
+        Ok(bytes) => bytes,
+        Err(reply) => return respond(reply),
+    };
+    respond(match hub.handoffs.put(&member, &node, to, bytes) {
+        Some(id) => (201, json!({"id":id})),
+        None => error(503, "the hub holds too many moves: try again later"),
+    })
+}
+
+async fn handoff_get(
+    State(hub): State<Arc<Hub>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let (member, node) = match mover(&hub, &headers).await {
+        Ok(mover) => mover,
+        Err(reply) => return respond(reply),
+    };
+    match hub.handoffs.get(&member, &node, &id) {
+        Some(bytes) => ([("content-type", "application/octet-stream")], bytes).into_response(),
+        None => respond(error(404, "no such package")),
+    }
+}
+
+async fn handoff_delete(
+    State(hub): State<Arc<Hub>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let (member, node) = match mover(&hub, &headers).await {
+        Ok(mover) => mover,
+        Err(reply) => return respond(reply),
+    };
+    hub.handoffs.remove(&member, &node, &id);
+    respond((200, json!({"ok":true})))
 }
 
 // Browsers can't set headers on a WebSocket: the token rides the query, checked before the upgrade.

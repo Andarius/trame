@@ -289,7 +289,7 @@ The app's routes need the terminal token (`x-trame-term`):
 A refusal is a `502` with `{ error }`. Both travel as one call over the hub sockets:
 
 ```text
-caller→S→target  { type: "rpc.req", reqId, to, cmdId, op, params }   // op: machine.info, run.start; S adds "from"
+caller→S→target  { type: "rpc.req", reqId, to, cmdId, op, params }   // op: machine.info, run.start, move.offer, run.adopt; S adds "from"
 target→S→caller  { type: "rpc.res", reqId, result }                  // or error
 ```
 
@@ -304,6 +304,50 @@ target→S→caller  { type: "rpc.res", reqId, result }                  // or e
   read-only for them. A machine that can't sandbox refuses the start.
 - The target keeps the result of a `cmdId` for 5 minutes: a retry returns the first run. A failed start is not
   kept, so a retry tries again.
+
+### Continuing a run on another machine
+
+**Continue on another machine**, in an agent view run's menu, moves a Claude Code or Codex conversation with the
+work of its folder. The other machine needs `remoteControl: "control"`, a checkout of the same repo (matched by
+its git remote) in a folder it allows, and the agent's CLI installed and signed in.
+
+| Route | Answer |
+|---|---|
+| `GET /api/remote/<machine>/move/<run>` | `{ here: { branch, commits, changed, added }, there: { checkout } }`; either is `{ error }` when it can't |
+| `POST /api/remote/<machine>/move/<run>` `{ label?, text? }` | starts the move; `text` is the first prompt sent there |
+| `DELETE /api/remote/<machine>/move/<run>` | calls off a move that still waits, or clears a failed one |
+
+The run's `move` state says how far it is:
+
+| `phase` | Meaning |
+|---|---|
+| `waiting` | the turn is running, or something waits on you: the move starts when that ends |
+| `sending` | the agent is stopped here; its package goes to the hub |
+| `starting` | the other machine was asked to go on with it |
+| `moved` | the agent is ready there, as the run `runId`; this one stays stopped |
+| `failed` | nothing runs there: the agent goes on here, and `error` says why |
+| `unsure` | no answer for 3 minutes: the agent stays stopped here, and asking again is safe |
+
+- **What travels:** the conversation, the commits the other machine doesn't have, and every uncommitted change,
+  untracked files included. Ignored files (`.env`, installed packages) stay. Nothing is pushed to the git remote,
+  and the folder here is left as it was.
+- **Where it lands:** in a new worktree beside the checkout, on a branch of the same name (`-2`, `-3`… when taken),
+  with the uncommitted changes uncommitted again. The agent is told its new folder with its next prompt.
+- **Limits:** 50 MB of git work and 120 MB in all. A folder in the middle of a merge or a rebase is refused. So is
+  a bot's run, and a machine that sandboxes remote agents. Git LFS files that were never pushed, changes inside a
+  submodule and other repos nested in the folder don't travel.
+- **Never twice:** the package's id is the `cmdId` of `run.adopt`, and is saved with the run it became, so a
+  repeated request finds that run. A run on its way can't be closed, prompted or resumed. Resuming one that moved
+  starts a second agent here; its conversation is then refused by the other machine rather than overwritten.
+
+The package passes through the hub's memory only, for an hour at most and never into its database. These routes
+take the machine's hub token:
+
+| Route | Answer |
+|---|---|
+| `POST /api/handoffs?to=<machine>` with the package as the body | `201 { id }`; the hub holds 512 MB of packages at most |
+| `GET /api/handoffs/<id>` | the package, for the machine it was sent to only |
+| `DELETE /api/handoffs/<id>` | forgets it, for either machine |
 
 #### A machine without a window
 

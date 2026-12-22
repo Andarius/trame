@@ -10,12 +10,12 @@ import { DeviceIcon } from "../ui/icons";
 import { AgentIcon, SECTION_LABEL } from "./controls";
 import type { Device } from "./fleet";
 
-const chipClass = (on: boolean) =>
+export const chipClass = (on: boolean) =>
   `flex flex-row items-center gap-1.5 rounded-md border px-2.5 py-1 text-[12px] ${
     on ? "border-copper/60 bg-copper/10 text-ink" : "border-line text-ink-muted hover:text-ink disabled:opacity-50"
   }`;
 const agentKey = (a: RemoteAgentChoice) => `${a.provider}:${a.account ?? ""}`;
-const NOT_CONTROLLED = { observe: "watch only", off: "remote control off" };
+export const NOT_CONTROLLED = { observe: "watch only", off: "remote control off" };
 
 // where the agent runs: this computer, or another one that allows it
 export function MachineChips({ fleet, node, onPick }: { fleet: Device[]; node: string | null; onPick: (node: string | null) => void }) {

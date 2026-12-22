@@ -256,6 +256,8 @@ pub async fn restore(native: &Native) -> usize {
         }
         run.set_bot(r["bot"].as_str());
         run.set_started_from(r["startedFrom"].as_str());
+        run.set_handoff(r["handoff"].as_str());
+        run.restore_move(&r["move"]);
         runs().lock().unwrap().insert(id.to_owned(), run);
         n += 1;
     }
@@ -295,7 +297,9 @@ pub async fn bridge() {
         .unwrap_or(3000);
     loop {
         tokio::time::sleep(Duration::from_millis(every)).await;
-        let listener = runs().lock().unwrap().values().find(|r| r.relay()).cloned();
+        // one that went elsewhere leaves its messages on the relay
+        let listens = |r: &&Arc<Run>| r.relay() && !r.away();
+        let listener = runs().lock().unwrap().values().find(listens).cloned();
         let Some(run) = listener else {
             continue;
         };
@@ -337,8 +341,45 @@ pub fn shutdown() {
 
 /// Who else is writing to conversation `session`, if anyone: one writer per conversation.
 fn owner(provider: Provider, session: &str) -> Option<Value> {
+    if ARRIVING.lock().unwrap().contains(session) {
+        return Some(json!({"error":ARRIVES}));
+    }
+    held(provider, session)
+}
+
+/// Conversations another machine is sending here: nothing else may resume them meanwhile.
+static ARRIVING: Mutex<std::collections::BTreeSet<String>> =
+    Mutex::new(std::collections::BTreeSet::new());
+const ARRIVES: &str = "this conversation is arriving from another machine";
+
+/// Keeps a conversation for its arrival until dropped.
+pub(crate) struct Arrival(String);
+
+impl Drop for Arrival {
+    fn drop(&mut self) {
+        ARRIVING.lock().unwrap().remove(&self.0);
+    }
+}
+
+/// Reserves `session` for an arriving run; refused while it is open in the agent view or a terminal.
+pub(crate) fn expect(provider: Provider, session: &str) -> Result<Arrival, String> {
+    if !ARRIVING.lock().unwrap().insert(session.to_owned()) {
+        return Err(ARRIVES.to_owned());
+    }
+    // reserved first, then checked: a start that looked before this is seen here
+    let arrival = Arrival(session.to_owned());
+    match held(provider, session) {
+        Some(taken) => Err(taken["error"].as_str().unwrap_or(ARRIVES).to_owned()),
+        None => Ok(arrival),
+    }
+}
+
+fn held(provider: Provider, session: &str) -> Option<Value> {
     if let Some(run) = runs().lock().unwrap().values().find(|r| {
-        !session.is_empty() && r.provider == provider && r.running() && r.session() == session
+        !session.is_empty()
+            && r.provider == provider
+            && (r.running() || r.leaving())
+            && r.session() == session
     }) {
         return Some(
             json!({"error":"this conversation is already open in the agent view","run":run.id}),
@@ -562,6 +603,13 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
             None => json_response(404, json!({"error":"no such run"})),
         },
         (Method::DELETE, ["", "api", "agent", "runs", id]) => {
+            // closed on its way out, it could go on there and be resumed here
+            if let Some(to) = get(id).filter(|r| r.leaving()).and_then(|r| r.moving()) {
+                return json_response(
+                    409,
+                    json!({"error":format!("this run is moving to {}: close it once it arrived", to.label)}),
+                );
+            }
             let removed = runs().lock().unwrap().remove(*id);
             match removed {
                 Some(run) => {
@@ -648,6 +696,9 @@ async fn start(native: &Native, body: &Value) -> Response {
     }
     started(&start_run(&native.sync, provider, cwd, resume, launch, Asked::Here).await)
 }
+
+/// How long a moved conversation may take to load.
+const ADOPT_LIMIT: Duration = Duration::from_mins(1);
 
 fn started(run: &std::io::Result<Arc<Run>>) -> Response {
     match run {
@@ -746,6 +797,68 @@ pub(crate) async fn start_for(
     .map_err(|e| format!("could not start the agent: {e}"))
 }
 
+/// The run the move `handoff` of the machine `from` already became here, if any.
+pub(crate) fn adopted(from: &str, handoff: &str) -> Option<Arc<Run>> {
+    let runs = runs().lock().unwrap();
+    runs.values()
+        .find(|r| {
+            r.handoff().as_deref() == Some(handoff) && r.started_from().as_deref() == Some(from)
+        })
+        .cloned()
+}
+
+/// Goes on with a conversation another machine sent, its transcript and folder already in place.
+/// Returns once the agent takes prompts; one that doesn't start is forgotten.
+pub(crate) async fn adopt(
+    sync: &crate::sync::Sync,
+    from: &str,
+    handoff: &str,
+    cwd: PathBuf,
+    session: &str,
+    provider: &str,
+    launch: &Value,
+    note: String,
+) -> Result<Arc<Run>, String> {
+    // a mode this machine wouldn't start an agent in falls back to its default one
+    let mode = launch["mode"]
+        .as_str()
+        .filter(|m| provider == "claude" && MODES.contains(m));
+    let (provider, _, launch) = requested(
+        &json!({"provider":provider,"resume":session,"mode":mode,"model":launch["model"],"effort":launch["effort"]}),
+    )?;
+    let run = start_run(
+        sync,
+        provider,
+        cwd,
+        Some(session.to_owned()),
+        launch,
+        Asked::From(from, None),
+    )
+    .await
+    .map_err(|e| format!("could not start the agent: {e}"))?;
+    run.set_handoff(Some(handoff));
+    run.set_note(note);
+    if let Err(error) = run.started(ADOPT_LIMIT).await {
+        run.stop_and_wait(Duration::from_secs(6)).await;
+        runs().lock().unwrap().remove(&run.id);
+        save();
+        return Err(format!("{} could not go on: {error}", provider.label()));
+    }
+    // the run this conversation had here before it moved away, if it came back
+    runs().lock().unwrap().retain(|id, r| {
+        *id == run.id
+            || r.session() != session
+            || r.moving().is_none_or(|m| m.phase != run::Phase::Moved)
+    });
+    save();
+    Ok(run)
+}
+
+/// Records the runs' states now, as a move must survive a restart of Trame.
+pub(crate) fn record_runs() {
+    save();
+}
+
 /// The installed agents another machine may start here; `refused` says why one can't.
 pub(crate) fn offered(sandboxed: bool) -> Vec<Value> {
     if !enabled() {
@@ -803,6 +916,13 @@ async fn start_run(
         Asked::Here => (None, None),
         Asked::From(from, sandbox) => (Some(from), sandbox),
     };
+    // it may have begun to arrive while its history loaded
+    if from.is_none()
+        && let Some(session) = &resume
+        && ARRIVING.lock().unwrap().contains(session)
+    {
+        return Err(std::io::Error::other(ARRIVES));
+    }
     let run = launch_run(cwd, provider, resume, launch, history, sandbox)?;
     if from.is_some() {
         run.set_started_from(from);
@@ -873,7 +993,7 @@ pub(crate) fn close_session(id: &str, is_self: bool) -> (usize, usize) {
         .lock()
         .unwrap()
         .values()
-        .filter(|r| r.session() == id || r.id == id)
+        .filter(|r| (r.session() == id || r.id == id) && !r.leaving())
         .cloned()
         .collect();
     let (mut closed, mut deferred) = (0, 0);
@@ -1501,7 +1621,13 @@ fn bot_live(id: &str) -> usize {
 
 /// This device's Agent View runs, for the other devices.
 pub(crate) fn fleet_snapshot() -> Vec<Value> {
-    runs().lock().unwrap().values().map(|r| r.fleet()).collect()
+    // a run that moved shows once, on the machine it moved to
+    let moved = |r: &Run| r.moving().is_some_and(|m| m.phase == run::Phase::Moved);
+    let runs = runs().lock().unwrap();
+    runs.values()
+        .filter(|r| !moved(r))
+        .map(|r| r.fleet())
+        .collect()
 }
 
 pub(crate) fn exists(id: &str) -> bool {
@@ -1628,6 +1754,12 @@ async fn to_terminal(native: &Native, id: &str) -> Response {
         return json_response(
             409,
             json!({"error":"the agent is working or waiting on you: finish that first"}),
+        );
+    }
+    if let Some(to) = run.moving().filter(|_| run.away()) {
+        return json_response(
+            409,
+            json!({"error":format!("this run went to {}: resume it here first", to.label)}),
         );
     }
     let Some(command) = run.terminal_command() else {

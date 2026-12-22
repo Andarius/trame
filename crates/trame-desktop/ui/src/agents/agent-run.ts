@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CLOSE_AUTH, CLOSE_GONE, termToken } from "../term/term-api";
 import { enumCodec, useLocalStorage } from "../term/preferences";
 import { PendingCommands } from "./pending-commands";
+import type { MovePreview } from "./move";
 import type { MachineInfo } from "./remote-start";
 import { applyEvent, type P, type Provider, type Reply, type RunState, type RunSummary } from "./agent-run-state";
 
@@ -32,6 +33,12 @@ export const machineInfo = (node: string) => call<MachineInfo>(`/api/remote/${en
 // the same `cmdId` on a retry never starts a second agent
 export const startRemoteRun = (node: string, body: { cmdId: string; cwd: string; provider: string; account?: string }) =>
   call<RunSummary>(`/api/remote/${encodeURIComponent(node)}/runs`, { method: "POST", body: JSON.stringify(body) });
+const movePath = (node: string, id: string) => `/api/remote/${encodeURIComponent(node)}/move/${id}`;
+// what moving a run of this computer to `node` would carry, and why it can't
+export const previewMove = (node: string, id: string) => call<MovePreview>(movePath(node, id));
+export const startMove = (node: string, id: string, body: { label: string; text: string }) =>
+  call<{ ok: boolean }>(movePath(node, id), { method: "POST", body: JSON.stringify(body) });
+export const callOffMove = (node: string, id: string) => call<{ ok: boolean }>(movePath(node, id), { method: "DELETE" });
 export const restartRun = (id: string) => call<{ ok: boolean }>(`/api/agent/runs/${id}/restart`, { method: "POST" });
 // an idle run continues in a Trame shell, and an idle shell's Claude in the agent view
 export const runToTerminal = (id: string) => call<{ term: string }>(`/api/agent/runs/${id}/handoff`, { method: "POST" });

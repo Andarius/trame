@@ -1,6 +1,6 @@
 //! Calls between one user's machines, through the hub: what to ask another one, and what this one answers.
 
-use super::{folders::Places, hub_send};
+use super::{folders::Places, handoff, hub_send};
 use crate::{agent, sync::Sync};
 use serde_json::{Value, json};
 use std::{
@@ -20,6 +20,9 @@ const NO_ANSWER: &str = "no answer from that machine: try again, it won't start 
 // how long a repeated request gets its first result back, and how many are remembered
 const REMEMBER: Duration = Duration::from_mins(5);
 const REMEMBERED: usize = 256;
+
+// the hub's word for a machine that isn't connected, or left before it answered
+const OFFLINE: &str = "machine offline";
 
 static CALLS: LazyLock<Mutex<HashMap<String, oneshot::Sender<Answer>>>> =
     LazyLock::new(Mutex::default);
@@ -57,6 +60,11 @@ pub(super) async fn call(node: &str, op: &str, cmd: &str, params: Value) -> Answ
     answer
 }
 
+/// Whether a failed call says nothing about what the other machine did.
+pub(super) fn unanswered(error: &str) -> bool {
+    [NO_ANSWER, NO_HUB, OFFLINE].contains(&error)
+}
+
 /// Handles one `rpc.*` message the hub sent this machine.
 pub(super) fn handle(sync: &Sync, message: &Value) {
     let Some(req) = message["reqId"].as_str().map(str::to_owned) else {
@@ -86,25 +94,38 @@ pub(super) fn handle(sync: &Sync, message: &Value) {
     }
 }
 
-/// The target side: this machine's setting decides, on every request.
+/// The target side: this machine's setting decides on every request, but a repeated one first learns
+/// what came of it: refused instead, its sender would take a started agent for one that never was.
 async fn answer(sync: &Sync, message: &Value) -> Answer {
-    match super::allowed(sync) {
-        "control" => {}
-        "observe" => return Err("that machine only lets others watch its agents".to_owned()),
-        _ => return Err(super::OFF.to_owned()),
-    }
     let from = message["from"].as_str().unwrap_or("another machine");
     let params = &message["params"];
+    let cmd = || {
+        message["cmdId"]
+            .as_str()
+            .filter(|c| !c.is_empty() && c.len() <= 128)
+            .ok_or("the request has no command id")
+    };
     match message["op"].as_str() {
-        Some("machine.info") => info(sync).await,
-        Some("run.start") => {
-            let cmd = message["cmdId"]
-                .as_str()
-                .filter(|c| !c.is_empty() && c.len() <= 64)
-                .ok_or("the request has no command id")?;
-            once(from, cmd, start(sync, from, params)).await
+        Some("machine.info") => {
+            permitted(sync)?;
+            info(sync).await
         }
+        Some("run.start") => once(from, cmd()?, start(sync, from, params)).await,
+        Some("move.offer") => {
+            permitted(sync)?;
+            handoff::offer(sync, params).await
+        }
+        Some("run.adopt") => once(from, cmd()?, handoff::adopt(sync, from, params)).await,
         _ => Err("that machine's Trame doesn't know this request: update it".to_owned()),
+    }
+}
+
+/// Whether other machines may start agents here now.
+pub(super) fn permitted(sync: &Sync) -> Result<(), String> {
+    match super::allowed(sync) {
+        "control" => Ok(()),
+        "observe" => Err("that machine only lets others watch its agents".to_owned()),
+        _ => Err(super::OFF.to_owned()),
     }
 }
 
@@ -146,6 +167,7 @@ async fn info(sync: &Sync) -> Answer {
 
 #[allow(clippy::print_stderr, reason = "stderr is the app log")]
 async fn start(sync: &Sync, from: &str, params: &Value) -> Answer {
+    permitted(sync)?;
     let cwd = Places::read(sync)
         .await?
         .vet(params["cwd"].as_str().unwrap_or_default())?;

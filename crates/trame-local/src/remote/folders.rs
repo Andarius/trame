@@ -88,14 +88,27 @@ impl Places {
         allowed.then_some(real).ok_or_else(|| REFUSED.to_owned())
     }
 
-    /// Every repo an agent may start in, each followed by its worktrees.
-    pub(super) fn list(&self) -> Vec<Value> {
+    fn repos(&self) -> BTreeSet<PathBuf> {
         let mut repos: BTreeSet<PathBuf> = self.checkouts.iter().cloned().collect();
         for root in &self.roots {
             find(root, DEPTH, &mut repos);
         }
+        repos
+    }
+
+    /// The main checkout of the repo whose remote is `remote`.
+    pub(super) fn checkout(&self, remote: &str) -> Option<PathBuf> {
+        self.repos()
+            .iter()
+            .filter_map(|r| repos::identity(&r.to_string_lossy()))
+            .find(|i| i.remote == remote)
+            .and_then(|i| self.real(Path::new(&i.checkout)))
+    }
+
+    /// Every repo an agent may start in, each followed by its worktrees.
+    pub(super) fn list(&self) -> Vec<Value> {
         let mut out = Vec::new();
-        for repo in repos {
+        for repo in self.repos() {
             let remote = repos::identity(&repo.to_string_lossy()).map(|i| i.remote);
             out.push(json!({"path":repo,"remote":remote}));
             let trees = worktrees(&repo);

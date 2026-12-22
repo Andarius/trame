@@ -625,14 +625,7 @@ pub(crate) fn transcript_path(db: &Db, source: &str, id: &str) -> Result<Option<
         return Ok(None);
     }
     if source == "claude" {
-        let name = format!("{id}.jsonl");
-        return Ok(claude_dirs(db)?.into_iter().find_map(|(dir, _)| {
-            fs::read_dir(dir)
-                .ok()?
-                .flatten()
-                .map(|project| project.path().join(&name))
-                .find(|path| path.is_file())
-        }));
+        return Ok(claude_copies(db, id)?.next());
     }
     if source == "agy" {
         let path = transcript_dir(db, "TRACKER_AGY_DIR", "agy-sessions")?
@@ -643,6 +636,75 @@ pub(crate) fn transcript_path(db: &Db, source: &str, id: &str) -> Result<Option<
     }
     Ok(None)
 }
+/// Every transcript of Claude session `id`: one conversation can be under several folders.
+fn claude_copies(db: &Db, id: &str) -> Result<impl Iterator<Item = PathBuf>> {
+    let name = format!("{id}.jsonl");
+    Ok(claude_dirs(db)?
+        .into_iter()
+        .filter_map(|(dir, _)| fs::read_dir(dir).ok())
+        .flat_map(Iterator::flatten)
+        .map(move |project| project.path().join(&name))
+        .filter(|path| path.is_file()))
+}
+
+/// Puts the transcript of a conversation from another machine where `source`'s CLI resumes it in `cwd`.
+/// An older copy of the same conversation is replaced, one that went its own way is refused; tells the
+/// new file's path when nothing was there before.
+pub(crate) fn place_transcript(
+    db: &Db,
+    source: &str,
+    id: &str,
+    name: &str,
+    cwd: &Path,
+    content: &[u8],
+) -> Result<Option<PathBuf>> {
+    let plain = !name.contains(['/', '\\']) && name.ends_with(&format!("{id}.jsonl"));
+    if !valid_uuid(id) || !plain {
+        anyhow::bail!("the package names no conversation");
+    }
+    let copies: Vec<PathBuf> = if source == "claude" {
+        claude_copies(db, id)?.collect()
+    } else {
+        transcript_path(db, source, id)?.into_iter().collect()
+    };
+    for copy in &copies {
+        if !content.starts_with(&fs::read(copy)?) {
+            anyhow::bail!("this conversation went on separately there: continue it there instead");
+        }
+    }
+    let old = copies.first();
+    let path = match (source, old) {
+        // on the account that already has it, else the default one
+        ("claude", _) => old
+            .and_then(|p| Some(p.parent()?.parent()?.to_owned()))
+            .or_else(|| Some(claude_dirs(db).ok()?.first()?.0.clone()))
+            .context("no Claude folder")?
+            .join(claude_folder(cwd))
+            .join(format!("{id}.jsonl")),
+        ("codex", Some(old)) => old.clone(),
+        ("codex", None) => transcript_dir(db, "TRACKER_CODEX_DIR", "codex-sessions")?
+            .join(chrono::Local::now().format("%Y/%m/%d").to_string())
+            .join(name),
+        _ => anyhow::bail!("this agent's conversations can't move"),
+    };
+    write_atomic(&path, content)?;
+    for copy in copies.iter().filter(|copy| **copy != path) {
+        fs::remove_file(copy)?;
+    }
+    Ok(copies.is_empty().then_some(path))
+}
+
+/// The folder Claude Code keeps `cwd`'s transcripts in: every character but letters and digits as `-`.
+fn claude_folder(cwd: &Path) -> String {
+    cwd.to_string_lossy()
+        .encode_utf16()
+        .map(|unit| match u8::try_from(unit) {
+            Ok(b) if b.is_ascii_alphanumeric() => char::from(b),
+            _ => '-',
+        })
+        .collect()
+}
+
 pub fn transcript_is_local(db: &Db, source: &str, id: &str) -> Result<bool> {
     Ok(transcript_path(db, source, id)?.is_some())
 }

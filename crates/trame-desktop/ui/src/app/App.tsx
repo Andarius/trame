@@ -254,6 +254,7 @@ function Workspace() {
     setAgentsSeen((seen) => seen.filter((x) => x !== id));
     setTermSel((sel) => (sel === `agent:${id}` ? "all" : sel));
   }, []);
+  const openAgent = useCallback((id: string) => setTermSel(`agent:${id}`), []);
   const openTerminalLink = useCallback((url: string) => {
     const boardView = (query: string, group: Group = "none") => {
       navigate("board?" + new URLSearchParams({ q: query, group }).toString());
@@ -419,7 +420,7 @@ function Workspace() {
                     recent={termRecent?.claudeId ?? null} history={termHistory}
                     onSelectAll={() => setTermSel("all")} onSelectTerm={(id) => setTermSel(`term:${id}`)}
                     onSelect={(id) => selectScope(id, null)} onSelectProject={(id) => selectScope(null, id)}
-                    agentRun={termAgent} onSelectAgent={(id) => setTermSel(`agent:${id}`)}
+                    agentRun={termAgent} onSelectAgent={openAgent}
                     relayShown={termRelay !== null} onSelectRelay={(link) => setTermSel(link ? `relay:${link}` : "relay")}
                     onSelectHistory={() => setTermSel("history")} onSelectRecent={(session) => {
                       setRecent(session);
@@ -599,7 +600,7 @@ function Workspace() {
                 <div key={id} className={scope && termAgent === id ? "absolute inset-0 z-20 flex min-h-0 flex-col overflow-auto bg-panel" : "hidden"}>
                   {/* a cached region: a hidden run is not rebuilt with the pane */}
                   <div className="contain-strict flex min-h-0 flex-1 flex-col">
-                    <AgentView runId={id} active={!!scope && termAgent === id} onClosed={closeAgent} onTerminal={showTerm} />
+                    <AgentView runId={id} active={!!scope && termAgent === id} onClosed={closeAgent} onTerminal={showTerm} onOpenRun={openAgent} />
                   </div>
                 </div>
               ))}
