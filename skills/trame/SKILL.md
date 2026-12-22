@@ -1,6 +1,6 @@
 ---
 name: trame
-description: Entry point for Trame (the local session tracker) — routes /trame <anything> to the right trame-* skill (track, page, watch, plan review/done), else queries the board, sessions, worklogs, pages and user databases directly. Use for any Trame request or pasted Trame link.
+description: Entry point for Trame (the local session tracker) — routes /trame <anything> to the right trame-* skill (track, page, watch, plan review/done), else queries the board, sessions, worklogs, pages and user databases directly. Also starts agents (Claude Code, Codex, Gemini, Vibe, Pi) on the user's other machines and follows them ("spawn 10 agents on <machine> to do X"). Use for any Trame request or pasted Trame link.
 ---
 
 # Trame
@@ -20,6 +20,7 @@ same args, and let it drive — don't redo its work here (if it isn't installed,
 | mark the current plan done | `trame-plan-done` (if installed) |
 | a page link (`?page=` only), or create / publish / update / comment on a page, note, plan, write-up | `trame-page` |
 | any other task or external link (Sentry issue, ticket, error, request) | do the work, track it with `trame-track` (full URLs in `summary` and specs render as chips), and write the spec page: goal, cause, what was ruled out, open todos. If the project files to an external tracker through a plugin (`GET /api/plugins`, then `GET /api/plugins/<id>/settings` → `projects[].tagLabel`), give the story a brief and that `<id>:<product>` tag; ask which product if unclear. A production incident (Sentry `environment=production`, a prod alert) also gets the `hotfix` tag on the card (`tags`, keep existing ones) |
+| start, follow or message agents on another machine ("spawn 10 agents on <machine> to …") | `tramecli agent --help`, then `tramecli agent machines` and `tramecli agent start`; give each agent a distinct task, tell the user the run ids, and report back from `tramecli agent read … --wait`. Approvals are the user's to give, in Trame |
 | anything else (board questions, cross-referencing, user databases, reports) | stay here — data access below |
 
 No args: show the open sessions (Recipes) and stop.

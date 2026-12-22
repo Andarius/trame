@@ -7,7 +7,8 @@ import type { BoardData, Project } from "../api";
 import { NewChip } from "../app/Sidebar";
 import { clientColor } from "../components/client-color";
 import { EntityIcon, PresenceDot } from "../term/controls";
-import { BotIcon, ChartIcon } from "../ui/icons";
+import { droppedOutside } from "../term/term-api";
+import { BotIcon, ChartIcon, PopOutIcon } from "../ui/icons";
 import { daysSince, shortAge } from "../sessions/board-model";
 import { type Bot, useBots } from "./bot-api.ts";
 import { BotAvatar, type BotState, botState, Glyph } from "./bot-faces.tsx";
@@ -38,7 +39,12 @@ export function ProjectHeading({ project, className }: { project: Project | null
 
 // The Bots view's column: All bots, then every bot with what it is doing.
 // `selected` is the main pane's: null for All bots, "new" for a draft, else a bot id.
-export function BotsColumn({ selected, onSelect }: { selected: string | null; onSelect: (sel: string | null) => void }) {
+// `onPopOut` moves the view to a window of its own, on a bot when its row was dragged out; absent in that window.
+export function BotsColumn({ selected, onSelect, onPopOut }: {
+  selected: string | null;
+  onSelect: (sel: string | null) => void;
+  onPopOut?: (bot?: string) => void;
+}) {
   const { bots, loaded } = useBots(true);
   const board = useBotsBoard();
   const groups = groupBots(board, [...bots].sort(byState));
@@ -86,6 +92,18 @@ export function BotsColumn({ selected, onSelect }: { selected: string | null; on
           >
             +
           </button>
+          {onPopOut && (
+            <button
+              id="bots-popout"
+              type="button"
+              title="move the bots to a window of their own, or drag one out of this window"
+              aria-label="Open the bots in their own window"
+              className="mr-1 flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-active-row hover:text-ink"
+              onClick={() => onPopOut()}
+            >
+              <PopOutIcon size={12} />
+            </button>
+          )}
         </div>
         {loaded && bots.length === 0 && <NewChip label="New bot" indent={8} onClick={() => onSelect("new")} />}
         {groups.map(({ project, bots: grouped }) => [
@@ -106,6 +124,9 @@ export function BotsColumn({ selected, onSelect }: { selected: string | null; on
                   : `${state === "needs you" ? "bg-wait/[0.14] " : ""}text-ink-soft hover:bg-hover hover:text-ink`
               }`}
               onClick={() => onSelect(b.id)}
+              draggable={!!onPopOut}
+              dragPreview={b.name}
+              onDragEnd={onPopOut && ((e) => droppedOutside(e) && onPopOut(b.id))}
             >
               <BotAvatar bot={b} state={state === "idle" ? null : state} ring="border-sidebar" />
               <span className="flex min-w-0 flex-1 flex-col">

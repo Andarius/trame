@@ -387,6 +387,13 @@ pub async fn run(
         let native = native.clone();
         tokio::spawn(async move { agent::webhook::relay_poller(native).await })
     });
+    // tests and demos name a stand-in; without one they must not open anything to the internet
+    let own_funnel = !offline && !config.demo && !isolated_mode();
+    let has_tailscale = own_funnel || std::env::var_os("TRAME_TAILSCALE_BIN").is_some();
+    let webhook_funnel = (has_tailscale && agent::enabled()).then(|| {
+        let native = native.clone();
+        tokio::spawn(async move { agent::funnel::keeper(native).await })
+    });
     let relay = std::sync::Arc::new(managed_relay::Service::new(
         native.settings.clone(),
         &native.root,
@@ -426,9 +433,15 @@ pub async fn run(
     let _ = shutdown_tx.send(());
     // open terminals hold WebSocket connections the graceful shutdown would wait on
     let _ = blocking::spawn(pty::shutdown).await;
-    for task in [slack_bridge, relay_bridge, schedule_loop, webhook_relay]
-        .into_iter()
-        .flatten()
+    for task in [
+        slack_bridge,
+        relay_bridge,
+        schedule_loop,
+        webhook_relay,
+        webhook_funnel,
+    ]
+    .into_iter()
+    .flatten()
     {
         task.abort();
         let _ = task.await;

@@ -11,11 +11,12 @@ import { useRefreshAt } from "../app/clock";
 import { RecentList } from "../agents/RecentList";
 import { archiveSession } from "../agents/scan";
 import { deleteRun, runToTerminal, terminalToRun, useAgentRuns } from "../agents/agent-run";
-import { RUN, runSession } from "../agents/agent-sidebar";
 import type { RunSummary } from "../agents/agent-run-state";
 import { moveLabel } from "../agents/move";
 import { AccountDot } from "../agents/claude-accounts";
 import { type AgentPresence, type Live } from "../agents/presence";
+import { AgentHeading, AgentList, selectedAgentRow, selectionBar } from "./AgentList";
+import { activity, type AgentChoice, isRun, type ListedSession, RUN, runSession, shortModel } from "./agent-inbox";
 import { GroupMenu } from "./GroupMenu";
 import { Elapsed } from "../app/WorkingNow";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
@@ -26,7 +27,7 @@ import { AgentIcon, appConfirm, EntityIcon, MenuRow, Popover, PresenceDot, SECTI
 import { BOOL_CODEC, enumCodec, SET_CODEC, useLocalStorage } from "./preferences";
 import { AdviceCard, ChildCard, ForkCard, SubagentCard, useChildHover, WorkerCard } from "./ChildCard";
 import { LinkCardDialog } from "./LinkCardDialog";
-import { type RemoteAgent, useFleet } from "./fleet";
+import { FLEET_POLL_MS, type RemoteAgent, useFleet, usePolledItems } from "./fleet";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { RestartAgy } from "./RestartAgy";
 import { RelayAwaiting, RelayPeers } from "./RelayLines";
@@ -39,7 +40,7 @@ import { dismissHandoff, type Handoff, HandoffTo, handoffAgent, handoffTitle, us
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
 import { claudeEnv, forkCommand } from "./shell-quote";
-import { type Advice, ALL_AGENTS, closeFork, closeTerminal, liveCwd, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, setTermProject, showGroupPopout, interruptTerminal, leaves, openTerminal, restartTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRelayGraph, useRepoNames, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, ALL_AGENTS, closeFork, closeTerminal, liveCwd, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, setTermProject, showGroupPopout, interruptTerminal, leaves, listTerms, openTerminal, restartTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRelayGraph, useRepoNames, useTermDock, useTermSessions, useUnseenTerms } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), by story, by
 // project with a folder per story, or not at all
@@ -172,13 +173,18 @@ export function TermCards(
   // the agent view's runs (not a bot's) listed among the agents, as stand-in shells `run:<id>`
   const viewRuns = useAgentRuns(!popout).filter((r) => !r.bot);
   const shellSessions = useTermSessions();
-  const termSessions = [...shellSessions, ...viewRuns.map(runSession)];
+  const unseen = useUnseenTerms();
+  const termSessions: ListedSession[] = [...shellSessions, ...viewRuns.map(runSession)];
   // a shell opened before its agent's card existed: linked through the agent's session id
   const byAgent = new Map([
     ...(board?.sessions.flatMap((s): [string, string][] => (s.claude_id ? [[s.claude_id, s.id]] : [])) ?? []),
     ...live.flatMap((l): [string, string][] => (l.a.agent_id ? [[l.a.agent_id, l.a.session_id]] : [])),
   ]);
+  // Shells started elsewhere have no dock tab yet. Resolve their folders without opening them.
+  const missing = new Set(shellSessions.filter((x) => !dockTerms[x.term]).map((x) => x.term));
+  const loose = usePolledItems(listTerms, FLEET_POLL_MS, !popout && missing.size > 0);
   const terms = { ...dockTerms, ...Object.fromEntries(viewRuns.map((r) => [`${RUN}${r.id}`, runInfo(r)])) };
+  for (const t of loose) if (missing.has(t.id) && !t.exited) terms[t.id] = t;
   for (const x of termSessions) {
     const t = terms[x.term], c = byAgent.get(x.id);
     if (t && !t.card && c) terms[x.term] = { ...t, card: c };
@@ -203,13 +209,11 @@ export function TermCards(
   const followUps = (x: TermSession) => followUpsOf(x, started, terms, termSessions, isWaiting);
   // agents in their project's own window are listed there, not here
   const inWindow = (x: TermSession) => !!out[x.term]?.group;
-  const listed = (x: TermSession) => !forkShells.has(x.term) && (popout ? popout.only(x) : !inWindow(x));
-  // agents waiting on you stay in their project, first in it, and are counted in the header
-  const asking = termSessions.filter((x) => listed(x) && isWaiting(x));
+  const local = termSessions.filter((x) => popout ? popout.only(x) : !inWindow(x));
   // idle agents whose follow-ups have waited over a day: last in their section, the AGENTS header's menu suspends them
   const left = (x: TermSession) =>
     !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && !sectionPinned.has(x.id) && isLeftOver(x, openCount(followUps(x)));
-  const running = termSessions.filter(listed)
+  const running = local.filter((x) => !forkShells.has(x.term))
     .sort((a, b) => Number(sectionPinned.has(b.id)) - Number(sectionPinned.has(a.id)) || Number(isWaiting(b)) - Number(isWaiting(a)) || Number(left(a)) - Number(left(b)) || seen(b) - seen(a));
   const pins = running.filter((x) => pinned.has(x.id));
   // idle past the cut-off: folded into one row at the bottom of their section, opened per section until a reload
@@ -228,7 +232,8 @@ export function TermCards(
       .filter((at) => at > now),
   ));
   // as the dock: the card's project, else the shell's own, else its folder's
-  const projectOf = (x: TermSession) => shellProject(board, terms[x.term]);
+  const projects = new Map(termSessions.map((x) => [x.term, shellProject(board, terms[x.term])]));
+  const projectOf = (x: TermSession) => projects.get(x.term) ?? null;
   useRepoNames(Object.values(terms).flatMap((t) => [t.card ? cardOf.get(t.card)?.repo_path : null, t.cwd]));
   // a project's agents by repo: their card's, else the folder their shell started in; a worktree counts as its repo
   const repoOf = (x: TermSession) => {
@@ -352,6 +357,7 @@ export function TermCards(
   const shellState = (id: string): [number, string, string] => {
     const x = sessionOf.get(id);
     if (x?.waiting) return [0, "needs you", "text-wait"];
+    if (x?.failed) return [0, "failed", "text-blocked"];
     if (x?.busy) return [1, "working", "text-live"];
     if (x?.asleep) return [3, x.suspended ? "suspended" : "not resumed", "text-ink-faint"];
     return [2, x ? "idle" : terms[id]?.exited ? "exited" : "shell", "text-ink-muted"];
@@ -447,19 +453,21 @@ export function TermCards(
       id={key.startsWith("out:") ? `agent-card-${key.slice(4)}` : key.startsWith("term:") ? `term-agent-${key.split(":")[1]}` : key.startsWith("run:") ? `agent-run-${key.slice(4)}` : undefined}
       type="button"
       onClick={onClick}
-      className={`flex w-full flex-col rounded-md px-2 ${spacing === "compact" ? "py-1" : "py-2"} text-left text-[12.5px] ${
-        active ? "bg-active-row font-medium text-ink" : "text-ink-muted hover:text-ink-soft"
+      aria-pressed={active}
+      className={`relative flex w-full flex-col rounded-md border px-2 ${spacing === "compact" ? "py-1" : "py-2"} text-left text-[12.5px] ${
+        active ? `${selectedAgentRow} font-medium` : "border-transparent text-ink-muted hover:text-ink-soft"
       }`}
     >
+      {active && <span className={selectionBar} />}
       {children}
     </button>
   );
-  const dot = (waiting: boolean, working: boolean, done: boolean, open = 0) =>
-    done
-      ? <span className="w-[7px] shrink-0 text-center text-[10px] leading-none text-live" title="done: no follow-ups">✓</span>
-      : !waiting && !working && open
-      ? <span className="h-[7px] w-[7px] shrink-0 rounded-full border-[1.5px] border-copper" title={`Turn finished · ${open} follow-up${open > 1 ? "s" : ""} waiting for your go`} />
-      : <PresenceDot size="md" state={waiting ? "waiting" : working ? "working" : "off"} className="shrink-0" />;
+  const showSession = (x: TermSession) => {
+    if (isRun(x.term)) return onSelectAgent(x.term.slice(RUN.length));
+    onSelectTerm(x.term, sessionLabel(x));
+    void revealTerminal(x.term, win).catch((e: Error) => setLaunchError(e.message));
+  };
+  const lineRepo = (x: TermSession, flat: boolean) => flat || (grouping !== "tree" && grouping !== "paths") ? repoOf(x) : null;
   // under an agent: who takes its work over once its handoff is written, or why that failed (a click dismisses it)
   // `x`'s work handed to `to`: its document written, the new shell started, then `x` exited
   const startHandoff = (x: TermSession, to: Handoff["to"]) => {
@@ -608,24 +616,19 @@ export function TermCards(
             />
           </Popover>
         )}
-        {row(key, selectedTerm === x.term, () => {
-          onSelectTerm(x.term, sessionLabel(x));
-          void revealTerminal(x.term, win).catch((e: Error) => setLaunchError(e.message));
-        }, (
-          <>
-            <span className="flex w-full flex-row items-center gap-2" title={`${x.agent} · ${x.id}`}>
-              {dot(waiting, working, !waiting && !working && x.done, openCount(fu))}
-              <span className="min-w-0 flex-1 truncate">{sessionLabel(x)}</span>
-              {handoffFrom[x.term] && (
-                <span className="flex shrink-0 flex-row items-center gap-0.5 text-[10.5px] text-ink-faint" title={`handed off from ${handoffFrom[x.term].label}`}>
-                  from <AgentIcon a={{ harness: handoffFrom[x.term].agent, icon: null }} size={11} />
-                </span>
-              )}
-              {/* room for the pin button */}
-              <span className="w-4 shrink-0" />
-            </span>
-            <AgentLine l={l} x={x} fu={fu} repo={flat || grouping === "project" || grouping === "story" || grouping === "storytree" || grouping === "none" ? repoOf(x) : null} />
-          </>
+        {row(key, selectedTerm === x.term, () => showSession(x), (
+          <AgentLine l={l} x={x} fu={fu} repo={lineRepo(x, flat)} unseen={unseen.has(x.term)}
+            tail={
+              <>
+                {handoffFrom[x.term] && (
+                  <span className="flex shrink-0 flex-row items-center gap-0.5 text-[10.5px] text-ink-faint" title={`handed off from ${handoffFrom[x.term].label}`}>
+                    from <AgentIcon a={{ harness: handoffFrom[x.term].agent, icon: null }} size={11} />
+                  </span>
+                )}
+                {/* room for the pin button */}
+                <span className="w-4 shrink-0" />
+              </>
+            } />
         ))}
         {onSelectRelay && <RelayPeers graph={relay} links={links} term={x.term} session={x.id} onOpen={onSelectRelay} />}
         {handoffs[x.term] && handoffRow(x, handoffs[x.term], waiting)}
@@ -655,10 +658,13 @@ export function TermCards(
     onContextMenu: (e: React.MouseEvent) => (e.preventDefault(), e.stopPropagation(), menu?.(e)),
   });
   // an agent view run, among the agents: a click opens it there, its menu continues it in a terminal
-  const runRow = (x: TermSession, flat: boolean) => {
+  const runRow = (x: ListedSession, flat: boolean) => {
     const id = x.term.slice(RUN.length);
     const key = `run:${id}`;
-    const working = x.busy;
+    const failed = x.failed;
+    const waiting = !failed && isWaiting(x);
+    const working = x.busy || waiting;
+    const viewMark = <span className="shrink-0 text-ink-faint" title="runs in the agent view"><AgentViewIcon size={11} /></span>;
     const moved = moveLabel(viewRuns.find((r) => r.id === id)?.move);
     const toTerminal = () =>
       runToTerminal(id).then((r) => {
@@ -672,7 +678,7 @@ export function TermCards(
         icon: <TerminalIcon />,
         combo: { key: "t", label: "T" },
         run: working ? undefined : toTerminal,
-        pill: working ? { text: "Working", tone: "live" } : undefined,
+        pill: working ? waiting ? { text: "Needs you", tone: "wait" } : { text: "Working", tone: "live" } : undefined,
         group: 0,
         title: working ? "let it finish first" : "stop this run and resume the same conversation in a Trame shell",
       },
@@ -704,29 +710,22 @@ export function TermCards(
       },
     ];
     return (
-      <div key={key} className={`group/row relative ${x.waiting ? "rounded-md bg-wait/[0.14]" : working ? TINT_BG[tint] : ""}`}
+      <div key={key} className={`group/row relative ${failed ? "rounded-md bg-blocked/[0.10]" : waiting ? "rounded-md bg-wait/[0.14]" : working ? TINT_BG[tint] : ""}`}
         title="in the agent view · right-click: continue in terminal, close" onContextMenu={openMenu(key)}>
         {menu === key && (
           <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
-            <ActionMenu head={{ label: `Agent view · ${working ? "working" : x.waiting ? "failed" : "idle"}` }} items={items} done={() => setMenu(null)} />
+            <ActionMenu head={{ label: `Agent view · ${failed ? "failed" : waiting ? "needs you" : working ? "working" : "idle"}` }} items={items} done={() => setMenu(null)} />
           </Popover>
         )}
-        {row(key, agentRun === id, () => onSelectAgent(id), (
-          <>
-            <span className="flex w-full flex-row items-center gap-2">
-              {dot(!!x.waiting, working, false)}
-              <span className="min-w-0 flex-1 truncate">{sessionLabel(x)}</span>
-              <span className="shrink-0 text-ink-faint" title="runs in the agent view"><AgentViewIcon size={11} /></span>
-            </span>
-            {moved
-              ? (
-                <span className="flex w-full flex-row items-center gap-1.5 pl-[15px] pt-0.5 text-[11px] text-ink-faint">
-                  <AgentIcon a={{ harness: x.agent, icon: null }} />
-                  <span className="min-w-0 flex-1 truncate">{moved}</span>
-                </span>
-              )
-              : <AgentLine x={x} repo={flat || grouping === "project" || grouping === "story" || grouping === "storytree" || grouping === "none" ? repoOf(x) : null} />}
-          </>
+        {row(key, agentRun === id, () => showSession(x), moved
+          ? (
+            <>
+              <AgentHeading title={sessionLabel(x)} harness={x.agent} account={x.account} tail={viewMark} />
+              <span className="w-full truncate pl-5 pt-0.5 text-[11px] text-ink-muted">{moved}</span>
+            </>
+          )
+          : (
+          <AgentLine l={liveOf(x)} x={x} repo={lineRepo(x, flat)} tail={viewMark} />
         ))}
       </div>
     );
@@ -740,22 +739,24 @@ export function TermCards(
       ? isWaiting(shell) ? "waiting" : shell.busy || liveOf(shell)?.state === "working" ? "running" : "idle"
       : f.state === "blocked" ? "waiting" : f.state ?? "running";
     const key = `fork:${f.job}`;
+    // `f.term` comes with the next poll; until then, the shell a click just attached
+    const shellNow = () => f.term ?? attached.get(f.job);
+    const active = !!selectedTerm && shellNow() === selectedTerm;
     cards.set(key, () => <ForkCard f={f} parent={sessionLabel(x)} label={label} state={<ForkState state={state} />} pinned={hover.pinned} />);
     const open = async () => {
       // select the shell, so the dock shows it; a second click goes back to the same one
-      const term = f.term ?? attached.get(f.job);
+      const term = shellNow();
       if (term && terms[term] && !terms[term].exited) {
         onSelectTerm(term, label);
         return void revealTerminal(term, win);
       }
-      const info = await launch({
+      await launch({
         cwd: f.cwd ?? t?.cwd,
         card: t?.card ?? null,
         project: t?.project ?? null,
         title: label,
         command: `${claudeEnv(f.account)}claude attach ${f.job}`,
-      });
-      if (info) attached.set(f.job, info.id);
+      }, (info) => attached.set(f.job, info.id));
     };
     const items: ActionItem[] = [
       { id: "open", label: f.term ? "Show" : "Open in a terminal", icon: <TerminalIcon />, combo: { key: "enter", label: "↵" }, run: () => void open(), group: 0 },
@@ -776,7 +777,9 @@ export function TermCards(
           type="button"
           {...childRow(key, openMenu(key))}
           onClick={() => void open()}
-          className="ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
+          className={`ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] ${
+            active ? "bg-active-row font-medium text-ink" : "text-ink-muted hover:bg-active-row hover:text-ink-soft"
+          }`}
         >
           <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
           <ForkState state={state} />
@@ -877,14 +880,8 @@ export function TermCards(
         kind: "card", id: l.a.session_id, tab: tab?.id ?? null, cwd: card?.repo_path ?? null,
       })} onDragEnd={() => setTermDrag(null)} key={`out:${l.a.session_id}`} className={waiting ? "rounded-md bg-wait/[0.14]" : "opacity-60 hover:opacity-100"}>
         {row(`out:${l.a.session_id}`, selected === l.a.session_id, () => onSelect(l.a.session_id), (
-          <>
-            <span className="flex w-full flex-row items-center gap-2">
-              {dot(waiting, l.state === "working", false)}
-              <span className="min-w-0 flex-1 truncate">{l.a.name ?? cardOf.get(l.a.session_id)?.title}</span>
-              <span className="ml-auto shrink-0 text-ink-faint" title="it runs in a terminal outside Trame">↗</span>
-            </span>
-            <AgentLine l={l} />
-          </>
+          <AgentLine l={l} name={card?.title}
+            tail={<span className="shrink-0 text-ink-faint" title="it runs in a terminal outside Trame">↗</span>} />
         ))}
       </div>
     );
@@ -900,14 +897,15 @@ export function TermCards(
         {row(`remote:${device}:${a.id}`, a.kind === "run" ? agentRun === `${device}/${a.id}` : !!card && selected === card,
           () => a.kind === "run" ? onSelectAgent(`${device}/${a.id}`) : card && onSelect(card), (
           <>
-            <span className="flex w-full flex-row items-center gap-2">
-              {dot(waiting, !waiting && !!a.busy, !waiting && !a.busy && !!a.done)}
-              {a.agent && <AgentIcon a={{ harness: a.agent, icon: null }} />}
-              <span className="min-w-0 flex-1 truncate">{a.name ?? (card && cardOf.get(card)?.title) ?? a.title}</span>
-              {a.kind === "run" && <span className="shrink-0 text-[10.5px] text-ink-faint">agent view</span>}
-            </span>
-            <span className={`truncate pl-[15px] text-[11px] ${waiting ? "text-wait" : "text-ink-faint"}`} title={a.waiting}>
-              {waiting ? a.waiting : a.asleep ? "not resumed" : a.busy ? "working" : "idle"}
+            <AgentHeading title={a.name ?? (card && cardOf.get(card)?.title) ?? a.title ?? a.id} harness={a.agent ?? "remote"}
+              tail={
+                <>
+                  {a.kind === "run" && <span className="shrink-0 text-ink-faint" title="runs in the agent view"><AgentViewIcon size={11} /></span>}
+                  <PresenceDot state={waiting ? "waiting" : a.busy ? "working" : "off"} />
+                </>
+              } />
+            <span className={`w-full pl-5 text-[11px] ${waiting ? "line-clamp-2 text-wait" : "truncate text-ink-muted"}`} title={a.waiting}>
+              {waiting ? a.waiting : a.asleep ? "not resumed" : a.busy ? "working" : a.done ? "✓ done" : "idle"}
             </span>
           </>
         ))}
@@ -969,7 +967,43 @@ export function TermCards(
     </div>
   );
   const gkey = (key: string | null) => `${grouping}:${key ?? ""}`;
-  const agents = (popout ? running.length : termSessions.length) + outside.length;
+  const location = (project?: string | null, repo?: string | null, device?: string) =>
+    [...new Set([device, project && projectName(board, project), repo].filter(Boolean))].join(" / ");
+  // A fork with its own shell is reachable even when its parent is folded.
+  const choices: AgentChoice[] = local.map((x) => {
+    const t = terms[x.term];
+    const card = t?.card ? cardOf.get(t.card) : null;
+    const l = liveOf(x);
+    const now = activity(x, l, unseen.has(x.term));
+    return {
+      ...now, detail: now.state === "asleep" && x.suspended ? "Suspended" : now.detail,
+      key: x.term, title: sessionLabel(x), harness: x.agent, icon: l?.a.icon, account: x.account,
+      location: location(projectOf(x), repoOf(x)), model: l?.a.model ?? x.model,
+      keywords: [card?.title, card?.branch, storyOf(x)?.title, t?.cwd, t?.title, x.id],
+      selected: isRun(x.term) ? agentRun === x.term.slice(RUN.length) : selectedTerm === x.term,
+      open: () => showSession(x),
+    };
+  });
+  for (const l of outside) {
+    const a = l.a;
+    const card = cardOf.get(a.session_id);
+    choices.push({
+      ...activity(undefined, l, false),
+      key: `out:${a.session_id}`, title: a.name ?? card?.title ?? a.session_title, harness: a.harness, icon: a.icon,
+      location: location(card?.client_id, repoName(card?.repo_path ?? null), "Outside Trame"), model: a.model,
+      keywords: [card?.title, card?.branch, card?.repo_path], selected: selected === a.session_id, open: () => onSelect(a.session_id),
+    });
+  }
+  if (!popout) for (const d of fleet) for (const a of d.agents) {
+    const card = a.card ? cardOf.get(a.card) : null;
+    choices.push({
+      key: `remote:${d.device}:${a.id}`, title: a.name ?? card?.title ?? a.title ?? a.id, harness: a.agent ?? "remote",
+      location: location(remoteProject(a), repoName(card?.repo_path ?? null), d.label),
+      state: a.waiting ? "waiting" : a.busy ? "working" : a.asleep ? "asleep" : a.done ? "done" : "idle", detail: a.waiting,
+      keywords: [card?.title, card?.branch, a.title], selected: a.kind === "run" ? agentRun === `${d.device}/${a.id}` : !!card && selected === card.id,
+      open: a.kind === "run" ? () => onSelectAgent(`${d.device}/${a.id}`) : card ? () => onSelect(card.id) : undefined,
+    });
+  }
   // the sliders menu's picture of the list: the first agents (else a sample) as `g` and `space` lay them out
   const preview = (g: Grouping, more: Record<string, string>) => {
     const real = running.slice(0, 3).map((x) => {
@@ -1036,10 +1070,11 @@ export function TermCards(
     );
   };
   const [launchError, setLaunchError] = useState("");
-  const launch = async (opts: Parameters<typeof openTerminal>[0]) => {
+  const launch = async (opts: Parameters<typeof openTerminal>[0], opened?: (info: TermInfo) => void) => {
     setLaunchError("");
     try {
       const info = await openTerminal(opts, null, win);
+      opened?.(info);
       onSelectTerm(info.id, info.title);
       return info;
     } catch (error) {
@@ -1108,8 +1143,8 @@ export function TermCards(
   };
 
   return (
-    <div ref={nav} aria-label="Running agents" className="flex flex-col gap-3">
-      <div className="-mb-1 flex flex-row items-center px-2">
+    <div ref={nav} aria-label="Running agents" className="flex min-h-0 flex-1 flex-col gap-2">
+      <div className="flex shrink-0 flex-row items-center px-2">
         <button
           type="button"
           onClick={onSelectAll}
@@ -1120,14 +1155,6 @@ export function TermCards(
         >
           <TerminalIcon size={12} />
           AGENTS
-          {agents > 0 && <span>· {agents}</span>}
-          {asking.length > 0 && (
-            // the dot, not "needs you", so the header fits the 240px sidebar beside the left-over count
-            <span className="flex flex-row items-center gap-1 tracking-normal text-wait" title={`${asking.length} need${asking.length === 1 ? "s" : ""} you`}>
-              · <PresenceDot state="waiting" size="md" />
-              {asking.length}
-            </span>
-          )}
         </button>
         {menu === "agents-header" && (
           <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
@@ -1200,10 +1227,11 @@ export function TermCards(
           {launchError} ✕
         </button>
       )}
+      <AgentList items={choices}>
       {popped.has(ALL_AGENTS) && (
         <PoppedLink n={windowed(ALL_AGENTS)} onShow={() => showGroupPopout(ALL_AGENTS)} title="show the window holding the agents" />
       )}
-      {agents === 0 && !popped.has(ALL_AGENTS) && (
+      {choices.length === 0 && !popped.has(ALL_AGENTS) && (
         <span className="px-2 text-[11.5px] leading-snug text-ink-muted">
           No agent running. Start one with + above (Ctrl+T), or resume one below.
         </span>
@@ -1269,8 +1297,8 @@ export function TermCards(
                   </span>
                 )}
                 {xs.some(isWaiting) && (
-                  <span className={`${byStoryGroup && story && project ? "" : "ml-auto "}shrink-0 whitespace-nowrap tracking-normal tabular-nums text-wait`} title="agents waiting on you">
-                    {xs.filter(isWaiting).length} waiting
+                  <span className={`${byStoryGroup && story && project ? "" : "ml-auto "}flex shrink-0 flex-row items-center gap-1 tracking-normal tabular-nums text-wait`} title="agents waiting on you">
+                    <PresenceDot state="waiting" />{xs.filter(isWaiting).length}
                   </span>
                 )}
                 <span className={`${xs.some(isWaiting) || (byStoryGroup && story && project) ? "" : "ml-auto "}pr-1 tracking-normal tabular-nums text-ink-faint`}>
@@ -1449,6 +1477,7 @@ export function TermCards(
           <RecentList board={board} selected={recent} history={history} onSelect={onSelectRecent} onHistory={onSelectHistory} />
         </>
       )}
+      </AgentList>
       {linkFor && (
         <LinkCardDialog
           board={board}
@@ -1467,8 +1496,6 @@ export function TermCards(
   );
 }
 
-// an agent view run as a shell of the list: its folder, project and repo come from its cwd
-const isRun = (term: string) => term.startsWith(RUN);
 const runInfo = (r: RunSummary): TermInfo => ({ id: `${RUN}${r.id}`, title: r.cwd.split("/").pop() || r.cwd, cwd: r.cwd, card: null, project: null, exited: false });
 
 // the shell each fork was attached in from here, by job
@@ -1731,31 +1758,36 @@ const FoldMark = ({ folded }: { folded: boolean }) => (
   </span>
 );
 
-// under an agent's name: its model and state, how long, then what it does (or asks) on a second line;
-// `l` is its card's presence from the hooks, `x` what Trame reads from the process itself
-function AgentLine({ l, x, fu = [], repo }: { l?: Live; x?: TermSession; fu?: FollowUp[]; repo?: string | null }) {
+function AgentLine({ l, x, name, fu = [], repo, unseen = false, tail }: {
+  l?: Live; x?: TermSession; name?: string; fu?: FollowUp[]; repo?: string | null; unseen?: boolean; tail: React.ReactNode;
+}) {
   if (!l && !x) return null;
-  const waiting = l?.state === "waiting" || !!x?.waiting;
-  const working = !waiting && (l?.state === "working" || !!x?.busy);
-  const done = !waiting && !working && !!x?.done;
-  const detail = waiting ? l?.a.question ?? x?.waiting ?? "waiting for input" : working ? l?.a.step : undefined;
+  const { state, detail } = activity(x, l, unseen);
   const model = shortModel(l?.a.model ?? x?.model);
+  const waiting = state === "waiting";
   return (
-    <span className="flex w-full flex-col pl-[15px] pt-0.5 text-[11px]">
-      <span className="flex w-full flex-row items-center gap-1.5 text-ink-faint">
-        <AccountDot dir={x?.account}><AgentIcon a={l?.a ?? { harness: x!.agent, icon: null }} /></AccountDot>
-        <span className="flex min-w-0 flex-1 flex-row items-center overflow-hidden whitespace-nowrap" title={l?.a.model ?? undefined}>
+    <>
+      <AgentHeading title={x ? sessionLabel(x) : l?.a.name ?? name ?? l!.a.session_title}
+        harness={l?.a.harness ?? x!.agent} icon={l?.a.icon} account={x?.account}
+        hint={x ? `${x.agent} · ${x.id}` : name} tail={tail} />
+      {detail && (
+        <span className={`w-full pl-5 text-[11.5px] ${waiting ? "line-clamp-2 text-wait" : "truncate text-ink-soft"}`} title={detail}>
+          {detail}
+        </span>
+      )}
+      <span className="flex w-full flex-row items-center gap-1.5 pl-5 pt-0.5 text-[11px] text-ink-muted">
+        <span className="flex min-w-0 flex-1 flex-row items-center gap-1 overflow-hidden whitespace-nowrap" title={l?.a.model ?? x?.model ?? undefined}>
           {/* the state stays whole: the folder and model give way first */}
-          {(repo || model) && <span className="min-w-0 shrink truncate">{[repo, model].filter(Boolean).join(" · ") + " ·"}</span>}
-          <span className={`flex shrink-0 flex-row items-center ${repo || model ? "ml-1" : ""}`}>
-          {waiting
-            ? <span className="text-wait">needs you</span>
+          <span className="flex shrink-0 flex-row items-center">
+          {state === "failed" ? <span className="text-blocked">failed</span>
+            : waiting ? <span className="text-wait">needs you</span>
+            : state === "finished" ? <span className="text-copper">new reply</span>
             : x?.asleep && !fu.length
             ? asleepLabel(x)
-            : working
-            ? "working"
-            : done
-            ? "done"
+            : state === "working"
+            ? <span className="flex flex-row items-center gap-1 text-live"><PresenceDot state="working" />working</span>
+            : state === "done"
+            ? <span className="text-live">✓ done</span>
             : x && fu.length
             ? (
               <span
@@ -1771,21 +1803,15 @@ function AgentLine({ l, x, fu = [], repo }: { l?: Live; x?: TermSession; fu?: Fo
             )
             : "idle"}
           </span>
+          {(model || repo) && <span className="min-w-0 truncate">· {[repo, model].filter(Boolean).join(" · ")}</span>}
         </span>
         <span className="shrink-0 font-mono text-[10px] tabular-nums">
           {l ? <Elapsed since={l.a.since} state={l.state} /> : x && seen(x) > 0 && <TermAge since={seen(x)} />}
         </span>
       </span>
-      {detail && (
-        <span className={`truncate pl-5 ${waiting ? "text-ink-soft" : "text-ink-faint"}`} title={detail}>
-          {detail}
-        </span>
-      )}
-    </span>
+    </>
   );
 }
-
-export const shortModel = (m?: string | null) => (m ? m.match(/opus|sonnet|haiku|fable/i)?.[0].toLowerCase() ?? m.replace(/^claude-/, "") : null);
 
 // how long ago, coarse: 4m, 2h, 3d
 export const age = (since: number) => {

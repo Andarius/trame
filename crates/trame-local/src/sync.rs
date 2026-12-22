@@ -220,6 +220,8 @@ impl Sync {
             (pulled, deferred) = self
                 .db(move |db| {
                     let mut deferred = deferred;
+                    // for this connection: the cursor's commit below flushes every row to disk at once
+                    db.query("set synchronous_commit = off", &[])?;
                     let n = apply_changes(db, changes, &mut deferred)?;
                     Ok((pulled + n, deferred))
                 })

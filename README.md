@@ -12,6 +12,8 @@ is optional.
 
 - **Agents**: every running agent in one sidebar, grouped by project, with what each is doing, which one is *waiting
   on you*, its forks, subagents and follow-ups. Tabs, split panes, pop-out windows.
+  **Inbox** gathers requests, failed runs and unread replies; **Ctrl/⌘+Shift+K** finds any agent, folded groups
+  included. In a conversation, click a command or filename in a reply to see its recorded result or edit.
 - **Board**: sessions as cards in status columns × swimlanes (project, story); the columns are yours to define.
   `/trame-track` from any agent session files or updates its card.
 - **Pages**: Markdown pages with todos, inline comment threads agents answer, decision blocks an agent asks you to
@@ -87,13 +89,13 @@ it — no checkout needed:
 
 ```bash
 tramecli setup                   # interactive target picker
-tramecli setup --claude --codex  # non-interactive; also --skills-dir ~/.gemini/skills
+tramecli setup --claude --codex --gemini  # non-interactive; --codex also covers Pi and Vibe
 ```
 
 From a dev checkout, `just setup` compiles a fresh binary and runs its setup —
 flags pass through, and any agent CLI that reads an Agent Skills directory works:
 ```bash
-just setup --claude --codex --skills-dir ~/.gemini/skills
+just setup --claude --codex --gemini
 ```
 
 In Codex, use `$trame-track`, `$trame-track paused "note"`, or `$trame-track list`

@@ -4,6 +4,7 @@ use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{Mutex, PoisonError},
 };
 
 /// The most a move carries besides the conversation.
@@ -261,11 +262,15 @@ pub(super) fn unpack(
     made
 }
 
-fn worktree(repo: &Path, work: &str, branch: &str) -> Result<Unpacked> {
+/// One worktree is made at a time: two of one repo must not settle on the same names.
+static MAKING: Mutex<()> = Mutex::new(());
+
+/// A new worktree beside `repo`, on a new branch named after `branch`, at the commit `at`.
+fn add(repo: &Path, branch: &str, at: &str) -> Result<Unpacked> {
     text(repo, &["check-ref-format", "--branch", branch])
-        .map_err(|_| "the package names an invalid branch".to_owned())?;
+        .map_err(|_| format!("{branch} is not a valid branch name"))?;
+    let _making = MAKING.lock().unwrap_or_else(PoisonError::into_inner);
     let (branch, path) = free(repo, branch)?;
-    let head = format!("{work}^");
     let shown = path.to_string_lossy();
     text(
         repo,
@@ -277,22 +282,55 @@ fn worktree(repo: &Path, work: &str, branch: &str) -> Result<Unpacked> {
             "-b",
             &branch,
             &shown,
-            &head,
+            at,
         ],
     )?;
-    let made = Unpacked {
-        path: path.clone(),
+    Ok(Unpacked {
+        path,
         branch,
         repo: repo.to_owned(),
-    };
+    })
+}
+
+/// A worktree for an agent started in `cwd`, at the commit checked out there; and `cwd`'s place in it.
+pub(super) fn fresh(cwd: &Path, branch: &str) -> Result<(Unpacked, PathBuf)> {
+    let line = |args: &[&str]| text(cwd, args).map(|t| t.trim().to_owned());
+    let top = line(&["rev-parse", "--show-toplevel"])
+        .map_err(|_| "that folder is not in a git repo: its agents can only share it".to_owned())?;
+    let head = line(&["rev-parse", "--verify", "-q", "HEAD"])
+        .map_err(|_| "that repo has no commit yet: its agents can only share it".to_owned())?;
+    let common = line(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    // beside the main checkout, also when `cwd` is in one of its worktrees
+    let main = Path::new(&common)
+        .parent()
+        .filter(|_| common.ends_with("/.git"))
+        .unwrap_or(Path::new(&top));
+    let made = add(main, branch, &head)?;
+    // the folder may be a link in that commit: never out of the worktree
+    let real = made
+        .path
+        .canonicalize()
+        .unwrap_or_else(|_| made.path.clone());
+    let at = cwd
+        .strip_prefix(&top)
+        .ok()
+        .and_then(|sub| real.join(sub).canonicalize().ok())
+        .filter(|at| at.is_dir() && at.starts_with(&real))
+        .unwrap_or(real);
+    Ok((made, at))
+}
+
+fn worktree(repo: &Path, work: &str, branch: &str) -> Result<Unpacked> {
+    let made = add(repo, branch, &format!("{work}^"))?;
+    let path = &made.path;
     // the files of the work commit, then the index it left with: all of it is uncommitted again
-    let filled = text(&path, &["read-tree", "-u", "-m", "HEAD", work])
-        .and_then(|_| text(&path, &["read-tree", &format!("{work}^2")]));
+    let filled = text(path, &["read-tree", "-u", "-m", "HEAD", work])
+        .and_then(|_| text(path, &["read-tree", &format!("{work}^2")]));
     if let Err(e) = filled {
         made.discard();
         return Err(e);
     }
-    let _ = text(&path, &["update-index", "-q", "--refresh"]);
+    let _ = text(path, &["update-index", "-q", "--refresh"]);
     Ok(made)
 }
 
@@ -493,5 +531,45 @@ mod tests {
             assert!(unpack(&r.there, bytes, None, &r.tmp.join("b")).is_err());
         }
         assert_eq!(run(&r.there, &["worktree", "list"]).lines().count(), 1);
+    }
+
+    #[test]
+    fn an_agent_gets_a_worktree_of_its_own_in_the_same_subfolder() {
+        let r = repos();
+        let here = &r.here;
+        fs::create_dir(here.join("api")).unwrap();
+        fs::write(here.join("api/main"), "1\n").unwrap();
+        run(here, &["add", "api"]);
+        run(here, &["commit", "-q", "-m", "api"]);
+        fs::write(here.join("kept"), "changed\n").unwrap();
+        let (first, at) = fresh(&here.join("api"), "agents/fix").unwrap();
+        // named apart, beside the main checkout even when asked from a worktree
+        let (second, whole) = fresh(&first.path, "agents/fix").unwrap();
+        assert_eq!(at, first.path.join("api"));
+        assert_eq!(whole.as_os_str(), second.path.as_os_str());
+        // `api` is a folder here, and a link out of the repo in the commit
+        fs::remove_dir_all(here.join("api")).unwrap();
+        std::os::unix::fs::symlink(&r.tmp, here.join("api")).unwrap();
+        run(here, &["add", "-A"]);
+        run(here, &["commit", "-q", "-m", "link"]);
+        fs::remove_file(here.join("api")).unwrap();
+        fs::create_dir(here.join("api")).unwrap();
+        let (third, inside) = fresh(&here.join("api"), "agents/fix").unwrap();
+        assert_eq!(inside, third.path);
+        assert_eq!(
+            [&first.branch, &second.branch],
+            ["agents/fix", "agents/fix-2"]
+        );
+        assert_eq!(first.path.parent(), here.parent());
+        assert_eq!(second.path.parent(), here.parent());
+        assert_eq!(
+            fs::read_to_string(first.path.join("kept")).unwrap(),
+            "1\n",
+            "the folder's own changes stay there"
+        );
+        second.discard();
+        assert!(!second.path.exists());
+        assert!(fresh(&r.tmp, "agents/fix").is_err());
+        assert!(fresh(here, "--detach").is_err());
     }
 }

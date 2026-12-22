@@ -87,6 +87,7 @@ export function Rail({
   late,
   dueOpen,
   onToggleDue,
+  onPopOutBots,
   plugins,
 }: {
   view: string;
@@ -102,6 +103,7 @@ export function Rail({
   late: boolean;
   dueOpen: boolean;
   onToggleDue: () => void;
+  onPopOutBots: () => void;
   plugins: PluginManifest[];
 }) {
   useKeymap(); // hints follow a remap
@@ -161,10 +163,11 @@ export function Rail({
       </RailButton>
       <RailButton
         label="Bots"
-        hint={botsAsking ? `${botsAsking} need${botsAsking > 1 ? "" : "s"} you` : botsWorking ? `${botsWorking} working` : undefined}
+        hint={botsAsking ? `${botsAsking} need${botsAsking > 1 ? "" : "s"} you` : botsWorking ? `${botsWorking} working` : "drag out: a window for the bots"}
         id="bots-toggle"
         active={view === "bots"}
         onClick={() => onRoute("bots")}
+        onDragOut={onPopOutBots}
         badge={
           botsAsking
             ? badge(botsAsking, "bg-wait text-black")

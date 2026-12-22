@@ -111,7 +111,7 @@ def main() -> None:
                 )
             elif prompt == [{"type": "text", "text": "hold"}]:
                 prompt_permission(32)
-            elif len(prompt) == 1 and prompt[0].get("type") == "text" and prompt[0].get("text", "").startswith("Message from "):
+            elif len(prompt) == 1 and prompt[0].get("type") == "text" and prompt[0].get("text", "").startswith(("Message from ", "You are agent ")):
                 update("agent_message_chunk", content={"type": "text", "text": f"echo: {prompt[0]['text']}"})
                 send(id=prompt_id, result={"stopReason": "end_turn"})
             else:

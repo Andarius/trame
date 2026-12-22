@@ -23,7 +23,7 @@ Commands:
   archive    fold a page, user story or agent session away (--restore brings it back)
   move       reparent a page under another page (or --top)
   open       show a page or card in the desktop app (or its trame:// link)
-  agent      list or message the agent-view runs (hooks, run to run)
+  agent      list or message the agent-view runs; start agents on another machine
   bot        list, export/import bots; give one its own Slack app
   config     export or import portable Trame config (settings, rules, bots; no secrets)
   setup      install the agent skills embedded in this binary

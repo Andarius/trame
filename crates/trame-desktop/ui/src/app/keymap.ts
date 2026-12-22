@@ -9,6 +9,7 @@ export const ACTIONS: readonly KeyAction[] = [
   { id: "app.find", label: "Find anything", group: "App", keys: ["Mod+P"] },
   { id: "app.findTerminal", label: "Find a terminal", group: "App", keys: ["Mod+Shift+P"] },
   { id: "page.find", label: "Find in the page", group: "App", keys: ["Mod+F"] },
+  { id: "term.findAgent", label: "Find an agent in the sidebar", group: "Terminals", keys: ["Mod+Shift+K"] },
   { id: "app.sidebar", label: "Hide or show the sidebar", group: "App", keys: ["Mod+\\"] },
   { id: "app.details", label: "Hide or show the side panel", group: "App", keys: ["Mod+]", "Mod+Shift+\\"] },
   { id: "app.agents", label: "Show the terminals", group: "App", keys: ["Ctrl+`"] },
@@ -42,9 +43,9 @@ export const ACTIONS: readonly KeyAction[] = [
     group: "Terminals",
     keys: ["Shift+ArrowRight", "Ctrl+Shift+ArrowRight", "Ctrl+PageDown"],
   },
-  { id: "term.fontUp", label: "Bigger terminal font", group: "Terminals", keys: ["Mod+=", "Mod++"] },
-  { id: "term.fontDown", label: "Smaller terminal font", group: "Terminals", keys: ["Mod+-"] },
-  { id: "term.fontReset", label: "Reset the terminal font", group: "Terminals", keys: ["Mod+0"] },
+  { id: "term.fontUp", label: "Bigger terminal font in this window", group: "Terminals", keys: ["Mod+=", "Mod++"] },
+  { id: "term.fontDown", label: "Smaller terminal font in this window", group: "Terminals", keys: ["Mod+-"] },
+  { id: "term.fontReset", label: "Reset this window's terminal font", group: "Terminals", keys: ["Mod+0"] },
 ];
 
 const MODS = ["Ctrl", "Alt", "Shift", "Meta"] as const;

@@ -284,12 +284,14 @@ The app's routes need the terminal token (`x-trame-term`):
 | Route | Answer |
 |---|---|
 | `GET /api/remote/<machine>` | `{ agents: [{ provider, label, account, refused }], folders: [{ path, remote, main? }], sandboxed }`; `main` is set on a worktree |
-| `POST /api/remote/<machine>/runs` `{ cmdId, cwd, provider?, mode?, model?, effort?, account? }` | the run, as `POST /api/agent/runs` returns it |
+| `POST /api/remote/<machine>/runs` `{ cmdId, cwd, provider?, mode?, model?, effort?, account?, text?, worktree? }` | the run, as `POST /api/agent/runs` returns it, plus `branch`. `text` is its first prompt; `worktree` names a branch to make for it, in a new worktree beside the checkout |
+| `GET /api/remote/<machine>/runs/<id>` | the run, plus `answer` (to the last prompt), `failed` (why that turn failed, else null), `waiting` (on an approval) and `queued` (messages); allowed from Watch up |
+| `POST /api/remote/<machine>/runs/<id>/inbox` `{ cmdId, text }` | `{ queued }`; the message starts a turn once the agent is free |
 
 A refusal is a `502` with `{ error }`. Both travel as one call over the hub sockets:
 
 ```text
-caller→S→target  { type: "rpc.req", reqId, to, cmdId, op, params }   // op: machine.info, run.start, move.offer, run.adopt; S adds "from"
+caller→S→target  { type: "rpc.req", reqId, to, cmdId, op, params }   // op: machine.info, run.start, run.read, run.say, move.offer, run.adopt; S adds "from"
 target→S→caller  { type: "rpc.res", reqId, result }                  // or error
 ```
 
@@ -302,8 +304,16 @@ target→S→caller  { type: "rpc.res", reqId, result }                  // or e
   mode that approves everything is refused, and Gemini's `skip` launch mode becomes `auto`.
 - `remoteSandbox: true` runs these agents in the bots' sandbox instead (Linux, Claude and Codex): the folder is
   read-only for them. A machine that can't sandbox refuses the start.
+- At most 30 agents started by other machines run on a machine at a time.
+- A `run.start` with a `text` answers once the agent takes prompts, which can be after the app gave up on the call:
+  send it again with the same `cmdId`. An agent that never gets ready is an error and leaves no worktree.
+- `run.say` reaches only the agents started from another machine, and none in a mode that approves everything.
+- `prompts: true` in `machine.info` says that machine knows `text` and `worktree`; an older one ignores them.
 - The target keeps the result of a `cmdId` for 5 minutes: a retry returns the first run. A failed start is not
   kept, so a retry tries again.
+
+Agents use the same routes through `tramecli agent machines`, `start`, `read` and `send` (`tramecli agent --help`),
+so one can be asked to "spawn 10 agents on `<machine>` to do X", whichever agent it is and whichever it starts.
 
 ### Continuing a run on another machine
 

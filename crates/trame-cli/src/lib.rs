@@ -29,6 +29,7 @@ pub mod query;
 pub mod refs;
 pub mod rules;
 pub mod setup;
+mod spawn;
 pub mod target;
 pub mod track;
 pub mod watch;

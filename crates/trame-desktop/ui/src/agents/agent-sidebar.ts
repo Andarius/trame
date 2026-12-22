@@ -8,26 +8,10 @@ import { parseMarkdown, type MarkdownBlock } from "../md/md-blocks.ts";
 import { stripMarks } from "../page/todo-marks.ts";
 import type { TermSession } from "../term/attention";
 import { finalReply, type Turn } from "./agent-history.ts";
-import type { RunSummary } from "./agent-run-state";
 
 export type RunSidebar = TermSession & {
   conversation: { runId: string; cwd: string; links: string[]; draft?: (item: string) => void; changes: ReactNode };
 };
-
-export const RUN = "run:";
-export const runSession = (r: Omit<RunSummary, "epoch">): TermSession => ({
-  term: `${RUN}${r.id}`,
-  agent: r.provider ?? "claude",
-  id: r.sessionId || r.id,
-  name: r.cwd.split("/").pop() || r.cwd,
-  named: false,
-  busy: r.status === "busy" || r.status === "interrupting" || r.status === "starting",
-  waiting: r.status === "failed" ? "failed" : null,
-  started_at: null,
-  updated_at: null,
-  done: false,
-  account: r.account ?? undefined,
-});
 
 export function cardTasks(content: PageDetail["content"]) {
   const tasks = { open: new Set<string>(), done: new Set<string>() };

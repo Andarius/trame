@@ -4,7 +4,7 @@ use crate::{
     target::{data_file, resolve_target},
 };
 use anyhow::{Context, Result, bail};
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -562,7 +562,7 @@ async fn send(args: &[String]) -> Result<()> {
         }
     }
     let values = connectors::load_values();
-    let now = Local::now().naive_local();
+    let now = due::now()?;
     let today = now.date();
     let client = connectors::client()?;
     let mut failed = Vec::new();
@@ -697,7 +697,7 @@ fn schedule_cmd(args: &[String]) -> Result<()> {
     let name = args.get(1).cloned();
     match action {
         "list" => {
-            let now = Local::now().naive_local();
+            let now = due::now()?;
             let values = connectors::load_values();
             let set_up: Vec<String> = connectors::configured(&values)
                 .iter()

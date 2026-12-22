@@ -24,6 +24,7 @@ pub(crate) mod bots;
 pub mod claude;
 pub mod codex;
 pub(crate) mod connector;
+pub(crate) mod funnel;
 pub(crate) mod pi;
 pub mod relay;
 pub mod run;
@@ -697,7 +698,7 @@ async fn start(native: &Native, body: &Value) -> Response {
     started(&start_run(&native.sync, provider, cwd, resume, launch, Asked::Here).await)
 }
 
-/// How long a moved conversation may take to load.
+/// How long an agent may take to get ready, with a moved conversation to load too.
 const ADOPT_LIMIT: Duration = Duration::from_mins(1);
 
 fn started(run: &std::io::Result<Arc<Run>>) -> Response {
@@ -764,6 +765,9 @@ enum Asked<'a> {
 }
 
 /// Starts the agent the machine `from` asked for in `cwd`, a folder `remote` already vetted.
+/// The most agents other machines may have running here: agents can start agents.
+const STARTED: usize = 30;
+
 pub(crate) async fn start_for(
     sync: &crate::sync::Sync,
     from: &str,
@@ -777,6 +781,12 @@ pub(crate) async fn start_for(
     let (provider, resume, launch) = requested(body)?;
     if resume.is_some() {
         return Err("a past conversation is resumed on its own machine".to_owned());
+    }
+    let theirs = |r: &&Arc<Run>| r.running() && r.started_from().is_some();
+    if runs().lock().unwrap().values().filter(theirs).count() >= STARTED {
+        return Err(format!(
+            "{STARTED} agents started from other machines already run on that machine: stop some first"
+        ));
     }
     let sandbox = sandboxed.then(|| sandbox::Sandbox {
         root: sync.root.clone(),
@@ -838,12 +848,7 @@ pub(crate) async fn adopt(
     .map_err(|e| format!("could not start the agent: {e}"))?;
     run.set_handoff(Some(handoff));
     run.set_note(note);
-    if let Err(error) = run.started(ADOPT_LIMIT).await {
-        run.stop_and_wait(Duration::from_secs(6)).await;
-        runs().lock().unwrap().remove(&run.id);
-        save();
-        return Err(format!("{} could not go on: {error}", provider.label()));
-    }
+    let run = ready(run).await?;
     // the run this conversation had here before it moved away, if it came back
     runs().lock().unwrap().retain(|id, r| {
         *id == run.id
@@ -852,6 +857,17 @@ pub(crate) async fn adopt(
     });
     save();
     Ok(run)
+}
+
+/// `run` once it takes prompts; one whose agent fails first is forgotten.
+pub(crate) async fn ready(run: Arc<Run>) -> Result<Arc<Run>, String> {
+    let Err(error) = run.started(ADOPT_LIMIT).await else {
+        return Ok(run);
+    };
+    run.stop_and_wait(Duration::from_secs(6)).await;
+    runs().lock().unwrap().remove(&run.id);
+    save();
+    Err(format!("{} did not start: {error}", run.provider.label()))
 }
 
 /// Records the runs' states now, as a move must survive a restart of Trame.
@@ -1206,6 +1222,7 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
                     }
                     save();
                     slack::own::reconcile().await;
+                    funnel::wake();
                     json_response(200, json!({"ok":true}))
                 }
                 Ok(false) => no_bot(),
@@ -1374,6 +1391,7 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
                     if let Some(relay_id) = wh.hub_relay_id.as_deref() {
                         let _ = webhook::revoke_hub_relay(native, relay_id).await;
                     }
+                    funnel::wake();
                     json_response(200, json!({"ok":true}))
                 }
                 Ok(None) => json_response(404, json!({"error":"no such webhook"})),
@@ -1441,6 +1459,22 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
             .await
             {
                 Ok(Some(wh)) => json_response(200, wh.summary(port)),
+                Ok(None) => json_response(404, json!({"error":"no such webhook"})),
+                Err(_) => db_failed(),
+            }
+        }
+        (&(Method::POST | Method::DELETE), [id, "webhooks", wid, "funnel"]) => {
+            let (bid, wid, on) = ((*id).to_owned(), (*wid).to_owned(), *method == Method::POST);
+            let port = native.port;
+            match with_db(native, move |db| webhook::set_funnel(db, &bid, &wid, on)).await {
+                Ok(Some(wh)) => {
+                    if on {
+                        funnel::opened().await;
+                    } else {
+                        funnel::wake();
+                    }
+                    json_response(200, wh.summary(port))
+                }
                 Ok(None) => json_response(404, json!({"error":"no such webhook"})),
                 Err(_) => db_failed(),
             }
@@ -1609,14 +1643,36 @@ fn bot_counts(id: &str) -> bots::Load {
     }
 }
 
-/// The runs of bot `id` still running, against its cap.
-fn bot_live(id: &str) -> usize {
-    runs()
-        .lock()
-        .unwrap()
-        .values()
+fn bot_live(id: &str) -> Vec<Arc<Run>> {
+    let runs = runs().lock().unwrap();
+    runs.values()
         .filter(|r| r.running() && r.bot().as_deref() == Some(id))
-        .count()
+        .cloned()
+        .collect()
+}
+
+/// Whether bot `id` may start a run under `cap`: it has fewer, or a spare one to stop for it.
+fn bot_room(id: &str, cap: usize) -> bool {
+    let live = bot_live(id);
+    live.len() < cap || live.iter().any(|r| r.spare_since().is_some())
+}
+
+/// Stop bot `id`'s longest-idle spare runs until `cap` are left; false if too many are in use.
+fn bot_trim(id: &str, cap: usize) -> bool {
+    loop {
+        let live = bot_live(id);
+        if live.len() <= cap {
+            return true;
+        }
+        let spare = live
+            .iter()
+            .filter_map(|r| Some((r.spare_since()?, r)))
+            .min_by_key(|(since, _)| *since);
+        let Some((_, run)) = spare else {
+            return false;
+        };
+        run.stop_if_spare();
+    }
 }
 
 /// This device's Agent View runs, for the other devices.

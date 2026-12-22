@@ -286,14 +286,18 @@ fn pull_since(
     access: &Access,
 ) -> Result<(Vec<Value>, i64, bool)> {
     // coalesce repeats within the window to the latest rev per row
-    let log = db.query(
+    let mut log = db.query(
         "select entity, row_id, max(rev)::bigint as rev
            from change_log where rev > $1
           group by entity, row_id
           order by max(rev)
           limit $2",
-        &[json!(cursor), json!(limit)],
+        // one more than asked tells whether there is a next page: a client refuses an empty one
+        &[json!(cursor), json!(limit + 1)],
     )?;
+    let asked = usize::try_from(limit)?;
+    let more = log.len() > asked;
+    log.truncate(asked);
     let Some(last) = log.last() else {
         return Ok((Vec::new(), cursor, false));
     };
@@ -389,7 +393,7 @@ fn pull_since(
     }
     // referenced tables first: a replica's FKs reject a child whose parent comes later
     changes.sort_by_key(|c| order(c["entity"].as_str().unwrap_or("")));
-    Ok((changes, next, i64::try_from(log.len()).ok() == Some(limit)))
+    Ok((changes, next, more))
 }
 
 /// One `/sync` exchange: push the caller's mutations, then pull from its cursor.
@@ -456,6 +460,47 @@ mod tests {
             .collect();
         ids.sort();
         ids
+    }
+
+    #[test]
+    fn a_pull_ends_with_its_last_page() {
+        let t = TestPg::new();
+        let mut client = t.client();
+        let token = auth::mint(&mut client, "api-test", Some(MEMBER)).unwrap();
+        let (api, _) = t.routers();
+        let pages: Vec<_> = (1..=4)
+            .map(|n| {
+                let id = format!("00000000-0000-4000-8000-0000000000b{n}");
+                page(&id, "Page", "2026-07-01T00:00:00Z", MEMBER, &json!({}))
+            })
+            .collect();
+        let start = sync(&t, &api, &token, &json!({"cursor": null, "mutations": []}));
+        let start = &start["nextCursor"];
+        sync(
+            &t,
+            &api,
+            &token,
+            &json!({"cursor": start, "mutations": pages}),
+        );
+        // 4 rows: exact multiples of 1, 2 and 4 must not promise an empty page
+        for limit in 1..=5 {
+            let (mut cursor, mut seen) = (start.clone(), Vec::new());
+            loop {
+                let body = json!({"cursor": cursor, "mutations": [], "limit": limit});
+                let reply = sync(&t, &api, &token, &body);
+                let got = ids(&reply, "pages");
+                assert!(!got.is_empty(), "limit {limit}: an empty page");
+                seen.extend(got);
+                cursor = reply["nextCursor"].clone();
+                if reply["hasMore"] != true {
+                    break;
+                }
+            }
+            seen.sort();
+            assert_eq!(seen.len(), 4, "limit {limit}: {seen:?}");
+            seen.dedup();
+            assert_eq!(seen.len(), 4, "limit {limit}: a row came twice");
+        }
     }
 
     #[test]

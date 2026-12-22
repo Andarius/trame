@@ -159,11 +159,17 @@ def run(app: subprocess.Popen[bytes], log: Path, port_file: Path, home: Path, re
         type_text("write")
         driver.key("Return")
         driver.wait(lambda: "agent-allow" in driver.rects(), "the permission card")
+        driver.click("agents-inbox")
+        entry = f"agent-result-run:{run_id}"
+        driver.center(entry)
+        driver.click("agent-review")
         save("agent-permission", "agent-allow")
         ref("agent-permission", {"query": f"view=terminals&term=agent:{run_id}", "ready": "wants to use", "storage": storage})
         take_over()
         driver.click("agent-allow")
         driver.wait(lambda: "agent-allow" not in driver.rects(), "the permission answered")
+        driver.wait(lambda: entry not in driver.rects(), "the resolved permission leaves Inbox")
+        driver.click("agents-all")
 
         driver.click("agent-composer")
         type_text("ask")

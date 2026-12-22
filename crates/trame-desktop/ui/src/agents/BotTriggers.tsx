@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { ChevronDown, ChevronRight, Clock, Copy, Globe, Play, Plus, RefreshCw, Trash2, Webhook } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
+import { openInBrowser } from "../api";
+import Icon from "../components/lucide";
 import { appConfirm } from "../term/controls";
 import { ForgeMark } from "../term/LinkPreview";
 import {
@@ -21,6 +23,7 @@ import {
   enableBotWebhookHub,
   fetchBotWebhookRelay,
   runBotSchedule,
+  setBotWebhookFunnel,
   updateBotSchedule,
   updateBotWebhook,
   usePoll,
@@ -45,6 +48,46 @@ function ProviderIcon({ provider, size = 12 }: { provider: WebhookProvider; size
   if (provider === "github") return <ForgeMark url="https://github.com" size={size} />;
   if (provider === "gitlab") return <ForgeMark url="https://gitlab.com" size={size} />;
   return <Webhook size={size} className="shrink-0 text-copper" />;
+}
+
+// Tailscale's mark: three by three dots, the T of them solid
+const TAILSCALE: [string, Record<string, string | number>][] = [4, 12, 20].flatMap((cy) =>
+  [4, 12, 20].map((cx): [string, Record<string, string | number>] => [
+    "circle",
+    { cx, cy, r: 3, fill: "currentColor", stroke: "none", opacity: cy === 12 || (cy === 20 && cx === 12) ? 1 : 0.35 },
+  ])
+);
+const TailscaleMark = ({ size = 11 }: { size?: number }) => <Icon iconNode={TAILSCALE} size={size} className="shrink-0" />;
+
+const CHIP = "inline-flex flex-row items-center gap-1 rounded border px-1.5 py-px font-mono text-[10px]";
+const CHIP_TONE = {
+  ok: "border-live/35 bg-live/10 text-live",
+  bad: "border-blocked/40 bg-blocked/10 text-blocked",
+  off: "border-line bg-card text-ink-faint",
+};
+
+// one address a webhook can be called at, or why it has none
+function AddressRow(
+  { icon, label, url, error, children }: {
+    icon?: ReactNode;
+    label: string;
+    url: string | null;
+    error?: string | null;
+    children: ReactNode;
+  },
+) {
+  return (
+    <div className="flex flex-row items-center gap-2 rounded-md border border-line bg-panel px-2.5 py-1.5">
+      <span className={`flex w-[58px] shrink-0 flex-row items-center gap-1.5 text-[10.5px] ${error ? "text-blocked" : "text-ink-muted"}`}>
+        {icon}
+        {label}
+      </span>
+      {error
+        ? <span className="min-w-0 flex-1 text-[10.5px] text-blocked">{error}</span>
+        : <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-ink-soft" title={url ?? undefined}>{url ?? "opening…"}</span>}
+      {children}
+    </div>
+  );
 }
 
 const PROVIDER_OPTIONS: { value: WebhookProvider; label: React.ReactNode }[] = [
@@ -236,6 +279,19 @@ function WebhooksCard(
     }
   };
 
+  const setFunnel = async (wh: BotWebhook, on: boolean) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const { funnel } = await setBotWebhookFunnel(bot.id, wh.id, on);
+      if (!on) setNotice("Funnel turned off");
+      else if (funnel?.url) setNotice("Public through Tailscale Funnel while Trame runs");
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const remove = async (wh: BotWebhook) => {
     if (!(await appConfirm(`Delete webhook "${wh.name}"?`, "Delete"))) return;
     try {
@@ -273,7 +329,7 @@ function WebhooksCard(
     }
     : r?.configured
     ? { tone: "text-ink-faint", text: "hub ready", title: "Hub relay configured" }
-    : { tone: "text-ink-faint", text: "local only", title: "No sync hub configured" };
+    : { tone: "text-ink-faint", text: "no hub", title: "No sync hub configured" };
 
   return (
     <div className={CARD}>
@@ -334,12 +390,17 @@ function WebhooksCard(
 
         {webhooks.length === 0 && !adding && (
           <div className="rounded-lg border border-line-soft bg-well px-3 py-3 text-[11.5px] text-ink-muted">
-            No GitHub or GitLab webhooks yet. Add one to receive signed deliveries locally or through your public Trame hub.
+            No GitHub or GitLab webhooks yet. Add one to receive signed deliveries locally, through your public Trame hub or over Tailscale Funnel.
           </div>
         )}
 
         {webhooks.map((wh) => {
-          const shownUrl = wh.hubUrl ?? wh.localUrl;
+          const { funnel } = wh;
+          const copyUrl = (url: string) => (
+            <Button size="sm" onClick={() => copyText(url, "webhook URL")}>
+              <span className="flex flex-row items-center gap-1"><Copy size={11} />Copy URL</span>
+            </Button>
+          );
           return (
             <div key={wh.id} className="flex flex-col gap-2 rounded-lg border border-line-soft bg-well p-3">
               <div className="flex flex-row items-center justify-between gap-2">
@@ -349,14 +410,13 @@ function WebhooksCard(
                     {PROVIDER_LABEL[wh.provider]}
                   </span>
                   <span className="truncate font-mono text-[12px] font-semibold text-ink">{wh.name}</span>
-                  <span
-                    className={`inline-flex flex-row items-center gap-1 rounded border px-1.5 py-px font-mono text-[10px] ${
-                      wh.hubUrl ? "border-live/35 bg-live/10 text-live" : "border-line bg-card text-ink-faint"
-                    }`}
-                  >
-                    <Globe size={9} />
-                    {wh.hubUrl ? "hub public" : "local only"}
-                  </span>
+                  {wh.hubUrl && <span className={`${CHIP} ${CHIP_TONE.ok}`}><Globe size={9} />hub</span>}
+                  {funnel && (
+                    <span className={`${CHIP} ${CHIP_TONE[funnel.url ? "ok" : funnel.error ? "bad" : "off"]}`}>
+                      <TailscaleMark size={9} />funnel
+                    </span>
+                  )}
+                  {!wh.hubUrl && !funnel && <span className={`${CHIP} ${CHIP_TONE.off}`}>local only</span>}
                 </div>
                 <div className="flex shrink-0 flex-row items-center gap-1.5">
                   <Switch
@@ -370,14 +430,19 @@ function WebhooksCard(
                 </div>
               </div>
 
-              <div className="flex flex-row items-center justify-between gap-2 rounded-md border border-line bg-panel px-2.5 py-1.5">
-                <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-ink-soft" title={shownUrl}>
-                  {shownUrl}
-                </span>
-                <Button size="sm" onClick={() => copyText(shownUrl, "webhook URL")}>
-                  <span className="flex flex-row items-center gap-1"><Copy size={11} />Copy URL</span>
-                </Button>
-              </div>
+              {wh.hubUrl && <AddressRow icon={<Globe size={11} />} label="Hub" url={wh.hubUrl}>{copyUrl(wh.hubUrl)}</AddressRow>}
+              {funnel && (
+                <AddressRow icon={<TailscaleMark />} label="Funnel" url={funnel.url} error={funnel.error}>
+                  {funnel.url
+                    ? copyUrl(funnel.url)
+                    : funnel.allowUrl
+                    ? <Button size="sm" onClick={() => void openInBrowser(funnel.allowUrl!)}>Allow Funnel</Button>
+                    : funnel.error
+                    ? <Button size="sm" onClick={() => void setFunnel(wh, true)}>Retry</Button>
+                    : null}
+                </AddressRow>
+              )}
+              {!wh.hubUrl && !funnel && <AddressRow label="Local" url={wh.localUrl}>{copyUrl(wh.localUrl)}</AddressRow>}
 
               <div className="flex flex-row flex-wrap items-center gap-1.5">
                 {wh.events.length > 0 && <span className={PILL}>{wh.events.join(", ")}</span>}
@@ -394,12 +459,16 @@ function WebhooksCard(
                   <Button size="sm" variant="ghost" title="Rotate secret" onClick={() => void copySecret(wh, true)}>
                     <RefreshCw size={11} />
                   </Button>
-                  <Button size="sm" onClick={() => void toggleHub(wh)}>
-                    {wh.hubUrl ? "Disable hub URL" : "Enable public hub URL"}
+                  <Button size="sm" title="The hub keeps deliveries for up to 24 h while Trame is closed" onClick={() => void toggleHub(wh)}>
+                    <span className="flex flex-row items-center gap-1"><Globe size={11} />{wh.hubUrl ? "Turn off hub URL" : "Turn on hub URL"}</span>
+                  </Button>
+                  <Button id={`bot-webhook-funnel-${wh.id}`} size="sm" title="Tailscale Funnel calls this machine directly, only while Trame runs" onClick={() => void setFunnel(wh, !funnel)}>
+                    <span className="flex flex-row items-center gap-1"><TailscaleMark />{funnel ? "Turn off Funnel" : "Turn on Funnel"}</span>
                   </Button>
                 </div>
                 <button
                   type="button"
+                  id={`bot-webhook-log-${wh.id}`}
                   className="flex flex-row items-center gap-1 text-[10.5px] text-ink-muted hover:text-ink"
                   onClick={() => setExpanded((prev) => ({ ...prev, [wh.id]: !prev[wh.id] }))}
                 >
@@ -563,9 +632,11 @@ function SchedulesCard(
           </div>
         ))}
 
-        <div className="rounded-lg border border-live/25 bg-live/10 px-3 py-2 text-[11px] text-ink-soft">
-          <span className="font-semibold text-ink">Hub relay + offline catch-up: </span>
-          public webhook URLs queue deliveries on <span className="font-mono text-ink">trame-hub</span> for up to 24 h while offline and verify signatures locally against <span className="font-mono text-ink">secrets.json</span>.
+        <div className="flex flex-col gap-0.5 rounded-lg border border-live/25 bg-live/10 px-3 py-2 text-[11px] text-ink-soft">
+          <span className="font-semibold text-ink">Public webhook URLs</span>
+          <span>
+            The hub keeps deliveries for up to 24 h while Trame is closed. Tailscale Funnel calls this machine directly and keeps nothing for later. Signatures are checked on this machine.
+          </span>
         </div>
 
         {error && <ErrorNote>{error}</ErrorNote>}

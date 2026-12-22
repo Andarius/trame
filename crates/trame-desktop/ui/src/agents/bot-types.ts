@@ -31,13 +31,15 @@ export type BotWebhook = {
   localUrl: string;
   hubRelayId: string | null;
   hubUrl: string | null;
+  // null when it does not use Tailscale Funnel; neither `url` nor `error` while it opens
+  funnel: { url: string | null; error: string | null; allowUrl: string | null } | null;
   lastEventAt: string | null;
   lastStatus: string | null;
   lastError: string | null;
 };
 export type BotWebhookDelivery = {
   id: string;
-  via: "local" | "hub";
+  via: "local" | "hub" | "funnel";
   event: string;
   deliveryId: string | null;
   status: "started" | "ignored" | "pong" | "rejected" | "duplicate" | "disabled" | "error";
