@@ -42,9 +42,9 @@ export const ACTIONS: readonly KeyAction[] = [
     group: "Terminals",
     keys: ["Shift+ArrowRight", "Ctrl+Shift+ArrowRight", "Ctrl+PageDown"],
   },
-  { id: "term.fontUp", label: "Bigger terminal font", group: "Terminals", keys: ["Mod+=", "Mod++"] },
-  { id: "term.fontDown", label: "Smaller terminal font", group: "Terminals", keys: ["Mod+-"] },
-  { id: "term.fontReset", label: "Reset the terminal font", group: "Terminals", keys: ["Mod+0"] },
+  { id: "term.fontUp", label: "Bigger terminal font in this window", group: "Terminals", keys: ["Mod+=", "Mod++"] },
+  { id: "term.fontDown", label: "Smaller terminal font in this window", group: "Terminals", keys: ["Mod+-"] },
+  { id: "term.fontReset", label: "Reset this window's terminal font", group: "Terminals", keys: ["Mod+0"] },
 ];
 
 const MODS = ["Ctrl", "Alt", "Shift", "Meta"] as const;
