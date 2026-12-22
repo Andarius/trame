@@ -31,14 +31,14 @@ import { RestartAgy } from "./RestartAgy";
 import { RelayAwaiting, RelayPeers } from "./RelayLines";
 import { relayLinks } from "./relay-model";
 import { ownWorkers } from "./attention";
-import { type ForkRun, runsBySession, usePolledRuns } from "./children";
+import { type ForkRun, loadForks, runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
 import { FollowBar } from "./FollowBar";
 import { dismissHandoff, type Handoff, HandoffTo, handoffAgent, handoffTitle, useHandoffFrom, useHandoffs } from "./handoff";
 import { FOLD_OLDER, foldAfterMs, useFoldOlder } from "./fold-older";
 import { shellProject } from "./project-for";
 import { claudeEnv, forkCommand } from "./shell-quote";
-import { type Advice, ALL_AGENTS, closeTerminal, liveCwd, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, setTermProject, showGroupPopout, interruptTerminal, leaves, openTerminal, restartTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRelayGraph, useRepoNames, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, ALL_AGENTS, closeFork, closeTerminal, liveCwd, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, setTermProject, showGroupPopout, interruptTerminal, leaves, openTerminal, restartTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRelayGraph, useRepoNames, useTermDock, useTermSessions } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), by story, by
 // project with a folder per story, or not at all
@@ -318,7 +318,7 @@ export function TermCards(
 
   const closeShell = async (term: string) => {
     if (!(await appConfirm("Close this shell? The agent running in it stops.", "Close", win))) return;
-    await closeTerminal(term);
+    setLaunchError(await closeTerminal(term) ?? "");
   };
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const archiveSource = (agent: string): SessionSource | null =>
@@ -330,8 +330,18 @@ export function TermCards(
       ? "Close and archive this agent? The conversation leaves Recent (still in All sessions)."
       : "Close and archive this shell? The agent stops and the conversation leaves Recent (still in All sessions).";
     if (!(await appConfirm(msg, "Archive", win))) return;
-    await closeTerminal(x.term);
+    setLaunchError(await closeTerminal(x.term) ?? "");
     await archiveSession({ claudeId: x.id, source }, true).catch((e: Error) => setLaunchError(e.message));
+  };
+  // a fork runs in Claude's background service: closing it stops it there, with the shell it is open in
+  const endFork = async (f: ForkRun, archive: boolean) => {
+    const msg = archive
+      ? "Close and archive this fork? Its agent stops and the conversation leaves Recent (still in All sessions)."
+      : "Close this fork? Its agent stops. The conversation stays in Recent, to resume.";
+    if (!(await appConfirm(msg, archive ? "Archive" : "Close", win))) return;
+    setLaunchError(await (f.term ? closeTerminal(f.term) : closeFork(f.job)) ?? "");
+    if (archive) await archiveSession({ claudeId: f.id, source: "claude" }, true).catch((e: Error) => setLaunchError(e.message));
+    loadForks();
   };
   const STAY = "Conversations stay in Recent, to resume.";
   const plural = (n: number) => (n === 1 ? "agent" : "agents");
@@ -364,7 +374,8 @@ export function TermCards(
   // asks first, listing the shells it will close
   const closeShells = async (ids: string[], msg = `Close these ${agentsN(ids.length)}? ${STAY}`) => {
     if (!(await appConfirm(msg, "Close all", win, shellList(ids)))) return;
-    await Promise.all(ids.map((id) => (isRun(id) ? deleteRun(id.slice(RUN.length)) : closeTerminal(id))));
+    const failed = await Promise.all(ids.map((id) => (isRun(id) ? deleteRun(id.slice(RUN.length)).then(() => null) : closeTerminal(id))));
+    setLaunchError(failed.find((e) => e) ?? "");
   };
   // a header's right-click menu: close the sleeping agents under it, or all of them
   // one failure (an agent that cannot be suspended) doesn't stop the others
@@ -637,7 +648,11 @@ export function TermCards(
     );
   };
   // a child row's hover target, measured so the card can sit beside it
-  const childRow = hover.row;
+  // a right-click opens its own menu, if any: never the menu of the agent it is listed under
+  const childRow = (key: string, menu?: ReturnType<typeof openMenu>) => ({
+    ...hover.row(key),
+    onContextMenu: (e: React.MouseEvent) => (e.preventDefault(), e.stopPropagation(), menu?.(e)),
+  });
   // an agent view run, among the agents: a click opens it there, its menu continues it in a terminal
   const runRow = (x: TermSession, flat: boolean) => {
     const id = x.term.slice(RUN.length);
@@ -725,36 +740,51 @@ export function TermCards(
       : f.state === "blocked" ? "waiting" : f.state ?? "running";
     const key = `fork:${f.job}`;
     cards.set(key, () => <ForkCard f={f} parent={sessionLabel(x)} label={label} state={<ForkState state={state} />} pinned={hover.pinned} />);
+    const open = async () => {
+      // select the shell, so the dock shows it; a second click goes back to the same one
+      const term = f.term ?? attached.get(f.job);
+      if (term && terms[term] && !terms[term].exited) {
+        onSelectTerm(term, label);
+        return void revealTerminal(term, win);
+      }
+      const info = await launch({
+        cwd: f.cwd ?? t?.cwd,
+        card: t?.card ?? null,
+        project: t?.project ?? null,
+        title: label,
+        command: `${claudeEnv(f.account)}claude attach ${f.job}`,
+      });
+      if (info) attached.set(f.job, info.id);
+    };
+    const items: ActionItem[] = [
+      { id: "open", label: f.term ? "Show" : "Open in a terminal", icon: <TerminalIcon />, combo: { key: "enter", label: "↵" }, run: () => void open(), group: 0 },
+      {
+        id: "archive", label: "Close & archive", icon: <ArchiveIcon />, combo: { key: "a", shift: true, label: "⇧A" }, run: () => void endFork(f, true),
+        tone: "danger", group: 1, title: "stop the fork and archive its conversation (leaves Recent; still in All sessions)",
+      },
+      { id: "close", label: "Close fork", icon: <CloseIcon />, combo: { key: "w", mod: true, label: `${MOD}W` }, run: () => void endFork(f, false), tone: "danger", group: 1 },
+    ];
     return (
-      <button
-        key={key}
-        type="button"
-        {...childRow(key)}
-        onClick={async () => {
-          // select the shell, so the dock shows it; a second click goes back to the same one
-          const open = f.term ?? attached.get(f.job);
-          if (open && terms[open] && !terms[open].exited) {
-            onSelectTerm(open, label);
-            return void revealTerminal(open, win);
-          }
-          const info = await launch({
-            cwd: f.cwd ?? t?.cwd,
-            card: t?.card ?? null,
-            project: t?.project ?? null,
-            title: label,
-            command: `${claudeEnv(f.account)}claude attach ${f.job}`,
-          });
-          if (info) attached.set(f.job, info.id);
-        }}
-        className="ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
-      >
-        <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
-        <ForkState state={state} />
-        <AccountDot dir={f.account}><AgentIcon a={{ harness: x.agent, icon: null }} /></AccountDot>
-        <span className="min-w-0 flex-1 truncate">{label}</span>
-        <span className="shrink-0 text-[10.5px] text-ink-faint">fork</span>
-        <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">{f.updated_at && <TermAge since={Date.parse(f.updated_at)} />}</span>
-      </button>
+      <div key={key} className="flex flex-col">
+        {menu === key && (
+          <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
+            <ActionMenu head={{ label: `Fork · ${state}` }} items={items} done={() => setMenu(null)} />
+          </Popover>
+        )}
+        <button
+          type="button"
+          {...childRow(key, openMenu(key))}
+          onClick={() => void open()}
+          className="ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
+        >
+          <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
+          <ForkState state={state} />
+          <AccountDot dir={f.account}><AgentIcon a={{ harness: x.agent, icon: null }} /></AccountDot>
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          <span className="shrink-0 text-[10.5px] text-ink-faint">fork</span>
+          <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">{f.updated_at && <TermAge since={Date.parse(f.updated_at)} />}</span>
+        </button>
+      </div>
     );
   };
   // a headless agent `x` started (`codex exec` from a script): the folder it works in, its model; it runs until it exits

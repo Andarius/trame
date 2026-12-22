@@ -409,7 +409,10 @@ export async function splitTerminal(dir: SplitDir, win?: string | null) {
   set({ tabs: state.tabs.map((t) => (t.id === now.id ? next : t)), open: true });
 }
 
-const kill = (id: string) => call(`/api/term/${id}`, { method: "DELETE" }).catch(() => {});
+// what went wrong when something was still left running, else null (a shell already gone is fine)
+const remove = (path: string): Promise<string | null> =>
+  call(path, { method: "DELETE" }).then(() => null, (e: Error) => (e instanceof TermError && e.info.error ? e.message : null));
+const kill = (id: string) => remove(`/api/term/${id}`);
 
 // the tabs without `id`: its tab goes when its last pane does
 const unplace = (id: string): Partial<DockState> => {
@@ -441,12 +444,12 @@ const unplace = (id: string): Partial<DockState> => {
   return { tabs, ...withActive(win, active), open: state.open && docked, max: state.max && docked };
 };
 
-// ends one shell
+// ends one shell, and the background `/fork` attached in it; returns the error when that one did not stop
 export async function closeTerminal(id: string) {
   const { [id]: _, ...terms } = state.terms;
   set({ ...unplace(id), terms });
   unpark(id);
-  await kill(id);
+  return kill(id);
 }
 
 // closes shells from their tab or pane: one an agent runs in stays alive (the sidebar lists it), the others end
@@ -473,7 +476,10 @@ export type Fork = {
   cwd: string | null;
   updated_at: string | null;
   account: string | null; // the config dir `claude attach` needs, when not the default account
+  closed: boolean; // closed by the user, with no activity since
 };
+// stops a fork no shell is attached to; returns the error when it did not stop
+export const closeFork = (job: string) => remove(`/api/term/forks/${job}`);
 export const termForks = () => call("/api/term/forks") as Promise<Fork[]>;
 // an `/advices` run: other LLMs asked for a second opinion by agent session `session`
 export type Advice = {

@@ -36,11 +36,11 @@ export function ActionMenu({ head, items, done, keys = true }: { head?: ActionHe
     if (!keys) return;
     const onKey = (e: KeyboardEvent) => {
       const item = items.find((i) => i.combo && hits(i.combo, e));
-      if (!item?.run) return;
+      if (!item?.run && e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
       done();
-      item.run();
+      item?.run?.();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);

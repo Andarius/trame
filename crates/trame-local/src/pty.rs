@@ -4,6 +4,7 @@
 )]
 
 mod brief;
+mod forks;
 mod idle;
 mod osc7577;
 mod resume;
@@ -809,15 +810,17 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
         (Method::GET, ["", "api", "term", "relay"]) => json_response(200, relay_graph(root).await),
         // the background sessions `/fork` started, by the session they were forked from
         (Method::GET, ["", "api", "term", "forks"]) => {
-            let forks = crate::blocking::spawn(|| {
-                crate::claude_accounts::all()
-                    .iter()
-                    .flat_map(|a| background_forks(&a.dir.join("jobs"), a.config_dir()))
-                    .collect::<Vec<_>>()
-            })
-            .await
-            .unwrap_or_default();
+            let root = root.to_owned();
+            let forks = crate::blocking::spawn(move || forks::all(&root))
+                .await
+                .unwrap_or_default();
             json_response(200, json!(forks))
+        }
+        // stops a fork no shell is attached to
+        (Method::DELETE, ["", "api", "term", "forks", job]) => {
+            let (root, job) = (root.to_owned(), (*job).to_owned());
+            let closed = crate::blocking::spawn(move || forks::close(&root, &job)).await;
+            closed_response(closed.unwrap_or_else(|e| Err(e.into())).map(|()| true))
         }
         // the running and just-finished subagents of the Claude sessions in `?sessions=a,b`
         (Method::GET, ["", "api", "term", "subagents"]) => {
@@ -1199,14 +1202,31 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             }
             json_response(200, json!({"ok":true}))
         }
-        (Method::DELETE, ["", "api", "term", id]) => {
-            let id = (*id).to_owned();
-            let found = crate::blocking::spawn(move || kill(&id))
-                .await
-                .unwrap_or(false);
-            json_response(if found { 200 } else { 404 }, json!({"ok":found}))
-        }
+        (Method::DELETE, ["", "api", "term", id]) => closed_response(close_shell(root, id).await),
         _ => json_response(404, json!({"error":"not found"})),
+    }
+}
+
+/// Ends shell `id`, false when there is none; the background session attached in it stops too, or it would run on.
+async fn close_shell(root: &Path, id: &str) -> anyhow::Result<bool> {
+    let job = running_in_shells()
+        .await
+        .into_iter()
+        .find(|r| r.term == id)
+        .and_then(|r| r.session.job);
+    let (root, id) = (root.to_owned(), id.to_owned());
+    crate::blocking::spawn(move || {
+        let found = kill(&id);
+        job.map_or(Ok(()), |job| forks::close(&root, &job))?;
+        Ok(found)
+    })
+    .await?
+}
+
+fn closed_response(closed: anyhow::Result<bool>) -> Response {
+    match closed {
+        Ok(found) => json_response(if found { 200 } else { 404 }, json!({"ok":found})),
+        Err(e) => json_response(502, json!({"error":format!("{e:#}")})),
     }
 }
 
@@ -1359,44 +1379,6 @@ fn card_id(value: &Value) -> Result<Option<String>, ()> {
             .map(|c| Some(c.to_owned()))
             .ok_or(()),
     }
-}
-
-/// A background session started by `/fork`, from Claude Code's `jobs/<job>/state.json` (an internal format: unreadable records are skipped).
-#[derive(Debug, PartialEq, serde::Serialize)]
-struct Fork {
-    job: String, // what `claude attach` takes
-    id: String,
-    parent: String,
-    name: Option<String>,
-    intent: Option<String>,
-    state: Option<String>, // e.g. blocked (waits on you), done, stopped
-    cwd: Option<String>,
-    updated_at: Option<String>, // ISO 8601
-    account: Option<String>,    // the config dir `claude attach` needs, when not the default
-}
-
-fn background_forks(jobs: &Path, account: Option<&Path>) -> Vec<Fork> {
-    let Ok(dirs) = std::fs::read_dir(jobs) else {
-        return Vec::new();
-    };
-    let text = |v: &Value| v.as_str().map(str::to_owned);
-    dirs.flatten()
-        .filter_map(|d| {
-            let state: Value =
-                serde_json::from_slice(&std::fs::read(d.path().join("state.json")).ok()?).ok()?;
-            Some(Fork {
-                job: d.file_name().into_string().ok()?,
-                id: text(&state["sessionId"])?,
-                parent: text(&state["forkParentSessionId"])?,
-                name: text(&state["name"]),
-                intent: text(&state["intent"]),
-                state: text(&state["state"]),
-                cwd: text(&state["cwd"]),
-                updated_at: text(&state["updatedAt"]),
-                account: account.map(|a| a.to_string_lossy().into_owned()),
-            })
-        })
-        .collect()
 }
 
 /// A subagent an agent session spawned, from Claude Code's `<session>/subagents/agent-<id>.meta.json` (an internal format).
@@ -2510,7 +2492,7 @@ pub(crate) async fn session_agent_kind(id: &str) -> Option<&'static str> {
 }
 
 /// Closes Trame shells for session `id`: asleep or another session immediately, the caller's own once idle.
-pub(crate) async fn close_session(id: &str, is_self: bool) -> (usize, usize) {
+pub(crate) async fn close_session(root: &Path, id: &str, is_self: bool) -> (usize, usize) {
     let matches: Vec<(String, bool)> = running_in_shells()
         .await
         .into_iter()
@@ -2520,14 +2502,13 @@ pub(crate) async fn close_session(id: &str, is_self: bool) -> (usize, usize) {
     let (mut closed, mut deferred) = (0, 0);
     for (term, asleep) in matches {
         if asleep || !is_self {
-            if crate::blocking::spawn(move || kill(&term))
-                .await
-                .unwrap_or(false)
-            {
+            // a fork that did not stop has still lost its shell
+            if close_shell(root, &term).await.unwrap_or(true) {
                 closed += 1;
             }
         } else {
             deferred += 1;
+            let root = root.to_owned();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let mut idle_ticks = 0u8;
@@ -2540,13 +2521,13 @@ pub(crate) async fn close_session(id: &str, is_self: bool) -> (usize, usize) {
                         return;
                     };
                     if r.asleep {
-                        let _ = crate::blocking::spawn(move || kill(&term)).await;
+                        let _ = close_shell(&root, &term).await;
                         return;
                     }
                     if !r.session.busy && r.session.waiting.is_none() {
                         idle_ticks += 1;
                         if idle_ticks >= 2 {
-                            let _ = crate::blocking::spawn(move || kill(&term)).await;
+                            let _ = close_shell(&root, &term).await;
                             return;
                         }
                     } else {

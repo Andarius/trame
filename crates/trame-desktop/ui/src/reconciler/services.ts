@@ -23,11 +23,15 @@ export function command(id: number, name: string, options = {}) {
   globalThis.nativeFlushOps(JSON.stringify([["command", id, { name, ...options }]]));
 }
 
-// keydown listeners by window (null: the main one, where `window.addEventListener` registers)
-const keyboard = new Map<string | null, Set<(event: any) => void>>();
-export function addKeyListener(view: string | null, listener: (event: any) => void) {
-  const set = keyboard.get(view) ?? new Set();
-  keyboard.set(view, set.add(listener));
+// keydown listeners by window (null: the main one, where `window.addEventListener` registers); `capture`: those
+// called before the focused element's own handlers, as a menu's are while a terminal takes every key
+type KeyListeners = Map<string | null, Set<(event: any) => void>>;
+const keyboard: KeyListeners = new Map();
+const capturing: KeyListeners = new Map();
+export function addKeyListener(view: string | null, listener: (event: any) => void, capture = false) {
+  const listeners = capture ? capturing : keyboard;
+  const set = listeners.get(view) ?? new Set();
+  listeners.set(view, set.add(listener));
   return () => { set.delete(listener); };
 }
 export type Resolved = "light" | "dark";
@@ -179,11 +183,11 @@ globalThis.window = globalThis as any;
 let events: EventTarget | undefined;
 export const windowEvents = () => (events ??= new EventTarget());
 window.addEventListener = ((type: string, listener: (event: any) => void, options?: AddEventListenerOptions | boolean) => {
-  if (type === "keydown") addKeyListener(null, listener);
+  if (type === "keydown") addKeyListener(null, listener, typeof options === "object" ? options.capture : options);
   else windowEvents().addEventListener(type, listener, options);
 }) as typeof window.addEventListener;
-window.removeEventListener = ((type: string, listener: (event: any) => void) => {
-  if (type === "keydown") keyboard.get(null)?.delete(listener);
+window.removeEventListener = ((type: string, listener: (event: any) => void, options?: EventListenerOptions | boolean) => {
+  if (type === "keydown") ((typeof options === "object" ? options.capture : options) ? capturing : keyboard).get(null)?.delete(listener);
   else windowEvents().removeEventListener(type, listener);
 }) as typeof window.removeEventListener;
 Object.assign(globalThis, {
@@ -196,8 +200,8 @@ Object.assign(globalThis, {
   },
 });
 
-export function dispatchWindowKey(event: any) {
-  for (const listener of [...keyboard.get(event.view ?? null) ?? []]) listener(event);
+export function dispatchWindowKey(event: any, capture = false) {
+  for (const listener of [...(capture ? capturing : keyboard).get(event.view ?? null) ?? []]) listener(event);
 }
 
 let dragData = new Map<string, string>();

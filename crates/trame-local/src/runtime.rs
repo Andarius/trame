@@ -191,15 +191,17 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
         let root = state.root.clone();
         let origin = state.origin.clone();
         let settings = state.settings.clone();
+        let db_root = root.clone();
         let result = crate::blocking::spawn(move || {
-            let mut db = crate::db::Db::connect(&root.join("socket"), &origin, Some(settings))?;
+            let mut db = crate::db::Db::connect(&db_root.join("socket"), &origin, Some(settings))?;
             db.exclusive(|db| crate::imports::archive_session(db, &body))
         })
         .await;
         return match result {
             Ok(Ok((200, mut value))) => {
                 if !restore {
-                    let (pty_closed, pty_deferred) = crate::pty::close_session(&id, is_self).await;
+                    let (pty_closed, pty_deferred) =
+                        crate::pty::close_session(&root, &id, is_self).await;
                     let (run_closed, run_deferred) = crate::agent::close_session(&id, is_self);
                     value["closed"] = json!(pty_closed + run_closed);
                     value["closing_on_idle"] = json!(pty_deferred + run_deferred);
