@@ -114,6 +114,9 @@ for line in sys.stdin:
                 lambda r: say("answered " + json.dumps(r.get("answers"), sort_keys=True)))
         elif text == "hang":
             pass
+        elif text == "fail":
+            note("error", {"threadId": thread, "turnId": turn, "willRetry": False, "error": {"message": "token expired"}})
+            finish("failed")
         else:
             say("echo: " + text)
     elif method == "turn/interrupt":

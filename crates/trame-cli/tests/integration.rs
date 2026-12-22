@@ -106,6 +106,9 @@ async fn fixture(
             };
             json!({"id":&path[path.len() - 2..],"status":status,"queued":0,"waiting":waiting,"answer":"Done."})
         }
+        ("GET", "/api/remote/server.local/runs/r3") => {
+            json!({"id":"r3","status":"ready","queued":0,"waiting":false,"answer":null,"failed":"token expired\nmore"})
+        }
         ("GET", "/api/remote/server.local") => json!({
             "prompts": true,
             "agents": [
@@ -495,6 +498,15 @@ async fn agent_start_refuses_what_it_would_misread() {
     assert!(output.status.success());
     let said = String::from_utf8_lossy(&output.stdout);
     assert_eq!(said, "# r1  done\nDone.\n\n# r2  done\nDone.\n\n");
+    let output = scratch
+        .command(Some(port))
+        .args(["agent", "read", "r3", "--on", "server"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(said, "# r3  failed: token expired\n");
     server.abort();
 }
 

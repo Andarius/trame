@@ -28,8 +28,9 @@ to split the work, or call `start` once per task. Exit 1 when one didn't start.
 a mode that approves everything.
 
 `read` prints where each run stands and its answer to the last prompt; --wait returns once
-none is working any more, or after 300 s (exit 2: call it again). "waiting for the user"
-means an approval: the user gives it in Trame. Never try to answer it or work around it.
+none is working any more, or after 300 s (exit 2: call it again). Exit 1 when one failed,
+with the reason, such as an agent that is signed out there: tell the user. "waiting for the
+user" means an approval: the user gives it in Trame. Never try to answer it or work around it.
 
 The user allows this per machine in Settings › Agents (Your other machines: Control). A
 mode that approves everything is refused there. The runs keep going when this computer

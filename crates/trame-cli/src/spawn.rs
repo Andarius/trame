@@ -402,6 +402,9 @@ pub(crate) async fn read(app: &Target, mut args: Vec<String>, json_out: bool) ->
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
     let left = results.iter().filter(|r| !settled(r)).count();
+    let failed = results
+        .iter()
+        .any(|r| !r["error"].is_null() || r["status"] == "failed" || failed_turn(r).is_some());
     if json_out {
         println!("{}", Value::Array(results));
     } else {
@@ -412,8 +415,12 @@ pub(crate) async fn read(app: &Target, mut args: Vec<String>, json_out: bool) ->
             }
         }
     }
-    // still working once the wait is over
-    Ok(if wait.is_some() && left > 0 { 2 } else { 0 })
+    // still working once the wait is over, or one that failed
+    Ok(if wait.is_some() && left > 0 {
+        2
+    } else {
+        i32::from(failed)
+    })
 }
 
 /// Whether a report will not change by itself: done, stopped, waiting for the user, or gone.
@@ -426,12 +433,15 @@ fn settled(report: &Value) -> bool {
         || (report["status"] == "ready" && report["queued"] == 0)
 }
 
-fn state(report: &Value) -> &str {
+fn state(report: &Value) -> String {
     if let Some(error) = report["error"].as_str() {
-        return error;
+        return error.to_owned();
+    }
+    if let Some(why) = failed_turn(report) {
+        return format!("failed: {}", why.lines().next().unwrap_or_default());
     }
     if report["waiting"] == true {
-        return "waiting for the user: approvals are answered in Trame";
+        return "waiting for the user: approvals are answered in Trame".to_owned();
     }
     match text(report, "status") {
         "ready" if report["queued"] == 0 => "done",
@@ -440,6 +450,14 @@ fn state(report: &Value) -> &str {
         "failed" => "failed: open it in Trame",
         _ => "working",
     }
+    .to_owned()
+}
+
+/// Why the last turn of a run failed, once nothing follows it.
+fn failed_turn(report: &Value) -> Option<&str> {
+    report["failed"]
+        .as_str()
+        .filter(|_| report["status"] == "ready" && report["queued"] == 0)
 }
 
 /// `tramecli agent list --on`: the agent-view runs of another machine.

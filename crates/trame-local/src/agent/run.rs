@@ -381,6 +381,8 @@ struct State {
     relay_error: Option<String>,
     turn: u64,
     outcome: Option<String>,
+    /// the last thing that went wrong in this turn
+    warning: Option<String>,
     items: VecDeque<Value>,
     dropped: u64,
     partial: String,
@@ -1657,15 +1659,19 @@ impl Run {
     pub fn report(&self) -> Value {
         let mut report = self.summary();
         let inner = self.inner.lock().unwrap();
-        let since = inner
-            .state
-            .items
-            .iter()
-            .rev()
-            .take_while(|i| i["kind"] != "user");
-        let answer = since
-            .filter(|i| i["kind"] == "assistant")
-            .find_map(|i| i["text"].as_str().filter(|t| !t.trim().is_empty()));
+        let last = |kind: &str| {
+            let since = inner.state.items.iter().rev();
+            since
+                .take_while(|i| i["kind"] != "user")
+                .filter(|i| i["kind"] == kind)
+                .find_map(|i| i["text"].as_str().filter(|t| !t.trim().is_empty()))
+        };
+        let answer = last("assistant");
+        // Codex and Pi warn of what failed, Gemini and Vibe note it, Claude Code answers with it
+        let failed = (inner.state.outcome.as_deref() == Some("error"))
+            .then(|| inner.state.warning.as_deref().or_else(|| last("note")))
+            .map(|why| why.or(answer).unwrap_or("its last turn failed"));
+        report["failed"] = json!(failed.map(|t| t.chars().take(ANSWER).collect::<String>()));
         report["answer"] = json!(answer.map(|t| t.chars().take(ANSWER).collect::<String>()));
         report["waiting"] = json!(!inner.pending.is_empty());
         report["queued"] = json!(inner.inbox.len());
@@ -2276,6 +2282,7 @@ fn apply(state: &mut State, kind: &str, p: &Value) {
         "turn.started" => {
             state.turn += 1;
             state.outcome = None;
+            state.warning = None;
             state.status = "busy";
             state.partial.clear();
         }
@@ -2284,6 +2291,7 @@ fn apply(state: &mut State, kind: &str, p: &Value) {
             state.status = "ready";
             state.partial.clear();
         }
+        "run.warning" => state.warning = p["text"].as_str().map(str::to_owned),
         "interaction.requested" => state.interactions.push(p.clone()),
         "inbox.queued" => state.queued += 1,
         "relay.state" => {
@@ -2400,6 +2408,47 @@ mod tests {
         assert_eq!(in_shell_path(&out, "codex"), None);
         assert_eq!(in_shell_path("claude\n", "claude"), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_report_says_why_the_last_turn_failed() {
+        let said = |kind: &str, text: &str| ("item.completed", json!({"kind":kind,"text":text}));
+        let warned = ("run.warning", json!({"text":"token expired"}));
+        for (events, outcome, failed) in [
+            (vec![warned.clone()], "error", json!("token expired")),
+            (vec![said("note", "quota")], "error", json!("quota")),
+            (
+                vec![said("assistant", "Invalid API key")],
+                "error",
+                json!("Invalid API key"),
+            ),
+            (vec![], "error", json!("its last turn failed")),
+            // a warning alone is no failure
+            (
+                vec![warned, said("assistant", "ok")],
+                "success",
+                Value::Null,
+            ),
+        ] {
+            let run = Run::new(
+                "test".into(),
+                PathBuf::new(),
+                Provider::Codex,
+                None,
+                Launch::default(),
+                None,
+                vec![],
+            );
+            run.publish("turn.started", json!({}));
+            for (kind, payload) in events {
+                run.publish(kind, payload);
+            }
+            run.publish("turn.finished", json!({"outcome":outcome}));
+            assert_eq!(run.report()["failed"], failed);
+            // the next turn starts afresh
+            run.publish("turn.started", json!({}));
+            assert_eq!(run.report()["failed"], Value::Null);
+        }
     }
 
     #[test]

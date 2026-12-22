@@ -285,7 +285,7 @@ The app's routes need the terminal token (`x-trame-term`):
 |---|---|
 | `GET /api/remote/<machine>` | `{ agents: [{ provider, label, account, refused }], folders: [{ path, remote, main? }], sandboxed }`; `main` is set on a worktree |
 | `POST /api/remote/<machine>/runs` `{ cmdId, cwd, provider?, mode?, model?, effort?, account?, text?, worktree? }` | the run, as `POST /api/agent/runs` returns it, plus `branch`. `text` is its first prompt; `worktree` names a branch to make for it, in a new worktree beside the checkout |
-| `GET /api/remote/<machine>/runs/<id>` | the run, plus `answer` (to the last prompt), `waiting` (on an approval) and `queued` (messages); allowed from Watch up |
+| `GET /api/remote/<machine>/runs/<id>` | the run, plus `answer` (to the last prompt), `failed` (why that turn failed, else null), `waiting` (on an approval) and `queued` (messages); allowed from Watch up |
 | `POST /api/remote/<machine>/runs/<id>/inbox` `{ cmdId, text }` | `{ queued }`; the message starts a turn once the agent is free |
 
 A refusal is a `502` with `{ error }`. Both travel as one call over the hub sockets:
