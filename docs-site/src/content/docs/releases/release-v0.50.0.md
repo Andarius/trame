@@ -42,10 +42,11 @@ Agent View runs on your other machines can now be driven, started and moved, not
 
 ![Dragging the selected agent beside the one shown before it](https://raw.githubusercontent.com/Andarius/trame/8a3216dc/docs/agents-drag-beside.png)
 
-- **Deliver** says "Sent" until the agent reads the message, and a fork started by a Claude session is labelled as one, with its age (#769).
+- **Forks are labelled.** A fork that a Claude session starts itself says "fork" and shows its age (#769).
 
 ![A fork started by the session, and its card](https://raw.githubusercontent.com/Andarius/trame/8a3216dc/docs/agents-fork-label.png)
 
+- The Deliver button says "Sent" until the agent reads the message (#769).
 - Codex keeps the model and effort it was started with, instead of its own defaults (#779).
 - A suspended agent moves to the suspended section at once (#762).
 - An agent no longer waits on a relay message whose recipient ended (#766).
