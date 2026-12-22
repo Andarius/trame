@@ -7,6 +7,7 @@ mod brief;
 mod idle;
 mod osc7577;
 mod resume;
+mod screens;
 
 pub use resume::helper_args;
 
@@ -111,6 +112,8 @@ pub struct Term {
     task: AtomicBool,
     /// Epoch seconds of its last output or keystroke.
     active: AtomicU64,
+    /// The output offset its saved screen goes to, and when it was saved (epoch seconds).
+    screen_saved: Mutex<(u64, u64)>,
     /// Temp marker created while Trame stops an agent, so a clean-exit SIGTERM handler keeps the shell open.
     keep_shell: PathBuf,
 }
@@ -184,6 +187,23 @@ impl Term {
         buf.sleep = Some(sleep);
         buf.waking = false;
         let _ = self.tx.send(Event::Sleep(sleep));
+    }
+
+    /// Puts the screen the agent had before the relaunch ahead of the new shell's output, which panes hold back.
+    fn restore_screen(&self, screen: &[u8]) {
+        let mut buf = self.buf.lock().unwrap();
+        let printed = std::mem::take(&mut buf.data);
+        buf.data.extend(screen);
+        // the agent's modes, for the shell a failed resume shows
+        buf.data.extend(PROGRAM_MODES_OFF);
+        buf.data.extend(b"\x1b[?1049l");
+        buf.data.extend(printed);
+        buf.end = buf.data.len() as u64;
+        let over = buf.data.len().saturating_sub(RING);
+        buf.data.drain(..over);
+        let at = screen.len() as u64;
+        buf.sleep = Some(Sleep { at, since: None });
+        *self.screen_saved.lock().unwrap() = (at, idle::now());
     }
 
     fn mark_awake(&self) {
@@ -565,6 +585,7 @@ pub fn spawn(
         resume: Mutex::new(ResumeState::default()),
         task: AtomicBool::new(command.is_some()),
         active: AtomicU64::new(idle::now()),
+        screen_saved: Mutex::new((0, 0)),
         keep_shell,
     });
     let (drained_tx, drained) = mpsc::channel::<()>();
@@ -3928,29 +3949,18 @@ fn save_now(last: bool) {
     if STOPPED.load(Ordering::SeqCst) && !last {
         return;
     }
-    let Ok(text) = serde_json::to_string(&snapshot()) else {
+    let shells = snapshot();
+    if let Some(root) = path.parent() {
+        screens::save(root, &shells, last);
+    }
+    let Ok(text) = serde_json::to_string(&shells) else {
         return;
     };
     if written.as_deref() == Some(text.as_str()) {
         return;
     }
-    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let Ok(mut file) = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-    else {
-        return;
-    };
-    if file
-        .write_all(text.as_bytes())
-        .and_then(|()| std::fs::rename(&tmp, &path))
-        .is_ok()
-    {
+    if screens::write_private(&path, text.as_bytes()).is_ok() {
         *written = Some(text);
-    } else {
-        let _ = std::fs::remove_file(tmp);
     }
 }
 
@@ -4101,7 +4111,7 @@ pub fn restore(root: &Path) -> usize {
             let mut state = t.resume.lock().unwrap();
             state.agy = agent.as_ref().and_then(|a| a.agy);
             if agent.is_some() {
-                t.mark_asleep(None);
+                t.restore_screen(&screens::read(root, &t.id));
             }
             state.asleep = agent;
             Some(())
@@ -5470,6 +5480,77 @@ mod tests {
         ] {
             assert_eq!(found(f.clone()), Err(err), "{f}");
         }
+    }
+
+    #[test]
+    fn a_relaunch_shows_the_screen_each_agent_left() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root =
+            std::env::temp_dir().join(format!("trame-screens-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&root).unwrap();
+        let session = "b4a1e2c3-5d6e-4f70-8a9b-0c1d2e3f4a5b";
+        let agents = ["claude", "codex", "agy", "vibe", "pi"];
+        let shells: Vec<_> = agents
+            .iter()
+            .map(|kind| {
+                let mut agent = json!({"kind": kind, "session": session});
+                if matches!(*kind, "codex" | "pi") {
+                    agent["osc"] = json!({"argv": [kind, session], "cwd": "/", "pid": 7});
+                }
+                let term = super::spawn(None, "/", None, kind, None, None).unwrap();
+                term.push(format!("{kind}'s last answer").as_bytes());
+                // its exit notice and the shell prompt come after the frozen screen
+                term.mark_asleep(Some(1));
+                term.push(b"exit notice");
+                Saved {
+                    id: term.id.clone(),
+                    title: (*kind).into(),
+                    cwd: "/".into(),
+                    card: None,
+                    project: None,
+                    agent: serde_json::from_value(agent).unwrap(),
+                }
+            })
+            .collect();
+        let relaunch = || {
+            for shell in &shells {
+                super::kill(&shell.id);
+            }
+            fs::write(
+                super::saved_file(&root),
+                serde_json::to_vec(&shells).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(super::restore(&root), agents.len());
+        };
+        super::screens::save(&root, &shells, true);
+        // twice: a tab left asleep keeps its screen over the next launch too
+        for _ in 0..2 {
+            relaunch();
+            for (shell, kind) in shells.iter().zip(agents) {
+                let shown = super::get(&shell.id).unwrap().attach(None);
+                let at = usize::try_from(shown.sleep.unwrap().at).unwrap();
+                let screen = String::from_utf8_lossy(&shown.replay[..at]).into_owned();
+                assert!(
+                    screen.ends_with(&format!("{kind}'s last answer")),
+                    "{screen}"
+                );
+                assert!(shown.replay[at..].starts_with(super::PROGRAM_MODES_OFF));
+            }
+            super::screens::save(&root, &shells, true);
+        }
+        let folder = root.join("term-screens");
+        let file = folder.join(format!("{}.out", shells[0].id));
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&folder), mode(&file)), (0o700, 0o600));
+        // an agent that ended, or a closed tab, leaves nothing behind
+        super::screens::save(&root, &shells[1..], true);
+        assert!(!file.exists());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), agents.len() - 1);
+        for shell in &shells {
+            super::kill(&shell.id);
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
