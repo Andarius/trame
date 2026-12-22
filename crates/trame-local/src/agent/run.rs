@@ -203,10 +203,12 @@ struct Inner {
     seq: u64,
     ring: VecDeque<Value>,
     state: State,
-    seen: VecDeque<String>,
-    seen_set: HashSet<String>,
-    /// the attachment allowed to send commands; a newer writer takes it over
+    /// the latest command ids and their answers, `None` while one runs
+    seen: VecDeque<(String, Option<Reply>)>,
+    /// the attachment allowed to send commands, 0 for none; a newer writer takes it over
     writer: u64,
+    /// the other machine that attachment is on, if any
+    writer_on: Option<String>,
     next_lease: u64,
     stdin: Option<mpsc::Sender<String>>,
     child_pid: Option<i32>,
@@ -314,8 +316,19 @@ impl State {
 /// What a client gets on attach: either the missed events or a snapshot, then live updates.
 pub struct Attached {
     pub lease: u64,
+    /// who holds the lease now, and the other machine it is on, if any
+    pub writer: u64,
+    pub writer_on: Option<String>,
     pub first: Vec<Value>,
     pub rx: broadcast::Receiver<Value>,
+}
+
+/// Whether a new attachment takes the run's writer lease.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Claim {
+    Watch,
+    IfFree,
+    Take,
 }
 
 /// A command's outcome, sent back as `{type:"reply"}`.
@@ -388,8 +401,8 @@ impl Run {
                     ..State::default()
                 },
                 seen: VecDeque::new(),
-                seen_set: HashSet::new(),
                 writer: 0,
+                writer_on: None,
                 next_lease: 1,
                 stdin: None,
                 child_pid: None,
@@ -718,10 +731,12 @@ impl Run {
             self.acp_flush(inner);
         }
         self.emit(inner, "turn.started", json!({}));
+        // the transcript names the machine a prompt came from; the agent isn't told
+        let shown = from.map(str::to_owned).or_else(|| inner.writer_on.clone());
         self.emit(
             inner,
             "item.completed",
-            json!({"kind":"user","text":text,"truncated":false,"ts":now(),"from":from}),
+            json!({"kind":"user","text":text,"truncated":false,"ts":now(),"from":shown}),
         );
         Ok(())
     }
@@ -831,14 +846,23 @@ impl Run {
     }
 
     /// Register a client: events after `after` in `epoch` when the ring still has them, else a snapshot.
-    pub fn attach(&self, epoch: Option<&str>, after: Option<u64>, writer: bool) -> Attached {
+    /// `on` names the other machine it is on, if any.
+    pub fn attach(
+        &self,
+        epoch: Option<&str>,
+        after: Option<u64>,
+        claim: Claim,
+        on: Option<&str>,
+    ) -> Attached {
         let mut inner = self.inner.lock().unwrap();
         let rx = self.tx.subscribe();
-        let lease = if writer {
+        let writes = claim == Claim::Take || (claim == Claim::IfFree && inner.writer == 0);
+        let lease = if writes {
             let lease = inner.next_lease;
             inner.next_lease += 1;
             inner.writer = lease;
-            let _ = self.tx.send(json!({"type":"lease","writer":lease}));
+            inner.writer_on = on.map(str::to_owned);
+            let _ = self.tx.send(lease_frame(&inner));
             lease
         } else {
             0
@@ -860,7 +884,28 @@ impl Run {
             }
             _ => vec![snapshot(&inner)],
         };
-        Attached { lease, first, rx }
+        Attached {
+            lease,
+            writer: inner.writer,
+            writer_on: inner.writer_on.clone(),
+            first,
+            rx,
+        }
+    }
+
+    /// An attachment ended: its lease, if it still holds the run, is free again.
+    pub fn release(&self, lease: u64) {
+        let mut inner = self.inner.lock().unwrap();
+        if lease != 0 && inner.writer == lease {
+            inner.writer = 0;
+            inner.writer_on = None;
+            let _ = self.tx.send(lease_frame(&inner));
+        }
+    }
+
+    /// Whether `lease` is the one allowed to send commands.
+    pub fn writes(&self, lease: u64) -> bool {
+        lease != 0 && self.inner.lock().unwrap().writer == lease
     }
 
     /// Replace an overrun subscription at the same watermark as its recovery snapshot.
@@ -936,24 +981,35 @@ impl Run {
             .as_str()
             .ok_or("commandId required")?
             .to_owned();
-        let text;
         {
             let mut inner = self.inner.lock().unwrap();
             if lease == 0 || lease != inner.writer {
                 return Err("not the writer");
             }
+            // a retry after a lost answer gets that answer: a command never runs twice
+            if let Some((_, reply)) = inner.seen.iter().find(|(seen, _)| *seen == id) {
+                return reply.unwrap_or(Err("already running this command"));
+            }
             if cmd["epoch"].as_str() != Some(inner.epoch.as_str()) {
                 return Err("stale epoch");
             }
-            // accept a command once; a retry after a lost ACK must not run it twice
-            if !inner.seen_set.insert(id.clone()) {
-                return Err("duplicate command");
-            }
-            inner.seen.push_back(id);
+            inner.seen.push_back((id.clone(), None));
             if inner.seen.len() > SEEN_COMMANDS {
-                let old = inner.seen.pop_front().unwrap();
-                inner.seen_set.remove(&old);
+                inner.seen.pop_front();
             }
+        }
+        let reply = self.execute(cmd);
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(entry) = inner.seen.iter_mut().rfind(|(seen, _)| *seen == id) {
+            entry.1 = Some(reply);
+        }
+        reply
+    }
+
+    fn execute(self: &Arc<Self>, cmd: &Value) -> Reply {
+        let text;
+        {
+            let mut inner = self.inner.lock().unwrap();
             if inner.stdin.is_none() {
                 return Err("not running");
             }
@@ -1828,7 +1884,11 @@ fn now() -> String {
 }
 
 fn snapshot(inner: &Inner) -> Value {
-    json!({"type":"snapshot","epoch":inner.epoch,"seq":inner.seq,"writer":inner.writer,"state":inner.state.to_json()})
+    json!({"type":"snapshot","epoch":inner.epoch,"seq":inner.seq,"writer":inner.writer,"writerOn":inner.writer_on,"state":inner.state.to_json()})
+}
+
+fn lease_frame(inner: &Inner) -> Value {
+    json!({"type":"lease","writer":inner.writer,"writerOn":inner.writer_on})
 }
 
 /// The reducer: what each event changes in the state a snapshot carries.
@@ -2047,6 +2107,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_lease_is_taken_only_when_free_or_claimed_outright() {
+        let run = Run::new(
+            "test".into(),
+            PathBuf::new(),
+            Provider::Claude,
+            None,
+            Launch::default(),
+            None,
+            vec![],
+        );
+        let attach = |claim, on| run.attach(None, None, claim, on).lease;
+        assert_eq!(attach(Claim::Watch, None), 0);
+        let mac = attach(Claim::IfFree, Some("mac"));
+        assert!(run.writes(mac));
+        assert_eq!(run.snapshot()["writerOn"], "mac");
+        assert_eq!(attach(Claim::IfFree, Some("laptop")), 0);
+        let window = attach(Claim::Take, None);
+        assert!(run.writes(window) && !run.writes(mac));
+        assert_eq!(run.snapshot()["writerOn"], Value::Null);
+        // the one that lost it can't free it for the one that has it
+        run.release(mac);
+        assert!(run.writes(window));
+        run.release(window);
+        assert!(!run.writes(window) && !run.writes(0));
+        assert!(run.writes(attach(Claim::IfFree, Some("laptop"))));
+    }
+
     #[tokio::test]
     async fn lagging_writer_recovers_at_the_snapshot_watermark() {
         let run = Run::new(
@@ -2058,8 +2146,8 @@ mod tests {
             None,
             vec![],
         );
-        let mut slow = run.attach(None, None, true);
-        let current = run.attach(None, None, true);
+        let mut slow = run.attach(None, None, Claim::Take, None);
+        let current = run.attach(None, None, Claim::Take, None);
         let count = BROADCAST_CAPACITY + 1;
         for _ in 0..count {
             run.publish("item.delta", json!({"text":"x"}));

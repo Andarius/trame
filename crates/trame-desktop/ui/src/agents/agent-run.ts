@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CLOSE_AUTH, CLOSE_GONE, termToken } from "../term/term-api";
 import { enumCodec, useLocalStorage } from "../term/preferences";
+import { PendingCommands } from "./pending-commands";
 import { applyEvent, type P, type Provider, type Reply, type RunState, type RunSummary } from "./agent-run-state";
 
 export * from "./agent-run-state";
@@ -40,10 +41,11 @@ export const listenOnRelay = (id: string, on: boolean) =>
 export const deleteRun = (id: string) => call<{ ok: boolean }>(`/api/agent/runs/${id}`, { method: "DELETE" });
 
 type Frame =
-  | { type: "attached"; lease: number }
-  | { type: "snapshot"; epoch: string; seq: number; writer: number; state: RunState }
+  // `control`: a remote run may be driven from here; `writerOn`: the other machine driving it, if any
+  | { type: "attached"; lease: number; control?: boolean; writer?: number; writerOn?: string | null }
+  | { type: "snapshot"; epoch: string; seq: number; writer: number; writerOn?: string | null; state: RunState }
   | { type: "event"; epoch: string; seq: number; kind: string; payload: P }
-  | { type: "lease"; writer: number }
+  | { type: "lease"; writer: number; writerOn?: string | null }
   | { type: "reply"; commandId: string; accepted: boolean; reason?: string };
 
 export type RunView = {
@@ -51,6 +53,11 @@ export type RunView = {
   epoch: string | null;
   connected: boolean;
   writer: boolean;
+  // whether this window may drive the run: a remote one only when its machine allows it
+  control: boolean;
+  // who drives it: nobody, or the other machine a writer is on (null: a window on the run's own machine)
+  free: boolean;
+  writerOn: string | null;
   gone: boolean;
   // why the backend let go of it, e.g. "remote control is off on that machine"
   goneReason?: string;
@@ -62,7 +69,11 @@ export type RunView = {
 let commands = 0;
 const commandId = () => `${Date.now().toString(36)}-${(++commands).toString(36)}-${Math.random().toString(36).slice(2)}`;
 
-/** A run on another machine is `<machine>/<run id>`: watched through the hub, never driven from here. */
+// a remote command this old is given up on rather than sent again
+const ANSWER_LIMIT = 15_000;
+const UNATTACHED = { state: null, epoch: null, connected: false, writer: false, control: false, free: false, writerOn: null, gone: false };
+
+/** A run on another machine is `<machine>/<run id>`: reached through the hub, and driven only if that machine allows it. */
 export function remoteRun(id: string): { node: string; run: string } | null {
   const at = id.indexOf("/");
   return at > 0 ? { node: id.slice(0, at), run: id.slice(at + 1) } : null;
@@ -70,21 +81,27 @@ export function remoteRun(id: string): { node: string; run: string } | null {
 
 // Follow one run over its WebSocket: resume from the last event seen, take the writer lease, batch renders.
 export function useAgentRun(id: string): RunView {
-  const [view, setView] = useState<Omit<RunView, "send" | "takeOver">>({
-    state: null,
-    epoch: null,
-    connected: false,
+  const [view, setView] = useState<Omit<RunView, "send" | "takeOver">>(UNATTACHED);
+  const fresh = () => ({
+    state: null as RunState | null,
+    epoch: null as string | null,
+    seq: 0,
+    lease: 0,
     writer: false,
-    gone: false,
+    control: false,
+    free: false,
+    writerOn: null as string | null,
   });
-  const cur = useRef({ state: null as RunState | null, epoch: null as string | null, seq: 0, lease: 0, writer: false });
+  const cur = useRef(fresh());
   const ws = useRef<WebSocket | null>(null);
-  const replies = useRef(new Map<string, (r: Reply) => void>());
+  const pending = useRef(new PendingCommands());
+  // set by Take over: the next attach claims the lease even from another window
+  const claim = useRef(false);
   const [generation, setGeneration] = useState(0);
 
   useEffect(() => {
-    cur.current = { state: null, epoch: null, seq: 0, lease: 0, writer: false };
-    setView({ state: null, epoch: null, connected: false, writer: false, gone: false });
+    cur.current = fresh();
+    setView(UNATTACHED);
   }, [id]);
 
   useEffect(() => {
@@ -95,7 +112,7 @@ export function useAgentRun(id: string): RunView {
     const flush = () => {
       frame = 0;
       const c = cur.current;
-      setView((v) => ({ ...v, state: c.state, epoch: c.epoch, writer: c.writer }));
+      setView((v) => ({ ...v, state: c.state, epoch: c.epoch, writer: c.writer, control: c.control, free: c.free, writerOn: c.writerOn }));
     };
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(flush);
@@ -111,7 +128,10 @@ export function useAgentRun(id: string): RunView {
       ws.current = sock;
       sock.onopen = () => {
         const c = cur.current;
-        sock.send(JSON.stringify({ type: "attach", token, role: remote ? "viewer" : "writer", epoch: c.epoch, afterSeq: c.epoch ? c.seq : undefined }));
+        // opening a remote run never takes it from whoever drives it
+        const role = !remote || claim.current ? "writer" : "writer-if-free";
+        claim.current = false;
+        sock.send(JSON.stringify({ type: "attach", token, role, epoch: c.epoch, afterSeq: c.epoch ? c.seq : undefined }));
         setView((v) => ({ ...v, connected: true }));
       };
       sock.onmessage = (m) => {
@@ -120,9 +140,20 @@ export function useAgentRun(id: string): RunView {
         if (f.type === "attached") {
           c.lease = f.lease;
           c.writer = f.lease > 0;
-        } else if (f.type === "lease") c.writer = c.lease > 0 && f.writer === c.lease;
-        else if (f.type === "snapshot") {
+          c.control = !remote || !!f.control;
+          c.free = f.writer === 0;
+          c.writerOn = f.writerOn ?? null;
+          // unanswered when the connection dropped: the run answers a command it already took, without running it again
+          if (c.writer) for (const message of pending.current.unanswered()) sock.send(message);
+          else pending.current.refuseAll("another window is driving this run now");
+        } else if (f.type === "lease") {
           c.writer = c.lease > 0 && f.writer === c.lease;
+          c.free = f.writer === 0;
+          c.writerOn = f.writerOn ?? null;
+        } else if (f.type === "snapshot") {
+          c.writer = c.lease > 0 && f.writer === c.lease;
+          c.free = f.writer === 0;
+          c.writerOn = f.writerOn ?? null;
           c.state = f.state;
           c.epoch = f.epoch;
           c.seq = f.seq;
@@ -132,17 +163,15 @@ export function useAgentRun(id: string): RunView {
           c.state = applyEvent(c.state, f.kind, f.payload);
           c.seq = f.seq;
         } else if (f.type === "reply") {
-          replies.current.get(f.commandId)?.({ accepted: f.accepted, reason: f.reason });
-          replies.current.delete(f.commandId);
+          pending.current.settle(f.commandId, { accepted: f.accepted, reason: f.reason });
           return;
         }
         schedule();
       };
       sock.onclose = (e) => {
         if (ws.current === sock) ws.current = null;
-        for (const done of replies.current.values()) done({ accepted: false, reason: "disconnected" });
-        replies.current.clear();
         if (!alive) return;
+        if (!remote || e.code === CLOSE_GONE) pending.current.refuseAll("disconnected");
         if (e.code === CLOSE_GONE) return setView((v) => ({ ...v, connected: false, gone: true, goneReason: e.reason || undefined }));
         setView((v) => ({ ...v, connected: false }));
         retry = setTimeout(() => void connect(e.code === CLOSE_AUTH), 1000);
@@ -155,6 +184,7 @@ export function useAgentRun(id: string): RunView {
       if (frame) cancelAnimationFrame(frame);
       ws.current?.close();
       ws.current = null;
+      pending.current.refuseAll("disconnected");
     };
   }, [id, generation]);
 
@@ -164,14 +194,16 @@ export function useAgentRun(id: string): RunView {
     if (!sock || sock.readyState !== WebSocket.OPEN || !epoch) {
       return Promise.resolve({ accepted: false, reason: "not connected" });
     }
-    const id = commandId();
-    return new Promise<Reply>((resolve) => {
-      replies.current.set(id, resolve);
-      sock.send(JSON.stringify({ type: "command", commandId: id, epoch, kind, payload }));
-    });
-  }, []);
+    const cmd = commandId();
+    const message = JSON.stringify({ type: "command", commandId: cmd, epoch, kind, payload });
+    sock.send(message);
+    return pending.current.add(cmd, message, remoteRun(id) ? ANSWER_LIMIT : undefined);
+  }, [id]);
   // attaching again as a writer takes the lease back from another window
-  const takeOver = useCallback(() => setGeneration((g) => g + 1), []);
+  const takeOver = useCallback(() => {
+    claim.current = true;
+    setGeneration((g) => g + 1);
+  }, []);
   return { ...view, send, takeOver };
 }
 

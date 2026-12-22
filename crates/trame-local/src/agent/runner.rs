@@ -21,7 +21,7 @@ use super::connector::{
     Connector, Refusal,
     protocol::{Ack, AckState, Delivery, Event, Hello, Kind, Status, VERSION},
 };
-use super::run::{Provider, Run};
+use super::run::{Claim, Provider, Run};
 
 pub(crate) const RETRY: Duration = Duration::from_secs(2);
 /// Delivery ids remembered so a redelivery never runs twice.
@@ -485,7 +485,7 @@ impl Turn {
 }
 
 async fn observe(run: &Run, epoch: String, updates: watch::Sender<Report>) {
-    let attached = run.attach(Some(&epoch), Some(0), false);
+    let attached = run.attach(Some(&epoch), Some(0), Claim::Watch, None);
     let mut events = attached.rx;
     let mut turn = Turn {
         epoch,

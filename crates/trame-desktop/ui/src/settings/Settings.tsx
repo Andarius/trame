@@ -73,7 +73,7 @@ const S = {
   remoteControl: {
     page: "agents",
     label: "Your other machines",
-    help: "What your other machines on this hub may do with this machine's agent view runs. Watch shows their conversation and pending approvals there.",
+    help: "What your other machines on this hub may do with this machine's agent view runs. Watch shows their conversation and pending approvals there. Control also lets them send prompts, answer approvals, stop and resume them.",
   },
   agySandbox: {
     page: "agents",
@@ -464,7 +464,7 @@ function AgentsPage({ data, saver, local }: PageProps) {
 }
 
 // shown at once, then saved; the saved settings come back on the next load
-const REMOTE_CONTROL: [RemoteControl, string][] = [["off", "Nothing"], ["observe", "Watch"]];
+const REMOTE_CONTROL: [RemoteControl, string][] = [["off", "Nothing"], ["observe", "Watch"], ["control", "Control"]];
 
 function RemoteControlChoice({ value, onChange }: { value: RemoteControl; onChange: (v: RemoteControl) => void }) {
   const [current, setCurrent] = useState(value);
