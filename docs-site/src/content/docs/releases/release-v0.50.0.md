@@ -32,6 +32,7 @@ Agent View runs on your other machines can now be driven, started and moved, not
 
 ## Fixes
 
+- **Sync no longer stops after you pick an agent for a project.** Since v0.48.0 that could block a device's whole sync. Redeploying the hub fixes it for the versions already installed, and what was waiting is then sent (#778).
 - A fork has its own menu, and closing it stops it and takes it off the list.
 
 ![The menu of a forked agent](https://raw.githubusercontent.com/Andarius/trame/caca0fd4/docs/agents-fork-menu.png)
