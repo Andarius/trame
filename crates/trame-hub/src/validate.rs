@@ -100,25 +100,6 @@ pub(crate) fn row_id(value: Option<&Value>) -> Check<String> {
     }
 }
 
-/// zod's `z.uuid()`: an RFC 9562 version and variant, or the nil and max UUIDs.
-pub(crate) fn uuid(value: Option<&Value>) -> Check<String> {
-    let Some(text) = value.and_then(Value::as_str) else {
-        return Err(expected("string", value));
-    };
-    let lower = text.to_ascii_lowercase();
-    let versioned = is_uuid(text)
-        && matches!(lower.as_bytes()[14], b'1'..=b'8')
-        && matches!(lower.as_bytes()[19], b'8' | b'9' | b'a' | b'b');
-    if versioned
-        || lower == "00000000-0000-0000-0000-000000000000"
-        || lower == "ffffffff-ffff-ffff-ffff-ffffffffffff"
-    {
-        Ok(text.to_owned())
-    } else {
-        Err("Invalid UUID".into())
-    }
-}
-
 /// A JS safe integer, within the optional bounds.
 pub(crate) fn integer(value: Option<&Value>, min: Option<i64>, max: Option<i64>) -> Check<i64> {
     const SAFE: f64 = 9_007_199_254_740_991.0;
@@ -176,7 +157,7 @@ mod tests {
 
     #[test]
     fn zod_like_checks() {
-        let body = json!({"a": null, "n": 1.5, "u": "00000000-0000-4000-8000-0000000000a1"});
+        let body = json!({"a": null, "n": 1.5});
         assert_eq!(
             object(body.get("missing")).unwrap_err(),
             "Invalid input: expected object, received undefined"
@@ -190,11 +171,9 @@ mod tests {
             "Invalid input: expected int, received number"
         );
         assert_eq!(integer(Some(&json!(2.0)), Some(0), None), Ok(2));
-        assert!(uuid(body.get("u")).is_ok());
-        assert_eq!(
-            uuid(Some(&json!("00000000-0000-0000-0000-0000000000a1"))).unwrap_err(),
-            "Invalid UUID"
-        );
+        // an id made with md5 has no version
+        assert!(row_id(Some(&json!("00000000-0000-0000-0000-0000000000a1"))).is_ok());
+        assert_eq!(row_id(Some(&json!("nope"))).unwrap_err(), "Invalid UUID");
         assert!(is_uuid("00000000-0000-0000-0000-0000000000A1"));
         assert!(!is_day("2026-10-1"));
     }
