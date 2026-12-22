@@ -31,6 +31,10 @@ Agent View runs on your other machines can now be driven, started and moved, not
 
 ![An agent's last screen after a relaunch](https://raw.githubusercontent.com/Andarius/trame/caca0fd4/docs/agents-restored-screen.png)
 
+- **A plugin can run as its own program.** Trame starts it, restarts it when it crashes and undoes an update that doesn't start, so the app is no longer rebuilt for it. `just plugin-install ../<plugin>` installs one; the plugins built into Trame keep working (#771).
+
+![The Kubernetes plugin running as its own program, on sample data](https://raw.githubusercontent.com/Andarius/trame/eab6dee6/docs/plugins-own-process.png)
+
 ## Fixes
 
 - **Sync no longer stops after you pick an agent for a project.** Since v0.48.0 that could block a device's whole sync. Redeploying the hub fixes it for the versions already installed, and what was waiting is then sent (#778).
@@ -48,6 +52,7 @@ Agent View runs on your other machines can now be driven, started and moved, not
 
 - The Deliver button says "Sent" until the agent reads the message (#769).
 - Codex keeps the model and effort it was started with, instead of its own defaults (#779).
+- A page mirrored from a ticket reads "TICKET" instead of "USER STORY" (#771).
 - A suspended agent moves to the suspended section at once (#762).
 - An agent no longer waits on a relay message whose recipient ended (#766).
 
