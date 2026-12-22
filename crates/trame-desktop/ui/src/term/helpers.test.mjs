@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { keptOnClose, ownWorkers } from "./attention.ts";
 import { projectFor, shellProject } from "./project-for.ts";
+import { termFontSize, zoomBy } from "./font-size.ts";
 import { boardRepos, searchRepos } from "./repo-search.ts";
 import { forkCommand, handoffCommand, withPrompt } from "./shell-quote.ts";
 import { trameScheme } from "./trame-links.ts";
@@ -209,4 +210,12 @@ test("partitionPrs keeps a branch PR's stack intact at the top and flags multi-r
   assert.equal(b.top[0].kind, "stack");
   assert.deepEqual(b.top[0].rungs.map((r) => r.pr.number), [4717, 4832]);
   assert.deepEqual(b.session.map((e) => e.pr.number), [4824, 42]);
+});
+
+test("a window's zoom adds to the Settings size, and the keys answer at once past a limit", () => {
+  for (const [size, zoom, by, want] of [
+    [16, 0, 1, 17], [16, 3, -1, 18], [16, 3, 0, 16], [16, 16, 1, 32], [16, 16, -1, 31],
+    // Settings made every window bigger since: the first press down is one down from the 32 shown
+    [30, 8, -1, 31], [30, 8, 0, 30],
+  ]) assert.equal(termFontSize(size + zoomBy(size, zoom, by)), want, `${size}+${zoom} by ${by}`);
 });

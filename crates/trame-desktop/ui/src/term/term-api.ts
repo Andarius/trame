@@ -237,6 +237,8 @@ function savedWins(): string[] {
     return [];
   }
 }
+// a shell's own window that is closed; a project's keeps its settings for the next time it opens
+export const windowGone = (win: string) => win.startsWith(TERM_POPOUT) && !(win in state.wins);
 function saveWins() {
   if (!winsRestored) return; // the saved list is not reopened yet
   clearTimeout(forgetting);

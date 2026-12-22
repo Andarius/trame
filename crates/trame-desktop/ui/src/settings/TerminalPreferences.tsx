@@ -4,6 +4,7 @@ import { IconButton, pill, seg } from "../modals/modal-ui";
 import { Card, Row, Stepper, Toggle, track, type useSave, type useSaved } from "./settings-ui";
 import type { Settings as Config } from "../api";
 import { BOOL_CODEC, FONT_STEP_CODEC, FONT_STEPS, HINTING_CODEC, HINTINGS, useClickLinks, useLocalStorage, type Hinting } from "../term/preferences";
+import { termFontSize } from "../term/font-size";
 import { termTheme } from "../term/term-api";
 import { useSelectionBubble } from "../term/selection-bubble";
 import { useEffect, useState } from "react";
@@ -66,7 +67,7 @@ export function TerminalCards({ data, saver, local, onSection }: { data: Config 
     setAutoSuspend(data.autoSuspendMinutes ?? 0);
   }, [data]);
   useEffect(() => { void termTheme().then((theme) => setBaseSize(theme?.fontSize ?? 13)); }, []);
-  const fontSize = Math.min(32, Math.max(8, baseSize + step));
+  const fontSize = termFontSize(baseSize + step);
   const nudge = (by: number) => setStep((previous) => Math.min(FONT_STEPS.max, Math.max(FONT_STEPS.min, previous + by)));
   const saved = (id: string) => local.mark(id, { state: "saved" });
   function edit(index: number, patch: Partial<Binding>) {
@@ -119,7 +120,7 @@ export function TerminalCards({ data, saver, local, onSection }: { data: Config 
         <Row id="contrast" label="Contrast boost" help="On makes text bolder and darker, like the rest of the app; Off matches the web terminal." scope="browser" status={local.status("contrast")}>
           <Toggle on={contrast} onChange={(v) => { setContrast(v); saved("contrast"); }} />
         </Row>
-        <Row id="fontSize" label="Font size" help="Same as Ctrl + = - 0 in a terminal." scope="browser" status={local.status("fontSize")}>
+        <Row id="fontSize" label="Font size" help="For every window. Ctrl + = - 0 in a terminal sizes the text of its window only." scope="browser" status={local.status("fontSize")}>
           <button id="settings-terminal-font-reset" type="button" className="rounded px-1 py-0.5 text-xs text-ink-muted hover:bg-hover disabled:opacity-40"
             disabled={step === 0} onClick={() => { setStep(0); saved("fontSize"); }}>Reset</button>
           <IconButton id="settings-terminal-font-smaller" title="Smaller" disabled={step <= FONT_STEPS.min} onClick={() => { nudge(-1); saved("fontSize"); }}>−</IconButton>
