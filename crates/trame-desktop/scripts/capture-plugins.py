@@ -7,7 +7,7 @@ import socketserver
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TypedDict, cast
 
@@ -377,13 +377,17 @@ def cells_editing(app: subprocess.Popen[bytes], driver: GalleryDriver, page: str
 
 
 def capture_composed(binary: Path, reference: Path | None, theme: str, fixtures: Path | None, only: set[str],
-                     logos: bool = False, switch: bool = False, drag: bool = False) -> None:
-    """The user's composed plugins (notebook-cells, k8s, cockpit) on offline fixtures, native then web."""
+                     logos: bool = False, switch: bool = False, drag: bool = False, packages: Sequence[Path] = ()) -> None:
+    """The user's plugins on offline fixtures, native then web: composed into `binary`, or `packages` it runs as programs."""
     local = Path(os.environ["TRAME_LOCAL_DIR"])
     root = local / "demo"
     port_file = root / "port.json"
     if port_file.exists() or [os.getenv(k) for k in ("TRAME_ISOLATED", "TRAME_DEMO", "TRACKER_PORT")] != ["1", "1", "0"]:
         raise RuntimeError("Launch through scripts/headless.sh --plugins with a fresh isolated demo")
+    expected = {json.loads((p / "plugin.json").read_text())["id"]: p for p in packages} or dict.fromkeys(COMPOSED)
+    for plugin, package in expected.items():
+        if package:
+            shutil.copytree(package, root / "plugins/native" / plugin)
     shim = isolate(Path(os.environ["XDG_STATE_HOME"]).parent / "home", fixtures, IconProxy().url if logos else None)
     (local / "gpui-preferences.json").write_text(json.dumps({"trame:native-appearance": json.dumps({"theme": theme, "scale": 1})}))
     if reference:
@@ -411,9 +415,9 @@ def capture_composed(binary: Path, reference: Path | None, theme: str, fixtures:
             origin, api = open_api(app, port_file)
             board = cast(Board, wait_for(app, "seeded demo", lambda: seeded_board(api)))
             manifests = cast(list[Manifest], api("/api/plugins"))
-            missing = set(COMPOSED) - {p["id"] for p in manifests}
+            missing = expected.keys() - {p["id"] for p in manifests}
             if missing:
-                raise RuntimeError(f"The binary lacks the composed plugins {sorted(missing)}")
+                raise RuntimeError(f"Trame lacks the plugins {sorted(missing)}")
             card = next(s for s in board["sessions"] if s["specs_page_id"])
             cells = cells_page(api)
             charts = chart_page(api)
@@ -457,7 +461,7 @@ def capture_composed(binary: Path, reference: Path | None, theme: str, fixtures:
                 click("rail-settings")
                 click("settings-nav-plugins")
                 for p in manifests:
-                    if p["id"] in COMPOSED and not p["enabled"]:
+                    if p["id"] in expected and not p["enabled"]:
                         click("toggle-plugin-" + p["id"])
                 for panel in ("k8s", "cockpit"):
                     shown("rail-plugin-" + panel)
@@ -512,6 +516,7 @@ if __name__ == "__main__":
     parser.add_argument("--reference", type=Path, help="The web app built with the same plugins (app/web)")
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--fixtures", type=Path, help="The composed plugin checkouts (STAGE/plugins), for the Cockpit fixture")
+    parser.add_argument("--packages", type=Path, nargs="+", default=[], help="Plugin packages (scripts/package-plugin.ts) to run as programs")
     parser.add_argument("--only", default="", help="Comma-separated scene names")
     parser.add_argument("--logos", action="store_true", help="Draw the k8s workload logos (reaches the public icon CDN only)")
     parser.add_argument("--k8s-switch", action="store_true", help="Time the switches between the k8s views (TRAME_K8S_SNAPSHOT sets the scale)")
@@ -522,4 +527,4 @@ if __name__ == "__main__":
         capture_plugins(args.binary.resolve(), args.bundle.resolve(), args.jupyter, reference)
     else:
         capture_composed(args.binary.resolve(), reference, args.theme, args.fixtures.resolve() if args.fixtures else None,
-                         {n for n in args.only.split(",") if n}, args.logos, args.k8s_switch, args.k8s_drag)
+                         {n for n in args.only.split(",") if n}, args.logos, args.k8s_switch, args.k8s_drag, args.packages)

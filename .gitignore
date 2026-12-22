@@ -14,6 +14,7 @@ dist/
 app/web/dist/
 app/web/dist-link/
 app/web/dist-plugins/
+app/web/.package/
 node_modules/
 
 # e2e artifacts
