@@ -98,7 +98,7 @@ fn hub_lists_apply_the_page_mark_roles() {
     let mut client = pg::connect(&t.root).unwrap();
     let formula = Executor::for_hub(&mut client, &postgres::Config::new(), None).unwrap();
     let mut hub = Db::for_hub(client, "hub-test".into(), formula);
-    let mut get = |path, query| {
+    let mut get = |path: &str, query: &str| {
         let (status, result) = hub_handle(&mut hub, "GET", path, query, &Value::Null).unwrap();
         assert_eq!(status, 200, "{path}");
         result
@@ -112,6 +112,10 @@ fn hub_lists_apply_the_page_mark_roles() {
             let row = rows.iter().find(|row| row["id"] == *id).unwrap();
             assert_eq!(row.get("mark_role"), Some(expected));
         }
+    }
+    for (id, expected) in &marked {
+        let page = get(&format!("/api/pages/{id}"), "");
+        assert_eq!(page.get("mark_role"), Some(expected), "one page");
     }
 }
 

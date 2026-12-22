@@ -1,6 +1,6 @@
 // Composed plugins ship a prebuilt frontend bundle (`just plugins-install`) served at
-// /api/plugins/web/plugins.{js,css}; WebAssembly packages their own, at /api/plugins/web/wasm/<id>.{js,css}. It registers itself on window.__trameRuntimePlugins and
-// takes React and @trame/web-api from window.__trame instead of bundling its own copies.
+// /api/plugins/web/plugins.{js,css}; installed packages (programs and WebAssembly) their own, at
+// /api/plugins/web/wasm/<id>.{js,css}. It registers itself on window.__trameRuntimePlugins and takes React and @trame/web-api from window.__trame instead of bundling its own copies.
 // A classic <script> on purpose: dynamic import() fails in WebKitGTK (see ./index).
 import React from "react";
 import * as jsxRuntime from "react/jsx-runtime";
@@ -23,9 +23,9 @@ function attach(el: HTMLScriptElement | HTMLLinkElement): Promise<void> {
   });
 }
 
-// each WebAssembly package's own script and stylesheet: one that fails to load or parse leaves the
+// each installed package's own script and stylesheet: one that fails to load or parse leaves the
 // others (and the composed bundle) running
-async function wasmPackages(): Promise<string[]> {
+async function installedPackages(): Promise<string[]> {
   const list = await fetch("/api/plugins").then((r) => r.json()).catch(() => []);
   return Array.isArray(list) ? list.filter((p) => p.web === true).map((p) => String(p.id)) : [];
 }
@@ -34,15 +34,15 @@ export async function loadRuntimePlugins(): Promise<FrontendPlugin[]> {
   const win = globalThis as RuntimeWindow;
   const [probe, packages] = await Promise.all([
     fetch("/api/plugins/web/plugins.js", { method: "HEAD" }).catch(() => null),
-    wasmPackages(),
+    installedPackages(),
   ]);
   const bases = [
-    ...(probe?.ok ? ["/api/plugins/web/plugins"] : []),
     ...packages.map((id) => `/api/plugins/web/wasm/${encodeURIComponent(id)}`),
+    ...(probe?.ok ? ["/api/plugins/web/plugins"] : []),
   ];
   if (!bases.length) return [];
   win.__trame = { React, jsxRuntime, webApi };
-  // in order: a package script runs after the composed bundle
+  // in order: an old install's bundle may still hold a plugin that is now a package
   for (const base of bases) {
     const css = document.createElement("link");
     css.rel = "stylesheet";

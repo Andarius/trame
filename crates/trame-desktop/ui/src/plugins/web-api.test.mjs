@@ -184,19 +184,19 @@ test("Select searches option labels and project chips and picks with Enter", () 
   }
 });
 
-test("a failed package and an incompatible block leave later packages usable", async () => {
+test("a failed package, an incompatible block and a stale bundle leave the packages usable", async () => {
   const { registry, pluginBlocks, PluginBlockView, loadRuntimePlugins } = scope.module.exports;
   const urls = [];
   const wasm = "/api/plugins/web/wasm/";
   const scripts = new Map([
     ["/api/plugins", JSON.stringify([null, ...["broken", "future", "cells"].map((id) => ({ id, web: true }))])],
-    ["/api/plugins/web/plugins.js", "window.__trameRuntimePlugins.push({id:'notebook'}, {})"],
     [wasm + "broken.js", "window.__trameRuntimePlugins.push({id:'partial'}); throw Error('load failed')"],
     [wasm + "future.js", `window.__trameRuntimePlugins.push({id:"future",requires:{version:2,capabilities:["dom"]},
       blocks:[{type:"future-widget",create:()=>({}),View:()=>{throw Error("must not mount")}}]})`],
     [wasm + "cells.js", `window.__trameRuntimePlugins.push({ id:"cells", blocks:[{type:"test-cell", label:"Cell", create:()=>({value:0}),
         View:({block,onPatch,enabled})=>__trame.jsxRuntime.jsx("button",{id:"cell",onClick:()=>onPatch({value:block.value+1}),
           children:(enabled?"enabled ":"disabled ")+block.value})}] })`],
+    ["/api/plugins/web/plugins.js", "window.__trameRuntimePlugins.push({id:'notebook'}, {}, {id:'cells', blocks:[{type:'stale'}]})"],
   ]);
   scope.fetch = async (url) => {
     urls.push(url);
