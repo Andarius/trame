@@ -132,14 +132,16 @@ let state: DockState = { terms: {}, tabs: [], active: null, open: false, max: fa
 const listeners = new Set<() => void>();
 // each window saves its own layout, never over the dock's
 const layoutKey = (win?: string) => (win ? `trame:termLayout:${win}` : "trame:termLayout");
+// and the shell in front in it, shown again at launch
+const frontKey = (win?: string) => (win ? `trame:termFront:${win}` : "trame:termFront");
 const set = (next: Partial<DockState>) => {
   if (next.tabs) next = { ...next, tabs: next.tabs.map((t) => ({ ...t, root: activate(t.root, t.focus) })) };
   state = { ...state, ...next };
   if (next.wins) saveWins();
-  if (next.tabs) {
-    for (const win of [undefined, ...Object.keys(state.wins).filter((w) => w.startsWith(GROUP_POPOUT))]) {
-      writeStore(layoutKey(win), JSON.stringify(state.tabs.filter((t) => t.win === win).map((t) => t.root)));
-    }
+  for (const win of [undefined, ...Object.keys(state.wins).filter((w) => w.startsWith(GROUP_POPOUT))]) {
+    if (next.tabs) writeStore(layoutKey(win), JSON.stringify(state.tabs.filter((t) => t.win === win).map((t) => t.root)));
+    const front = activeTab(win)?.focus;
+    if (front) writeStore(frontKey(win), front);
   }
   listeners.forEach((l) => l());
 };
@@ -217,7 +219,7 @@ export async function restoreTerminals() {
   const away = parked().filter((id) => terms[id]);
   setParked(away);
   const tabs = savedTabs(list.filter((t) => !state.terms[t.id] && !away.includes(t.id)).map((t) => t.id));
-  set({ terms: { ...terms, ...state.terms }, tabs: [...state.tabs, ...tabs], active: state.active ?? tabs[0]?.id ?? null });
+  set({ terms: { ...terms, ...state.terms }, tabs: [...state.tabs, ...tabs], active: state.active ?? frontTab(tabs) });
   reopenWins(savedWins(), terms);
 }
 
@@ -272,15 +274,19 @@ function savedTabs(ids: string[], win?: string) {
   try {
     saved = JSON.parse(readStore(layoutKey(win)) ?? "[]");
   } catch { /* corrupt layout: one tab per shell */ }
+  const front = readStore(frontKey(win));
   const placed = new Set<string>();
   const tabs: TermTab[] = [];
   for (const root of Array.isArray(saved) ? saved : []) {
     const kept = prune(root, (id) => ids.includes(id) && !placed.has(id) && !!placed.add(id));
-    if (kept) tabs.push(tab(kept, undefined, win));
+    if (kept) tabs.push(tab(kept, leaves(kept).find((id) => id === front) ?? groups(kept).at(-1)!.active, win));
   }
   for (const id of ids) if (!placed.has(id)) tabs.push(tab(group([id]), undefined, win));
   return tabs;
 }
+
+// the tab that was in front at quit, else the first
+const frontTab = (tabs: TermTab[], win?: string) => (tabs.find((t) => t.focus === readStore(frontKey(win))) ?? tabs[0])?.id ?? null;
 
 // the shells a window's saved layout holds
 export function savedShells(win: string) {
@@ -745,7 +751,7 @@ export function adoptTerminals(win: string, list: TermInfo[]) {
   // read before the moves below: each saves this window's layout, still empty on reopening
   const own = state.tabs.some((t) => t.win === win) ? ids.map((id) => tab(group([id]), undefined, win)) : savedTabs(ids, win);
   for (const t of fresh) if (state.tabs.some((x) => leaves(x.root).includes(t.id))) set(unplace(t.id));
-  set({ tabs: [...state.tabs, ...own], ...withActive(win, activeIn(win) ?? own[0]?.id ?? null) });
+  set({ tabs: [...state.tabs, ...own], ...withActive(win, activeIn(win) ?? frontTab(own, win)) });
 }
 
 // a project's agents (`ids`) move to a window of their own, opened or raised

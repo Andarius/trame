@@ -2721,10 +2721,15 @@ fn asleep_details(dirs: &[PathBuf], session: &mut AgentSession) {
     session.context = tail.as_deref().and_then(last_context);
     (session.follow_ups, session.follow_ups_done) = reply_follow_ups(dir, &session.id, false);
     session.done = session.follow_ups.as_ref().is_some_and(Vec::is_empty);
-    session.updated_at = transcript_path(dir, &session.id)
-        .and_then(|p| p.metadata().ok()?.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .and_then(|d| u64::try_from(d.as_millis()).ok());
+    session.updated_at = session.updated_at.or_else(|| {
+        let written = transcript_path(dir, &session.id)?
+            .metadata()
+            .ok()?
+            .modified()
+            .ok()?;
+        let since = written.duration_since(std::time::UNIX_EPOCH).ok()?;
+        u64::try_from(since.as_millis()).ok()
+    });
 }
 
 /// A restored agent waiting for its shell to be shown, listed like a running one.
@@ -2756,7 +2761,8 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
             busy: false,
             waiting: None,
             started_at: None,
-            updated_at: None,
+            // a suspended agent counts from its suspension
+            updated_at: agent.updated_at.filter(|_| !agent.suspended),
             done: false,
             follow_ups: None,
             follow_ups_done: Vec::new(),
@@ -3781,6 +3787,9 @@ struct SavedAgent {
     /// Stopped by the user to free memory, rather than restored at launch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     suspended: bool,
+    /// Its last activity while it ran (epoch ms): stopping it touches its transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    updated_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     osc: Option<ResumeRecord>,
     /// Gemini's flags picked at a restart, in place of the settings' default.
@@ -3852,6 +3861,7 @@ fn active_agent<'a>(
         name: known.and_then(|r| r.session.name.clone()),
         named: known.is_some_and(|r| r.session.named),
         suspended: false,
+        updated_at: known.and_then(|r| r.session.updated_at),
         osc: osc.map(ResumeRecord::capture),
         agy: (kind == "agy").then_some(agy).flatten(),
         job: known.and_then(|r| r.session.job.clone()),
@@ -5818,6 +5828,13 @@ mod tests {
         // a suspended Vibe stays listed, with its Resume action
         let vibe: SavedAgent = serde_json::from_value(json!({"kind":"vibe","session":s1})).unwrap();
         assert_eq!(super::asleep_agent(t1, &vibe).unwrap().agent, "vibe");
+        // an agent back from a relaunch keeps its last activity; a suspended one counts from its suspension
+        for (suspended, want) in [(false, Some(5)), (true, None)] {
+            let agent = json!({"kind":"claude","session":s1,"updated_at":5,"suspended":suspended});
+            let agent: SavedAgent = serde_json::from_value(agent).unwrap();
+            let shown = super::asleep_agent(t1, &agent).unwrap();
+            assert_eq!(shown.session.updated_at, want);
+        }
         let saved = |id: &str, cwd: &str, agent: Option<(&str, &str)>, card: Option<&str>| Saved {
             id: id.into(),
             title: " api ".into(),
@@ -5830,6 +5847,7 @@ mod tests {
                 name: None,
                 named: false,
                 suspended: false,
+                updated_at: None,
                 osc: None,
                 agy: None,
                 job: None,
@@ -5855,6 +5873,7 @@ mod tests {
                 name: None,
                 named: false,
                 suspended: false,
+                updated_at: None,
                 osc: None,
                 agy: None,
                 job: None,
@@ -6138,6 +6157,7 @@ mod tests {
                 name: None,
                 named: false,
                 suspended: false,
+                updated_at: None,
                 osc: None,
                 agy: Some(flags),
                 job: None,
@@ -6260,6 +6280,7 @@ mod tests {
             name: None,
             named: false,
             suspended: false,
+            updated_at: None,
             osc: None,
             agy: Some(flags),
             job: None,
@@ -6286,6 +6307,7 @@ mod tests {
             name: None,
             named: false,
             suspended: false,
+            updated_at: None,
             osc: None,
             agy: Some(flags),
             job: None,
