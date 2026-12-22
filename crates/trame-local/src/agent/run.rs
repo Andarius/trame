@@ -237,6 +237,10 @@ struct Inner {
     handoff: Option<String>,
     /// Told to the agent with its next prompt, once; the transcript shows the prompt alone.
     note: Option<String>,
+    /// when a run nobody started by hand last got work: its bot may stop it to make room
+    spare_since: Option<Instant>,
+    /// a person wrote to it or restarted it, so it is theirs to stop
+    attended: bool,
     /// Outgoing JSON-RPC requests shared by Codex and ACP
     rpc: HashMap<u64, Rpc>,
     rpc_next: u64,
@@ -250,6 +254,25 @@ struct Inner {
     /// set: the agent runs in this sandbox, behind `guard`'s proxy while it lives
     sandbox: Option<Sandbox>,
     guard: Option<sandbox::Guard>,
+}
+
+impl Inner {
+    fn attend(&mut self) {
+        self.attended = true;
+        self.spare_since = None;
+    }
+
+    /// Open, idle, with nothing queued or on its way.
+    fn spare(&self) -> Option<Instant> {
+        let idle = self.stdin.is_some()
+            && self.state.status == "ready"
+            && self.pending.is_empty()
+            && self.inbox.is_empty()
+            && !self.relay
+            && self.relay_slots == 0
+            && self.state.moving.is_none();
+        self.spare_since.filter(|_| idle)
+    }
 }
 
 /// How far a run's move to another machine is; from `Sending` to `Starting` nothing may run it here.
@@ -520,6 +543,8 @@ impl Run {
                 started_from: None,
                 handoff: None,
                 note: None,
+                spare_since: None,
+                attended: false,
                 rpc: HashMap::new(),
                 rpc_next: 0,
                 codex_turn: None,
@@ -548,11 +573,12 @@ impl Run {
     /// Restart a stopped or failed run, resuming its conversation under a new epoch.
     pub fn restart(self: &Arc<Self>) -> Result<(), &'static str> {
         let resume = {
-            let inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock().unwrap();
             inner.state.moving_away()?;
             if inner.stdin.is_some() {
                 return Err("still running");
             }
+            inner.attend();
             // its last child may still hold its proxy and files until it is reaped
             if inner.child_pid.is_some() {
                 return Err("still stopping");
@@ -672,6 +698,7 @@ impl Run {
     /// Sends `text`, typed on the machine `from`, now or once the agent is free.
     pub fn say(&self, from: &str, text: &str) {
         let mut inner = self.inner.lock().unwrap();
+        inner.attend();
         if !text.trim().is_empty() && self.send_prompt(&mut inner, text, None).is_err() {
             // the agent gets it as typed, not as a message from someone
             inner.inbox.push_back((None, text.to_owned()));
@@ -977,6 +1004,11 @@ impl Run {
         if matches!(self.provider, Provider::Acp(_)) {
             self.acp_flush(inner);
         }
+        if from.is_none() {
+            inner.attend();
+        } else if let Some(since) = &mut inner.spare_since {
+            *since = Instant::now();
+        }
         self.emit(inner, "turn.started", json!({}));
         // the transcript names the machine a prompt came from; the agent isn't told
         let shown = from.map(str::to_owned).or_else(|| inner.writer_on.clone());
@@ -1065,6 +1097,29 @@ impl Run {
 
     pub fn bot(&self) -> Option<String> {
         self.inner.lock().unwrap().bot.clone()
+    }
+
+    /// Let its bot stop this run, once idle, when it needs the room; not once a person joined in.
+    pub(super) fn set_spare(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        if !inner.attended {
+            inner.spare_since = Some(Instant::now());
+        }
+    }
+
+    /// When this run was last given work, if it could make room now.
+    pub(super) fn spare_since(&self) -> Option<Instant> {
+        self.inner.lock().unwrap().spare()
+    }
+
+    /// Stop this run unless it got work or a person since it was picked.
+    pub(super) fn stop_if_spare(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let spare = inner.spare().is_some();
+        if spare {
+            Self::stop_child(&mut inner);
+        }
+        spare
     }
 
     pub fn relay(&self) -> bool {
@@ -1500,13 +1555,13 @@ impl Run {
 
     /// End the child: close its input, then signal its process group if it lingers.
     pub fn stop(&self) {
-        let pid = {
-            let mut inner = self.inner.lock().unwrap();
-            inner.stopping = true;
-            inner.stdin = None;
-            inner.child_pid
-        };
-        if let Some(pid) = pid {
+        Self::stop_child(&mut self.inner.lock().unwrap());
+    }
+
+    fn stop_child(inner: &mut Inner) {
+        inner.stopping = true;
+        inner.stdin = None;
+        if let Some(pid) = inner.child_pid {
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 signal_group(pid, libc::SIGTERM);

@@ -1365,10 +1365,67 @@ fn a_bots_hook_starts_its_runs_up_to_a_cap_and_only_with_its_secret() {
             ["echo: Message from a hook (ci):\n\nping"]
         );
 
-        // four live runs at most; the fifth trigger is refused rather than queued
-        for _ in 0..3 {
+        // four live runs at most: the finished one makes room for the fifth, a busy one never does
+        for _ in 0..4 {
             assert_eq!(trigger(&secret, "hang").await.unwrap().status(), 201);
         }
+        assert_eq!(trigger(&secret, "hang").await.unwrap().status(), 429);
+
+        // an event refused for lack of room starts when it is sent again, then counts as a duplicate
+        let hooks = format!("{bots}/{id}/webhooks");
+        let wh: Value = app(http
+            .post(&hooks)
+            .json(&json!({"name":"pushes","provider":"gitlab"})))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let wid = wh["id"].as_str().unwrap();
+        let signing: Value = app(http.get(format!("{hooks}/{wid}/secret")))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let deliver = || {
+            http.post(format!("{hooks}/{wid}/receive"))
+                .header("x-gitlab-token", signing["secret"].as_str().unwrap())
+                .header("x-gitlab-event", "Push Hook")
+                .header("x-gitlab-event-uuid", "delivery-1")
+                .json(&json!({"ref":"refs/heads/main"}))
+                .send()
+        };
+        assert_eq!(deliver().await.unwrap().status(), 429);
+        let live: Vec<Value> = app(http.get(format!("{base}/api/agent/runs")))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let busy = live.iter().find(|r| r["status"] == "busy").unwrap();
+        let busy = busy["id"].as_str().unwrap();
+        app(http.delete(format!("{base}/api/agent/runs/{busy}")))
+            .await
+            .unwrap();
+        let taken: Value = deliver().await.unwrap().json().await.unwrap();
+        assert_eq!(
+            deliver().await.unwrap().json::<Value>().await.unwrap()["reason"],
+            "duplicate delivery"
+        );
+
+        // a finished run a person wrote to is theirs: it makes no room
+        let writer = json!({"type":"attach","token":token,"role":"writer"});
+        let mut w = attach(&base, taken["id"].as_str().unwrap(), writer).await;
+        let hello = until(&mut w, |v| v["type"] == "snapshot").await;
+        let snapshot = hello.last().unwrap();
+        if snapshot["state"]["status"] != "ready" {
+            until(&mut w, kind("turn.finished")).await;
+        }
+        let epoch = snapshot["epoch"].as_str().unwrap();
+        let said = command(&mut w, "c1", epoch, "prompt", "thanks").await;
+        assert_eq!(said["accepted"], true, "{said}");
+        until(&mut w, kind("turn.finished")).await;
         assert_eq!(trigger(&secret, "hang").await.unwrap().status(), 429);
         let listed: Value = app(http.get(&bots)).await.unwrap().json().await.unwrap();
         assert_eq!(listed[0]["live"], 4);
@@ -1396,7 +1453,7 @@ fn a_bots_hook_starts_its_runs_up_to_a_cap_and_only_with_its_secret() {
             (patched["name"].clone(), patched["slack"].clone()),
             (json!("ci"), json!(true))
         );
-        let owned = |runs: &[Value]| runs.len() == 4 && runs.iter().all(|r| r["bot"] == json!(id));
+        let owned = |runs: &[Value]| runs.len() == 5 && runs.iter().all(|r| r["bot"] == json!(id));
         // off the runtime: the blocking postgres client can't run on it
         let saved = std::thread::scope(|s| s.spawn(|| saved_runs(&mut t, owned)).join().unwrap());
         assert!(owned(&saved));
@@ -1415,12 +1472,115 @@ fn a_bots_hook_starts_its_runs_up_to_a_cap_and_only_with_its_secret() {
             .json()
             .await
             .unwrap();
-        assert_eq!(runs.len(), 4);
+        assert_eq!(runs.len(), 5);
         assert!(runs.iter().all(|r| r["bot"].is_null()));
     });
-    let ownerless = |runs: &[Value]| runs.len() == 4 && runs.iter().all(|r| r["bot"].is_null());
+    let ownerless = |runs: &[Value]| runs.len() == 5 && runs.iter().all(|r| r["bot"].is_null());
     assert!(ownerless(&saved_runs(&mut t, ownerless)));
     let _ = std::fs::remove_file(&log);
+}
+
+#[test]
+fn a_funnel_takes_signed_webhooks_and_nothing_else_while_one_uses_it() {
+    let fixture = |name: &str| format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+    let dir = trame_local::workspace().join(format!(
+        ".scratch/agent-funnel-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (agent_log, funnel_log) = (dir.join("claude.log"), dir.join("tailscale.log"));
+    let t = TestDb::with_env(&[
+        ("TRAME_CLAUDE_BIN", &fixture("fake-claude.py")),
+        ("FAKE_LOG", agent_log.to_str().unwrap()),
+        ("TRAME_TAILSCALE_BIN", &fixture("fake-tailscale.sh")),
+        ("FAKE_TAILSCALE_LOG", funnel_log.to_str().unwrap()),
+    ]);
+    let base = t.base_url();
+    let cwd = t.root.to_str().unwrap().to_owned();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let http = reqwest::Client::new();
+        let token = agent_token(&base).await;
+        let app = async |req: reqwest::RequestBuilder| -> Value {
+            let reply = req.header(TOKEN_HEADER, &token).send().await.unwrap();
+            reply.json().await.unwrap()
+        };
+        let bots = format!("{base}/api/agent/bots");
+        let bot = app(http.post(&bots).json(&json!({"name":"ci","cwd":cwd}))).await;
+        let hooks = format!("{bots}/{}/webhooks", bot["id"].as_str().unwrap());
+        let wh = app(http
+            .post(&hooks)
+            .json(&json!({"name":"pushes","provider":"gitlab"})))
+        .await;
+        assert_eq!(wh["funnel"], Value::Null);
+        assert!(
+            !funnel_log.exists(),
+            "nothing is public before it is asked for"
+        );
+        let hook = format!("{hooks}/{}", wh["id"].as_str().unwrap());
+        let signing = app(http.get(format!("{hook}/secret"))).await;
+        let secret = signing["secret"].as_str().unwrap();
+
+        let open = app(http.post(format!("{hook}/funnel"))).await;
+        let public = open["funnel"]["url"].as_str().unwrap();
+        let path = public
+            .strip_prefix("https://box.example.ts.net:8443")
+            .unwrap();
+        let args = std::fs::read_to_string(&funnel_log).unwrap();
+        let door = args
+            .trim()
+            .strip_prefix("funnel --yes --https=8443 ")
+            .unwrap();
+        assert_ne!(door, base, "the app's own port is never published");
+
+        let deliver = |url: String, secret: &str| {
+            http.post(url)
+                .header("x-gitlab-token", secret)
+                .header("x-gitlab-event", "Push Hook")
+                .json(&json!({"ref":"refs/heads/main"}))
+                .send()
+        };
+        let unknown = format!("{door}/w/{}", "0".repeat(32));
+        for (url, secret, want) in [
+            (format!("{door}{path}"), "wrong", 401),
+            (unknown, secret, 404),
+            (format!("{door}/api/agent/bots"), secret, 404),
+        ] {
+            let status = deliver(url.clone(), secret).await.unwrap().status();
+            assert_eq!(status, want, "{url}");
+        }
+        let app_token = http.get(format!("{door}/api/term/token")).send().await;
+        assert_eq!(app_token.unwrap().status(), 404);
+
+        let started = deliver(format!("{door}{path}"), secret).await.unwrap();
+        assert_eq!(started.status(), 201);
+        assert_eq!(
+            started.json::<Value>().await.unwrap(),
+            json!({"ok":true,"reason":null,"error":null}),
+            "the caller learns nothing about the run"
+        );
+        let log = app(http.get(format!("{hook}/deliveries"))).await;
+        assert_eq!(
+            (log[0]["via"].clone(), log[0]["status"].clone()),
+            (json!("funnel"), json!("started"))
+        );
+
+        // switched off, the listener goes with the public URL
+        let closed = app(http.delete(format!("{hook}/funnel"))).await;
+        assert_eq!(closed["funnel"], Value::Null);
+        let gone = async {
+            while tokio::net::TcpStream::connect(door.strip_prefix("http://").unwrap())
+                .await
+                .is_ok()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), gone)
+            .await
+            .unwrap();
+    });
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

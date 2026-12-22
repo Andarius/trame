@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use super::run::{Provider, Run, valid_choice};
@@ -18,6 +18,7 @@ use crate::db::Db;
 
 /// Live runs a bot may have at once; a trigger beyond it is refused, not queued.
 const MAX_LIVE: usize = 4;
+static STARTING: Mutex<()> = Mutex::new(());
 const MAX_BOTS: i64 = 64;
 const COLUMNS: &str =
     "id, name, provider, cwd, mode, model, effort, slack, hook, role, face, hue, sandbox, project_id, instructions,
@@ -552,9 +553,6 @@ pub(crate) fn start(
     if text.trim().is_empty() || text.len() > 64 << 10 {
         return Err("text required, up to 64 KiB");
     }
-    if super::bot_live(&bot.id) >= MAX_LIVE {
-        return Err("this bot already has as many runs as it may");
-    }
     let cwd = folder(bot, root, overrides.cwd)?;
     let provider = overrides.provider.unwrap_or(bot.provider);
     // the bot's model and effort are its own agent's; another agent starts on its defaults,
@@ -584,9 +582,19 @@ pub(crate) fn start(
     } else {
         None
     };
+    // one start at a time, so two cannot take the same room
+    let _starting = STARTING.lock().unwrap();
+    let full = "this bot already has as many runs as it may";
+    if !super::bot_room(&bot.id, MAX_LIVE) {
+        return Err(full);
+    }
     let run = super::launch_run(cwd.clone(), provider, None, launch, Vec::new(), sandbox)
         .map_err(|_| "could not start the agent")?;
     run.set_bot(Some(&bot.id));
+    if !super::bot_trim(&bot.id, MAX_LIVE) {
+        run.stop();
+        return Err(full);
+    }
     run.deliver(from, text, Some(sender))?;
     super::save();
     let summary: String = text.trim().chars().take(200).collect();
@@ -606,8 +614,12 @@ pub(crate) fn start(
     );
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         let run = run.clone();
+        let unattended = matches!(sender, "hook" | "schedule");
         runtime.spawn(async move {
             let outcome = super::runner::first_turn(&run).await;
+            if unattended {
+                run.set_spare();
+            }
             super::record(
                 "update agent_bot_runs set ended_at = now(), outcome = $2
                   where run_id = $1 and outcome is null",
