@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import type { RemoteControl } from "../api";
 
-const FLEET_POLL_MS = 5_000;
+export const FLEET_POLL_MS = 5_000;
 export type RemoteAgent = {
   id: string;
   // "run": an Agent View run; absent: an agent in a shell

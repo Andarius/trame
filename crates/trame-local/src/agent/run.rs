@@ -237,6 +237,10 @@ struct Inner {
     handoff: Option<String>,
     /// Told to the agent with its next prompt, once; the transcript shows the prompt alone.
     note: Option<String>,
+    /// when a run nobody started by hand last got work: its bot may stop it to make room
+    spare_since: Option<Instant>,
+    /// a person wrote to it or restarted it, so it is theirs to stop
+    attended: bool,
     /// Outgoing JSON-RPC requests shared by Codex and ACP
     rpc: HashMap<u64, Rpc>,
     rpc_next: u64,
@@ -250,6 +254,25 @@ struct Inner {
     /// set: the agent runs in this sandbox, behind `guard`'s proxy while it lives
     sandbox: Option<Sandbox>,
     guard: Option<sandbox::Guard>,
+}
+
+impl Inner {
+    fn attend(&mut self) {
+        self.attended = true;
+        self.spare_since = None;
+    }
+
+    /// Open, idle, with nothing queued or on its way.
+    fn spare(&self) -> Option<Instant> {
+        let idle = self.stdin.is_some()
+            && self.state.status == "ready"
+            && self.pending.is_empty()
+            && self.inbox.is_empty()
+            && !self.relay
+            && self.relay_slots == 0
+            && self.state.moving.is_none();
+        self.spare_since.filter(|_| idle)
+    }
 }
 
 /// How far a run's move to another machine is; from `Sending` to `Starting` nothing may run it here.
@@ -358,6 +381,8 @@ struct State {
     relay_error: Option<String>,
     turn: u64,
     outcome: Option<String>,
+    /// the last thing that went wrong in this turn
+    warning: Option<String>,
     items: VecDeque<Value>,
     dropped: u64,
     partial: String,
@@ -520,6 +545,8 @@ impl Run {
                 started_from: None,
                 handoff: None,
                 note: None,
+                spare_since: None,
+                attended: false,
                 rpc: HashMap::new(),
                 rpc_next: 0,
                 codex_turn: None,
@@ -548,11 +575,12 @@ impl Run {
     /// Restart a stopped or failed run, resuming its conversation under a new epoch.
     pub fn restart(self: &Arc<Self>) -> Result<(), &'static str> {
         let resume = {
-            let inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock().unwrap();
             inner.state.moving_away()?;
             if inner.stdin.is_some() {
                 return Err("still running");
             }
+            inner.attend();
             // its last child may still hold its proxy and files until it is reaped
             if inner.child_pid.is_some() {
                 return Err("still stopping");
@@ -672,6 +700,7 @@ impl Run {
     /// Sends `text`, typed on the machine `from`, now or once the agent is free.
     pub fn say(&self, from: &str, text: &str) {
         let mut inner = self.inner.lock().unwrap();
+        inner.attend();
         if !text.trim().is_empty() && self.send_prompt(&mut inner, text, None).is_err() {
             // the agent gets it as typed, not as a message from someone
             inner.inbox.push_back((None, text.to_owned()));
@@ -908,6 +937,9 @@ impl Run {
     }
 
     fn emit(&self, inner: &mut Inner, kind: &str, mut payload: Value) {
+        if kind == "interaction.requested" {
+            payload["since"] = chrono::Utc::now().timestamp_millis().into();
+        }
         apply(&mut inner.state, kind, &payload);
         if kind == "run.info" && matches!(self.provider, Provider::Acp(_)) {
             payload["capabilities"] = inner.state.capabilities();
@@ -976,6 +1008,11 @@ impl Run {
         permit.send(line.to_string());
         if matches!(self.provider, Provider::Acp(_)) {
             self.acp_flush(inner);
+        }
+        if from.is_none() {
+            inner.attend();
+        } else if let Some(since) = &mut inner.spare_since {
+            *since = Instant::now();
         }
         self.emit(inner, "turn.started", json!({}));
         // the transcript names the machine a prompt came from; the agent isn't told
@@ -1065,6 +1102,29 @@ impl Run {
 
     pub fn bot(&self) -> Option<String> {
         self.inner.lock().unwrap().bot.clone()
+    }
+
+    /// Let its bot stop this run, once idle, when it needs the room; not once a person joined in.
+    pub(super) fn set_spare(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        if !inner.attended {
+            inner.spare_since = Some(Instant::now());
+        }
+    }
+
+    /// When this run was last given work, if it could make room now.
+    pub(super) fn spare_since(&self) -> Option<Instant> {
+        self.inner.lock().unwrap().spare()
+    }
+
+    /// Stop this run unless it got work or a person since it was picked.
+    pub(super) fn stop_if_spare(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let spare = inner.spare().is_some();
+        if spare {
+            Self::stop_child(&mut inner);
+        }
+        spare
     }
 
     pub fn relay(&self) -> bool {
@@ -1500,13 +1560,13 @@ impl Run {
 
     /// End the child: close its input, then signal its process group if it lingers.
     pub fn stop(&self) {
-        let pid = {
-            let mut inner = self.inner.lock().unwrap();
-            inner.stopping = true;
-            inner.stdin = None;
-            inner.child_pid
-        };
-        if let Some(pid) = pid {
+        Self::stop_child(&mut self.inner.lock().unwrap());
+    }
+
+    fn stop_child(inner: &mut Inner) {
+        inner.stopping = true;
+        inner.stdin = None;
+        if let Some(pid) = inner.child_pid {
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 signal_group(pid, libc::SIGTERM);
@@ -1602,15 +1662,19 @@ impl Run {
     pub fn report(&self) -> Value {
         let mut report = self.summary();
         let inner = self.inner.lock().unwrap();
-        let since = inner
-            .state
-            .items
-            .iter()
-            .rev()
-            .take_while(|i| i["kind"] != "user");
-        let answer = since
-            .filter(|i| i["kind"] == "assistant")
-            .find_map(|i| i["text"].as_str().filter(|t| !t.trim().is_empty()));
+        let last = |kind: &str| {
+            let since = inner.state.items.iter().rev();
+            since
+                .take_while(|i| i["kind"] != "user")
+                .filter(|i| i["kind"] == kind)
+                .find_map(|i| i["text"].as_str().filter(|t| !t.trim().is_empty()))
+        };
+        let answer = last("assistant");
+        // Codex and Pi warn of what failed, Gemini and Vibe note it, Claude Code answers with it
+        let failed = (inner.state.outcome.as_deref() == Some("error"))
+            .then(|| inner.state.warning.as_deref().or_else(|| last("note")))
+            .map(|why| why.or(answer).unwrap_or("its last turn failed"));
+        report["failed"] = json!(failed.map(|t| t.chars().take(ANSWER).collect::<String>()));
         report["answer"] = json!(answer.map(|t| t.chars().take(ANSWER).collect::<String>()));
         report["waiting"] = json!(!inner.pending.is_empty());
         report["queued"] = json!(inner.inbox.len());
@@ -1619,7 +1683,17 @@ impl Run {
 
     pub fn summary(&self) -> Value {
         let inner = self.inner.lock().unwrap();
-        json!({"id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"epoch":inner.epoch,"status":inner.state.status,"sessionId":inner.state.session,"bot":inner.bot,"account":inner.state.account,"move":inner.state.moving.as_ref().map(Move::to_json)})
+        let state = &inner.state;
+        // Keep tool inputs in the conversation, out of the list of runs.
+        let waiting = state
+            .interactions
+            .first()
+            .map(|request| json!({"kind":request["kind"],"since":request["since"]}));
+        json!({
+            "id":self.id, "provider":self.provider.name(), "cwd":self.cwd, "epoch":inner.epoch,
+            "status":state.status, "sessionId":state.session, "bot":inner.bot, "account":state.account,
+            "model":state.model, "waiting":waiting, "move":state.moving.as_ref().map(Move::to_json),
+        })
     }
 
     async fn supervise(
@@ -2221,6 +2295,7 @@ fn apply(state: &mut State, kind: &str, p: &Value) {
         "turn.started" => {
             state.turn += 1;
             state.outcome = None;
+            state.warning = None;
             state.status = "busy";
             state.partial.clear();
         }
@@ -2229,6 +2304,7 @@ fn apply(state: &mut State, kind: &str, p: &Value) {
             state.status = "ready";
             state.partial.clear();
         }
+        "run.warning" => state.warning = p["text"].as_str().map(str::to_owned),
         "interaction.requested" => state.interactions.push(p.clone()),
         "inbox.queued" => state.queued += 1,
         "relay.state" => {
@@ -2348,6 +2424,47 @@ mod tests {
     }
 
     #[test]
+    fn a_report_says_why_the_last_turn_failed() {
+        let said = |kind: &str, text: &str| ("item.completed", json!({"kind":kind,"text":text}));
+        let warned = ("run.warning", json!({"text":"token expired"}));
+        for (events, outcome, failed) in [
+            (vec![warned.clone()], "error", json!("token expired")),
+            (vec![said("note", "quota")], "error", json!("quota")),
+            (
+                vec![said("assistant", "Invalid API key")],
+                "error",
+                json!("Invalid API key"),
+            ),
+            (vec![], "error", json!("its last turn failed")),
+            // a warning alone is no failure
+            (
+                vec![warned, said("assistant", "ok")],
+                "success",
+                Value::Null,
+            ),
+        ] {
+            let run = Run::new(
+                "test".into(),
+                PathBuf::new(),
+                Provider::Codex,
+                None,
+                Launch::default(),
+                None,
+                vec![],
+            );
+            run.publish("turn.started", json!({}));
+            for (kind, payload) in events {
+                run.publish(kind, payload);
+            }
+            run.publish("turn.finished", json!({"outcome":outcome}));
+            assert_eq!(run.report()["failed"], failed);
+            // the next turn starts afresh
+            run.publish("turn.started", json!({}));
+            assert_eq!(run.report()["failed"], Value::Null);
+        }
+    }
+
+    #[test]
     fn inbox_preserves_claimed_slots_and_limits_each_sender() {
         let run = Run::new(
             "test".into(),
@@ -2439,7 +2556,10 @@ mod tests {
         for _ in 0..count {
             run.publish("item.delta", json!({"text":"x"}));
         }
-        run.publish("interaction.requested", json!({"requestId":"pending"}));
+        run.publish(
+            "interaction.requested",
+            json!({"requestId":"pending","kind":"permission","input":{"path":"private"}}),
+        );
 
         let recovered = run.next_event(&mut slow.rx).await.unwrap();
         assert_eq!(recovered["type"], "snapshot");
@@ -2450,8 +2570,15 @@ mod tests {
             recovered["state"]["interactions"][0]["requestId"],
             "pending"
         );
+        let since = &recovered["state"]["interactions"][0]["since"];
+        assert!(since.is_i64());
+        assert_eq!(
+            run.summary()["waiting"],
+            json!({"kind":"permission","since":since})
+        );
 
         run.publish("interaction.resolved", json!({"requestId":"pending"}));
+        assert!(run.summary()["waiting"].is_null());
         let next = run.next_event(&mut slow.rx).await.unwrap();
         assert_eq!(next["seq"], count + 2);
         assert_eq!(next["kind"], "interaction.resolved");

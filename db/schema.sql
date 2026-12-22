@@ -494,11 +494,13 @@ create table if not exists agent_bot_webhooks (
   created_at timestamptz not null default now(),
   unique (bot_id, name)
 );
+-- its path on this machine's Tailscale Funnel; null = not public that way
+alter table agent_bot_webhooks add column if not exists funnel_token text;
 -- local log of recent incoming webhook deliveries (NOT synced; capped per webhook)
 create table if not exists agent_bot_webhook_deliveries (
   id uuid primary key default uuidv7(),
   webhook_id uuid not null references agent_bot_webhooks (id) on delete cascade,
-  via text not null,                      -- local | hub
+  via text not null,                      -- local | hub | funnel
   event text not null default '',
   delivery_id text,
   status text not null,                   -- started | ignored | pong | rejected | duplicate | disabled | error

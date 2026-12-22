@@ -71,18 +71,21 @@ export function Popover({ point, onClose, className, children }: {
   const bounds = useRef<HostRef>(null);
   const menu = useRef<HostRef>(null);
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null); // hidden until measured
+  // bumped once laid out: a second window's overlay measures empty on the first pass
+  const [laidOut, setLaidOut] = useState(0);
+  const relayout = () => setLaidOut((n) => n + 1);
   useLayoutEffect(() => {
     const viewport = bounds.current?.getBoundingClientRect();
     const panel = menu.current?.getBoundingClientRect();
-    if (!viewport || !panel) return;
+    if (!viewport?.width || !panel?.width) return;
     const x = Math.max(0, Math.min(point.x, viewport.width - panel.width - 4));
     const y = Math.max(0, Math.min(point.y, viewport.height - panel.height - 4));
     setPosition((previous) => previous && previous.x === x && previous.y === y ? previous : { x, y });
-  }, [point.x, point.y]);
+  }, [point.x, point.y, laidOut]);
   return createPortal(
     <>
-      <div ref={bounds} className="absolute inset-0" onMouseDown={onClose} />
-      <div ref={menu} className={`absolute flex max-h-[360px] flex-col overflow-y-auto border-line p-1 ${POPOVER_FRAME} ${className ?? ""}`}
+      <div ref={bounds} className="absolute inset-0" onMouseDown={onClose} onLayout={relayout} />
+      <div ref={menu} onLayout={relayout} className={`absolute flex max-h-[360px] flex-col overflow-y-auto border-line p-1 ${POPOVER_FRAME} ${className ?? ""}`}
         style={position ? { left: position.x, top: position.y } : { left: point.x, top: point.y, opacity: 0, pointerEvents: "none" }}>
         {children}
       </div>

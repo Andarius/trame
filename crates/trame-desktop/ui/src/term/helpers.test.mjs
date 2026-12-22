@@ -1,14 +1,45 @@
 // Adapted from Trame app/web/src/term/*_test.ts at v0.38.0 (licenses/trame-MIT.txt).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { keptOnClose, ownWorkers } from "./attention.ts";
+import { keptOnClose, nextUnseen, ownWorkers } from "./attention.ts";
+import { activity, agentResults, inInbox, runSession } from "./agent-inbox.ts";
 import { projectFor, shellProject } from "./project-for.ts";
+import { termFontSize, zoomBy } from "./font-size.ts";
 import { boardRepos, searchRepos } from "./repo-search.ts";
 import { forkCommand, handoffCommand, withPrompt } from "./shell-quote.ts";
 import { trameScheme } from "./trame-links.ts";
 import { groupPrStacks, partitionPrs, prRepo } from "./pr-stacks.ts";
 
 const session = (term, busy) => ({ term, agent: "claude", id: `c-${term}`, name: null, named: false, busy, waiting: null, started_at: null, updated_at: null, done: false });
+
+test("the inbox prioritizes requests by wait time, then failures and new replies", () => {
+  const ready = session("reply", false);
+  const unseen = nextUnseen([session("reply", true)], [ready], new Set());
+  const run = { id: "1", cwd: "/work/trame", provider: "codex" };
+  const entries = [
+    activity(ready, undefined, unseen.has("reply")),
+    activity(runSession({ ...run, status: "failed" }), undefined, false),
+    activity(runSession({ ...run, status: "busy", waiting: { kind: "plan", since: 15 } }), undefined, false),
+    activity(runSession({ ...run, status: "busy" }), undefined, false),
+    activity({ ...session("new", true), waiting: "Allow edit?", updated_at: 20 }, undefined, false),
+    activity(ready, { state: "waiting", a: { question: "Which folder?", since: 10 } }, true),
+    activity({ ...session("remote", false), waiting: "Continue?" }, undefined, false),
+    activity(ready, { state: "working", a: { step: "Testing" } }, true),
+    activity({ ...ready, asleep: true }, undefined, true),
+    activity(ready, undefined, false),
+  ];
+  assert.deepEqual(agentResults(entries.filter(inInbox), "").map((a) => a.detail ?? a.state),
+    ["Which folder?", "Plan to review", "Allow edit?", "Continue?", "failed", "finished"]);
+  assert.equal(nextUnseen([ready], [session("reply", true)], unseen).size, 0);
+});
+
+test("search combines words across the agent, location, model, story and pending question", () => {
+  const agent = { title: "Invoice rounding", harness: "agy", location: "Acme / billing", model: "neon",
+    state: "waiting", detail: "Allow editing totals?", keywords: ["Tax reports"] };
+  for (const [q, count] of [["NEON  totals", 1], ["acme tax invoice", 1], ["gemini billing", 1], ["billing claude", 0]]) {
+    assert.equal(agentResults([agent], q).length, count, q);
+  }
+});
 
 test("closing a tab keeps the shells an agent runs in", () => {
   for (const [ids, sessions, want] of [
@@ -209,4 +240,12 @@ test("partitionPrs keeps a branch PR's stack intact at the top and flags multi-r
   assert.equal(b.top[0].kind, "stack");
   assert.deepEqual(b.top[0].rungs.map((r) => r.pr.number), [4717, 4832]);
   assert.deepEqual(b.session.map((e) => e.pr.number), [4824, 42]);
+});
+
+test("a window's zoom adds to the Settings size, and the keys answer at once past a limit", () => {
+  for (const [size, zoom, by, want] of [
+    [16, 0, 1, 17], [16, 3, -1, 18], [16, 3, 0, 16], [16, 16, 1, 32], [16, 16, -1, 31],
+    // Settings made every window bigger since: the first press down is one down from the 32 shown
+    [30, 8, -1, 31], [30, 8, 0, 30],
+  ]) assert.equal(termFontSize(size + zoomBy(size, zoom, by)), want, `${size}+${zoom} by ${by}`);
 });

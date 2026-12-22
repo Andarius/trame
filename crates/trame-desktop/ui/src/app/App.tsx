@@ -17,7 +17,7 @@ import { projectFolders } from "../term/NewTerminalDialog";
 import { TermCards } from "../term/TermCards";
 import { BotsBoard, BotsColumn } from "../agents/Bots";
 import { BotsPane, useRunBot } from "../agents/BotsView";
-import { BOTS_WINDOW, BotsWindow } from "../agents/BotsWindow";
+import { BOTS_WINDOW, BotsPopped, BotsPoppedLink, BotsWindow } from "../agents/BotsWindow";
 import { TermToolsRow, useTermTools } from "../term/AgentTools";
 import TerminalDock from "../term/TerminalDock";
 import { TermWindows } from "../term/TermGroupPopout";
@@ -119,7 +119,7 @@ function Workspace() {
   const [recent, setRecent] = useState<ClaudeSession | null>(null);
   // the Bots view's selection: null for All bots, "new", "run:<id>", else a bot id
   const [botSel, setBotSel] = useState<string | null>(null);
-  // the Bots view in a window of its own (`trame://window/bots`)
+  // the Bots view in a window of its own (`trame://window/bots`), sharing that selection
   // reopened at launch; a close is forgotten after a moment, as a shutdown closes every window first
   const [botsWindow, setBotsWindow] = useState(() => readStore(BOTS_OPEN) === "1");
   useEffect(() => {
@@ -127,6 +127,11 @@ function Workspace() {
     const t = setTimeout(() => writeStore(BOTS_OPEN, "0"), FORGET_CLOSED_MS);
     return () => clearTimeout(t);
   }, [botsWindow]);
+  const popOutBots = useCallback((bot?: string) => {
+    if (bot) setBotSel(bot);
+    setBotsWindow(true);
+    activateWindow(BOTS_WINDOW);
+  }, []);
   const [termError, setTermError] = useState("");
   const dock = useTermDock();
   const shells = useMemo(() => Object.values(dock.terms), [dock.terms]);
@@ -270,10 +275,7 @@ function Workspace() {
     else if (target?.kind === "board") boardView(target.q, target.group);
     else if (target?.kind === "window") {
       if (target.name === "agents") popOutAgents();
-      else {
-        setBotsWindow(true);
-        activateWindow(BOTS_WINDOW);
-      }
+      else popOutBots();
     } else if (target?.kind === "view") {
       void resolveBoardView(target.name).then(({ query }) => {
         const params = new URLSearchParams(query);
@@ -382,6 +384,7 @@ function Workspace() {
         sidebar={bare || view === "explore" || view === "insights" ? null : !hidden}
         toggleSidebar={() => setHidden((h) => !h)}
         dueOpen={dueOpen}
+        onPopOutBots={popOutBots}
         onToggleDue={() => {
           setDueOpen((open) => !open);
           setHidden(false);
@@ -414,7 +417,7 @@ function Workspace() {
               </>
             ) : plugin?.column ? <div key={plugin.id} id="plugin-sidebar" ref={setColumn} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2" /> : view === "agents" ? (
               <>
-                <div id="agents-sidebar" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-3">
+                <div id="agents-sidebar" className="flex min-h-0 flex-1 flex-col px-2 pb-3">
                   <TermCards board={board} presence={presence} selected={termCard?.id ?? null}
                     all={termAll} selectedProject={termProject} selectedTerm={term}
                     recent={termRecent?.claudeId ?? null} history={termHistory}
@@ -431,7 +434,9 @@ function Workspace() {
               </>
             ) : view === "bots" ? (
               <div id="bots-sidebar" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-3">
-                <BotsColumn selected={botRunId ? botOfRun : botSel} onSelect={setBotSel} />
+                {botsWindow
+                  ? <BotsPoppedLink onShow={() => popOutBots()} />
+                  : <BotsColumn selected={botRunId ? botOfRun : botSel} onSelect={setBotSel} onPopOut={popOutBots} />}
               </div>
             ) : view === "explore" ? (
               <ExploreSidebar />
@@ -516,6 +521,8 @@ function Workspace() {
           </PluginSlot>
         ) : view.startsWith("page:") ? (
           <Page key={view} pageId={view.slice(5)} board={board} onRoute={navigate} onOpenSession={setOpen} onChanged={refresh} />
+        ) : view === "bots" && botsWindow ? (
+          <BotsPopped onShow={() => popOutBots()} onBack={() => setBotsWindow(false)} />
         ) : view === "bots" ? (
           <BotsPane
             sel={botSel}
@@ -618,7 +625,18 @@ function Workspace() {
       <TermWindows board={board} presence={presence} onLink={openTerminalLink}
         card={(c, close) => board && <Drawer key={c.id} id={c.id} board={board} presence={presence} onClose={close}
           onRoute={navigate} onOpenTerminals={openTerminals} refresh={refresh} docked />} />
-      {botsWindow && <BotsWindow onClose={() => setBotsWindow(false)} onTerminal={showTerm} />}
+      {botsWindow && (
+        <BotsWindow
+          sel={botSel}
+          onSelect={setBotSel}
+          onClose={() => setBotsWindow(false)}
+          onBack={() => {
+            setBotsWindow(false);
+            navigate("bots");
+          }}
+          onTerminal={showTerm}
+        />
+      )}
       {board && open && (
         <Drawer
           key={open}

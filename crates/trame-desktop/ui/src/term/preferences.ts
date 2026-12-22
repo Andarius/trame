@@ -73,6 +73,15 @@ export type Hinting = (typeof HINTINGS)[number];
 export const HINTING_CODEC: Codec<Hinting> = { parse: (raw) => HINTINGS.find((value) => value === raw) ?? "desktop", stringify: String };
 export const FONT_STEPS = { min: -5, max: 19 };
 export const FONT_STEP_CODEC: Codec<number> = { parse: (raw) => Number(raw) || 0, stringify: String };
+// what each window adds to that size, by window name (Ctrl + = - in a shell)
+export const WINDOW_ZOOMS_CODEC: Codec<Record<string, number>> = {
+  parse: (raw) => {
+    const zooms: unknown = JSON.parse(raw);
+    return Object.fromEntries(Object.entries(zooms && typeof zooms === "object" ? zooms : {})
+      .filter((entry): entry is [string, number] => Number.isFinite(entry[1])));
+  },
+  stringify: JSON.stringify,
+};
 export const enumCodec = <T extends string>(values: readonly T[]): Codec<T> => ({
   parse: (raw) => values.find((value) => value === raw) ?? values[0],
   stringify: String,

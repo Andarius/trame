@@ -20,6 +20,12 @@ The bot now appears in the **Bots** column. Its page shows its recent runs and f
 
 ![Preview of a Slack thread: the card shows the command running, then the answer](slack-agent.gif)
 
+### Move the bots to their own window
+
+Drag the **Bots** rail icon, or one bot, out of the main window. You can also click the pop-out button next to **+**. The window opens on the bot or run you were looking at, or on the bot you dragged. To bring the bots back, close it or click the button at the top right of its column. Moving the bots drops text you typed in a form or a message box and did not save or send.
+
+![The Bots view in its own window, in front of the main one](bots-window.png)
+
 ## Give a bot its own Slack app
 
 A bot with its own Slack app is a Slack user of its own: `@ada fix the flaky test` in any channel it is in starts a run of `ada`, with no name prefix. Its cards are posted as `@ada`.

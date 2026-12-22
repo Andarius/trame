@@ -146,6 +146,8 @@ export const enableBotWebhookHub = (id: string, wid: string) =>
   call<BotWebhook>(`/api/agent/bots/${id}/webhooks/${wid}/hub`, { method: "POST", body: "{}" });
 export const disableBotWebhookHub = (id: string, wid: string) =>
   call<BotWebhook>(`/api/agent/bots/${id}/webhooks/${wid}/hub`, { method: "DELETE" });
+export const setBotWebhookFunnel = (id: string, wid: string, on: boolean) =>
+  call<BotWebhook>(`/api/agent/bots/${id}/webhooks/${wid}/funnel`, on ? { method: "POST", body: "{}" } : { method: "DELETE" });
 export const botWebhookDeliveries = (id: string, wid: string, limit = 30) =>
   call<BotWebhookDelivery[]>(`/api/agent/bots/${id}/webhooks/${wid}/deliveries?limit=${limit}`);
 export const botWebhookRelayStatus = (id: string) =>

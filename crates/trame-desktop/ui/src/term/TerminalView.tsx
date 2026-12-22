@@ -12,11 +12,12 @@ import { openPath } from "../api";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
 import { CopyIcon, FolderIcon, PasteIcon, PopOutIcon, SplitDownIcon, SplitRightIcon } from "../ui/icons";
 import { Popover } from "./controls";
-import { closeTerminal, liveCwd, popOut, setTermTitle, splitTerminal, termImage, type TermTheme, termTheme } from "./term-api";
+import { closeTerminal, liveCwd, popOut, setTermTitle, splitTerminal, termImage, type TermTheme, termTheme, windowGone } from "./term-api";
 import { useSelectionBubble } from "./selection-bubble";
 import { SleepIsland } from "./SleepIsland";
 import { Floating, LinkPreview, type LinkHover, previewable } from "./LinkPreview";
-import { BOOL_CODEC, FONT_STEPS, FONT_STEP_CODEC, HINTING_CODEC, useClickLinks, useLocalStorage } from "./preferences";
+import { BOOL_CODEC, FONT_STEP_CODEC, HINTING_CODEC, useClickLinks, useLocalStorage, WINDOW_ZOOMS_CODEC } from "./preferences";
+import { termFontSize, zoomBy } from "./font-size";
 
 // How big the image hover preview gets (Settings › Terminal image preview), kept inside the window
 const PREVIEW_SIZES: Record<string, { w: number; h: number }> = {
@@ -88,21 +89,25 @@ function ImagePreview({ p, onClose }: { p: Preview; onClose: () => void }) {
   );
 }
 
-// a shell's font, colours and glyph settings, and Ctrl/⌘ + = - 0 to size its font (`enabled`: read Ghostty's or Konsole's theme)
+// a shell's font, colours and glyph settings, and Ctrl/⌘ + = - 0 to size its window's text (`enabled`: read Ghostty's or Konsole's theme)
 export function useTermLook(enabled = true) {
   const [theme, setTheme] = useState<TermTheme | null>(null);
   useEffect(() => { if (enabled) void termTheme().then(setTheme); }, [enabled]);
   const palette = useMemo((): Record<string, string> | undefined =>
     theme ? { ...theme.theme, ...(theme.fontFamily ? { fontFamily: theme.fontFamily } : {}) } : undefined, [theme]);
-  const [fontStep, setFontStep] = useLocalStorage("trame:termFontStep", 0, FONT_STEP_CODEC);
+  const win = useView() ?? "main";
+  const [fontStep] = useLocalStorage("trame:termFontStep", 0, FONT_STEP_CODEC);
+  const [zooms, setZooms] = useLocalStorage<Record<string, number>>("trame:termWindowZooms", {}, WINDOW_ZOOMS_CODEC);
   const [glyphHinting] = useLocalStorage("trame:termGlyphHinting", "desktop", HINTING_CODEC);
   const [glyphContrast] = useLocalStorage("trame:termGlyphContrast", false, BOOL_CODEC);
-  const fontSize = Math.min(32, Math.max(8, (theme?.fontSize ?? 13) + fontStep));
+  const size = (theme?.fontSize ?? 13) + fontStep;
+  const fontSize = termFontSize(size + (zooms[win] ?? 0));
   // a font key pressed: sizes the font and says so
   const zoom = (e: KeyboardEvent | React.KeyboardEvent) => {
     const font = pressed("term.fontUp", e) ? 1 : pressed("term.fontDown", e) ? -1 : pressed("term.fontReset", e) ? 0 : null;
     if (font === null) return false;
-    setFontStep(font === 0 ? 0 : Math.min(FONT_STEPS.max, Math.max(FONT_STEPS.min, fontStep + font)));
+    setZooms((all) => Object.fromEntries(Object.entries({ ...all, [win]: zoomBy(size, all[win] ?? 0, font) })
+      .filter(([name, zoom]) => zoom && !windowGone(name))));
     return true;
   };
   return { look: { fontSize, theme: palette, glyphHinting, glyphContrast }, zoom };

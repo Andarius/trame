@@ -1,4 +1,4 @@
-//! Native GitHub, GitLab, and generic webhook receiver (local + hub-relayed).
+//! Native GitHub, GitLab, and generic webhook receiver (local, hub-relayed or over a funnel).
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -19,7 +19,7 @@ const MAX_DEDUP: usize = 256;
 const MAX_DELIVERY_LOG: i64 = 30;
 const COLUMNS: &str = "id::text as id, bot_id::text as bot_id, name, provider, events, \
     author_filter, branch_filter, failing_only, prompt_prefix, enabled, \
-    hub_relay_id, hub_url, last_event_at, last_status, last_error";
+    hub_relay_id, hub_url, funnel_token, last_event_at, last_status, last_error";
 
 #[derive(Default)]
 struct RelayStatus {
@@ -29,6 +29,8 @@ struct RelayStatus {
 }
 
 static SEEN: LazyLock<Mutex<VecDeque<String>>> = LazyLock::new(Mutex::default);
+/// One fetch at a time: a second would see the first's deliveries as duplicates and drop them.
+static FETCHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static NUDGE: LazyLock<Notify> = LazyLock::new(Notify::new);
 static RELAY_STATUS: LazyLock<Mutex<RelayStatus>> = LazyLock::new(Mutex::default);
 
@@ -85,6 +87,7 @@ pub(crate) struct Webhook {
     pub enabled: bool,
     pub hub_relay_id: Option<String>,
     pub hub_url: Option<String>,
+    pub funnel_token: Option<String>,
     pub last_event_at: Option<String>,
     pub last_status: Option<String>,
     pub last_error: Option<String>,
@@ -114,6 +117,7 @@ impl Webhook {
             enabled: r["enabled"] == true,
             hub_relay_id: text("hub_relay_id").filter(|s| !s.is_empty()),
             hub_url: text("hub_url").filter(|s| !s.is_empty()),
+            funnel_token: text("funnel_token"),
             last_event_at: text("last_event_at"),
             last_status: text("last_status"),
             last_error: text("last_error"),
@@ -139,6 +143,7 @@ impl Webhook {
             "localUrl": local_url,
             "hubRelayId": self.hub_relay_id,
             "hubUrl": self.hub_url,
+            "funnel": self.funnel_token.as_deref().map(super::funnel::summary),
             "lastEventAt": self.last_event_at,
             "lastStatus": self.last_status,
             "lastError": self.last_error,
@@ -419,6 +424,40 @@ pub(crate) fn set_hub_relay(
     Ok(rows.first().and_then(Webhook::from_row))
 }
 
+/// Give webhook `id` its path on the funnel, or take it away; an open one keeps its URL.
+pub(crate) fn set_funnel(db: &mut Db, bot_id: &str, id: &str, on: bool) -> Result<Option<Webhook>> {
+    if get(db, bot_id, id)?.is_none() {
+        return Ok(None);
+    }
+    let token = on.then(|| uuid::Uuid::new_v4().simple().to_string());
+    let rows = db.query(
+        &format!(
+            "update agent_bot_webhooks
+                set funnel_token = case when $1::text is null then null
+                                        else coalesce(funnel_token, $1) end
+              where bot_id = $2::uuid and id = $3::uuid returning {COLUMNS}"
+        ),
+        &[json!(token), json!(bot_id), json!(id)],
+    )?;
+    Ok(rows.first().and_then(Webhook::from_row))
+}
+
+pub(crate) fn any_funnel(db: &mut Db) -> Result<bool> {
+    let rows = db.query(
+        "select 1 as one from agent_bot_webhooks where funnel_token is not null limit 1",
+        &[],
+    )?;
+    Ok(!rows.is_empty())
+}
+
+pub(crate) fn by_funnel(db: &mut Db, token: &str) -> Result<Option<Webhook>> {
+    let rows = db.query(
+        &format!("select {COLUMNS} from agent_bot_webhooks where funnel_token = $1"),
+        &[json!(token)],
+    )?;
+    Ok(rows.first().and_then(Webhook::from_row))
+}
+
 /// Constant-time equality for HMAC hex digests and tokens.
 fn const_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -509,6 +548,33 @@ fn normalize_event(raw: &str) -> String {
         .to_lowercase()
         .trim_end_matches(" hook")
         .replace(' ', "_")
+}
+
+/// What a push did, from the fields GitHub and GitLab share: branch, commits and compare link.
+fn push_lines(body: &Value, branch: &str, author: &str) -> Vec<String> {
+    const SHOWN: usize = 10;
+    let short = |sha: &Value| -> String { sha.as_str().unwrap_or("").chars().take(10).collect() };
+    let after = short(&body["after"]);
+    let mut lines = vec![if after.chars().all(|c| c == '0') {
+        format!("Deleted `{branch}` · Actor: `{author}`")
+    } else {
+        format!("Branch: `{branch}` @ `{after}` · Actor: `{author}`")
+    }];
+    let commits = body["commits"].as_array().map_or(&[][..], Vec::as_slice);
+    // GitHub and GitLab list the oldest first: the latest say most
+    let hidden = commits.len().saturating_sub(SHOWN);
+    for commit in &commits[hidden..] {
+        let title = commit["message"].as_str().unwrap_or("").lines().next();
+        let title: String = title.unwrap_or("").chars().take(120).collect();
+        lines.push(format!("- `{}` {title}", short(&commit["id"])));
+    }
+    if hidden > 0 {
+        lines.push(format!("(and {hidden} earlier commits)"));
+    }
+    if let Some(url) = body["compare"].as_str() {
+        lines.push(format!("Compare: {url}"));
+    }
+    lines
 }
 
 fn parse_github(headers: &HashMap<String, String>, body: &Value) -> Option<ParsedEvent> {
@@ -636,10 +702,17 @@ fn parse_github(headers: &HashMap<String, String>, body: &Value) -> Option<Parse
                     .unwrap_or(r)
                     .clone_into(&mut branch);
             }
-            if !action.is_empty() {
-                lines.push(format!("Action: {action}"));
+            if event == "push" {
+                lines.extend(push_lines(body, &branch, &author));
+            } else {
+                if !action.is_empty() {
+                    lines.push(format!("Action: {action}"));
+                }
+                if !branch.is_empty() {
+                    lines.push(format!("Branch: `{branch}`"));
+                }
+                lines.push(format!("Actor: `{author}`"));
             }
-            lines.push(format!("Actor: `{author}`"));
         }
     }
 
@@ -768,7 +841,11 @@ fn parse_gitlab(headers: &HashMap<String, String>, body: &Value) -> ParsedEvent 
             {
                 name.clone_into(&mut author);
             }
-            lines.push(format!("Branch: `{branch}` · Author: `{author}`"));
+            if norm == "push" {
+                lines.extend(push_lines(body, &branch, &author));
+            } else {
+                lines.push(format!("Branch: `{branch}` · Author: `{author}`"));
+            }
         }
     }
 
@@ -853,7 +930,15 @@ fn is_duplicate(wh_id: &str, delivery_id: Option<&str>) -> bool {
     false
 }
 
-/// Process a webhook delivery (either direct HTTP or hub-relayed).
+/// Forget a delivery whose run did not start, so a retry of it can.
+fn forget(wh_id: &str, delivery_id: Option<&str>) {
+    if let Some(did) = delivery_id {
+        let key = format!("{wh_id}:{did}");
+        SEEN.lock().unwrap().retain(|seen| *seen != key);
+    }
+}
+
+/// Process a webhook delivery that came `via` this machine, the hub or the funnel.
 /// Returns `(http_status, json_body)`.
 pub(crate) fn receive(
     db: &mut Db,
@@ -998,6 +1083,7 @@ pub(crate) fn receive(
             (201, run.summary())
         }
         Err(err) => {
+            forget(&wh.id, parsed.delivery_id.as_deref());
             record_delivery(
                 db,
                 &wh.id,
@@ -1131,6 +1217,7 @@ pub(crate) async fn revoke_hub_relay(native: &Native, relay_id: &str) -> Result<
 
 /// Drain queued deliveries from `trame-hub` once and record fetch status.
 pub(crate) async fn fetch_once(native: &Native) -> Value {
+    let _fetching = FETCHING.lock().await;
     let now = chrono::Utc::now().to_rfc3339();
     let Ok((client, base, token)) = hub_client(native) else {
         return relay_status(native);
@@ -1209,12 +1296,8 @@ pub(crate) async fn fetch_once(native: &Native) -> Value {
             )))
         })
         .await;
-        if let Ok(Some((code, _))) = handled {
-            // keep in queue only on transient 429 concurrency cap
-            if code != 429 {
-                ack_ids.push(json!(delivery_id));
-            }
-        } else {
+        // a full bot or an unreachable database leaves it queued for the next fetch
+        if !matches!(handled, Ok(Some((429, _))) | Err(_)) {
             ack_ids.push(json!(delivery_id));
         }
     }
@@ -1269,6 +1352,54 @@ mod tests {
     }
 
     #[test]
+    fn a_push_tells_its_branch_commits_and_compare_link() {
+        let github = HashMap::from([("x-github-event".into(), "push".into())]);
+        let gitlab = HashMap::from([("x-gitlab-event".into(), "Push Hook".into())]);
+        let commits = |n: usize| -> Vec<Value> {
+            (1..=n)
+                .map(|i| json!({"id": format!("{i:040}"), "message": format!("fix {i}\n\nbody")}))
+                .collect()
+        };
+        let gh = |after: &str, commits: Vec<Value>| {
+            json!({"ref": "refs/heads/renovate/ci", "after": after, "commits": commits,
+                   "compare": "https://github.com/o/r/compare/a...b",
+                   "repository": {"full_name": "o/r"}, "sender": {"login": "bot"}})
+        };
+        let one = parse_github(&github, &gh("07e360589a76c1", commits(1))).unwrap();
+        assert_eq!(one.branch, "renovate/ci");
+        assert_eq!(
+            one.summary_lines,
+            [
+                "GitHub `push` on `o/r`",
+                "Branch: `renovate/ci` @ `07e360589a` · Actor: `bot`",
+                "- `0000000000` fix 1",
+                "Compare: https://github.com/o/r/compare/a...b",
+            ]
+        );
+        let many = parse_github(&github, &gh("07e360589a76c1", commits(12))).unwrap();
+        let listed: Vec<_> = many.summary_lines[2..].iter().map(String::as_str).collect();
+        assert_eq!(listed.first(), Some(&"- `0000000000` fix 3"));
+        assert_eq!(listed[10], "(and 2 earlier commits)");
+        let gone = parse_github(&github, &gh(&"0".repeat(40), vec![])).unwrap();
+        assert_eq!(
+            gone.summary_lines[1],
+            "Deleted `renovate/ci` · Actor: `bot`"
+        );
+        let gl = parse_gitlab(
+            &gitlab,
+            &json!({"ref": "refs/heads/main", "after": "abcdef0123456", "user_username": "ju",
+                    "commits": commits(1), "project": {"path_with_namespace": "g/p"}}),
+        );
+        assert_eq!(
+            gl.summary_lines[1..],
+            [
+                "Branch: `main` @ `abcdef0123` · Actor: `ju`",
+                "- `0000000000` fix 1"
+            ]
+        );
+    }
+
+    #[test]
     fn parses_and_filters_renovate_failures_on_github_and_gitlab() {
         let wh = Webhook {
             id: "w1".into(),
@@ -1283,6 +1414,7 @@ mod tests {
             enabled: true,
             hub_relay_id: None,
             hub_url: None,
+            funnel_token: None,
             last_event_at: None,
             last_status: None,
             last_error: None,
