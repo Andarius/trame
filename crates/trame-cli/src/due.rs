@@ -1,5 +1,6 @@
 use crate::target::Target;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use chrono::{Local, NaiveDateTime};
 use serde_json::{Value, json};
 use trame_core::due::days_until;
 
@@ -156,12 +157,19 @@ pub fn format(rows: &[Value]) -> String {
         .join("\n")
 }
 
+/// Host local time, or `TRAME_NOW` (`YYYY-MM-DDTHH:MM:SS`) when set, so tests pin the clock.
+pub(crate) fn now() -> Result<NaiveDateTime> {
+    match std::env::var("TRAME_NOW") {
+        Ok(at) => at
+            .parse()
+            .with_context(|| format!("TRAME_NOW must be YYYY-MM-DDTHH:MM:SS, got {at:?}")),
+        Err(_) => Ok(Local::now().naive_local()),
+    }
+}
+
 pub async fn load(options: &Options, target: &Target) -> Result<Vec<Value>> {
     let (due, board) = tokio::try_join!(target.get("/api/due"), target.get("/api/board"))?;
-    let today = chrono::Local::now()
-        .date_naive()
-        .format("%Y-%m-%d")
-        .to_string();
+    let today = now()?.date().format("%Y-%m-%d").to_string();
     rows(&due, &board, &today, options, &|q| target.app_url(q))
 }
 
