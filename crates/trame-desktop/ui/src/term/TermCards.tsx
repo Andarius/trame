@@ -739,22 +739,24 @@ export function TermCards(
       ? isWaiting(shell) ? "waiting" : shell.busy || liveOf(shell)?.state === "working" ? "running" : "idle"
       : f.state === "blocked" ? "waiting" : f.state ?? "running";
     const key = `fork:${f.job}`;
+    // `f.term` comes with the next poll; until then, the shell a click just attached
+    const shellNow = () => f.term ?? attached.get(f.job);
+    const active = !!selectedTerm && shellNow() === selectedTerm;
     cards.set(key, () => <ForkCard f={f} parent={sessionLabel(x)} label={label} state={<ForkState state={state} />} pinned={hover.pinned} />);
     const open = async () => {
       // select the shell, so the dock shows it; a second click goes back to the same one
-      const term = f.term ?? attached.get(f.job);
+      const term = shellNow();
       if (term && terms[term] && !terms[term].exited) {
         onSelectTerm(term, label);
         return void revealTerminal(term, win);
       }
-      const info = await launch({
+      await launch({
         cwd: f.cwd ?? t?.cwd,
         card: t?.card ?? null,
         project: t?.project ?? null,
         title: label,
         command: `${claudeEnv(f.account)}claude attach ${f.job}`,
-      });
-      if (info) attached.set(f.job, info.id);
+      }, (info) => attached.set(f.job, info.id));
     };
     const items: ActionItem[] = [
       { id: "open", label: f.term ? "Show" : "Open in a terminal", icon: <TerminalIcon />, combo: { key: "enter", label: "↵" }, run: () => void open(), group: 0 },
@@ -775,7 +777,9 @@ export function TermCards(
           type="button"
           {...childRow(key, openMenu(key))}
           onClick={() => void open()}
-          className="ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
+          className={`ml-[11px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] ${
+            active ? "bg-active-row font-medium text-ink" : "text-ink-muted hover:bg-active-row hover:text-ink-soft"
+          }`}
         >
           <span aria-hidden="true" className="-mt-2 h-2.5 w-2 shrink-0 rounded-bl-sm border-b border-l border-ink-faint" />
           <ForkState state={state} />
@@ -1035,10 +1039,11 @@ export function TermCards(
     );
   };
   const [launchError, setLaunchError] = useState("");
-  const launch = async (opts: Parameters<typeof openTerminal>[0]) => {
+  const launch = async (opts: Parameters<typeof openTerminal>[0], opened?: (info: TermInfo) => void) => {
     setLaunchError("");
     try {
       const info = await openTerminal(opts, null, win);
+      opened?.(info);
       onSelectTerm(info.id, info.title);
       return info;
     } catch (error) {
