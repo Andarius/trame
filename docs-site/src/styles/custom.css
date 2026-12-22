@@ -3,17 +3,257 @@
 	--sl-color-accent-low: #2e2019;
 	--sl-color-accent: #c98a63;
 	--sl-color-accent-high: #e8c4a8;
+	--sl-font: Inter;
+	--sl-text-h1: 2.125rem;
+	--sl-text-h2: 1.375rem;
+	--sl-text-h3: 1.125rem;
+	--sl-text-h4: 1rem;
+	--sl-line-height: 1.65;
+	--sl-content-width: 48rem;
+	--trame-ok: #7bd88f;
+	--trame-bad: #e06c75;
 }
 :root[data-theme='light'] {
 	--sl-color-accent-low: #f4e4d8;
-	--sl-color-accent: #a86740;
+	--sl-color-accent: #96562f;
 	--sl-color-accent-high: #5c3823;
+	--trame-ok: #207a3a;
+	--trame-bad: #b3303b;
+	--trame-panel: var(--sl-color-gray-7);
 }
 :root[data-theme='dark'] {
+	--sl-color-white: #e6e9ef;
+	--sl-color-gray-1: #d3d9e4;
+	--sl-color-gray-2: #b6becd;
+	--sl-color-gray-3: #8b93a3;
+	--sl-color-gray-5: #3a4150;
+	--sl-color-gray-6: #1d2129;
+	--sl-color-black: #14161b;
+	--sl-color-text-accent: #c98a63;
 	--sl-color-bg: #0c0d10;
 	--sl-color-bg-nav: #0a0b0d;
 	--sl-color-bg-sidebar: #0a0b0d;
+	--sl-color-bg-inline-code: #1d2129;
 	--sl-color-hairline: #232633;
+	--sl-color-hairline-shade: #232633;
+	--trame-panel: #14161b;
+}
+@media (min-width: 50rem) {
+	:root {
+		--sl-nav-height: 3.5rem;
+		--sl-sidebar-width: 17rem;
+	}
+}
+@media (min-width: 72rem) {
+	:root {
+		--sl-sidebar-width: 20rem;
+	}
+}
+
+/* Header: search, GitHub and theme together on the right */
+@media (min-width: 50rem) {
+	.header > .title-wrapper + div {
+		margin-inline-start: auto;
+	}
+	header .header {
+		display: flex;
+		gap: 1rem;
+	}
+	header .header button[data-open-modal] {
+		width: 9rem;
+		height: 2.125rem;
+	}
+	header .right-group {
+		gap: 0.75rem;
+	}
+	header .social-icons::after {
+		display: none;
+	}
+}
+
+/* Sidebar: one tree, see src/routeData.ts */
+.site-title {
+	gap: 0.5rem;
+	font-size: var(--sl-text-lg);
+	color: var(--sl-color-white);
+}
+.site-title img {
+	height: 1.25rem;
+}
+.sidebar-pane {
+	scroll-padding-block: 7rem 1.5rem;
+}
+.sidebar-content {
+	background: inherit;
+}
+.top-level .large {
+	font-size: var(--sl-text-xs);
+	font-weight: 500;
+	color: var(--sl-color-gray-3);
+}
+.top-level ul .large {
+	font-size: var(--sl-text-base);
+	font-weight: 600;
+	color: var(--sl-color-white);
+}
+.top-level > li > details > ul > li {
+	margin-inline-start: 0;
+	border: 0;
+	padding-inline-start: 0;
+}
+.top-level a:is(*, :hover, :focus)[aria-current] {
+	position: relative;
+	font-weight: 600;
+	color: var(--sl-color-white);
+	background: none;
+}
+.top-level a[aria-current='location']::before {
+	content: '';
+	position: absolute;
+	inset-inline-start: calc(-0.5rem - 4px);
+	top: 0.7em;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--sl-color-accent);
+}
+@media (min-width: 50rem) {
+	.top-level ul .large {
+		font-size: var(--sl-text-sm);
+	}
+}
+.top-level a.sub {
+	padding-inline-start: 1.25rem;
+}
+
+/* Page */
+.content-panel + .content-panel {
+	border-top: 0;
+	padding-top: 0;
+}
+.sl-markdown-content :is(h2, .sl-heading-wrapper.level-h2):not(:first-child) {
+	margin-top: 3.25rem;
+}
+.sl-markdown-content .sl-heading-wrapper h2 {
+	margin-top: 0;
+}
+.sl-markdown-content li::marker {
+	color: var(--sl-color-accent);
+}
+
+/* Tables, see src/markdown/facts.mjs */
+.sl-markdown-content .table {
+	overflow-x: auto;
+	border: 1px solid var(--sl-color-hairline);
+	border-radius: 0.5rem;
+}
+.sl-markdown-content table {
+	display: table;
+	width: 100%;
+	border-collapse: separate;
+	border-spacing: 0;
+	font-size: 0.9375rem;
+	line-height: 1.5;
+}
+.sl-markdown-content :is(th, td):is(:first-child, :last-child, *) {
+	padding: 0.625rem 0.875rem;
+	border: 0;
+}
+.sl-markdown-content th {
+	padding-block: 0.5rem;
+	background: var(--trame-panel);
+	font-size: var(--sl-text-xs);
+	font-weight: 500;
+	color: var(--sl-color-gray-3);
+}
+.sl-markdown-content td:is(*, :first-child) {
+	border-top: 1px solid var(--sl-color-hairline);
+}
+.sl-markdown-content td:has(> .logo) {
+	white-space: nowrap;
+}
+.sl-markdown-content td:first-child {
+	color: var(--sl-color-white);
+}
+.error-cards-title {
+	font-size: var(--sl-text-xs);
+	color: var(--sl-color-gray-3);
+}
+.sl-markdown-content .error-card {
+	margin-top: 0.625rem;
+	padding: 0.875rem 1rem;
+	border: 1px solid var(--sl-color-hairline);
+	border-radius: 0.5rem;
+}
+.error-message {
+	display: flex;
+	align-items: baseline;
+	color: var(--sl-color-white);
+}
+.error-message code {
+	padding: 0;
+	font-size: var(--sl-text-sm);
+	background: none;
+}
+.sl-markdown-content .error-card dl {
+	display: grid;
+	grid-template-columns: 3.5rem 1fr;
+	gap: 0.25rem 0.75rem;
+	margin: 0.5rem 0 0;
+	padding-inline-start: 1.125rem;
+	font-size: 0.9375rem;
+	line-height: 1.5;
+}
+.sl-markdown-content .error-card :is(dt, dd) {
+	margin: 0;
+	padding: 0;
+	font-weight: 400;
+}
+.error-card dt {
+	color: var(--sl-color-gray-3);
+}
+[id^='fact-']:target,
+.fact-hit {
+	outline: 1px solid var(--sl-color-accent);
+	outline-offset: -1px;
+}
+.fact-hit {
+	outline-offset: 0.5rem;
+	border-radius: 1px;
+}
+
+/* Marks */
+.dot {
+	display: inline-block;
+	flex: none;
+	width: 0.5rem;
+	height: 0.5rem;
+	margin-inline-end: 0.625rem;
+	border-radius: 50%;
+	background: var(--sl-color-gray-3);
+}
+.dot.ok {
+	background: var(--trame-ok);
+}
+.dot.bad {
+	background: var(--trame-bad);
+}
+.sl-markdown-content .logo,
+.logo {
+	display: inline-block;
+	flex: none;
+	width: 1em;
+	height: 1em;
+	margin-inline-end: 0.5em;
+	vertical-align: -0.125em;
+	fill: currentColor;
+}
+.logo.line {
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 2;
+	stroke-linecap: round;
+	stroke-linejoin: round;
 }
 
 /* Mermaid diagrams (rendered client-side, see astro.config.mjs) */

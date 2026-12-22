@@ -1,0 +1,129 @@
+---
+title: Bot webhooks
+description: Start a Trame bot from a GitHub or GitLab event, through your hub or straight to your machine with Tailscale Funnel.
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import Flow from '../../components/Flow.astro';
+
+A bot webhook starts a bot when something happens elsewhere.
+
+<Flow
+	caption="Two ways from an event to your bot."
+	nodes={[
+		{ icon: ['github', 'gitlab', 'webhook'], label: 'Something happens', sub: 'a push, a failed pipeline, a comment' },
+		[
+			{ icon: 'trame', label: 'Your hub', sub: 'keeps it while Trame is closed' },
+			{ icon: 'tailscale', label: 'Tailscale Funnel', sub: 'only while Trame runs', href: '#tailscale-funnel' },
+		],
+		{ icon: 'monitor', label: 'Trame', sub: 'checks it, on your machine' },
+		{ icon: 'bot', label: 'Your bot', sub: 'starts a run' },
+	]}
+/>
+
+| | Hub | Tailscale Funnel |
+|---|---|---|
+| You need | a [sync hub](../sync-walkthrough/) the internet can reach | [Tailscale](https://tailscale.com/kb/1223/funnel) on this machine |
+| Trame closed or offline | kept 24 h, up to 50 per webhook | lost; send it again from GitHub or GitLab |
+| No room for a run | tried again every minute | refused (429); send it again |
+| Largest delivery | 256 KB | 1 MB |
+| Most deliveries | 20 a minute, 300 a day | 8 at once |
+| Secrets stored on the way | GitLab token, generic secret | none |
+
+## Add a webhook
+
+<Steps>
+
+1. In the bot's **Wiring** tab, choose **Add webhook**.
+2. Pick the source and its events.
+3. Choose **Turn on hub URL** or **Turn on Funnel**.
+4. Choose **Copy URL** and **Copy secret** (**Copy token** for GitLab), and save both on the other side:
+
+   | | Where | Settings |
+   |---|---|---|
+   | GitHub | repository → Settings → Webhooks → Add webhook | content type `application/json`, the same events |
+   | GitLab | project → Settings → Webhooks | the token in **Secret token**, the same events |
+   | Generic | your own `POST` request | the secret in the `x-trame-hook` header |
+
+5. GitHub sends a `ping`: **Deliveries** on the webhook's card shows `pong`.
+
+</Steps>
+
+:::caution[A push starts nothing?]
+Turn off **Trigger on failing checks / pipelines only**. With it on, only failed checks and pipelines start the bot.
+:::
+
+A generic call sends the prompt as `text`, and optionally who asks as `from`:
+
+```bash
+curl -X POST "<WEBHOOK_URL>" \
+  -H "x-trame-hook: <YOUR_SECRET>" -H "content-type: application/json" \
+  -d '{"text": "Summarize the nightly build log", "from": "nightly"}'
+```
+
+## What starts a run
+
+<Flow
+	caption="A delivery passes every check, or stops at the first that fails. The card shows the status of the last 30."
+	nodes={[
+		{ icon: 'power', label: 'Switched on?', exit: { status: 'disabled', text: 'the webhook is off' } },
+		{ icon: 'key-round', label: 'Secret right?', exit: { status: 'rejected', tone: 'bad', text: 'wrong signature or token' } },
+		{ icon: 'copy', label: 'First time?', exit: { status: 'duplicate', text: 'already received' } },
+		{ icon: 'funnel', label: 'Filters pass?', exit: { status: 'ignored', text: 'the row says which one' } },
+		{ icon: 'bot', label: 'Can it start?', exit: { status: 'error', tone: 'bad', text: 'the row says why' } },
+		{ icon: 'play', label: 'Run', exit: { status: 'started', tone: 'ok', text: 'the row links to it' } },
+	]}
+/>
+
+- **Filters:** author and branch match any part of the name. Separate several values with commas.
+- **Room:** a bot has at most 4 open runs. When it is full, a new event stops the longest-idle one that a webhook or a
+  schedule started, never one you wrote to.
+
+The bot reads the webhook's prompt prefix, then the event:
+
+| Event | What the bot reads |
+|---|---|
+| `push` | branch, author, the last 10 commit titles, compare link |
+| `pull_request`, `merge_request` | number, title, action, link, branch, author |
+| `workflow_run`, `check_suite`, `check_run`, `pipeline`, `job` | name or number, result, link, branch |
+| `issue_comment`, `pull_request_review_comment`, `note` | author, link, the first 1,200 characters |
+
+## Tailscale Funnel
+
+<Flow
+	caption="Open while Trame runs and a webhook uses it. It closes with Trame, even after a crash."
+	nodes={[
+		{ icon: 'globe', label: 'Internet' },
+		{ icon: 'tailscale', label: 'Funnel', sub: 'port 8443' },
+		[
+			{ tone: 'ok', label: 'A webhook delivery', sub: 'goes to Trame' },
+			{ tone: 'bad', label: 'Anything else', sub: 'gets a 404' },
+		],
+	]}
+/>
+
+Trame's own port stays private, and your other Funnel and Serve addresses are left as they are.
+
+`funnelPort` in `~/.local/share/trame/settings.json` sets the port: `8443` (the default), `443` or `10000`. It applies
+the next time Funnel opens and changes the URL, so save the new one in GitHub or GitLab.
+
+| The card says | Cause | Fix |
+|---|---|---|
+| `Tailscale is not installed on this machine` | no `tailscale` command was found | install Tailscale, then choose **Retry** |
+| `Allow Funnel for this machine in Tailscale first` | your tailnet has not allowed Funnel here | choose **Allow Funnel** and approve it in the browser |
+| `… listener already exists for port 8443` | another program uses that port on Tailscale | set `funnelPort` to a free port, then choose **Retry** |
+
+## Security
+
+- Signatures are checked on your machine. Secrets live in [`secrets.json`](../configuration/#local-secrets) and are never
+  exported.
+- Whoever can open a pull request or comment can write to the bot. On public repositories, set an author filter, and turn
+  on **Run in a sandbox** for a bot that acts without asking.
+- Leaked secret: choose the rotate button beside **Copy secret**; the old one stops at once. Leaked URL: turn the address
+  off and on.
+
+## Limitations
+
+- A personal GitHub account has no webhook for all of its repositories: add the URL to each one. An organization webhook
+  covers all of the organization's.
+- Trame remembers the last 256 deliveries to spot duplicates, until it restarts.

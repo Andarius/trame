@@ -1,0 +1,7 @@
+---
+import { iconSvg } from '../markdown/icons.mjs';
+
+const { shapes, ...svg } = iconSvg(Astro.props.name);
+---
+
+<svg {...svg} aria-hidden="true">{shapes.map(([Shape, attrs]: [any, object]) => <Shape {...attrs} />)}</svg>
