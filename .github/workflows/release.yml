@@ -80,6 +80,7 @@ jobs:
       - name: Install Rust and native build libraries
         run: |
           rustup toolchain install  # reads rust-toolchain.toml
+          sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt  # Azure's mirror can drop to 50 kB/s; apt falls back only on errors
           sudo apt-get update
           sudo apt-get install -y libssl-dev libicu74 liburing2 libnuma1 libxml2 libldap2 libpam0g libzstd1 liblz4-1 libpq5
           sudo apt-get install -y cmake ninja-build libicu-dev libfontconfig-dev libfreetype-dev \
