@@ -24,6 +24,7 @@ export const ACTIONS: readonly KeyAction[] = [
     keys: [`Ctrl+${i + 1}`],
   })),
   { id: "term.newHere", label: "New tab in the focused pane", group: "Terminals", keys: ["Mod+T"] },
+  { id: "term.newSame", label: "New session: same agent, same folder", group: "Terminals", keys: ["Mod+N"] },
   { id: "term.new", label: "New tab", group: "Terminals", keys: ["Ctrl+Shift+T"] },
   { id: "term.close", label: "Close the focused shell", group: "Terminals", keys: ["Ctrl+Shift+W"] },
   { id: "term.splitRight", label: "Split right", group: "Terminals", keys: ["Meta+D", "Ctrl+("] },

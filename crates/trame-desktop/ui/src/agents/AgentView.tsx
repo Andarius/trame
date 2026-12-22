@@ -5,6 +5,7 @@
 import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "../md/md";
 import { Popover } from "../plugins/web-api-overlays";
+import { pressed } from "../app/keymap";
 import type { HostRef } from "../reconciler";
 import { AgentIcon, SECTION_LABEL } from "../term/controls";
 import { finalReply, type Keyed, type Tool, toolArg, toolDiffs, toTurns } from "./agent-history";
@@ -19,6 +20,7 @@ import {
   PROVIDER_NAME,
   type Reply,
   restartRun,
+  startRun,
   listenOnRelay,
   runHook,
   runToTerminal,
@@ -61,6 +63,18 @@ export const AgentView = memo(function AgentView(
   const { state, writer, send: sendCommand } = run;
   const [notice, setNotice] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
+  // ⌘N: another run of this agent, on its account and in its folder
+  const { cwd, provider: harness, account } = state ?? {};
+  useEffect(() => {
+    if (!active || remote || !onOpenRun || !cwd) return;
+    const same = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !pressed("term.newSame", e)) return;
+      e.preventDefault();
+      if (!e.repeat) startRun({ cwd, provider: harness, account: account ?? undefined }).then((r) => onOpenRun(r.id), (x: Error) => setNotice(x.message));
+    };
+    window.addEventListener("keydown", same);
+    return () => window.removeEventListener("keydown", same);
+  }, [active, remote, onOpenRun, cwd, harness, account]);
   const items = useMemo<Keyed[]>(
     () => (state?.items ?? []).map((item, i) => ({ key: (state?.droppedItems ?? 0) + i, item })),
     [state?.items, state?.droppedItems],

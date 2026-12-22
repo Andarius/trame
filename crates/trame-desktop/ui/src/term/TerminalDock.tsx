@@ -15,9 +15,10 @@ import { needsYou } from "./attention";
 import { ChevronIcon, MaximizeIcon, PinIcon, PlusIcon, PopOutIcon, SidebarIcon, SplitDownIcon, SplitRightIcon, TerminalIcon } from "../ui/icons";
 import { moveIn } from "./move-in";
 import { keysOf, pressed, showCombo } from "../app/keymap";
-import { AccountDot, AccountTag } from "../agents/claude-accounts";
+import { AccountDot, AccountTag, useClaudeAccounts } from "../agents/claude-accounts";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { TerminalView, useTermLook } from "./TerminalView";
+import { claudeEnv } from "./shell-quote";
 import {
   closeTab,
   dismissTerminals,
@@ -234,6 +235,32 @@ export default function TerminalDock(
   const lead = current ? terms[current.focus] : null;
   const cwd = lead?.cwd ?? scope?.cwd ?? null;
   const card = scope && !scope.all ? scope.card : lead?.card ?? null;
+  // one agent session's view hides any other shell: switch to the new one's card or project
+  const opened = (c: string | null, p: string | null) => {
+    if (scope && !scope.all && (scope.term || c !== scope.card || (!c && p !== scope.project))) onScope?.(c, p);
+  };
+  // ⌘N: a new session of the focused pane's agent, on its account and in its folder, as a tab of that pane
+  // (not one hidden under a cover; the agent view answers it itself)
+  const agentHere = !cover && current ? sessions.find((s) => s.term === current.focus) : undefined;
+  const accounts = useClaudeAccounts();
+  const starting = useRef(false);
+  const openSame = async () => {
+    if (!current || !agentHere || starting.current) return;
+    starting.current = true;
+    try {
+      const { agent, account } = agentHere;
+      const label = (await termAgents()).find((a) => a.command.split(" ").pop() === agent)?.label ?? agent;
+      const mark = accounts.find((a) => !a.default && a.dir === account)?.name;
+      const project = shellProject(board, lead);
+      const run = { command: `${claudeEnv(account)}${agent}`, title: mark ? `${label} · ${mark}` : label };
+      await openTerminal({ cwd: await liveCwd(current.focus), card: null, project, ...run }, { tab: current.id, term: current.focus }, view);
+      opened(null, project);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      starting.current = false;
+    }
+  };
   const maxHeight = windowHeight ? windowHeight - 120 : Infinity;
   const onDrag = (e: React.MouseEvent) => {
     if (!resize.current) return;
@@ -254,6 +281,7 @@ export default function TerminalDock(
     };
     if (zoom(e)) run(() => {});
     else if (on("term.newHere")) run(() => void openNew(undefined, true));
+    else if (agentHere && on("term.newSame")) run(() => void (e.repeat || openSame()));
     else if (on("term.new")) run(() => void openNew());
     else if (on("term.close") && current) {
       run(() => void dismissTerminals([current.focus]));
@@ -271,12 +299,15 @@ export default function TerminalDock(
   useEffect(() => {
     if (!visible || newTerm) return;
     const shortcut = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || !pressed("term.newHere", e)) return;
+      if (e.defaultPrevented) return;
+      const same = !!agentHere && pressed("term.newSame", e);
+      if (!same && !pressed("term.newHere", e)) return;
       e.preventDefault();
-      void openNew(undefined, true);
+      if (!same) void openNew(undefined, true);
+      else if (!e.repeat) void openSame();
     };
     return addKeyListener(view, shortcut);
-  }, [visible, newTerm, current?.focus, view]);
+  }, [visible, newTerm, current?.focus, agentHere, view]);
   return (
     <>
     <div
@@ -439,7 +470,7 @@ export default function TerminalDock(
             id="term-new"
             tone="close"
             className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-hover"
-            title={`new tab: terminal or agent (${keysOf("term.newHere").map((k) => showCombo(k)).join(", ")})`}
+            title={`new tab: terminal or agent (${keysOf("term.newHere").map((k) => showCombo(k)).join(", ")}) · same agent, same folder (${keysOf("term.newSame").map((k) => showCombo(k)).join(", ")})`}
             aria-label="New terminal or agent"
             onClick={() => void openNew()}
           >
@@ -601,10 +632,7 @@ export default function TerminalDock(
         into={newTerm.into && current ? { tab: current.id, term: current.focus } : null}
         onClose={() => setNewTerm(null)}
         onAgent={onAgent}
-        onOpened={(c, p) => {
-          // one agent session's view hides any other shell: switch to the new one's card or project
-          if (scope && !scope.all && (scope.term || c !== scope.card || (!c && p !== scope.project))) onScope?.(c, p);
-        }}
+        onOpened={opened}
       />
     )}
     </>
