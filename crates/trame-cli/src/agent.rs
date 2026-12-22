@@ -4,10 +4,10 @@ use serde_json::{Value, json};
 use std::io::Read;
 use std::time::Duration;
 
-use crate::target::local_target;
+use crate::{spawn, target::local_target};
 
-const USAGE: &str =
-    "usage: tramecli agent list | send <run> <text…|-> | send --peer <peer> <text…|-> | hook <run>";
+const USAGE: &str = "usage: tramecli agent list | send <run> <text…|-> | send --peer <peer> <text…|-> | hook <run> \
+     | machines | start --on <machine> --in <repo> <prompt…|-> | read <run>… --on <machine>";
 
 /// `tramecli agent`: list the agent-view runs, message one, or print how a hook reaches it.
 pub async fn main(args: &[String], json_out: bool) -> Result<i32> {
@@ -18,6 +18,34 @@ pub async fn main(args: &[String], json_out: bool) -> Result<i32> {
         .as_str()
         .unwrap_or_default()
         .to_owned();
+    let app = target.with_term(&token);
+    let mut args = args.to_vec();
+    let command = args.first().cloned().unwrap_or_default();
+    match command.as_str() {
+        "machines" => return spawn::machines(&app, json_out).await,
+        "start" => return spawn::start(&app, args.split_off(1), json_out).await,
+        "read" => return spawn::read(&app, args.split_off(1), json_out).await,
+        "list" | "send" => {
+            // before the message only: its own words may hold `--on`
+            let flags = if command == "list" {
+                args.len()
+            } else {
+                args.len().min(3)
+            };
+            if args[..flags].iter().any(|a| a == "--on") {
+                let on = spawn::take(&mut args, "--on")?.unwrap_or_default();
+                if command == "list" {
+                    return spawn::list(&app, &on, json_out).await;
+                }
+                let (Some(run), Some(_)) = (args.get(1), args.get(2)) else {
+                    bail!(USAGE);
+                };
+                let said = spawn::prompt(&args[2..])?;
+                return spawn::send(&app, &on, run, &said).await;
+            }
+        }
+        _ => {}
+    }
     match args.first().map(String::as_str) {
         Some("list") => {
             let runs = target

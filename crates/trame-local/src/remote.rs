@@ -339,6 +339,9 @@ pub async fn serve(sync: &Sync, req: Request<Body>) -> Response {
         (Method::GET, ["", "api", "remote", node]) => {
             rpc::call(node, "machine.info", "", Value::Null).await
         }
+        (Method::GET, ["", "api", "remote", node, "runs", run]) => {
+            rpc::call(node, "run.read", "", json!({"run":run})).await
+        }
         (Method::GET, ["", "api", "remote", node, "move", run]) => {
             handoff::preview(node, run).await
         }
@@ -350,7 +353,11 @@ pub async fn serve(sync: &Sync, req: Request<Body>) -> Response {
             let body: Value = serde_json::from_slice(&raw).unwrap_or_default();
             match (rest, body["cmdId"].as_str()) {
                 (["runs"], Some(cmd)) => rpc::call(node, "run.start", cmd, body.clone()).await,
-                (["runs"], None) => {
+                (["runs", run, "inbox"], Some(cmd)) => {
+                    let message = json!({"run":run,"text":body["text"]});
+                    rpc::call(node, "run.say", cmd, message).await
+                }
+                (["runs"] | ["runs", _, "inbox"], None) => {
                     return json_response(400, json!({"error":"cmdId required"}));
                 }
                 (["move", run], _) => handoff::begin(sync, node, run, &body).await,

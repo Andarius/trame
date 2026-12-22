@@ -33,6 +33,8 @@ const SEEN_COMMANDS: usize = 256;
 const STDIN_QUEUE: usize = 64;
 /// Messages a run holds for its next idle moment; more are refused.
 const INBOX: usize = 20;
+/// The most characters of an answer a report carries.
+const ANSWER: usize = 32 << 10;
 const MESSAGES_PER_MINUTE: usize = 30;
 /// Permission modes a client may switch to; bypassing every check is left to the terminal.
 const MODES: &[&str] = &["auto", "manual", "default", "acceptEdits", "plan"];
@@ -221,7 +223,7 @@ struct Inner {
     /// our `set_model` requests still waiting for the CLI's answer
     model_reqs: HashSet<String>,
     /// messages from outside waiting for an idle moment, and the secret hooks post them with
-    inbox: VecDeque<(String, String)>,
+    inbox: VecDeque<(Option<String>, String)>,
     recent_messages: VecDeque<(Instant, String)>,
     relay_slots: usize,
     hook: String,
@@ -671,7 +673,8 @@ impl Run {
     pub fn say(&self, from: &str, text: &str) {
         let mut inner = self.inner.lock().unwrap();
         if !text.trim().is_empty() && self.send_prompt(&mut inner, text, None).is_err() {
-            inner.inbox.push_back((from.to_owned(), text.to_owned()));
+            // the agent gets it as typed, not as a message from someone
+            inner.inbox.push_back((None, text.to_owned()));
             self.emit(&mut inner, "inbox.queued", json!({"from":from,"text":text}));
         }
     }
@@ -1027,7 +1030,9 @@ impl Run {
             }
             inner.recent_messages.push_back((now, sender.to_owned()));
         }
-        inner.inbox.push_back((from.to_owned(), text.to_owned()));
+        inner
+            .inbox
+            .push_back((Some(from.to_owned()), text.to_owned()));
         let queued = inner.inbox.len();
         self.emit(&mut inner, "inbox.queued", json!({"from":from,"text":text}));
         self.pump(&mut inner);
@@ -1036,7 +1041,7 @@ impl Run {
 
     fn pump(&self, inner: &mut Inner) {
         if let Some((from, text)) = inner.inbox.pop_front() {
-            if self.send_prompt(inner, &text, Some(&from)).is_ok() {
+            if self.send_prompt(inner, &text, from.as_deref()).is_ok() {
                 self.emit(inner, "inbox.delivered", json!({"from":from}));
             } else {
                 inner.inbox.push_front((from, text));
@@ -1593,6 +1598,25 @@ impl Run {
         })
     }
 
+    /// Where it stands and its answer to the last prompt, for whoever started it to read.
+    pub fn report(&self) -> Value {
+        let mut report = self.summary();
+        let inner = self.inner.lock().unwrap();
+        let since = inner
+            .state
+            .items
+            .iter()
+            .rev()
+            .take_while(|i| i["kind"] != "user");
+        let answer = since
+            .filter(|i| i["kind"] == "assistant")
+            .find_map(|i| i["text"].as_str().filter(|t| !t.trim().is_empty()));
+        report["answer"] = json!(answer.map(|t| t.chars().take(ANSWER).collect::<String>()));
+        report["waiting"] = json!(!inner.pending.is_empty());
+        report["queued"] = json!(inner.inbox.len());
+        report
+    }
+
     pub fn summary(&self) -> Value {
         let inner = self.inner.lock().unwrap();
         json!({"id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"epoch":inner.epoch,"status":inner.state.status,"sessionId":inner.state.session,"bot":inner.bot,"account":inner.state.account,"move":inner.state.moving.as_ref().map(Move::to_json)})
@@ -1851,9 +1875,18 @@ impl Run {
                                 json!({"text":format!("Codex resumed thread {thread} instead of {expected}")}),
                             );
                         }
+                        // each turn names its model and effort: the ones asked for, else Codex's own
+                        let (model, effort) = {
+                            let state = &self.inner.lock().unwrap().state;
+                            (state.model.clone(), state.effort.clone())
+                        };
                         self.publish(
                             "run.info",
-                            json!({"sessionId":thread,"model":result["model"],"effort":result["reasoningEffort"]}),
+                            json!({
+                                "sessionId": thread,
+                                "model": model.map_or_else(|| result["model"].clone(), Value::from),
+                                "effort": effort.map_or_else(|| result["reasoningEffort"].clone(), Value::from),
+                            }),
                         );
                         self.status("ready");
                         // the models and efforts offered, for the pickers

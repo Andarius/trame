@@ -25,6 +25,8 @@ pub struct Target {
     pub base: String,
     pub hub: bool,
     token: Option<String>,
+    /// the running app's terminal token, for the routes that start or drive agents
+    term: Option<String>,
     client: Client,
 }
 
@@ -92,6 +94,7 @@ pub async fn local_target() -> Result<Option<Target>> {
         base,
         hub: false,
         token: None,
+        term: None,
         client: Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()?,
@@ -175,6 +178,7 @@ pub async fn resolve_target() -> Result<Target> {
         base: url.trim_end_matches('/').into(),
         hub: true,
         token: Some(token),
+        term: None,
         client: builder.build()?,
     };
     LAST_HUB.store(true, Ordering::SeqCst);
@@ -193,10 +197,18 @@ impl Target {
             base,
             hub: false,
             token: None,
+            term: None,
             client: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("reqwest client"),
+        }
+    }
+
+    pub(crate) fn with_term(&self, token: &str) -> Self {
+        Self {
+            term: Some(token.to_owned()),
+            ..self.clone()
         }
     }
 
@@ -214,6 +226,9 @@ impl Target {
             request = request
                 .bearer_auth(token)
                 .header("x-trame-protocol", PROTOCOL_VERSION.as_str());
+        }
+        if let Some(term) = &self.term {
+            request = request.header("x-trame-term", term);
         }
         if let Some(body) = body {
             request = request.json(body);

@@ -32,9 +32,6 @@ const RETRY: Duration = Duration::from_secs(3);
 const STOP: Duration = Duration::from_secs(10);
 const NOT_HERE: &str = "no such run on this computer";
 
-/// One worktree is made at a time: two runs of one folder must not settle on the same names.
-static UNPACKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 type Result<T> = std::result::Result<T, String>;
 
 /// What travels besides the bytes; it opens the package as one line of JSON.
@@ -126,7 +123,9 @@ impl Drop for Scratch {
 }
 
 /// Runs git or file work off the async runtime.
-async fn off<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+pub(super) async fn off<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
     blocking::spawn(f)
         .await
         .map_err(|e| format!("could not run: {e}"))?
@@ -492,7 +491,6 @@ pub(super) async fn adopt(sync: &Sync, from: &str, params: &Value) -> Answer {
     }
     // until the agent runs here, nothing else may resume the conversation
     let _arrival = agent::expect(provider, &package.head.session)?;
-    let unpacking = UNPACKING.lock().await;
     let (package, made) = off(move || {
         let tmp = Scratch::new()?;
         let made = work::unpack(
@@ -504,8 +502,12 @@ pub(super) async fn adopt(sync: &Sync, from: &str, params: &Value) -> Answer {
         Ok((package, made))
     })
     .await?;
-    drop(unpacking);
-    match settle(sync, from, handoff, package, &made).await {
+    // it may have been turned off while the package came
+    let settled = match rpc::permitted(sync) {
+        Ok(()) => settle(sync, from, handoff, package, &made).await,
+        Err(error) => Err(error),
+    };
+    match settled {
         Ok(run) => Ok(run.summary()),
         Err(error) => {
             let _ = off(move || {

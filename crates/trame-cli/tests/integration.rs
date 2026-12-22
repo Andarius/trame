@@ -77,6 +77,50 @@ async fn fixture(
         ("GET", "/api/status") => json!({"version":env!("CARGO_PKG_VERSION"),"ok":true}),
         ("GET", "/api/term/token") => json!({"token":"app-token"}),
         ("POST", "/api/agent/relay/send") => json!({"id":"delivery-1"}),
+        ("GET", "/api/fleet") => {
+            json!([
+                {"device":"server.local","label":"server","control":"control"},
+                {"device":"old.local","label":"old","control":"control"},
+                {"device":"old","label":"old box","control":"control"}
+            ])
+        }
+        ("GET", "/api/remote/old") => json!({
+            "agents": [{"provider":"codex","label":"Codex","account":null,"refused":null}],
+            "folders": [{"path":"/home/me/web","remote":"github.com/acme/shop"}]
+        }),
+        ("GET", "/api/remote/server.local/runs/r1" | "/api/remote/server.local/runs/r2") => {
+            let asked = state.hits.iter().filter(|h| h.path == path).count();
+            // r1 waits for the user, who answers while r2 is still working; r2 is out of reach once
+            let (status, waiting) = match (path.ends_with("r1"), asked) {
+                (true, 1) => ("busy", true),
+                (_, 1) => ("busy", false),
+                (true, 2) => ("busy", false),
+                (false, 2) => {
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        HeaderMap::new(),
+                        Body::from(r#"{"error":"machine offline"}"#),
+                    );
+                }
+                _ => ("ready", false),
+            };
+            json!({"id":&path[path.len() - 2..],"status":status,"queued":0,"waiting":waiting,"answer":"Done."})
+        }
+        ("GET", "/api/remote/server.local") => json!({
+            "prompts": true,
+            "agents": [
+                {"provider":"claude","label":"Claude Code","account":null,"refused":"not signed in"},
+                {"provider":"codex","label":"Codex","account":null,"refused":null},
+                {"provider":"agy","label":"Gemini","account":null,"refused":null},
+                {"provider":"vibe","label":"Vibe","account":null,"refused":null},
+                {"provider":"pi","label":"Pi","account":null,"refused":null}
+            ],
+            "folders": [
+                {"path":"/home/me/web","remote":"github.com/acme/shop"},
+                {"path":"/home/me/web-fix","remote":"github.com/acme/shop","main":"/home/me/web"}
+            ]
+        }),
+        ("POST", "/api/remote/server.local/runs") => json!({"id":"r1","cwd":"/home/me/web-agents"}),
         ("GET", "/api/pages") if state.page_tree => json!([
             {"id":"p1","parent_id":null,"title":"Plan: tramecli"},
             {"id":"p2","parent_id":"p1","title":"Specs"},
@@ -342,6 +386,115 @@ async fn archive_session_reads_env_and_formats_open_card_conflict() {
     assert_eq!(res["archived"], true);
     assert_eq!(res["closed"], 1);
     assert_eq!(res["closing_on_idle"], 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn agent_start_starts_any_agent_of_another_machine() {
+    let (base, state, server) = server().await;
+    let port = base.rsplit(':').next().unwrap().parse().unwrap();
+    let scratch = Scratch::new();
+    // no name takes the first that can start; a repo goes by its folder or its remote
+    for (agent, repo, provider) in [
+        (None, "web", Some("codex")),
+        (Some("codex"), "shop", Some("codex")),
+        (Some("gemini"), "web", Some("agy")),
+        (Some("Vibe"), "/home/me/web", Some("vibe")),
+        (Some("pi"), "web", Some("pi")),
+        (Some("claude"), "web", None),
+    ] {
+        state.lock().unwrap().hits.clear();
+        let mut args = vec!["agent", "start", "--on", "SERVER", "--in", repo];
+        args.extend(["--count", "2"]);
+        args.extend(agent.iter().flat_map(|a| ["--agent", a]));
+        args.push("Fix the tests");
+        let output = scratch
+            .command(Some(port))
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.success(), provider.is_some(), "{agent:?}");
+        let state = state.lock().unwrap();
+        let mut started: Vec<_> = state.hits.iter().filter(|h| h.method == "POST").collect();
+        started.sort_by_key(|h| h.body["text"].to_string());
+        assert_eq!(started.len(), provider.map_or(0, |_| 2), "{agent:?}");
+        for (n, hit) in started.iter().enumerate() {
+            assert_eq!(hit.headers["x-trame-term"], "app-token");
+            assert_eq!(hit.body["provider"].as_str(), provider);
+            assert_eq!(hit.body["cwd"], "/home/me/web");
+            assert_eq!(hit.body["worktree"], "agents/fix-the-tests");
+            assert_eq!(
+                hit.body["text"],
+                format!(
+                    "You are agent {} of 2, all started with this same prompt.\n\nFix the tests",
+                    n + 1
+                )
+            );
+        }
+        if let [first, second] = started.as_slice() {
+            assert_ne!(first.body["cmdId"], second.body["cmdId"]);
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn agent_start_refuses_what_it_would_misread() {
+    let (base, state, server) = server().await;
+    let port = base.rsplit(':').next().unwrap().parse().unwrap();
+    let scratch = Scratch::new();
+    for (args, said) in [
+        // a word of the prompt is no option
+        (
+            &[
+                "--on", "server", "--in", "web", "document", "the", "--shared", "option",
+            ][..],
+            "--shared is in the prompt",
+        ),
+        (
+            &["--on", "server", "--in", "web", "Fix it", "--count", "3"],
+            "--count is in the prompt",
+        ),
+        (
+            &["--on", "server", "--in", "web", "--share", "Fix it"],
+            "unknown option --share",
+        ),
+        (&["--on", "--in", "web", "Fix it"], "--on needs a value"),
+        // named exactly, though `old.local` comes first; and it would drop the prompt
+        (
+            &["--on", "old", "--in", "web", "Fix it"],
+            "Trame on old box is too old",
+        ),
+        (
+            &["--on", "OLD", "--in", "web", "Fix it"],
+            "could be old.local or old",
+        ),
+    ] {
+        let output = scratch
+            .command(Some(port))
+            .args(["agent", "start"])
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && err.contains(said),
+            "{args:?}: {err}"
+        );
+    }
+    let started = |s: &State| s.hits.iter().any(|h| h.method == "POST");
+    assert!(!started(&state.lock().unwrap()));
+    let output = scratch
+        .command(Some(port))
+        .args(["agent", "read", "r1", "r2", "--on", "server", "--wait"])
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success());
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(said, "# r1  done\nDone.\n\n# r2  done\nDone.\n\n");
     server.abort();
 }
 
@@ -1314,7 +1467,7 @@ async fn setup_relinks_embeds_skills_and_respects_git_hooks_path() {
     let output = scratch
         .command(None)
         .env("PATH", &path)
-        .args(["setup", "--claude", "--codex"])
+        .args(["setup", "--claude", "--codex", "--gemini"])
         .output()
         .await
         .unwrap();
@@ -1356,6 +1509,8 @@ async fn setup_relinks_embeds_skills_and_respects_git_hooks_path() {
         ".claude/skills/trame/SKILL.md",
         ".claude/skills/trame-plugin/SKILL.md",
         ".claude/skills/trame-plugin/references/templates.md",
+        ".agents/skills/trame/SKILL.md",
+        ".gemini/config/skills/trame/SKILL.md",
         ".agents/skills/trame-track/SKILL.md",
         ".agents/skills/trame-track/agents/openai.yaml",
         ".agents/skills/trame-page/SKILL.md",
