@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Julien Brayere
 // SPDX-License-Identifier: MIT
 
-import type { BranchPr } from "../api";
+import type { ToolPr } from "../agents/agent-sidebar.ts";
 
 export type PrRung = {
-  pr: BranchPr;
+  pr: ToolPr;
   step: string; // "1", "2", "3a", "4", "3b"
   fork: boolean; // on a secondary branch of a fork
   depth: number;
@@ -21,7 +21,7 @@ export type PrStack = {
 
 export type PrEntry =
   | PrStack
-  | { kind: "single"; pr: BranchPr; repo: string | null };
+  | { kind: "single"; pr: ToolPr; repo: string | null };
 
 // host + owner/repo key (case-insensitive) and short repo name from a GitHub PR or GitLab MR URL
 export function prRepo(url: string): { key: string; name: string } | null {
@@ -36,12 +36,12 @@ export function prRepo(url: string): { key: string; name: string } | null {
   return null;
 }
 
-const prStateLabel = (pr: BranchPr) =>
+const prStateLabel = (pr: ToolPr) =>
   pr.draft && pr.state === "OPEN" ? "draft" : pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : "open";
 
 // index PRs by (repo key, head branch); open PRs win over merged/closed on a reused branch name, then newer number
-function indexByHead(prs: readonly BranchPr[]): Map<string, Map<string, BranchPr>> {
-  const byRepo = new Map<string, Map<string, BranchPr>>();
+function indexByHead(prs: readonly ToolPr[]): Map<string, Map<string, ToolPr>> {
+  const byRepo = new Map<string, Map<string, ToolPr>>();
   for (const pr of prs) {
     const repo = prRepo(pr.url);
     if (!repo || !pr.head) continue;
@@ -60,7 +60,7 @@ function indexByHead(prs: readonly BranchPr[]): Map<string, Map<string, BranchPr
 }
 
 // group PRs into base-to-tip stacks (2+ linked PRs in the same repo) and standalone singles
-export function groupPrStacks(prs: readonly BranchPr[], allPrs: readonly BranchPr[] = prs): PrEntry[] {
+export function groupPrStacks(prs: readonly ToolPr[], allPrs: readonly ToolPr[] = prs): PrEntry[] {
   const byUrl = new Map(prs.map((p) => [p.url, p]));
   const repoOf = new Map(prs.map((p) => [p.url, prRepo(p.url)]));
   const byHead = indexByHead(prs);
@@ -91,7 +91,7 @@ export function groupPrStacks(prs: readonly BranchPr[], allPrs: readonly BranchP
     }
   }
 
-  const childrenOf = new Map<string, BranchPr[]>();
+  const childrenOf = new Map<string, ToolPr[]>();
   const rootOf = (url: string): string => {
     let cur = url;
     while (parentOf.has(cur)) cur = parentOf.get(cur)!;
@@ -132,7 +132,7 @@ export function groupPrStacks(prs: readonly BranchPr[], allPrs: readonly BranchP
     }
 
     const rungs: PrRung[] = [];
-    const walk = (node: BranchPr, depth: number, suffix: string, fork: boolean) => {
+    const walk = (node: ToolPr, depth: number, suffix: string, fork: boolean) => {
       rungs.push({ pr: node, step: `${depth + 1}${suffix}`, fork, depth });
       const next = [...(childrenOf.get(node.url) ?? [])].sort(
         (a, b) => height(b.url) - height(a.url) || a.number - b.number,
@@ -160,9 +160,9 @@ export function groupPrStacks(prs: readonly BranchPr[], allPrs: readonly BranchP
 
 // split visible PRs into the branch's own top section (single PR or its full stack) and remaining session entries
 export function partitionPrs(
-  branchPr: BranchPr | null,
-  linked: readonly BranchPr[],
-  visible: (pr: BranchPr) => boolean,
+  branchPr: ToolPr | null,
+  linked: readonly ToolPr[],
+  visible: (pr: ToolPr) => boolean,
 ): { top: PrEntry[]; session: PrEntry[]; multiRepo: boolean } {
   const all = branchPr ? [branchPr, ...linked] : [...linked];
   const shown = all.filter(visible);

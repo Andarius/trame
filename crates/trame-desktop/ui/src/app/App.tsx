@@ -9,6 +9,7 @@ import { ExpandIcon } from "../ui/icons";
 import { type ComponentProps, useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { RelayMap } from "../term/RelayMap";
 import { AgentSessions, type AgentSessionsFilter } from "../agents/AgentSessions";
+import type { RunSidebar } from "../agents/agent-sidebar";
 import { AgentView } from "../agents/AgentView";
 import { RecentSession } from "../agents/RecentSession";
 import { openInBrowser, resolveBoardView, type ClaudeSession, type Group } from "../api";
@@ -254,6 +255,7 @@ function Workspace() {
     setTermSel(`term:${id}`);
     void revealTerminal(id).catch((e: Error) => setTermError(e.message));
   }, [navigate]);
+  const [sidebar, setSidebar] = useState<RunSidebar | null>(null);
   const [agentsSeen, setAgentsSeen] = useState<string[]>([]);
   const closeAgent = useCallback((id: string) => {
     setAgentsSeen((seen) => seen.filter((x) => x !== id));
@@ -351,7 +353,10 @@ function Workspace() {
     cwd: termCard?.repo_path ?? (termProject ? projectFolders(board, termProject)[0] ?? null : null),
   } : null;
   // the right stripe's tool windows: the agent's follow-ups, runs, PR and session, the card's details
-  const tools = useTermTools({ board, presence, term, card: termCard, visible: view === "agents", drawer: open !== null });
+  const tools = useTermTools({
+    board, presence, term, card: termCard, visible: view === "agents", drawer: open !== null,
+    run: scope && sidebar?.conversation.runId === termAgent ? sidebar : null,
+  });
   toggleTool.current = tools.toggle;
   const selectScope = (card: string | null, project: string | null) =>
     setTermSel(card ?? (project ? `project:${project}` : "plain"));
@@ -607,7 +612,7 @@ function Workspace() {
                 <div key={id} className={scope && termAgent === id ? "absolute inset-0 z-20 flex min-h-0 flex-col overflow-auto bg-panel" : "hidden"}>
                   {/* a cached region: a hidden run is not rebuilt with the pane */}
                   <div className="contain-strict flex min-h-0 flex-1 flex-col">
-                    <AgentView runId={id} active={!!scope && termAgent === id} onClosed={closeAgent} onTerminal={showTerm} onOpenRun={openAgent} />
+                    <AgentView runId={id} onSidebar={setSidebar} active={!!scope && termAgent === id} onClosed={closeAgent} onTerminal={showTerm} onOpenRun={openAgent} />
                   </div>
                 </div>
               ))}

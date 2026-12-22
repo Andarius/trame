@@ -12,7 +12,7 @@ export const shortModel = (m?: string | null) => (m ? m.match(/opus|sonnet|haiku
 export const RUN = "run:";
 export const isRun = (term: string) => term.startsWith(RUN);
 export type ListedSession = TermSession & { failed?: boolean };
-export const runSession = (r: RunSummary): ListedSession => ({
+export const runSession = (r: Omit<RunSummary, "epoch">): ListedSession => ({
   term: `${RUN}${r.id}`,
   agent: r.provider ?? "claude",
   id: r.sessionId || r.id,
