@@ -91,6 +91,15 @@ pub(crate) fn is_uuid(text: &str) -> bool {
     parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12]) && parts.iter().all(|p| hex(p))
 }
 
+/// A row id: any UUID Postgres takes, as some are derived with md5 and carry no version.
+pub(crate) fn row_id(value: Option<&Value>) -> Check<String> {
+    match value.and_then(Value::as_str) {
+        Some(text) if is_uuid(text) => Ok(text.to_owned()),
+        Some(_) => Err("Invalid UUID".into()),
+        None => Err(expected("string", value)),
+    }
+}
+
 /// zod's `z.uuid()`: an RFC 9562 version and variant, or the nil and max UUIDs.
 pub(crate) fn uuid(value: Option<&Value>) -> Check<String> {
     let Some(text) = value.and_then(Value::as_str) else {
