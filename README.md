@@ -12,6 +12,10 @@ is optional.
 
 - **Agents**: every running agent in one sidebar, grouped by project, with what each is doing, which one is *waiting
   on you*, its forks, subagents and follow-ups. Tabs, split panes, pop-out windows.
+  **Inbox** gathers requests, failed runs and unread terminal replies. Press **Ctrl/⌘+Shift+K** in Agents to search
+  even folded groups, then use **↑ ↓** and **Enter** to open a session.
+  In a conversation or its history, click a highlighted command or filename in the reply to inspect the recorded
+  results or edits. Open the steps below the reply for the full sequence.
 - **Board**: sessions as cards in status columns × swimlanes (project, story); the columns are yours to define.
   `/trame-track` from any agent session files or updates its card.
 - **Pages**: Markdown pages with todos, inline comment threads agents answer, decision blocks an agent asks you to

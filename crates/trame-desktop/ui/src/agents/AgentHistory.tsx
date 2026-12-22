@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 // Adapted from Trame app/web/src/agents/AgentHistory.tsx (licenses/trame-MIT.txt).
+import { FileDiff as FileDiffIcon, ListTree, Terminal, X } from "lucide-react";
 import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type HistoryPage, transcriptHistory } from "../api";
+import { Markdown } from "../md/md";
+import { InlineCode } from "../md/md-inline";
 import type { HostRef } from "../reconciler";
-import { SECTION_LABEL } from "../term/controls";
+import { AgentIcon, SECTION_LABEL } from "../term/controls";
 import { TurnMarkIcon } from "../ui/icons";
 import { BOOL_CODEC, useLocalStorage } from "../term/preferences";
 import {
@@ -22,7 +25,10 @@ import {
   toTurns,
   type Turn,
   turnSpan,
+  turnActivity,
+  turnReferences,
 } from "./agent-history";
+import { isProvider, PROVIDER_LABEL } from "./agent-run-state";
 
 const FOLLOW_MS = 2500;
 // 2ch of the 12px mono column
@@ -97,8 +103,7 @@ export const pinOnScroll = (pin: Pin) =>
   };
 const BOTTOM = 1e9;
 
-// A session's full conversation from its transcript, as Claude Code prints it, following new lines while it runs.
-// Each turn's work folds into one line; edits and the final reply stay in view. `side` heads the right rail.
+// Archived transcripts and live runs share the same turn renderer.
 export function AgentHistory(
   { source, id, live, side, className }: { source: string; id: string; live: boolean; side?: ReactNode; className?: string },
 ) {
@@ -236,7 +241,7 @@ export function AgentHistory(
         )}
         {!items.length && <span className="text-ink-faint">Nothing said yet.</span>}
         {turns.map((t, i) => (
-          <TurnView key={t.key} turn={t} results={results} refs={turnRefs.current}
+          <TurnView provider={source} key={t.key} turn={t} results={results} refs={turnRefs.current}
             working={live && i === turns.length - 1 && !finalReply(t)} />
         ))}
       </>
@@ -256,72 +261,164 @@ export function AgentHistory(
   );
 }
 
-type TurnProps = { turn: Turn; results: Map<string, Result>; working: boolean; refs?: TurnRefs };
+type TurnProps = { turn: Turn; results: Map<string, Result>; working: boolean; provider: string; refs?: TurnRefs };
 
-// A turn re-renders only when its own items or the results of its calls change: streaming
-// elsewhere in the conversation, or a new turn below it, leaves it alone
 const sameTurn = (a: TurnProps, b: TurnProps) =>
-  a.working === b.working && a.turn.key === b.turn.key && a.turn.prompt?.item === b.turn.prompt?.item &&
+  a.working === b.working && a.provider === b.provider && a.turn.key === b.turn.key && a.turn.prompt?.item === b.turn.prompt?.item &&
   a.turn.body.length === b.turn.body.length && a.turn.body.every((k, i) => k.item === b.turn.body[i].item) &&
   a.turn.body.every(({ item }) => item.kind !== "tool" || a.results.get(item.id) === b.results.get(item.id));
 
-export const TurnView = memo(function TurnView({ turn, results, working, refs }: TurnProps) {
+export const TurnView = memo(function TurnView({ turn, results, working, provider, refs }: TurnProps) {
   const reply = finalReply(turn);
-  const work = turn.body.filter((k) => k !== reply);
-  const tools = work.flatMap((k) => (k.item.kind === "tool" ? [k.item] : []));
-  // a turn that only talked has nothing to fold
-  const quiet = !tools.length && !work.some((k) => k.item.kind === "thinking");
-  const [open, setOpen] = useState(working);
-  const failed = tools.filter((t) => results.get(t.id)?.error).length;
-  const span = turnSpan(turn, working ? Date.now() : undefined);
+  const work = useMemo(() => turn.body.filter(k => k !== reply), [turn, reply]);
   const prompt = turn.prompt?.item;
+  const span = turnSpan(turn, working ? Date.now() : undefined);
   const ref = useCallback((el: HostRef | null) => {
     if (el) refs?.set(turn.key, el);
     else refs?.delete(turn.key);
   }, [refs, turn.key]);
+  const answer = reply?.item.kind === "assistant" ? reply.item : null;
+  const providerName = isProvider(provider) ? PROVIDER_LABEL[provider] : provider;
+  const quiet = !work.some(k => k.item.kind === "tool" || k.item.kind === "thinking");
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const activity = useMemo(() => quiet ? null : turnActivity(work, results), [quiet, work, results]);
+  const links = useMemo(() => activity && answer?.text.includes("`") ? turnReferences(activity) : null, [activity, answer]);
+  const renderCode = (text: string) => {
+    const ref = links?.get(text);
+    if (!ref) return null;
+    return (
+      <button
+        type="button" id={`agent-ref-${turn.key}-${ref.kind}-${ref.calls[0].id}`}
+        title={ref.kind === "commands" ? "Show recorded command results" : "Show recorded edits"}
+        className="max-w-full shrink-0 rounded bg-copper/10 px-1 font-mono text-[12.5px] text-copper underline hover:bg-copper/15"
+        onClick={() => setDetail({ kind: ref.kind, label: text })}
+      >{text}</button>
+    );
+  };
   return (
-    <div ref={ref} className="flex shrink-0 flex-col gap-1 pb-3">
+    <div ref={ref} className="flex shrink-0 flex-col gap-3 pb-5">
       {prompt?.kind === "user" && (
-        // the web's turn clips its -mx-2 box (content-visibility paint containment): square, flush with the column
-        <div className="flex flex-row bg-card py-1 text-ink">
-          <span className="mr-2 shrink-0 text-copper">&gt;</span>
-          {prompt.from && <span className="mr-2 shrink-0 font-sans text-[11px] text-ink-faint">↘ {prompt.from}</span>}
-          <span className="min-w-0 flex-1 whitespace-pre-wrap">
-            {prompt.text}
-            {prompt.truncated && <span className="text-ink-faint"> …</span>}
-          </span>
+        <div className="flex flex-col gap-1 rounded-lg bg-card px-3 py-2 font-sans">
+          <div className="flex flex-row items-center gap-2 text-[11px] text-ink-muted">
+            <span className="font-medium text-copper">{prompt.from ? `↘ ${prompt.from}` : "You"}</span>
+            {prompt.ts && <span>{hhmm(prompt.ts)}</span>}
+          </div>
+          <span className="whitespace-pre-wrap text-[13px] text-ink">{prompt.text + (prompt.truncated ? " …" : "")}</span>
         </div>
       )}
-      {quiet ? <Body items={work} results={results} /> : (
-        <>
-          <button
-            type="button"
-            className="flex flex-row flex-wrap self-start text-left text-ink-faint hover:text-ink-muted"
-            onClick={() => setOpen(!open)}
-          >
-            {working
-              ? <span className="flex items-center self-stretch text-wait"><TurnMarkIcon className="animate-spin" /></span>
-              : <span>✻</span>}
-            <span className="whitespace-pre">{` ${working ? "Working" : "Worked"}${span ? ` for ${span}` : ""}`}</span>
-            {tools.length > 0 && <span className="whitespace-pre">{` · ${runSentence(tools)}`}</span>}
-            {failed > 0 && <span className="whitespace-pre text-blocked">{` · ${failed} failed`}</span>}
-            <span className="whitespace-pre">{open ? " ⌄" : " ›"}</span>
-          </button>
-          {open
-            ? (
-              <div className="ml-1 flex flex-col gap-1 border-l border-line pl-3">
-                <Body items={work} results={results} />
-              </div>
-            )
-            : tools.filter((t) => toolKind(t.name) === "edit").map((t) => (
-              <ToolLine key={t.id} tool={t} result={results.get(t.id)} diffOpen />
-            ))}
-        </>
+      {quiet && work.length > 0 && <Body items={work} results={results} />}
+      {answer && (
+        <div className="flex min-w-0 flex-col gap-1.5 font-sans">
+          <div className="flex flex-row items-center gap-2 text-[12px]">
+            <AgentIcon a={{ harness: provider, icon: null }} size={15} />
+            <span className="font-semibold text-ink">{providerName}</span>
+            {span && <span className="text-[11px] text-ink-muted">{span}</span>}
+          </div>
+          <InlineCode.Provider value={links ? renderCode : null}>
+            <Markdown text={answer.text} size={13.5} className="text-[13.5px] text-ink" />
+          </InlineCode.Provider>
+          {answer.truncated && <span className="text-[11.5px] text-ink-muted">… Reply truncated</span>}
+        </div>
       )}
-      {reply?.item.kind === "assistant" && <Reply text={reply.item.text} truncated={reply.item.truncated} strong />}
+      {activity && (
+        <Activity turnKey={turn.key} work={work} results={results} working={working} activity={activity}
+          detail={detail} setDetail={setDetail} matches={detail?.label ? links?.get(detail.label)?.calls : undefined} />
+      )}
     </div>
   );
 }, sameTurn);
+
+type Detail = { kind: "commands" | "edits" | "steps"; label?: string };
+
+function Activity({ turnKey, work, results, working, activity, detail, setDetail, matches }: {
+  turnKey: number; work: Keyed[]; results: Map<string, Result>; working: boolean;
+  activity: ReturnType<typeof turnActivity>; detail: Detail | null; setDetail: (value: Detail | null) => void; matches?: Tool[];
+}) {
+  const panel = useRef<HostRef>(null);
+  useLayoutEffect(() => {
+    if (detail) panel.current?.scrollIntoView();
+  }, [detail]);
+  const { tools, commands, edits, failed, missing, recovered } = activity;
+  const detailTitle = { commands: "Command results", edits: "Recorded edits", steps: "Activity in order" };
+  const button = (kind: Detail["kind"], label: string, icon: ReactNode, tone = "text-ink-muted") => (
+    <button
+      type="button" id={`agent-${kind}-${turnKey}`} aria-pressed={detail?.kind === kind} title={detailTitle[kind]}
+      className={`flex shrink-0 flex-row items-center gap-1.5 rounded-md border px-2 py-1 font-sans text-[11.5px] ${
+        detail?.kind === kind ? "border-copper/50 bg-copper/10 text-copper" : `border-chipline ${tone} hover:bg-hover hover:text-ink`
+      }`}
+      onClick={() => setDetail(detail?.kind === kind && !matches ? null : { kind })}
+    >
+      {icon}
+      <span>{label}</span>
+    </button>
+  );
+  const latest = tools.at(-1);
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      {working && (
+        <div className="flex flex-row items-center gap-2 font-sans text-[12px] text-ink-muted">
+          <span className="text-live"><TurnMarkIcon className="animate-spin" /></span>
+          <span className="min-w-0 flex-1 truncate">
+            {latest && !results.has(latest.id) ? `${latest.name} · ${toolArg(latest)}` : "Working…"}
+          </span>
+        </div>
+      )}
+      <div className="flex flex-row flex-wrap items-center gap-2">
+        {commands.length > 0 && button("commands",
+          [`${commands.length} command${commands.length === 1 ? "" : "s"}`, recovered && `${recovered} succeeded on retry`].filter(Boolean).join(" · "),
+          <Terminal size={13} />, recovered ? "text-live" : "text-ink-soft")}
+        {edits.length > 0 && button("edits", `${edits.length} edit${edits.length === 1 ? "" : "s"}`, <FileDiffIcon size={13} />)}
+        {button("steps", tools.length ? `${tools.length} step${tools.length === 1 ? "" : "s"}` : "Activity", <ListTree size={13} />)}
+        {failed > 0 && <span className="font-sans text-[11.5px] text-blocked">{`${failed} failed`}</span>}
+        {missing > 0 && !working && <span className="font-sans text-[11.5px] text-wait">{`${missing} without a result`}</span>}
+      </div>
+      {detail && (
+        <div ref={panel} id={`agent-detail-${turnKey}`} className="flex min-w-0 flex-col gap-2 rounded-lg border border-line bg-well px-3 py-2">
+          <div className="flex flex-row items-center gap-2 font-sans text-[12px]">
+            <span className="min-w-0 flex-1 truncate font-medium text-ink">
+              {matches ? `${detailTitle[detail.kind]} · ${detail.label}` : detailTitle[detail.kind]}
+            </span>
+            <button type="button" id={`agent-collapse-${turnKey}`} aria-label="Close activity" className="rounded p-1 text-ink-muted hover:text-ink" onClick={() => setDetail(null)}>
+              <X size={14} />
+            </button>
+          </div>
+          <div key={detail.label ?? detail.kind} className="flex max-h-72 flex-col gap-2 overflow-y-auto">
+            {detail.kind === "steps" ? <Body items={work} results={results} /> : (
+              (matches ?? (detail.kind === "commands" ? commands : edits)).map(tool => (
+                <RecordedCall key={tool.id} tool={tool} result={results.get(tool.id)} />
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RecordedCall({ tool, result }: { tool: Tool; result?: Result }) {
+  const diffs = toolDiffs(tool);
+  const label = !result ? "No result" : result.error ? "Failed" : "Completed";
+  const color = !result ? "text-wait" : result.error ? "text-blocked" : "text-live";
+  const command = tool.input.command ?? tool.input.cmd;
+  const paths = diffs?.map(d => d.file).filter(Boolean);
+  const title = paths ? paths.map(path => path.length > 64 ? `…/${path.split("/").slice(-3).join("/")}` : path).join(", ")
+    : Array.isArray(command) ? command.join(" ") : typeof command === "string" ? command : toolArg(tool);
+  return (
+    <div className="flex min-w-0 shrink-0 flex-col gap-1 border-t border-line pt-2">
+      <div className="flex flex-row items-start gap-2">
+        <span className={`shrink-0 font-sans text-[11.5px] ${color}`}>{label}</span>
+        <span title={paths?.join("\n")} className="min-w-0 flex-1 whitespace-pre-wrap break-all text-ink">{title || tool.name}</span>
+        {tool.ts && <span className="shrink-0 font-sans text-[11px] text-ink-muted">{hhmm(tool.ts)}</span>}
+      </div>
+      {diffs && <Diffs diffs={diffs} />}
+      {result && (!diffs || result.error) && (
+        <span className={`whitespace-pre-wrap text-[11.5px] ${result.error ? "text-blocked" : "text-ink-muted"}`}>
+          {(result.text || "(no output)") + (result.truncated ? "\n… output cut" : "")}
+        </span>
+      )}
+    </div>
+  );
+}
 
 // a turn's work in order; reads and searches in a row fold into one line
 function Body({ items, results }: { items: Keyed[]; results: Map<string, Result> }) {
@@ -332,12 +429,13 @@ function Body({ items, results }: { items: Keyed[]; results: Map<string, Result>
     else if (look.length) {
       const run = look;
       const failed = run.some((t) => results.get(t.id)?.error);
+      const missing = run.some((t) => !results.has(t.id));
       out.push(
         <Fold
           key={run[0].id}
           summary={
             <span className="flex flex-row">
-              <span className={failed ? "text-blocked" : "text-active"}>●</span>
+              <span className={failed ? "text-blocked" : missing ? "text-wait" : "text-active"}>●</span>
               <span className="whitespace-pre text-ink-muted">{` ${runSentence(run).replace(/^./, (c) => c.toUpperCase())}`}</span>
             </span>
           }
@@ -372,9 +470,9 @@ function Body({ items, results }: { items: Keyed[]; results: Map<string, Result>
   return <>{out}</>;
 }
 
-export function Reply({ text, truncated, strong }: { text: string; truncated: boolean; strong?: boolean }) {
+function Reply({ text, truncated }: { text: string; truncated: boolean }) {
   return (
-    <div className={`flex shrink-0 flex-col ${strong ? "text-ink" : ""}`}>
+    <div className="flex shrink-0 flex-col">
       <Plain
         text={text}
         lead={<span className="shrink-0 whitespace-pre text-ink">● </span>}
@@ -485,7 +583,7 @@ export function HistoryRail(
       {side}
       {changes.length > 0 && (
         <div className="flex shrink-0 flex-col gap-1.5">
-          <div className={SECTION_LABEL}>CHANGES{more ? " · LOADED" : ""}</div>
+          <div className={SECTION_LABEL}>RECORDED EDITS{more ? " · LOADED" : ""}</div>
           {changes.map((c) => (
             <div key={c.file} className="flex flex-row gap-2 font-mono text-[11px]" title={c.file}>
               <span className="min-w-0 flex-1 truncate text-ink-soft">{c.file.split("/").pop()}</span>

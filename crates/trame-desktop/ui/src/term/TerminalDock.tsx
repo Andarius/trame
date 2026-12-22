@@ -265,7 +265,7 @@ export default function TerminalDock(
         : !scope && setDockMax(!full));
     } else if (tabs.length > 1 && on("term.prevTab")) step(-1);
     else if (tabs.length > 1 && on("term.nextTab")) step(1);
-    else if (!on("app.agents")) e.stopPropagation();
+    else if (!on("app.agents") && !on("term.findAgent")) e.stopPropagation();
   };
   useEffect(() => {
     if (!visible || newTerm) return;

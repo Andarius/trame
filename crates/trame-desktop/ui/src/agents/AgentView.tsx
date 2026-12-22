@@ -17,6 +17,7 @@ import {
   modesFor,
   type Provider,
   PROVIDER_NAME,
+  REQUEST_LABEL,
   type Reply,
   restartRun,
   listenOnRelay,
@@ -32,7 +33,7 @@ import { AccountDot, AccountTag } from "./claude-accounts";
 const STATUS: Record<RunStatus, { label: string; tone: string }> = {
   starting: { label: "starting", tone: "text-ink-faint" },
   ready: { label: "ready", tone: "text-live" },
-  busy: { label: "working", tone: "text-wait" },
+  busy: { label: "working", tone: "text-live" },
   interrupting: { label: "stopping the turn", tone: "text-wait" },
   stopped: { label: "stopped", tone: "text-ink-faint" },
   failed: { label: "failed", tone: "text-blocked" },
@@ -40,7 +41,7 @@ const STATUS: Record<RunStatus, { label: string; tone: string }> = {
 const btn = "rounded-md border border-line px-2.5 py-1 text-[12px] text-ink-soft hover:text-ink disabled:opacity-50";
 const BOTTOM = 1e9;
 
-// A run Trame owns: its conversation as Claude Code prints it, the decisions it waits on, and a composer.
+// The conversation, pending requests and composer for a supervised run.
 // Memoized: the app keeps visited runs mounted behind the dock, so its own renders must not reach them.
 export const AgentView = memo(function AgentView(
   { runId, active = true, onClosed, onTerminal }: { runId: string; active?: boolean; onClosed: (id: string) => void; onTerminal: (term: string) => void },
@@ -55,6 +56,7 @@ export const AgentView = memo(function AgentView(
   const turns = useMemo(() => toTurns(items), [items]);
   const results = useMemo(() => resultsOf(items), [items]);
   const scroller = useRef<HostRef>(null);
+  const request = useRef<HostRef>(null);
   const turnRefs = useRef<TurnRefs>(new Map());
   const pin = useRef<Pin>({ pinned: true, height: 0 });
   useLayoutEffect(() => {
@@ -102,6 +104,7 @@ export const AgentView = memo(function AgentView(
 
   const busy = state.status === "busy" || state.status === "interrupting";
   const ended = state.status === "stopped" || state.status === "failed";
+  const pending = ended || state.status === "interrupting" ? undefined : state.interactions[0];
   const folder = state.cwd.split("/").pop() || state.cwd;
   const provider = state.provider ?? "claude";
   const who = PROVIDER_NAME[provider];
@@ -124,6 +127,7 @@ export const AgentView = memo(function AgentView(
       folder={folder}
       writer={writer}
       connected={run.connected}
+      onReview={pending ? () => request.current?.scrollIntoView() : undefined}
       send={send}
       actions={[
         ...(ended && canResume ? [{ key: "resume", label: "Resume", hint: "start the agent again on this conversation", run: resume }] : []),
@@ -192,6 +196,7 @@ export const AgentView = memo(function AgentView(
               {turns.map((t, i) => (
                 <TurnView
                   key={t.key}
+                  provider={provider}
                   turn={t}
                   results={results}
                   refs={turnRefs.current}
@@ -207,11 +212,22 @@ export const AgentView = memo(function AgentView(
                   </span>
                 </div>
               )}
-              {state.interactions.map((x) => (
-                <InteractionCard key={x.requestId} x={x} who={who} provider={provider} disabled={!writer} send={send} />
+              {state.interactions.filter(x => x.kind !== "question").map((x) => (
+                <div key={x.requestId} ref={x === pending ? request : undefined} className="flex shrink-0 flex-col">
+                  <InteractionCard x={x} who={who} provider={provider} disabled={!writer} send={send} />
+                </div>
               ))}
             </div>
           </div>
+          {state.interactions.some(x => x.kind === "question") && (
+            <div className="flex max-h-72 shrink-0 flex-col overflow-y-auto px-4">
+              {state.interactions.filter(x => x.kind === "question").map(x => (
+                <div key={x.requestId} ref={x === pending ? request : undefined} className="flex shrink-0 flex-col">
+                  <QuestionCard x={x} disabled={!writer} send={send} />
+                </div>
+              ))}
+            </div>
+          )}
           {notice && <span className="px-6 pb-1 text-[11.5px] text-blocked">{notice}</span>}
           <Composer
             bar={bar}
@@ -221,6 +237,7 @@ export const AgentView = memo(function AgentView(
             stopped={ended}
             canResume={canResume}
             busy={busy}
+            pending={pending?.kind}
             active={active}
             onSend={prompt}
             onInterrupt={interrupt}
@@ -247,7 +264,7 @@ const PAD = 8;
 
 // The textarea keeps its own state so streaming renders never touch what is being typed.
 const Composer = memo(function Composer(
-  { bar, who, commands, ready, active, stopped, canResume, busy, onSend, onInterrupt, onCycleMode }: {
+  { bar, who, commands, ready, active, stopped, canResume, busy, pending, onSend, onInterrupt, onCycleMode }: {
     bar: ReactNode;
     commands?: CommandChoice[];
     stopped: boolean;
@@ -257,6 +274,7 @@ const Composer = memo(function Composer(
     ready: boolean;
     active: boolean;
     busy: boolean;
+    pending?: Interaction["kind"];
     onSend: (text: string) => Promise<Reply>;
     onInterrupt: () => void;
   },
@@ -307,6 +325,8 @@ const Composer = memo(function Composer(
           style={{ height: rows * LINE + PAD }}
           placeholder={stopped
             ? canResume ? `Stopped · write to resume ${who}` : `${who} has stopped`
+            : pending
+            ? REQUEST_LABEL[pending]
             : ready
             ? `Message ${who}…`
             : busy
@@ -373,7 +393,6 @@ function InteractionCard(
   const [message, setMessage] = useState("");
   const answer = (decision: string, extra: Record<string, unknown> = {}) =>
     void send("answer", { requestId: x.requestId, decision, message, ...extra });
-  if (x.kind === "question") return <QuestionCard x={x} disabled={disabled} send={send} />;
   if (x.kind === "plan") {
     return (
       <div id={`agent-interaction-${x.requestId}`} className={card}>
@@ -443,7 +462,7 @@ function QuestionCard({ x, disabled, send }: { x: Interaction; disabled: boolean
   const toggle = (q: Question, label: string) =>
     setPicked((p) => {
       const cur = p[q.question] ?? [];
-      const next = q.multiSelect ? (cur.includes(label) ? cur.filter((l) => l !== label) : [...cur, label]) : [label];
+      const next = !q.multiSelect ? [label] : cur.includes(label) ? cur.filter(l => l !== label) : [...cur, label];
       return { ...p, [q.question]: next };
     });
   const answers = Object.fromEntries(
@@ -454,8 +473,11 @@ function QuestionCard({ x, disabled, send }: { x: Interaction; disabled: boolean
     <div id={`agent-interaction-${x.requestId}`} className={card}>
       {questions.map((q, qi) => (
         <div key={q.question} className="flex flex-col gap-1.5">
-          {q.header && <div className={SECTION_LABEL}>{q.header.toUpperCase()}</div>}
-          <span>{q.question}</span>
+          <div className="flex flex-row items-center gap-2">
+            <span className="font-medium text-wait">Needs you</span>
+            {q.header && <span className={SECTION_LABEL}>{q.header.toUpperCase()}</span>}
+          </div>
+          <span className="font-medium">{q.question}</span>
           <div className="flex flex-row flex-wrap gap-1.5">
             {(q.options ?? []).map((o, oi) => {
               const on = picked[q.question]?.includes(o.label);
@@ -464,18 +486,21 @@ function QuestionCard({ x, disabled, send }: { x: Interaction; disabled: boolean
                   key={o.label}
                   id={`agent-option-${qi}-${oi}`}
                   type="button"
+                  disabled={disabled}
                   title={o.description}
                   aria-pressed={on}
-                  className={`rounded-md border px-2.5 py-1 text-[12px] ${on ? "border-copper bg-copper/15 text-ink" : "border-line text-ink-soft hover:text-ink"}`}
+                  className={`flex flex-col items-start gap-0.5 rounded-md border px-2.5 py-1 text-left text-[12px] ${on ? "border-copper bg-copper/15 text-ink" : "border-line text-ink-soft hover:text-ink"}`}
                   onClick={() => toggle(q, o.label)}
                 >
-                  {o.label}
+                  <span className="font-medium">{on ? `✓ ${o.label}` : o.label}</span>
+                  {!!o.description && <span className="text-[11.5px] text-ink-muted">{o.description}</span>}
                 </button>
               );
             })}
             <input
               className={`min-w-40 flex-1 ${field}`}
               placeholder="Other…"
+              disabled={disabled}
               value={other[q.question] ?? ""}
               onChange={(e) => setOther((o) => ({ ...o, [q.question]: e.target.value }))}
             />
@@ -486,12 +511,17 @@ function QuestionCard({ x, disabled, send }: { x: Interaction; disabled: boolean
         <button
           type="button"
           id="agent-answer"
-          className={`${btn} border-copper/60 bg-copper/10 text-ink`}
+          className="rounded-md border border-copper/60 bg-copper/15 px-2.5 py-1 text-[12px] font-medium text-ink hover:bg-copper/25 disabled:opacity-50"
           disabled={disabled || !complete}
           onClick={() => void send("answer", { requestId: x.requestId, decision: "answer", answers })}
         >
-          Answer
+          Send answer
         </button>
+        {Object.values(picked).some(labels => labels.length > 0) && (
+          <button type="button" id="agent-clear" className={btn} disabled={disabled} onClick={() => setPicked({})}>
+            Clear selection
+          </button>
+        )}
         <button type="button" className={btn} disabled={disabled} onClick={() => void send("answer", { requestId: x.requestId, decision: "deny" })}>
           Skip
         </button>
@@ -507,11 +537,12 @@ type Action = { key: string; label: string; hint: string; run: () => void };
 type MenuName = "mode" | "model" | "effort" | "more";
 
 function RunBar(
-  { state, folder, writer, connected, send, actions }: {
+  { state, folder, writer, connected, onReview, send, actions }: {
     state: RunState;
     folder: string;
     writer: boolean;
     connected: boolean;
+    onReview?: () => void;
     send: Send;
     actions: Action[];
   },
@@ -593,7 +624,10 @@ function RunBar(
         <AccountDot dir={state.account}><AgentIcon a={{ harness: state.provider ?? "claude", icon: null }} /></AccountDot>
         <AccountTag dir={state.account} />
         <span className="truncate text-ink-soft">{folder}</span>
-        {state.status !== "ready" && <span className={`shrink-0 ${status.tone}`}>· {status.label}</span>}
+        {onReview ? (
+          <button type="button" id="agent-review" title="Jump to the pending request" onClick={onReview}
+            className="shrink-0 rounded bg-wait/[0.12] px-1.5 py-0.5 text-wait hover:bg-wait/20">↓ Needs you</button>
+        ) : state.status !== "ready" && <span className={`shrink-0 ${status.tone}`}>· {status.label}</span>}
         {(state.queued ?? 0) > 0 && <span className="shrink-0 text-wait" title="messages waiting for an idle moment">· {state.queued} queued</span>}
         {state.relay && (
           <span className={`shrink-0 ${state.relayError ? "text-blocked" : "text-ink-faint"}`} title={state.relayError ?? "listening on the agent relay"}>

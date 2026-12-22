@@ -385,7 +385,7 @@ function Workspace() {
               </>
             ) : plugin?.column ? <div key={plugin.id} id="plugin-sidebar" ref={setColumn} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2" /> : view === "agents" ? (
               <>
-                <div id="agents-sidebar" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-3">
+                <div id="agents-sidebar" className="flex min-h-0 flex-1 flex-col px-2 pb-3">
                   <TermCards board={board} presence={presence} selected={termCard?.id ?? null}
                     all={termAll} selectedProject={termProject} selectedTerm={term}
                     recent={termRecent?.claudeId ?? null} history={termHistory}

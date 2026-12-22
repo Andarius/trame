@@ -654,6 +654,9 @@ impl Run {
     }
 
     fn emit(&self, inner: &mut Inner, kind: &str, mut payload: Value) {
+        if kind == "interaction.requested" {
+            payload["since"] = chrono::Utc::now().timestamp_millis().into();
+        }
         apply(&mut inner.state, kind, &payload);
         if kind == "run.info" && matches!(self.provider, Provider::Acp(_)) {
             payload["capabilities"] = inner.state.capabilities();
@@ -1264,7 +1267,17 @@ impl Run {
 
     pub fn summary(&self) -> Value {
         let inner = self.inner.lock().unwrap();
-        json!({"id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"epoch":inner.epoch,"status":inner.state.status,"sessionId":inner.state.session,"bot":inner.bot,"account":inner.state.account})
+        let state = &inner.state;
+        // Keep tool inputs in the conversation, out of the list of runs.
+        let waiting = state
+            .interactions
+            .first()
+            .map(|request| json!({"kind":request["kind"],"since":request["since"]}));
+        json!({
+            "id":self.id, "provider":self.provider.name(), "cwd":self.cwd, "epoch":inner.epoch,
+            "status":state.status, "sessionId":state.session, "bot":inner.bot, "account":state.account,
+            "model":state.model, "waiting":waiting,
+        })
     }
 
     async fn supervise(
@@ -2041,7 +2054,10 @@ mod tests {
         for _ in 0..count {
             run.publish("item.delta", json!({"text":"x"}));
         }
-        run.publish("interaction.requested", json!({"requestId":"pending"}));
+        run.publish(
+            "interaction.requested",
+            json!({"requestId":"pending","kind":"permission","input":{"path":"private"}}),
+        );
 
         let recovered = run.next_event(&mut slow.rx).await.unwrap();
         assert_eq!(recovered["type"], "snapshot");
@@ -2052,8 +2068,15 @@ mod tests {
             recovered["state"]["interactions"][0]["requestId"],
             "pending"
         );
+        let since = &recovered["state"]["interactions"][0]["since"];
+        assert!(since.is_i64());
+        assert_eq!(
+            run.summary()["waiting"],
+            json!({"kind":"permission","since":since})
+        );
 
         run.publish("interaction.resolved", json!({"requestId":"pending"}));
+        assert!(run.summary()["waiting"].is_null());
         let next = run.next_event(&mut slow.rx).await.unwrap();
         assert_eq!(next["seq"], count + 2);
         assert_eq!(next["kind"], "interaction.resolved");

@@ -425,6 +425,8 @@ impl Terminal {
     fn set_focused(&mut self, focused: bool, cx: &mut Context<Self>) {
         if self.focused != focused {
             self.focused = focused;
+            // Repaint the cached grid to register or drop its text input handler.
+            cx.notify();
             self.restart_blink(cx);
             self.notify_caret(cx);
             if !focused {
