@@ -4034,6 +4034,7 @@ type Reopen = (
 );
 
 /// What to reopen from the saved shells: folders resolved here, ids and agent sessions validated.
+/// `limit` is for awake shells only, so it never drops an agent: those come back asleep.
 fn reopen_plan(
     saved: Vec<Saved>,
     home: &Path,
@@ -4041,9 +4042,9 @@ fn reopen_plan(
     limit: usize,
 ) -> Vec<Reopen> {
     let uuid = |v: Option<String>| v.filter(|v| crate::routes::valid_uuid(v));
+    let mut awake = 0;
     saved
         .into_iter()
-        .take(limit)
         .filter_map(|s| {
             let agent = s.agent.filter(|a| {
                 a.osc
@@ -4061,6 +4062,12 @@ fn reopen_plan(
                     .and_then(Path::to_str)
                     .map(str::to_owned)
             })?;
+            if agent.is_none() {
+                awake += 1;
+                if awake > limit {
+                    return None;
+                }
+            }
             Some((
                 uuid(Some(s.id)),
                 cwd,
@@ -5873,6 +5880,12 @@ mod tests {
                 shell(Some(t1), None, None),
             ]
         );
+        // past the limit, every agent still comes back; only plain shells are cut
+        let kinds = ["claude", "codex", "agy", "vibe"];
+        let many = (0..40).map(|i| saved(t1, &cwd, kinds.get(i % 5).map(|k| (*k, s1)), None));
+        let plan = reopen_plan(many.collect(), Path::new("/nonexistent-home"), &[], 4);
+        let (agents, shells): (Vec<_>, Vec<_>) = plan.iter().partition(|p| p.2.is_some());
+        assert_eq!((agents.len(), shells.len()), (32, 4));
         let _ = fs::remove_dir_all(&dir);
     }
 
