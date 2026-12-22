@@ -23,7 +23,7 @@ Machine-local credentials live in `~/.config/trame/secrets.json` (parent directo
 
 - `hubApiToken` — device bearer token for the sync hub (`TRACKER_HUB_API_TOKEN` env var overrides when unset).
 - `bots.<bot-name>.hook` — webhook secret presented in `x-trame-hook` to trigger a bot.
-- `bots.<bot-name>.webhooks.<webhook-name>` — signing secret (`X-Hub-Signature-256`, `X-Gitlab-Token`, or `x-trame-hook`) for a bot's named webhook.
+- `bots.<bot-name>.webhooks.<webhook-name>` — signing secret (`X-Hub-Signature-256`, `X-Gitlab-Token`, or `x-trame-hook`) for a bot's [named webhook](../bot-webhooks/).
 - `bots.<bot-name>.slack.{appToken, botToken}` — Socket Mode (`xapp-…`) and Bot User (`xoxb-…`) tokens for a bot's own Slack app.
 - `slackConfig.<team-id>.{refreshToken, accessToken}` — rotating Slack app-configuration tokens (`xoxe-…`).
 

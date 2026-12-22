@@ -24,6 +24,7 @@ pub(crate) mod bots;
 pub mod claude;
 pub mod codex;
 pub(crate) mod connector;
+pub(crate) mod funnel;
 pub(crate) mod pi;
 pub mod relay;
 pub mod run;
@@ -1206,6 +1207,7 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
                     }
                     save();
                     slack::own::reconcile().await;
+                    funnel::wake();
                     json_response(200, json!({"ok":true}))
                 }
                 Ok(false) => no_bot(),
@@ -1374,6 +1376,7 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
                     if let Some(relay_id) = wh.hub_relay_id.as_deref() {
                         let _ = webhook::revoke_hub_relay(native, relay_id).await;
                     }
+                    funnel::wake();
                     json_response(200, json!({"ok":true}))
                 }
                 Ok(None) => json_response(404, json!({"error":"no such webhook"})),
@@ -1441,6 +1444,22 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
             .await
             {
                 Ok(Some(wh)) => json_response(200, wh.summary(port)),
+                Ok(None) => json_response(404, json!({"error":"no such webhook"})),
+                Err(_) => db_failed(),
+            }
+        }
+        (&(Method::POST | Method::DELETE), [id, "webhooks", wid, "funnel"]) => {
+            let (bid, wid, on) = ((*id).to_owned(), (*wid).to_owned(), *method == Method::POST);
+            let port = native.port;
+            match with_db(native, move |db| webhook::set_funnel(db, &bid, &wid, on)).await {
+                Ok(Some(wh)) => {
+                    if on {
+                        funnel::opened().await;
+                    } else {
+                        funnel::wake();
+                    }
+                    json_response(200, wh.summary(port))
+                }
                 Ok(None) => json_response(404, json!({"error":"no such webhook"})),
                 Err(_) => db_failed(),
             }
@@ -1609,14 +1628,36 @@ fn bot_counts(id: &str) -> bots::Load {
     }
 }
 
-/// The runs of bot `id` still running, against its cap.
-fn bot_live(id: &str) -> usize {
-    runs()
-        .lock()
-        .unwrap()
-        .values()
+fn bot_live(id: &str) -> Vec<Arc<Run>> {
+    let runs = runs().lock().unwrap();
+    runs.values()
         .filter(|r| r.running() && r.bot().as_deref() == Some(id))
-        .count()
+        .cloned()
+        .collect()
+}
+
+/// Whether bot `id` may start a run under `cap`: it has fewer, or a spare one to stop for it.
+fn bot_room(id: &str, cap: usize) -> bool {
+    let live = bot_live(id);
+    live.len() < cap || live.iter().any(|r| r.spare_since().is_some())
+}
+
+/// Stop bot `id`'s longest-idle spare runs until `cap` are left; false if too many are in use.
+fn bot_trim(id: &str, cap: usize) -> bool {
+    loop {
+        let live = bot_live(id);
+        if live.len() <= cap {
+            return true;
+        }
+        let spare = live
+            .iter()
+            .filter_map(|r| Some((r.spare_since()?, r)))
+            .min_by_key(|(since, _)| *since);
+        let Some((_, run)) = spare else {
+            return false;
+        };
+        run.stop_if_spare();
+    }
 }
 
 /// This device's Agent View runs, for the other devices.
