@@ -22,6 +22,7 @@ Agent View runs on your other machines can now be driven, started and moved, not
 
 ![A run that continues on another machine](https://raw.githubusercontent.com/Andarius/trame/caca0fd4/docs/remote-moved.png)
 
+- **Agents can start agents on your other machines.** Ask any of them to "spawn 10 agents on `<machine>` to do X". Claude Code, Codex, Gemini, Vibe and Pi can all be started, and all can start the others. Each agent works in a worktree of its own, and approvals stay yours. The commands are `tramecli agent start`, `read`, `send` and `machines` (#779).
 - **A new session of the same agent.** Ctrl+N (⌘N on macOS) starts another session of the focused pane's agent, on the same account and in the same folder.
 
 ![A new session of the same agent](https://raw.githubusercontent.com/Andarius/trame/caca0fd4/docs/new-session-same-agent.png)
@@ -37,6 +38,15 @@ Agent View runs on your other machines can now be driven, started and moved, not
 
 ![The menu of a forked agent](https://raw.githubusercontent.com/Andarius/trame/caca0fd4/docs/agents-fork-menu.png)
 
+- Dragging the agent on screen onto the panes puts it beside the one shown before it, instead of doing nothing (#769).
+
+![Dragging the selected agent beside the one shown before it](https://raw.githubusercontent.com/Andarius/trame/8a3216dc/docs/agents-drag-beside.png)
+
+- **Deliver** says "Sent" until the agent reads the message, and a fork started by a Claude session is labelled as one, with its age (#769).
+
+![A fork started by the session, and its card](https://raw.githubusercontent.com/Andarius/trame/8a3216dc/docs/agents-fork-label.png)
+
+- Codex keeps the model and effort it was started with, instead of its own defaults (#779).
 - A suspended agent moves to the suspended section at once (#762).
 - An agent no longer waits on a relay message whose recipient ended (#766).
 
@@ -48,4 +58,5 @@ Agent View runs on your other machines can now be driven, started and moved, not
 ## Upgrading
 
 - The sync protocol is the same (13). Redeploy the hub (`just db-deploy <host>`) and update every machine to drive, start or move runs.
+- To let your agents start others, refresh their skills: `tramecli setup --claude --codex --gemini` (`--codex` also covers Pi and Vibe) (#779).
 - A move needs a checkout of the same repo and a signed-in CLI on the other machine.
