@@ -501,7 +501,7 @@ function useRunsData(x: TermSession) {
       card: () => <WorkerCard w={w} parent={parent} state={<ForkState state="running" />} pinned={false} inline />,
     })),
     ...(r?.subs ?? []).map((a): Run => ({
-      key: `sub:${a.id}`, state: a.done ? "done" : "running", agent: "claude", name: a.description ?? a.kind ?? "subagent", kind: "subagent", at: a.started_at, live: !a.done,
+      key: `sub:${a.id}`, state: a.done ? "done" : "running", agent: "claude", name: a.description ?? a.kind ?? "subagent", kind: a.kind === "fork" ? "fork" : "subagent", at: a.started_at, live: !a.done,
       card: () => <SubagentCard a={a} parent={parent} state={<ForkState state={a.done ? "done" : "running"} />} pinned={false} inline />,
     })),
     ...(r?.advices ?? []).map((a): Run => {
