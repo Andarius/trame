@@ -38,16 +38,15 @@ export async function loadRuntimePlugins() {
   // composed into this build: registered before the served bundle, so its ids win
   const baked = globalThis.__trameBakedPlugins;
   if (typeof baked === "function") evaluateBundle(registry, globalThis, "plugins.js (built in)", "", () => baked());
-  const [manifests] = await Promise.all([
-    getPlugins().catch((error) => {
-      registry.failures.set("/api/plugins", String(error));
-      return [];
-    }),
-    loadBundle("/api/plugins/web/plugins.js"),
-  ]);
+  const manifests = await getPlugins().catch((error) => {
+    registry.failures.set("/api/plugins", String(error));
+    return [];
+  });
   if (Array.isArray(manifests)) {
     for (const p of manifests) {
       if (p?.web === true && typeof p.id === "string" && p.id) await loadBundle(`/api/plugins/web/wasm/${encodeURIComponent(p.id)}.js`, p.id);
     }
   }
+  // last: an old install's bundle may still hold a plugin that is now a package
+  await loadBundle("/api/plugins/web/plugins.js");
 }

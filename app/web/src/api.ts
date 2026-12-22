@@ -1058,6 +1058,8 @@ export type PluginManifest = {
   repo?: string;
   /** a WebAssembly package: the hosts it may fetch */
   hosts?: string[];
+  /** runs as its own program */
+  process?: boolean;
   /** a WebAssembly package that failed to load, and why */
   error?: string;
 };

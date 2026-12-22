@@ -44,99 +44,10 @@ pub(crate) use trame_core::{
     trim as js_trim, truthy,
 };
 
+pub use trame_plugin::{CliCommand, CliReply, Write};
+
 pub type RouteFuture = Pin<Box<dyn Future<Output = Response> + Send + 'static>>;
 pub type CliFuture = Pin<Box<dyn Future<Output = CliReply> + Send + 'static>>;
-
-/// A `tramecli <plugin id> <name> …` subcommand, listed in the manifest and the plugin's help.
-#[derive(Debug, Clone, Copy)]
-pub struct CliCommand {
-    pub name: &'static str,
-    /// Arguments after the name, e.g. `<context> [--all]`.
-    pub usage: &'static str,
-    pub summary: &'static str,
-}
-
-/// What a plugin command prints: `text` on stdout (stderr when `code` is not 0), `json` under `--json`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CliReply {
-    pub code: i32,
-    pub text: String,
-    pub json: Value,
-}
-impl CliReply {
-    pub fn ok(text: impl Into<String>, json: Value) -> Self {
-        Self {
-            code: 0,
-            text: text.into(),
-            json,
-        }
-    }
-    pub fn fail(text: impl Into<String>) -> Self {
-        let text = text.into();
-        Self {
-            code: 1,
-            json: json!({"error": text}),
-            text,
-        }
-    }
-}
-
-/// One write in a plan for [`apply`]; a WebAssembly plugin sends it as `{"op": "create_page", "args": …}`.
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-#[serde(tag = "op", content = "args", rename_all = "snake_case")]
-pub enum Write {
-    /// `create_page`'s fields; yields the new page id.
-    CreatePage(Value),
-    UpdatePage {
-        id: String,
-        patch: Value,
-    },
-    DeletePage(String),
-    /// `upsert_session`'s card; yields the stored card.
-    UpsertSession(Value),
-    SetSessionStatus {
-        id: String,
-        status: Value,
-    },
-    /// A tag label (and optional color); yields the tag.
-    EnsureTag {
-        label: String,
-        color: Option<Value>,
-    },
-    /// A line on a card's worklog; `body` is the event's payload.
-    AddSessionEvent {
-        id: String,
-        summary: String,
-        kind: String,
-        body: Value,
-    },
-    /// A user-database column (`{name, type, config}`); yields `{id}`.
-    CreateProp {
-        db_id: String,
-        fields: Value,
-    },
-    /// `{name?, config?, width?, sort_key?}`; `config` merges into the current one.
-    UpdateProp {
-        id: String,
-        patch: Value,
-    },
-    /// Removes these config keys from a column.
-    DropPropConfig {
-        id: String,
-        keys: Vec<String>,
-    },
-    /// A user-database row (`{vals, icon?}`); yields `{id}`.
-    CreateRow {
-        db_id: String,
-        fields: Value,
-    },
-    /// `{vals?, icon?}`; `vals` merges into the row's, a null value clears that cell.
-    PatchRow {
-        id: String,
-        patch: Value,
-    },
-    DeleteRow(String),
-}
 
 /// Applies `plan` in one transaction, in order: a failure leaves nothing written.
 /// Returns one value per write (`null` for writes that yield nothing).

@@ -1,0 +1,24 @@
+[package]
+name = "trame-plugin"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = ["serve"]
+# the plugin's side; trame-local takes only the contract
+serve = ["dep:axum", "dep:futures-util", "dep:regex", "dep:tokio"]
+
+[dependencies]
+anyhow = "1.0.105"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"], optional = true }
+futures-util = { version = "0.3.34", default-features = false, optional = true }
+regex = { version = "1.13.2", optional = true }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+tokio = { version = "1.54.2", features = ["net", "rt-multi-thread", "time"], optional = true }
+trame-core = { path = "../trame-core" }
+
+[lints]
+workspace = true
