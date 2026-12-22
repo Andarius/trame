@@ -73,7 +73,17 @@ const S = {
   remoteControl: {
     page: "agents",
     label: "Your other machines",
-    help: "What your other machines on this hub may do with this machine's agent view runs. Watch shows their conversation and pending approvals there. Control also lets them send prompts, answer approvals, stop and resume them.",
+    help: "What your other machines on this hub may do with this machine's agent view runs. Watch shows their conversation and pending approvals there. Control also lets them send prompts, answer approvals, stop and resume them, and start new agents here.",
+  },
+  remoteRoots: {
+    page: "agents", label: "Folders they may start agents in",
+    help: "Besides the checkouts and worktrees of your projects' repos. Every repo inside is offered. Only folders inside your home, never the home itself or a hidden folder.",
+    words: "remote allowed roots start",
+  },
+  remoteSandbox: {
+    page: "agents", label: "Sandbox the agents they start",
+    help: "Linux, Claude and Codex only. A sandboxed agent reads the folder but can't change it, and has no access to the rest of your home.",
+    words: "remote bubblewrap isolate",
   },
   agySandbox: {
     page: "agents",
@@ -426,12 +436,7 @@ function AgentsPage({ data, saver, local }: PageProps) {
       {data && <PresenceCard value={data.agentPresence} status={saver.status}
         onSave={(id, agentPresence) => void saver.save(id, { agentPresence }).then((ok) => ok && notifyPresenceSettings(agentPresence))} />}
       {data && (
-        <Card title="REMOTE">
-          <Row id="remoteControl" label={S.remoteControl.label} help={S.remoteControl.help} scope="machine" status={saver.status("remoteControl")}>
-            <RemoteControlChoice value={data.remoteControl ?? "off"}
-              onChange={(remoteControl) => void saver.save("remoteControl", { remoteControl })} />
-          </Row>
-        </Card>
+        <RemoteCard data={data} saver={saver} />
       )}
       {data && (
         <Card title="GEMINI">
@@ -465,6 +470,31 @@ function AgentsPage({ data, saver, local }: PageProps) {
 
 // shown at once, then saved; the saved settings come back on the next load
 const REMOTE_CONTROL: [RemoteControl, string][] = [["off", "Nothing"], ["observe", "Watch"], ["control", "Control"]];
+
+function RemoteCard({ data, saver }: { data: NonNullable<PageProps["data"]>; saver: PageProps["saver"] }) {
+  const [control, setControl] = useState(data.remoteControl ?? "off");
+  const [sandbox, setSandbox] = useState(!!data.remoteSandbox);
+  return (
+    <Card title="REMOTE">
+      <Row id="remoteControl" label={S.remoteControl.label} help={S.remoteControl.help} scope="machine" status={saver.status("remoteControl")}>
+        <RemoteControlChoice value={control}
+          onChange={(remoteControl) => (setControl(remoteControl), void saver.save("remoteControl", { remoteControl }))} />
+      </Row>
+      {control === "control" && (
+        <>
+          <Row id="remoteRoots" label={S.remoteRoots.label} help={S.remoteRoots.help} scope="machine" status={saver.status("remoteRoots")} wide>
+            <PathList name="remote-root" saved={data.remoteAllowedRoots ?? []} placeholder="~/Projects" addLabel="＋ Add folder" suggest
+              onCommit={(remoteAllowedRoots) => void saver.save("remoteRoots", { remoteAllowedRoots })} />
+          </Row>
+          <Row id="remoteSandbox" label={S.remoteSandbox.label} help={S.remoteSandbox.help} scope="machine" status={saver.status("remoteSandbox")}>
+            <Toggle id="settings-remote-sandbox" on={sandbox}
+              onChange={(remoteSandbox) => (setSandbox(remoteSandbox), void saver.save("remoteSandbox", { remoteSandbox }))} />
+          </Row>
+        </>
+      )}
+    </Card>
+  );
+}
 
 function RemoteControlChoice({ value, onChange }: { value: RemoteControl; onChange: (v: RemoteControl) => void }) {
   const [current, setCurrent] = useState(value);

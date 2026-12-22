@@ -1,0 +1,192 @@
+//! Calls between one user's machines, through the hub: what to ask another one, and what this one answers.
+
+use super::{folders::Places, hub_send};
+use crate::{agent, sync::Sync};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, VecDeque},
+    future::Future,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::{OnceCell, oneshot};
+
+/// What a call came to: its result, or why it was refused.
+pub(super) type Answer = Result<Value, String>;
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+pub(super) const NO_HUB: &str = "not connected to the hub";
+const NO_ANSWER: &str = "no answer from that machine: try again, it won't start a second agent";
+// how long a repeated request gets its first result back, and how many are remembered
+const REMEMBER: Duration = Duration::from_mins(5);
+const REMEMBERED: usize = 256;
+
+static CALLS: LazyLock<Mutex<HashMap<String, oneshot::Sender<Answer>>>> =
+    LazyLock::new(Mutex::default);
+static DONE: Mutex<VecDeque<Done>> = Mutex::new(VecDeque::new());
+
+/// A request already taken: the machine and command it came as, and its result once there is one.
+struct Done {
+    key: (String, String),
+    at: Instant,
+    result: Arc<OnceCell<Value>>,
+}
+
+/// Fails the calls still waiting: their answers can't come any more.
+pub(super) fn disconnected() {
+    CALLS.lock().unwrap().clear();
+}
+
+/// Asks `node` to do `op`; a retry with the same `cmd` never does it twice.
+pub(super) async fn call(node: &str, op: &str, cmd: &str, params: Value) -> Answer {
+    let req = uuid::Uuid::new_v4().to_string();
+    let (tx, rx) = oneshot::channel();
+    CALLS.lock().unwrap().insert(req.clone(), tx);
+    let sent = hub_send(
+        &json!({"type":"rpc.req","reqId":req,"to":node,"cmdId":cmd,"op":op,"params":params}),
+    );
+    let answer = if sent {
+        match tokio::time::timeout(TIMEOUT, rx).await {
+            Ok(Ok(answer)) => answer,
+            _ => Err(NO_ANSWER.to_owned()),
+        }
+    } else {
+        Err(NO_HUB.to_owned())
+    };
+    CALLS.lock().unwrap().remove(&req);
+    answer
+}
+
+/// Handles one `rpc.*` message the hub sent this machine.
+pub(super) fn handle(sync: &Sync, message: &Value) {
+    let Some(req) = message["reqId"].as_str().map(str::to_owned) else {
+        return;
+    };
+    match message["type"].as_str() {
+        Some("rpc.res") => {
+            if let Some(tx) = CALLS.lock().unwrap().remove(&req) {
+                let _ = tx.send(match message["error"].as_str() {
+                    Some(error) => Err(error.to_owned()),
+                    None => Ok(message["result"].clone()),
+                });
+            }
+        }
+        Some("rpc.req") => {
+            let (sync, message) = (sync.clone(), message.clone());
+            tokio::spawn(async move {
+                let mut reply = json!({"type":"rpc.res","reqId":req});
+                match answer(&sync, &message).await {
+                    Ok(result) => reply["result"] = result,
+                    Err(error) => reply["error"] = json!(error),
+                }
+                hub_send(&reply);
+            });
+        }
+        _ => {}
+    }
+}
+
+/// The target side: this machine's setting decides, on every request.
+async fn answer(sync: &Sync, message: &Value) -> Answer {
+    match super::allowed(sync) {
+        "control" => {}
+        "observe" => return Err("that machine only lets others watch its agents".to_owned()),
+        _ => return Err(super::OFF.to_owned()),
+    }
+    let from = message["from"].as_str().unwrap_or("another machine");
+    let params = &message["params"];
+    match message["op"].as_str() {
+        Some("machine.info") => info(sync).await,
+        Some("run.start") => {
+            let cmd = message["cmdId"]
+                .as_str()
+                .filter(|c| !c.is_empty() && c.len() <= 64)
+                .ok_or("the request has no command id")?;
+            once(from, cmd, start(sync, from, params)).await
+        }
+        _ => Err("that machine's Trame doesn't know this request: update it".to_owned()),
+    }
+}
+
+/// Runs `work` for a command seen for the first time; a repeat waits for, then gets, the same result.
+/// A failure is not remembered, so trying again really tries.
+async fn once(from: &str, cmd: &str, work: impl Future<Output = Answer>) -> Answer {
+    let key = (from.to_owned(), cmd.to_owned());
+    let result = {
+        let mut done = DONE.lock().unwrap();
+        done.retain(|d| d.at.elapsed() < REMEMBER);
+        if let Some(known) = done.iter().find(|d| d.key == key) {
+            known.result.clone()
+        } else {
+            if done.len() >= REMEMBERED {
+                done.pop_front();
+            }
+            let result = Arc::new(OnceCell::new());
+            done.push_back(Done {
+                key,
+                at: Instant::now(),
+                result: result.clone(),
+            });
+            result
+        }
+    };
+    result.get_or_try_init(|| work).await.cloned()
+}
+
+/// The agents and folders this machine offers to a start from another one.
+async fn info(sync: &Sync) -> Answer {
+    let places = Places::read(sync).await?;
+    let sandboxed = super::sandboxed(sync);
+    crate::blocking::spawn(move || {
+        json!({"agents":agent::offered(sandboxed),"folders":places.list(),"sandboxed":sandboxed})
+    })
+    .await
+    .map_err(|e| format!("could not list that machine's agents: {e}"))
+}
+
+#[allow(clippy::print_stderr, reason = "stderr is the app log")]
+async fn start(sync: &Sync, from: &str, params: &Value) -> Answer {
+    let cwd = Places::read(sync)
+        .await?
+        .vet(params["cwd"].as_str().unwrap_or_default())?;
+    if super::bypasses(params["mode"].as_str().unwrap_or_default()) {
+        return Err(super::BYPASS.to_owned());
+    }
+    let run = agent::start_for(sync, from, cwd, params, super::sandboxed(sync)).await?;
+    eprintln!(
+        "remote control: {from} started {} in {}",
+        run.provider.name(),
+        run.cwd.display()
+    );
+    Ok(run.summary())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn a_repeated_command_runs_once_and_a_failed_one_again() {
+        let ran = AtomicUsize::new(0);
+        let work = |result: Answer| {
+            let ran = &ran;
+            async move {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                ran.fetch_add(1, Ordering::SeqCst);
+                result
+            }
+        };
+        assert!(once("a", "c1", work(Err("no".into()))).await.is_err());
+        // two at once, then one later: a single start, the same answer
+        let (x, y) = tokio::join!(
+            once("a", "c1", work(Ok(json!(1)))),
+            once("a", "c1", work(Ok(json!(2))))
+        );
+        let z = once("a", "c1", work(Ok(json!(3)))).await;
+        assert_eq!((&x, &y), (&z, &z));
+        assert_eq!(ran.load(Ordering::SeqCst), 2);
+        // another machine's command of the same id is its own
+        assert_eq!(once("b", "c1", work(Ok(json!(4)))).await, Ok(json!(4)));
+    }
+}

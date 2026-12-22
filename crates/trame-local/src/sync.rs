@@ -325,7 +325,7 @@ impl Sync {
         loop {
             let mut agents = crate::pty::fleet_snapshot().await;
             agents.extend(crate::agent::fleet_snapshot());
-            let body = json!({"label":label,"kind":kind,"agents":agents});
+            let body = json!({"label":label,"kind":kind,"control":crate::remote::allowed(&self),"agents":agents});
             let pass = self.hub_post(&client, "/api/fleet", &body).await;
             // no hub, or none answering /api/fleet: nobody else is shown
             let remote = match pass {
@@ -438,7 +438,7 @@ impl Sync {
                         match v["type"].as_str(){
                             Some("changed")=>self.nudge.notify_one(),
                             Some("webhook.pending")=>crate::agent::webhook::nudge(),
-                            Some(kind) if kind.starts_with("stream.")=>crate::remote::handle(self,&v),
+                            Some(kind) if kind.starts_with("stream.") || kind.starts_with("rpc.")=>crate::remote::handle(self,&v),
                             _=>{},
                         }
                     },

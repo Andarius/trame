@@ -210,6 +210,16 @@ impl AgyLaunchMode {
         }
     }
 
+    /// The mode a run starts in: one another machine started never skips every approval.
+    #[must_use]
+    pub fn for_start(self, remote: bool) -> Self {
+        if remote && self == Self::Skip {
+            Self::Auto
+        } else {
+            self
+        }
+    }
+
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "default" => Some(Self::Default),
@@ -367,13 +377,18 @@ pub fn explore(path: &Path) -> Result<Value> {
     };
     let agy_mode = AgyLaunchMode::from_settings(&s);
     Ok(
-        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"autoSuspendMinutes":auto_suspend_minutes(&s["autoSuspendMinutes"]),"agyMode":agy_mode.as_str(),"agySandboxSkipPermissions":agy_mode == AgyLaunchMode::Skip,"remoteControl":crate::remote::mode(&s["remoteControl"]),"boardViews":normalize_board_views(&s["boardViews"]),"projectViews":normalize_project_views(&s["projectViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>(),"artifactHosts":strings(&s["artifactHosts"])?.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
+        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"autoSuspendMinutes":auto_suspend_minutes(&s["autoSuspendMinutes"]),"agyMode":agy_mode.as_str(),"agySandboxSkipPermissions":agy_mode == AgyLaunchMode::Skip,"remoteControl":crate::remote::mode(&s["remoteControl"]),"remoteAllowedRoots":strings(&s["remoteAllowedRoots"])?,"remoteSandbox":s["remoteSandbox"] == true,"boardViews":normalize_board_views(&s["boardViews"]),"projectViews":normalize_project_views(&s["projectViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>(),"artifactHosts":strings(&s["artifactHosts"])?.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
     )
 }
 
 pub fn save_explore(path: &Path, patch: &Value) -> Result<()> {
     update(path, |s| {
-        for key in ["reportPaths", "ignorePaths", "starredPaths"] {
+        for key in [
+            "reportPaths",
+            "ignorePaths",
+            "starredPaths",
+            "remoteAllowedRoots",
+        ] {
             if patch[key].is_array() {
                 s[key] = json!(strings(&patch[key])?);
             }
@@ -430,6 +445,9 @@ pub fn save_explore(path: &Path, patch: &Value) -> Result<()> {
         }
         if patch["remoteControl"].is_string() {
             s["remoteControl"] = json!(crate::remote::mode(&patch["remoteControl"]));
+        }
+        if let Some(on) = patch["remoteSandbox"].as_bool() {
+            s["remoteSandbox"] = json!(on);
         }
         if let Some(url) = patch["hubApi"].as_str() {
             let url = trim(url).strip_suffix('/').unwrap_or(trim(url));
@@ -679,6 +697,14 @@ mod tests {
             AgyLaunchMode::Auto
         );
         assert_eq!(AgyLaunchMode::Auto.acp_args(), &["--sandbox"]);
+        // a run another machine started never skips every approval
+        for (mode, remote, want) in [
+            (AgyLaunchMode::Skip, true, AgyLaunchMode::Auto),
+            (AgyLaunchMode::Skip, false, AgyLaunchMode::Skip),
+            (AgyLaunchMode::Default, true, AgyLaunchMode::Default),
+        ] {
+            assert_eq!(mode.for_start(remote), want);
+        }
     }
 
     #[test]

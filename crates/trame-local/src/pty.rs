@@ -4410,7 +4410,7 @@ fn process_cwd(pid: i32) -> Option<String> {
 const AGENTS: [(&str, &str); 3] = [("claude", "Claude Code"), ("codex", "Codex"), ("pi", "Pi")];
 
 /// The agents on the user's login-shell PATH (a GUI app's own PATH misses ~/.local/bin, nvm, …).
-fn installed_agents() -> Vec<Value> {
+pub(crate) fn installed_agents() -> Vec<Value> {
     let shell = CommandBuilder::new_default_prog().get_shell();
     let presets = crate::agent::run::ACP_PRESETS;
     let names = AGENTS

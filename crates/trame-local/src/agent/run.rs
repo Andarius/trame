@@ -229,6 +229,8 @@ struct Inner {
     relay: bool,
     /// the bot that started it, if any
     bot: Option<String>,
+    /// The machine that started this run from afar.
+    started_from: Option<String>,
     /// Outgoing JSON-RPC requests shared by Codex and ACP
     rpc: HashMap<u64, Rpc>,
     rpc_next: u64,
@@ -417,6 +419,7 @@ impl Run {
                 hook: hook.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()),
                 relay: false,
                 bot: None,
+                started_from: None,
                 rpc: HashMap::new(),
                 rpc_next: 0,
                 codex_turn: None,
@@ -803,6 +806,10 @@ impl Run {
 
     pub fn set_bot(&self, bot: Option<&str>) {
         self.inner.lock().unwrap().bot = bot.map(str::to_owned);
+    }
+
+    pub fn set_started_from(&self, node: Option<&str>) {
+        self.inner.lock().unwrap().started_from = node.map(str::to_owned);
     }
 
     pub fn bot(&self) -> Option<String> {
@@ -1275,7 +1282,7 @@ impl Run {
             "id":self.id,"provider":self.provider.name(),"cwd":self.cwd,"sessionId":inner.state.session,
             "canLoad":inner.state.can_load,
             "mode":inner.state.mode,"model":inner.state.model,"effort":inner.state.effort,"account":inner.state.account,"hook":inner.hook,"relay":inner.relay,"bot":inner.bot,
-            "sandbox":inner.sandbox.as_ref().map(|s| &s.bot),
+            "sandbox":inner.sandbox.as_ref().map(|s| &s.bot),"startedFrom":inner.started_from,
         })
     }
 

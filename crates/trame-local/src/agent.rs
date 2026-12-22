@@ -36,6 +36,9 @@ pub(crate) mod webhook;
 use claude::Launch;
 use run::{Claim, Provider, Run, valid_choice as valid};
 
+/// Owns the sandbox state of runs other machines start here: an id no bot has.
+const REMOTE_BOT: &str = "00000000-0000-0000-0000-000000000000";
+
 pub const CLOSE_AUTH: u16 = 4401;
 /// The header a hook presents its run's secret in.
 pub const HOOK_HEADER: &str = "x-trame-hook";
@@ -210,7 +213,7 @@ pub async fn restore(native: &Native) -> usize {
             .as_str()
             .and_then(Provider::parse)
             .unwrap_or(Provider::Claude);
-        let history = history(native, provider, session).await;
+        let history = history(&native.sync, provider, session).await;
         let text = |k: &str| r[k].as_str().filter(|v| valid(v)).map(str::to_owned);
         let launch = Launch {
             mode: text("mode")
@@ -225,7 +228,7 @@ pub async fn restore(native: &Native) -> usize {
                 .and_then(|a| a.config_dir().map(Path::to_path_buf))
                 .filter(|_| provider == Provider::Claude),
             agy_mode: if matches!(provider, Provider::Acp(p) if p.name == "agy") {
-                crate::settings::agy_mode(&native.root)
+                crate::settings::agy_mode(&native.root).for_start(r["startedFrom"].is_string())
             } else {
                 crate::settings::AgyLaunchMode::Default
             },
@@ -252,6 +255,7 @@ pub async fn restore(native: &Native) -> usize {
             }));
         }
         run.set_bot(r["bot"].as_str());
+        run.set_started_from(r["startedFrom"].as_str());
         runs().lock().unwrap().insert(id.to_owned(), run);
         n += 1;
     }
@@ -259,18 +263,13 @@ pub async fn restore(native: &Native) -> usize {
 }
 
 /// The latest page of a conversation's transcript, shown above what a resumed run adds.
-async fn history(native: &Native, provider: Provider, session: &str) -> Vec<Value> {
+async fn history(sync: &crate::sync::Sync, provider: Provider, session: &str) -> Vec<Value> {
     if matches!(provider, Provider::Acp(_)) {
         return Vec::new();
     }
-    let (native, session) = (native.clone(), session.to_owned());
+    let (sync, session) = (sync.clone(), session.to_owned());
     crate::blocking::spawn(move || {
-        let db = Db::connect(
-            &native.root.join("socket"),
-            &native.origin,
-            Some(native.settings),
-        )
-        .ok()?;
+        let db = Db::connect(&sync.root.join("socket"), &sync.origin, Some(sync.settings)).ok()?;
         let path = crate::imports::transcript_path(&db, provider.name(), &session).ok()??;
         Some(
             crate::imports::history::before(
@@ -630,8 +629,9 @@ async fn send_peer(body: &Value) -> Response {
 
 /// Start or resume the selected provider in an existing directory.
 async fn start(native: &Native, body: &Value) -> Response {
-    let Some(provider) = Provider::parse(body["provider"].as_str().unwrap_or("claude")) else {
-        return json_response(400, json!({"error":"unknown provider"}));
+    let (provider, resume, launch) = match requested(body) {
+        Ok(asked) => asked,
+        Err(error) => return json_response(400, json!({"error":error})),
     };
     let Some(cwd) = body["cwd"]
         .as_str()
@@ -643,12 +643,32 @@ async fn start(native: &Native, body: &Value) -> Response {
             json!({"error":"cwd must be an existing absolute directory"}),
         );
     };
+    if let Some(taken) = resume.as_deref().and_then(|s| owner(provider, s)) {
+        return json_response(409, taken);
+    }
+    started(&start_run(&native.sync, provider, cwd, resume, launch, Asked::Here).await)
+}
+
+fn started(run: &std::io::Result<Arc<Run>>) -> Response {
+    match run {
+        Ok(run) => json_response(201, run.summary()),
+        Err(e) => json_response(
+            500,
+            json!({"error":format!("could not start the agent: {e}")}),
+        ),
+    }
+}
+
+/// What a start asks for: the agent, the conversation it resumes, and how it launches.
+fn requested(body: &Value) -> Result<(Provider, Option<String>, Launch), &'static str> {
+    let provider =
+        Provider::parse(body["provider"].as_str().unwrap_or("claude")).ok_or("unknown provider")?;
     let resume = body["resume"].as_str().map(str::to_owned);
     if resume
         .as_deref()
         .is_some_and(|r| !provider.valid_session(r))
     {
-        return json_response(400, json!({"error":"resume must be a session id"}));
+        return Err("resume must be a session id");
     }
     let mode = body["mode"].as_str().map(str::to_owned);
     if let Some(m) = mode.as_deref() {
@@ -657,25 +677,22 @@ async fn start(native: &Native, body: &Value) -> Response {
             _ => provider.modes() && MODES.contains(&m),
         };
         if !ok {
-            return json_response(400, json!({"error":"unknown permission mode"}));
+            return Err("unknown permission mode");
         }
     }
     let (model, effort) = (body["model"].as_str(), body["effort"].as_str());
     if model.into_iter().chain(effort).any(|v| !valid(v)) {
-        return json_response(400, json!({"error":"unknown model or effort"}));
+        return Err("unknown model or effort");
     }
     if matches!(provider, Provider::Acp(_)) && effort.is_some() {
-        return json_response(
-            400,
-            json!({"error":"select an advertised choice after session setup"}),
-        );
+        return Err("select an advertised choice after session setup");
     }
     // an unknown account is refused rather than run on the default one
     let account = match body["account"].as_str() {
         None => None,
         Some(dir) => match crate::claude_accounts::find(dir) {
             Some(a) if provider == Provider::Claude => a.config_dir().map(Path::to_path_buf),
-            _ => return json_response(400, json!({"error":"unknown Claude account"})),
+            _ => return Err("unknown Claude account"),
         },
     };
     let launch = Launch {
@@ -686,19 +703,75 @@ async fn start(native: &Native, body: &Value) -> Response {
         agy_mode: crate::settings::AgyLaunchMode::Default,
         instructions: None,
     };
-    if let Some(taken) = resume.as_deref().and_then(|s| owner(provider, s)) {
-        return json_response(409, taken);
+    Ok((provider, resume, launch))
+}
+
+/// Who asked for a run: this machine, or another one of the user's, maybe in the sandbox.
+enum Asked<'a> {
+    Here,
+    From(&'a str, Option<sandbox::Sandbox>),
+}
+
+/// Starts the agent the machine `from` asked for in `cwd`, a folder `remote` already vetted.
+pub(crate) async fn start_for(
+    sync: &crate::sync::Sync,
+    from: &str,
+    cwd: PathBuf,
+    body: &Value,
+    sandboxed: bool,
+) -> Result<Arc<Run>, String> {
+    if !enabled() {
+        return Err("the agent view is off on that machine".to_owned());
     }
-    start_run(native, provider, cwd, resume, launch).await
+    let (provider, resume, launch) = requested(body)?;
+    if resume.is_some() {
+        return Err("a past conversation is resumed on its own machine".to_owned());
+    }
+    let sandbox = sandboxed.then(|| sandbox::Sandbox {
+        root: sync.root.clone(),
+        bot: REMOTE_BOT.to_owned(),
+    });
+    if let Some(sandbox) = &sandbox {
+        sandbox::check(sandbox, provider, &cwd)?;
+    }
+    start_run(
+        sync,
+        provider,
+        cwd,
+        None,
+        launch,
+        Asked::From(from, sandbox),
+    )
+    .await
+    .map_err(|e| format!("could not start the agent: {e}"))
+}
+
+/// The installed agents another machine may start here; `refused` says why one can't.
+pub(crate) fn offered(sandboxed: bool) -> Vec<Value> {
+    if !enabled() {
+        return Vec::new();
+    }
+    crate::pty::installed_agents()
+        .into_iter()
+        .filter_map(|a| {
+            let name = a["agentProvider"]
+                .as_str()
+                .or_else(|| a["command"].as_str())?;
+            let provider = Provider::parse(name)?;
+            let refused = sandboxed.then(|| sandbox::ready(provider).err()).flatten();
+            Some(json!({"provider":provider.name(),"label":a["label"],"account":a["account"],"refused":refused}))
+        })
+        .collect()
 }
 
 async fn start_run(
-    native: &Native,
+    sync: &crate::sync::Sync,
     provider: Provider,
     cwd: PathBuf,
     resume: Option<String>,
     mut launch: Launch,
-) -> Response {
+    asked: Asked<'_>,
+) -> std::io::Result<Arc<Run>> {
     // a conversation resumes on the account holding its transcript
     if provider == Provider::Claude
         && launch.account.is_none()
@@ -710,28 +783,32 @@ async fn start_run(
     if provider == Provider::Codex
         && let Some(session) = resume.clone()
     {
-        let _ = with_db(native, move |db| {
-            crate::imports::ensure_codex_unarchived(db, &session);
-            Ok(())
-        })
-        .await;
+        let _ = sync
+            .db(move |db| {
+                crate::imports::ensure_codex_unarchived(db, &session);
+                Ok(())
+            })
+            .await;
     }
     launch.agy_mode = if matches!(provider, Provider::Acp(p) if p.name == "agy") {
-        crate::settings::agy_mode(&native.root)
+        crate::settings::agy_mode(&sync.root).for_start(matches!(asked, Asked::From(..)))
     } else {
         crate::settings::AgyLaunchMode::Default
     };
     let history = match &resume {
-        Some(session) => history(native, provider, session).await,
+        Some(session) => history(sync, provider, session).await,
         None => Vec::new(),
     };
-    match launch_run(cwd, provider, resume, launch, history, None) {
-        Ok(run) => json_response(201, run.summary()),
-        Err(e) => json_response(
-            500,
-            json!({"error":format!("could not start the agent: {e}")}),
-        ),
+    let (from, sandbox) = match asked {
+        Asked::Here => (None, None),
+        Asked::From(from, sandbox) => (Some(from), sandbox),
+    };
+    let run = launch_run(cwd, provider, resume, launch, history, sandbox)?;
+    if from.is_some() {
+        run.set_started_from(from);
+        save();
     }
+    Ok(run)
 }
 
 fn launch_run(
@@ -1508,9 +1585,17 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
         mode: mode.or_else(|| default_mode(provider)),
         ..Launch::default()
     };
-    let started = start_run(native, provider, cwd, resume.clone(), launch).await;
+    let run = start_run(
+        &native.sync,
+        provider,
+        cwd,
+        resume.clone(),
+        launch,
+        Asked::Here,
+    )
+    .await;
     // the CLI has left the shell: resume the conversation there rather than lose it
-    if !started.status().is_success() {
+    if run.is_err() {
         let cmd = match resume.as_deref() {
             Some(id) => provider.resume_command(id),
             None => Some(agent.agent.to_owned()),
@@ -1524,7 +1609,7 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
             }
         }
     }
-    started
+    started(&run)
 }
 
 /// Move an idle run back to a Trame shell: stop it, then resume the same conversation there.

@@ -29,6 +29,11 @@ link-build:
 db-deploy host=env_var_or_default('TRACKER_HUB_HOST', 'hub'):
     hub/deploy.sh {{ host }}
 
+# Install or update Trame without a window on a server, to run agents there: `just node-deploy my-server --allow-control --root '~/Projects'`
+[group('infra')]
+node-deploy *args:
+    hub/deploy-node.sh "$@"
+
 # Fetch the hub's ca.crt so this laptop trusts the hub API's TLS
 [group('infra')]
 hub-ca host=env_var_or_default('TRACKER_HUB_HOST', 'hub'):
