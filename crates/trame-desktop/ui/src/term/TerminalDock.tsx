@@ -216,13 +216,22 @@ export default function TerminalDock(
     if (!(await appConfirm(`Close ${n} tab${n === 1 ? "" : "s"}? Agents keep running, in the sidebar; other shells end.`, "Close", view))) return;
     for (const id of ids) await closeTab(id);
   };
-  // the tab shown before the current one: dragging the current tab drops it beside that one
+  // the tab shown before the current one: dragging what the current tab holds drops it beside that one
   const [last, setLast] = useState<string | null>(null);
   const shownTab = useRef(active);
   useEffect(() => {
     if (active && active !== shownTab.current) setLast(shownTab.current);
     shownTab.current = active;
   }, [active]);
+  // all the shown tab holds is being dragged (its row, card or tab): it can't split with itself, so over the panes
+  // the tab before it shows until the drag ends
+  const held = drag && (drag.kind === "card"
+    ? drag.tab
+    : drag.kind === "tab" ? drag.id : allTabs.find((t) => leaves(t.root).length === 1 && t.focus === drag.id)?.id);
+  const [over, setOver] = useState<TermDrag | null>(null);
+  const beside = held && held === active
+    ? (allTabs.find((t) => t.id === last && t.id !== active) ?? tabs.find((t) => t.id !== active))?.id
+    : undefined;
   const [agents, setAgents] = useState<TermAgent[] | null>(null);
   useEffect(() => { if (scope && !tabs.length) void termAgents().then(setAgents); }, [!!scope, tabs.length]);
   useEffect(() => () => clearTimeout(hoverTimer.current), []);
@@ -364,11 +373,6 @@ export default function TerminalDock(
                 onDragStart={(e) => {
                   e.dataTransfer.setData("application/x-trame-tab", t.id);
                   setTermDrag({ kind: "tab", id: t.id });
-                  // a tab can't split with itself: show another one to drop onto, after the drag image is taken
-                  if (t.id === active) {
-                    const other = tabs.find((x) => x.id === last && x.id !== t.id) ?? tabs.find((x) => x.id !== t.id);
-                    if (other) setTimeout(() => selectTab(other.id), 0);
-                  }
                 }}
                 // dropped outside the window: its focused shell gets a window of its own
                 onDragEnd={(e) => {
@@ -593,6 +597,9 @@ export default function TerminalDock(
             </div>
           </div>
         )}
+        {beside && over !== drag && (
+          <div className="absolute inset-0 z-20" onDragEnter={() => setOver(drag)} onDragOver={() => setOver(drag)} />
+        )}
         {drag?.kind === "tab" && (
           <div className="pointer-events-none absolute inset-x-0 top-4 z-30 flex flex-row justify-center">
             <div className="rounded-md border border-line bg-panel px-3 py-1.5 text-xs text-ink-muted shadow">
@@ -606,7 +613,7 @@ export default function TerminalDock(
         <BoardContext.Provider value={board ?? null}>
         <Panes
           tabs={allTabs}
-          shown={open && !cover ? active : null}
+          shown={open && !cover ? (over === drag && beside) || active : null}
           fontSize={look.fontSize}
           theme={look.theme}
           glyphHinting={look.glyphHinting}
@@ -704,7 +711,7 @@ function Panes(
   const body = useRef<HostRef>(null);
   const measuredTargets = useRef(new Map<string, HostRef>()).current;
   const [hover, setHover] = useState<{ id: string; zone: DropZone } | null>(null);
-  const shells: { id: string; r: Rect; strip: boolean; up: boolean; tab: TermTab }[] = [];
+  const shells: { id: string; r: Rect; strip: boolean; up: boolean; tab: TermTab; mate?: string }[] = [];
   const strips: { g: PaneGroup; r: Rect; tab: TermTab; zoomed: boolean }[] = [];
   let lines: Divider[] = [];
   for (const tab of tabs) {
@@ -717,7 +724,7 @@ function Panes(
     for (const [g, r] of mine) {
       const rect = zg === g ? FULL : r;
       const hidden = !!zg && zg !== g;
-      for (const id of g.terms) shells.push({ id, r: rect, strip, up: id === g.active && !hidden, tab });
+      for (const id of g.terms) shells.push({ id, r: rect, strip, up: id === g.active && !hidden, tab, mate: g.terms.find((x) => x !== id) });
       if (strip && tab.id === shown && !hidden) strips.push({ g, r: rect, tab, zoomed: zg === g });
     }
     if (tab.id === shown && !zg) lines = tabLines;
@@ -728,7 +735,7 @@ function Panes(
     const t = tabs.find((x) => x.id === tabId);
     return t ? leaves(t.root) : [];
   };
-  const drop = (zone: DropZone, tab: TermTab, id: string) => {
+  const drop = (zone: DropZone, tab: TermTab, id: string, mate?: string) => {
     if (!drag) return;
     if (drag.kind === "card" && !drag.tab) {
       const at = { tab: tab.id, term: id };
@@ -741,14 +748,15 @@ function Panes(
     const src = drag.kind === "card" ? drag.tab : drag.kind === "tab" ? drag.id : null;
     if (zone === "center") joinPane(src ? shellsOf(src) : [drag.id], tab.id, id);
     else if (src) mergeTab(src, tab.id, id, zone);
-    else moveTerm(drag.id, tab.id, id, zone);
+    else moveTerm(drag.id, tab.id, drag.id === id && mate ? mate : id, zone);
   };
   return (
     <div ref={body} className="absolute inset-0">
-      {shells.map(({ id, r, strip, up, tab }) => {
+      {shells.map(({ id, r, strip, up, tab, mate }) => {
         const visible = tab.id === shown && up;
-        // a tab dragged onto itself, or a card's own tab, takes no drop
-        const dropping = drag && visible && !(drag.kind === "term" && drag.id === id) &&
+        // a tab dragged onto itself, or a card's own tab, takes no drop; a shell splits off a pane it shares
+        const own = drag?.kind === "term" && drag.id === id;
+        const dropping = drag && visible && !(own && !mate) &&
           !(drag.kind === "tab" && drag.id === tab.id) && !(drag.kind === "card" && drag.tab === tab.id);
         return (
           <div key={id} className={`absolute flex flex-col ${visible ? "" : "hidden"}`}
@@ -769,12 +777,12 @@ function Panes(
                 onDragLeave={() => setHover(null)}
                 onDrop={(e) => {
                   e.preventDefault();
-                  drop(zoneAt(e, measuredTargets.get(id)), tab, id);
+                  drop(zoneAt(e, measuredTargets.get(id)), tab, id, mate);
                   setHover(null);
                   setTermDrag(null);
                 }}
               >
-                {hover?.id === id && (
+                {hover?.id === id && !(own && hover.zone === "center") && (
                   <div className="pointer-events-none absolute border-2 border-copper bg-copper/15" style={ZONE[hover.zone]} />
                 )}
               </div>

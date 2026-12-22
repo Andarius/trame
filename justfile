@@ -69,6 +69,11 @@ plugins-install: plugins
     rm -f "$dest/plugin-host"  # the retired Bun host, if an older install left one
     echo "installed into $dest; reload Trame's page to load them"
 
+# Build a plugin that runs as its own process, install it and have the running Trame start it (flags: scripts/package-plugin.ts)
+[group('setup')]
+plugin-install dir *args:
+    node scripts/package-plugin.ts "{{ dir }}" --install {{ args }}
+
 # Install a WebAssembly plugin package (a folder holding plugin.wasm, optional plugin.js/css) for the installed app
 [group('setup')]
 wasm-plugin-install dir:

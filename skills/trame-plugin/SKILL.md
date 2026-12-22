@@ -5,12 +5,17 @@ description: Write, test, compose, ship and release an out-of-tree Trame plugin 
 
 # Trame plugin
 
-A Trame plugin is its own git repo, composed into a Trame checkout at build time. Nothing is
-loaded at runtime from arbitrary paths: `scripts/gen-plugins.ts` writes registries that include
-the plugin statically. The backend is a Rust module compiled into `trame-local` itself (a
-`#[path]` module, so it uses the crate's dependencies and runs in the app's process), the
-frontend goes into one `plugins.js` bundle. There is no other backend shape: the TypeScript
-`mod.ts` plugins of the Bun host era were ported. `Andarius/trame-plugins` holds the examples:
+A Trame plugin is its own git repo: a Rust backend (`src/mod.rs`) and a React frontend. The same
+code runs in one of two ways:
+
+- **As its own process** (the default for new plugins): `Cargo.toml` and `src/main.rs` build it
+  alone against the `trame-plugin` crate, in seconds. Trame starts the program, proxies
+  `/api/plugins/<id>/*` to it over a Unix socket and serves its database calls. Official releases
+  run it, and an update never rebuilds Trame.
+- **Built into Trame**: `scripts/gen-plugins.ts` writes registries that include `src/mod.rs` as a
+  `#[path]` module of `trame-local` and `web/` in one `plugins.js` bundle.
+
+The TypeScript `mod.ts` plugins of the Bun host era were ported. `Andarius/trame-plugins` holds the examples:
 `plugins/k8s`, `plugins/deployments` (a sidebar column, forge auth, a tramecli command, fixtures
 and e2e specs), `plugins/sql-source` (settings with secrets, a poll loop, database writes,
 integration tests); `Getsoren/trame-cockpit` is a private one. The in-tree
@@ -35,6 +40,8 @@ gets a fresh instance per call). The rest of this skill covers native plugins.
 
 ```
 my-plugin/
+  Cargo.toml          its own workspace; bin `plugin`, `trame-plugin` and the crates it uses
+  src/main.rs         six lines: maps `crate::plugins::api` to `trame_plugin`, calls `serve`
   src/mod.rs          backend: `pub static PLUGIN` implementing crate::plugins::api::Plugin
   src/*.rs            submodules (`mod x;` next to mod.rs), unit tests in #[cfg(test)]
   version.ts          VERSION + REPO + TRAME (supported Trame range), and the release tag check
@@ -51,8 +58,8 @@ my-plugin/
 
 The backend reaches Trame only through `crate::plugins::api` (the trait, `Native`, `Db`,
 `settings`, `json_response`, `blocking`). Other `crate::` paths compile today and may break
-tomorrow. It uses the dependencies `trame-local` already declares (axum, reqwest,
-tokio-tungstenite, serde_json, chrono, …); a new dependency is a Trame PR. The frontend never
+tomorrow. As its own process it declares its dependencies itself. To also build into Trame it is
+limited to those `trame-local` declares (axum, reqwest, tokio-tungstenite, serde_json, chrono, …). The frontend never
 imports `react-dom`, Trame internals, or its own copy of React: the runtime bundle takes React
 and `@trame/web-api` from `window.__trame`. Templates for every file: `references/templates.md`.
 
@@ -111,7 +118,41 @@ Plain `fetch("/api/plugins/<id>/…")` reaches your own routes; the same origin 
 WebSockets your route upgrades. Preferences that need no sync go to `localStorage` wrapped in
 try/catch; anything shared goes through the settings slice.
 
-## Compose and run locally
+## Run as its own process
+
+From the Trame checkout (after `npm ci --prefix app/web`):
+
+```bash
+just plugin-install ../my-plugin --fast --local --data <data folder of the dev app>   # edit loop: seconds
+just plugin-install ../my-plugin                                                      # the installed app
+```
+
+`scripts/package-plugin.ts` builds the binary, writes `plugin.json` from `plugin --manifest`,
+bundles `web/`, swaps the folder `<data>/plugins/native/<id>/` and calls
+`POST /api/plugins/<id>/reload`, which answers once the new program serves. If it does not, the
+script puts the previous package back, reloads it and exits 1 with the reason. A page reload loads
+the frontend. `--test` runs `cargo test` first, built the same way. `--local` uses the checkout's
+`crates/trame-plugin`; without it the plugin's `Cargo.lock` decides. An id is lowercase letters,
+digits and `-`, not `web`; one already built into that Trame is refused.
+
+What differs from being built in (`crates/trame-plugin`, `crates/trame-local/src/plugins/process.rs`):
+
+- A crash or `abort` restarts only the plugin, and an open transaction rolls back. In-memory state
+  is lost. After three quick crashes, or a start that takes over 10 s, requests get a 503 with the
+  reason while Trame keeps trying: `start` must return at once and leave slow work to its task.
+- `settings::plugin` and `Db` ask Trame over the socket on each call. `db.exclusive`, `transaction`
+  and `rehearse` hold Trame's write lock: 10 s between two calls and 30 s in total, then Trame ends
+  the session and rolls back. Fetch from the network before, and never open a second `Db` inside
+  one: it waits for the lock the first one holds.
+- `eprintln!` lands in Trame's log. `start` runs in the plugin. On exit Trame calls `stop` once,
+  waits 5 s, then ends the process and everything it started.
+- `PROTOCOL` (`crates/trame-plugin/src/contract.rs`) is checked at load. Bump it when a message
+  changes shape, never for an added optional field.
+
+One frontend serves both hosts. `"capabilities" in webApi` is true in the desktop app, which has no
+DOM: pick a canvas view there (`GraphCanvas.tsx` beside `GraphSvg.tsx` in `Andarius/trame-k8s`).
+
+## Build into Trame and run locally
 
 In the Trame checkout, with the plugin next to it:
 
@@ -134,6 +175,7 @@ From the Trame checkout, with the plugin composed:
 ```bash
 cargo clippy -p trame-local --all-targets --locked -- -D warnings   # the plugin compiles under Trame's lints
 cargo test -p trame-local --locked --lib local_gen::                # your #[cfg(test)] tests (composed modules live under plugins::local_gen)
+node scripts/package-plugin.ts ../my-plugin --fast --local --test   # the same tests as its own program, then the package
 (cd app/web && npm run typecheck)                                   # web side
 (cd ../my-plugin && ../trame/node_modules/.bin/oxlint -c ../trame/.oxlintrc.json web && bun test)
 just e2e                                                            # runs e2e/*.spec.ts as its own project
