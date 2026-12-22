@@ -14,7 +14,7 @@ memory footprint.
   quarter), and a journal of entries by day, card and agent. Clicking a card opens it.
 - **Plugins from their repos.** Build Trame with native plugins from plain `owner/repo` links:
   `tramecli plugins add owner/repo` builds it locally, or a repository of yours that calls Trame's
-  compose workflow publishes your own self-updating build. See the [Plugins](/plugins/) page.
+  compose workflow publishes your own self-updating build. See the [Plugins](../../plugins/) page.
 - **Plugin blocks.** Plugins can add their own page block types, and share Trame's buttons, inputs
   and fields. The first one is [notebook cells](https://github.com/Andarius/trame-notebook-cells):
   Python cells on a page, run on a Jupyter kernel.

@@ -12,7 +12,7 @@ one transaction.
 - **Trame range.** A plugin declares `TRAME` (for example `">=0.25.0"`) in its `version.ts`. A
   build from repo links stops with a clear message when a plugin declares none or excludes the Trame
   being built, and records each plugin's range in its lock. Local composing only warns. See the
-  [Plugins](/plugins/) page.
+  [Plugins](../../plugins/) page.
 - **One write plan.** Plugins write pages, sessions, statuses and tags through `api::apply`, which
   runs the whole plan in one transaction: a failed write leaves nothing half-written.
 
