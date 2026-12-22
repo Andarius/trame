@@ -22,7 +22,7 @@ pub mod fleet;
 pub mod forge;
 pub mod host_env;
 pub mod imports;
-pub mod json;
+pub use trame_core::json;
 pub mod local;
 mod managed_relay;
 pub mod notify;
@@ -349,6 +349,7 @@ pub async fn run(
     if config.desktop && !isolated_mode() && !config.demo {
         drop(tokio::task::spawn_blocking(startup::install_agent_hooks));
     }
+    plugins::load_processes(&native.root);
     plugins::load_wasm(&native.root).await;
     let plugin_tasks = plugins::start_all(&native);
     // the shells open when Trame last stopped, before the UI asks for them; agents resume when shown

@@ -3,6 +3,8 @@ use crate::{db::Db, pages};
 use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
+use trame_core::slug;
+pub use trame_core::tag_key;
 
 const SPECS_WHEN: &str = r"Write a spec page whenever the session produced knowledge worth keeping — planned
 work (a goal paragraph, then scope and acceptance as `- [ ]` todos you check as you
@@ -14,41 +16,8 @@ the only place that survives, `summary` is 1–3 lines. When the session's whole
 is its diff, the spec page and the PR description are the same text — write it once on
 the page and reuse it for the PR: its goal is the PR's brief.";
 
-fn slug(label: &str, fallback: &str) -> String {
-    let mut out = String::new();
-    for c in label.chars() {
-        if ('\u{0300}'..='\u{036f}').contains(&c) {
-            continue;
-        }
-        let c = match c {
-            'à' | 'á' | 'â' | 'ä' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'î' | 'ï' => 'i',
-            'ô' | 'ö' => 'o',
-            'ù' | 'û' | 'ü' => 'u',
-            'ç' => 'c',
-            _ => c.to_ascii_lowercase(),
-        };
-        if c.is_ascii_lowercase() || c.is_ascii_digit() {
-            out.push(c);
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let out = out.trim_matches('-');
-    if out.is_empty() {
-        fallback.into()
-    } else {
-        out.into()
-    }
-}
-
 fn mid_key(a: &str) -> String {
     pages::mid_key(a, "")
-}
-
-pub fn tag_key(label: &str) -> String {
-    slug(label, "")
 }
 
 pub fn split_tag_label(label: &str) -> Value {

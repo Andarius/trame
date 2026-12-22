@@ -1398,6 +1398,12 @@ struct Subagent {
 const SUBAGENT_RECENT: std::time::Duration = std::time::Duration::from_mins(10);
 const SUBAGENT_STALE: std::time::Duration = std::time::Duration::from_mins(30);
 
+/// The model a subagent was asked to run on; a fork's `inherit` names none.
+fn asked_model(meta: &Value) -> Option<String> {
+    let model = meta["model"].as_str().filter(|m| *m != "inherit")?;
+    Some(model.to_owned())
+}
+
 fn subagents(projects: &Path, sessions: &[String]) -> Vec<Subagent> {
     let roots: Vec<PathBuf> = std::fs::read_dir(projects)
         .into_iter()
@@ -1445,7 +1451,7 @@ fn subagents(projects: &Path, sessions: &[String]) -> Vec<Subagent> {
                 id: id.trim_start_matches("agent-").to_owned(),
                 kind: text("agentType"),
                 description: text("description"),
-                model: text("model"),
+                model: asked_model(&meta),
                 done,
                 started_at: first_timestamp(&dir.join(format!("{id}.jsonl"))),
                 updated_at: written
@@ -1493,7 +1499,7 @@ fn subagent_detail(projects: &Path, session: &str, id: &str) -> Option<SubagentD
             .ok()?;
     let text = |k: &str| meta[k].as_str().map(str::to_owned);
     let mut d = SubagentDetail {
-        model: text("model"),
+        model: asked_model(&meta),
         effort: text("effort"),
         background: meta["requestShape"] == "background",
         depth: meta["spawnDepth"].as_u64(),
@@ -1589,12 +1595,14 @@ fn tool_call(name: &str, input: &Value) -> String {
 /// The `timestamp` of a transcript's first entry, in epoch ms.
 fn first_timestamp(path: &Path) -> Option<u64> {
     use std::io::BufRead;
-    let mut line = String::new();
-    std::io::BufReader::new(std::fs::File::open(path).ok()?)
-        .read_line(&mut line)
-        .ok()?;
-    let entry: Value = serde_json::from_str(&line).ok()?;
-    let at = chrono::DateTime::parse_from_rfc3339(entry["timestamp"].as_str()?).ok()?;
+    // a fork's transcript opens with an entry that has none
+    let at = std::io::BufReader::new(std::fs::File::open(path).ok()?)
+        .lines()
+        .take(3)
+        .find_map(|line| {
+            let entry: Value = serde_json::from_str(&line.ok()?).ok()?;
+            chrono::DateTime::parse_from_rfc3339(entry["timestamp"].as_str()?).ok()
+        })?;
     u64::try_from(at.timestamp_millis()).ok()
 }
 
@@ -4705,7 +4713,7 @@ mod tests {
         konsole_colors_in, last_context, last_model, parse_claude_session, parse_ghostty,
         preview_image, process_cwd, process_name, reopen_plan, reply_follow_ups, reply_text,
         repo_root, resolve_cwd, resume_command, running_agents, sets_colors, strip_preamble,
-        subagent_detail, usage_rows, vibe_live_session,
+        subagent_detail, subagents, usage_rows, vibe_live_session,
     };
     use crate::diagnostics::Process;
     use serde_json::{Value, json};
@@ -4930,6 +4938,18 @@ mod tests {
         fs::write(dir.join("agent-a1.jsonl"), lines.join("\n")).unwrap();
         let d = subagent_detail(&projects, "s1", "a1").unwrap();
         let outside = subagent_detail(&projects, "../s1", "a1");
+        // a fork the agent started: no model asked, and no time on its transcript's first entry
+        fs::write(
+            dir.join("agent-f1.meta.json"),
+            json!({"agentType":"fork","isFork":true,"model":"inherit","description":"Check the export"}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("agent-f1.jsonl"),
+            "{\"type\":\"fork-context-ref\"}\n{\"type\":\"assistant\",\"timestamp\":\"2026-12-22T15:00:00.000Z\"}\n",
+        )
+        .unwrap();
+        let listed = subagents(&projects, &["s1".to_owned()]);
         fs::remove_dir_all(&projects).unwrap();
         assert_eq!(
             json!(d),
@@ -4938,6 +4958,11 @@ mod tests {
                    "now":"Grep(\"audit_event\", src/reports)","context":200,"output":17})
         );
         assert_eq!(outside, None);
+        let fork = listed.iter().find(|a| a.id == "f1").unwrap();
+        assert_eq!(
+            json!([fork.kind, fork.model, fork.started_at]),
+            json!(["fork", null, 1_797_951_600_000_u64])
+        );
     }
 
     #[test]

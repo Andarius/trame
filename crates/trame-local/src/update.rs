@@ -476,7 +476,6 @@ pub fn restart(desktop: bool) -> Value {
     json!({"ok":true})
 }
 
-/// Plugins of this build with a newer release that a rebuild would pick up (not pinned in plugins.json).
 /// The `owner/name[@tag]` specs `tramecli plugins add` listed in plugins.json.
 fn listed_plugins(root: &Path) -> Vec<String> {
     let list = std::env::var_os("TRAME_PLUGINS_FILE")
@@ -504,16 +503,14 @@ fn missing_plugins(specs: &[String], manifests: &[Value]) -> Vec<String> {
         .collect()
 }
 
-async fn pending_plugins(root: &Path, settings: &Path) -> Vec<Value> {
-    let specs = listed_plugins(root);
+/// Of `updates`, those a rebuild would pick up: neither pinned in plugins.json nor a program of its own.
+fn rebuildable(updates: &Value, manifests: &[Value], specs: &[String]) -> Vec<Value> {
     let pinned = |repo: &str| {
         specs.iter().any(|s| {
             s.split_once('@')
                 .is_some_and(|(r, _)| r.eq_ignore_ascii_case(repo))
         })
     };
-    let manifests = crate::plugins::manifest_list(settings);
-    let updates = crate::plugin_updates::serve(false, false, settings).await;
     updates
         .as_array()
         .into_iter()
@@ -523,11 +520,18 @@ async fn pending_plugins(root: &Path, settings: &Path) -> Vec<Value> {
             manifests
                 .iter()
                 .find(|m| m["id"] == u["id"])
+                .filter(|m| m["process"] != true)
                 .and_then(|m| m["repo"].as_str())
                 .is_some_and(|repo| !pinned(repo))
         })
         .map(|u| json!({"id":u["id"],"current":u["current"],"latest":u["latest"]}))
         .collect()
+}
+
+async fn pending_plugins(root: &Path, settings: &Path) -> Vec<Value> {
+    let updates = crate::plugin_updates::serve(false, false, settings).await;
+    let manifests = crate::plugins::manifest_list(settings);
+    rebuildable(&updates, &manifests, &listed_plugins(root))
 }
 
 // when the running rebuild started
@@ -777,6 +781,26 @@ mod tests {
         ] {
             let specs: Vec<String> = specs.into_iter().map(str::to_owned).collect();
             assert_eq!(missing_plugins(&specs, &manifests), missing, "{specs:?}");
+        }
+    }
+
+    #[test]
+    fn a_rebuild_is_offered_only_for_plugins_it_updates() {
+        let manifests = [
+            json!({"id": "cells", "repo": "Acme/trame-cells"}),
+            json!({"id": "pinned", "repo": "Acme/trame-pinned"}),
+            json!({"id": "k8s", "repo": "Acme/trame-k8s", "process": true}),
+        ];
+        let update = |id: &str, available| json!({"id": id, "current": "0.1.0", "latest": "0.2.0", "available": available});
+        for (id, available, offered) in [
+            ("cells", true, true),
+            ("cells", false, false),
+            ("pinned", true, false),
+            ("k8s", true, false),
+        ] {
+            let specs = ["acme/trame-pinned@v0.1.0".to_owned()];
+            let got = rebuildable(&json!([update(id, available)]), &manifests, &specs);
+            assert_eq!(got.len(), usize::from(offered), "{id} {available}: {got:?}");
         }
     }
 

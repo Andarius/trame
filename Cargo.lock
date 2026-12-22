@@ -6708,6 +6708,8 @@ dependencies = [
  "chrono",
  "futures-util",
  "glob",
+ "hyper",
+ "hyper-util",
  "icu_collator",
  "libc",
  "portable-pty",
@@ -6724,10 +6726,25 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tower",
  "trame-core",
+ "trame-plugin",
  "trame-protocol",
  "uuid",
  "wasmtime",
  "wasmtime-wasi",
+]
+
+[[package]]
+name = "trame-plugin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "futures-util",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "trame-core",
 ]
 
 [[package]]

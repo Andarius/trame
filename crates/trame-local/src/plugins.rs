@@ -10,6 +10,7 @@ pub mod api;
 #[path = "plugins/local.gen.rs"]
 mod local_gen;
 pub mod notebook;
+pub mod process;
 #[cfg(feature = "wasm-plugins")]
 pub mod wasm;
 
@@ -50,10 +51,146 @@ fn compiled() -> impl Iterator<Item = &'static dyn Plugin> {
         .chain(local_gen::LOCAL.iter().copied())
 }
 
-/// Every plugin: first-party ones, the ones composed from plugins.local.json, then the
-/// WebAssembly packages installed under `<root>/plugins/wasm`.
+/// The packages of the running backend that run as their own process, and `(folder, error)` for
+/// those that cannot.
+#[derive(Default)]
+struct Processes {
+    plugins: Vec<&'static process::ProcessPlugin>,
+    failed: Vec<(String, String)>,
+}
+
+static PROCESSES: std::sync::RwLock<Processes> = std::sync::RwLock::new(Processes {
+    plugins: Vec::new(),
+    failed: Vec::new(),
+});
+
+fn processes() -> Vec<&'static process::ProcessPlugin> {
+    PROCESSES
+        .read()
+        .map(|p| p.plugins.clone())
+        .unwrap_or_default()
+}
+
+/// Every plugin: first-party ones, the ones composed from plugins.local.json, then the installed
+/// packages, `<root>/plugins/native` before `<root>/plugins/wasm`.
 pub fn registry() -> impl Iterator<Item = &'static dyn Plugin> {
-    compiled().chain(wasm_plugins())
+    compiled()
+        .chain(processes().into_iter().map(|p| p as &'static dyn Plugin))
+        .chain(wasm_plugins())
+}
+
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+/// Runs `fut` to completion from synchronous code on any thread: a multi-thread runtime's
+/// worker, a blocking thread, a current-thread runtime (tests) or no runtime at all.
+fn block_on<T: Send>(fut: impl Future<Output = T> + Send) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| h.block_on(fut))
+        }
+        _ => std::thread::scope(|s| {
+            s.spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("a runtime starts")
+                    .block_on(fut)
+            })
+            .join()
+            .expect("plugin call thread")
+        }),
+    }
+}
+
+fn load_process(
+    folder: &std::path::Path,
+    taken: &[&str],
+) -> Result<&'static process::ProcessPlugin, String> {
+    process::load(folder, taken)
+        .map(|p| &*Box::leak(Box::new(p)))
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Reads the installed packages at each backend start, like [`load_wasm`]; `start_all` runs them.
+pub fn load_processes(root: &std::path::Path) {
+    let mut loaded = Processes::default();
+    let taken: Vec<_> = compiled().map(api::Plugin::id).collect();
+    for folder in process::folders(root) {
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        match load_process(&folder, &taken) {
+            Ok(p) => loaded.plugins.push(p),
+            Err(e) => {
+                eprintln!("plugin {name}: {e}");
+                loaded.failed.push((name.into_owned(), e));
+            }
+        }
+    }
+    if let Ok(mut p) = PROCESSES.write() {
+        *p = loaded;
+    }
+}
+
+/// `POST /api/plugins/<id>/reload`: runs the package now installed at `<root>/plugins/native/<id>`
+/// in place of the one running and answers once it serves, or stops it once its folder is gone.
+async fn reload(state: &Native, id: &str) -> Response {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    let folder = process::folders(&state.root)
+        .into_iter()
+        .find(|f| f.file_name().is_some_and(|n| n == id));
+    let running = processes().into_iter().find(|p| api::Plugin::id(*p) == id);
+    let listed = PROCESSES
+        .read()
+        .is_ok_and(|p| p.failed.iter().any(|(name, _)| name == id));
+    if folder.is_none() && running.is_none() && !listed {
+        return json_response(404, json!({"error": "no such package"}));
+    }
+    let taken: Vec<_> = compiled()
+        .chain(wasm_plugins())
+        .map(api::Plugin::id)
+        .collect();
+    // checked first: a broken package leaves the running one alone
+    let next = match folder.map(|f| load_process(&f, &taken)).transpose() {
+        Ok(next) => next,
+        Err(error) => return json_response(400, json!({"error": error})),
+    };
+    if let Some(old) = running {
+        let _ = crate::blocking::spawn(move || api::Plugin::stop(old)).await;
+    }
+    if let Some(next) = next {
+        api::Plugin::start(next, state.clone());
+    }
+    if let Ok(mut p) = PROCESSES.write() {
+        p.plugins.retain(|p| api::Plugin::id(*p) != id);
+        p.plugins.extend(next);
+        p.failed.retain(|(name, _)| name != id);
+    }
+    let Some(next) = next else {
+        return json_response(200, json!({"removed": id}));
+    };
+    match next.started().await {
+        Ok(()) => json_response(200, process_manifest(next, &state.settings)),
+        Err(error) => json_response(502, json!({"error": error})),
+    }
+}
+
+fn process_manifest(p: &'static process::ProcessPlugin, settings: &std::path::Path) -> Value {
+    with_extra(api::manifest(p, settings), p.extra_manifest())
+}
+
+fn with_extra(mut manifest: Value, extra: Value) -> Value {
+    if let (Some(m), Value::Object(extra)) = (manifest.as_object_mut(), extra) {
+        m.extend(extra);
+    }
+    manifest
+}
+
+fn failed_manifest((id, error): (String, String)) -> Value {
+    json!({"id": id, "label": id, "glyph": "!", "description": "", "enabled": false,
+           "badge": null, "error": error})
 }
 
 /// Compiles the installed WebAssembly packages at each backend start (the desktop restarts the
@@ -65,7 +202,10 @@ pub fn registry() -> impl Iterator<Item = &'static dyn Plugin> {
 pub async fn load_wasm(root: &std::path::Path) {
     #[cfg(feature = "wasm-plugins")]
     {
-        let taken: Vec<_> = compiled().map(api::Plugin::id).collect();
+        let taken: Vec<_> = compiled()
+            .map(api::Plugin::id)
+            .chain(processes().into_iter().map(api::Plugin::id))
+            .collect();
         let (loaded, failed) = wasm::load_all(root, &taken).await;
         let plugins = loaded
             .into_iter()
@@ -83,11 +223,7 @@ fn find(id: &str) -> Option<&'static dyn Plugin> {
     registry().find(|p| p.id() == id)
 }
 
-pub fn encode(value: &str) -> String {
-    let mut url = reqwest::Url::parse("https://encode.invalid/").unwrap();
-    url.query_pairs_mut().append_pair("v", value);
-    url.query().unwrap_or("")[2..].to_owned()
-}
+pub use trame_plugin::encode;
 
 /// The composed plugins' frontend bundle, installed by `just plugins-install`.
 pub fn web_dir(root: &std::path::Path) -> std::path::PathBuf {
@@ -119,27 +255,26 @@ pub fn stop_all() {
     }
 }
 
-/// A WebAssembly package's own `plugin.<ext>` (`<id>.js` / `<id>.css`), served apart from the
-/// composed bundle so one broken package cannot take the others down.
-fn wasm_web_file(name: &str) -> Option<(std::path::PathBuf, &'static str)> {
+/// A package's own `plugin.<ext>` (`<id>.js` / `<id>.css`), served apart from the composed bundle
+/// so one broken package cannot take the others down.
+fn package_web_file(name: &str) -> Option<(std::path::PathBuf, &'static str)> {
+    let (id, ext) = name.rsplit_once('.')?;
+    let content_type = match ext {
+        "js" => "text/javascript",
+        "css" => "text/css",
+        _ => return None,
+    };
+    if let Some(p) = processes().into_iter().find(|p| api::Plugin::id(*p) == id) {
+        return Some((p.web_file(ext)?, content_type));
+    }
     #[cfg(feature = "wasm-plugins")]
+    if let Some(p) = wasm_loaded()
+        .into_iter()
+        .find(|p| api::Plugin::id(*p) == id)
     {
-        let (id, ext) = name.rsplit_once('.')?;
-        let content_type = match ext {
-            "js" => "text/javascript",
-            "css" => "text/css",
-            _ => return None,
-        };
-        let plugin = wasm_loaded()
-            .into_iter()
-            .find(|p| api::Plugin::id(*p) == id)?;
-        Some((plugin.web_file(ext)?, content_type))
+        return Some((p.web_file(ext)?, content_type));
     }
-    #[cfg(not(feature = "wasm-plugins"))]
-    {
-        let _ = name;
-        None
-    }
+    None
 }
 
 async fn send_file(path: &std::path::Path, content_type: &'static str) -> Response {
@@ -171,25 +306,30 @@ pub fn owns(_method: &str, path: &str) -> bool {
     path == "/api/plugins" || path.starts_with("/api/plugins/")
 }
 
-/// `GET /api/plugins` entries: every plugin, then the WebAssembly packages that failed to load
-/// (with their `error`, so the plugins page can say why one is missing).
+/// `GET /api/plugins` entries: every plugin, then the packages that failed to load (with their
+/// `error`, so the plugins page can say why one is missing).
 pub fn manifest_list(settings: &std::path::Path) -> Vec<Value> {
-    #[cfg_attr(not(feature = "wasm-plugins"), allow(unused_mut))]
     let mut list: Vec<Value> = compiled().map(|p| api::manifest(p, settings)).collect();
+    list.extend(
+        processes()
+            .into_iter()
+            .map(|p| process_manifest(p, settings)),
+    );
+    #[cfg(feature = "wasm-plugins")]
+    list.extend(
+        wasm_loaded()
+            .into_iter()
+            .map(|p| with_extra(api::manifest(p, settings), p.extra_manifest())),
+    );
+    let failed = PROCESSES
+        .read()
+        .map(|p| p.failed.clone())
+        .unwrap_or_default();
+    list.extend(failed.into_iter().map(failed_manifest));
     #[cfg(feature = "wasm-plugins")]
     {
-        for p in wasm_loaded() {
-            let mut m = api::manifest(p, settings);
-            if let (Some(m), Value::Object(extra)) = (m.as_object_mut(), p.extra_manifest()) {
-                m.extend(extra);
-            }
-            list.push(m);
-        }
         let failed = WASM.read().map(|w| w.failed.clone()).unwrap_or_default();
-        list.extend(failed.into_iter().map(|(id, error)| {
-            json!({"id": id, "label": id, "glyph": "!", "description": "", "enabled": false,
-                   "badge": null, "error": error})
-        }));
+        list.extend(failed.into_iter().map(failed_manifest));
     }
     list
 }
@@ -206,7 +346,7 @@ async fn json_body(req: Request<Body>) -> Option<Value> {
 pub async fn serve(state: Native, req: Request<Body>) -> Response {
     let path = req.uri().path().to_owned();
     if let Some(name) = path.strip_prefix("/api/plugins/web/wasm/") {
-        return match wasm_web_file(name) {
+        return match package_web_file(name) {
             Some((file, content_type)) => send_file(&file, content_type).await,
             None => json_response(404, json!({"error":"not found"})),
         };
@@ -222,6 +362,9 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
+    if sub == "/reload" && req.method() == "POST" {
+        return reload(&state, id).await;
+    }
     let Some(plugin) = find(id) else {
         return json_response(404, json!({"error":"unknown plugin"}));
     };
@@ -284,6 +427,34 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_on_runs_from_any_thread_or_runtime() {
+        let work = || {
+            block_on(async {
+                tokio::task::yield_now().await;
+                7
+            })
+        };
+        assert_eq!(work(), 7, "no runtime");
+        for runtime in [
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        ] {
+            assert_eq!(
+                runtime.block_on(async { work() }),
+                7,
+                "{:?}",
+                runtime.handle().runtime_flavor()
+            );
+        }
+    }
 
     #[tokio::test]
     async fn plugin_web_serves_only_the_bundle_files() {

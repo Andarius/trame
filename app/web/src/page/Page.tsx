@@ -40,7 +40,6 @@ import { PageDatabase } from "./PageDatabase";
 import { ProjectRepos } from "./ProjectRepos";
 import { blockOf, FRONTEND_PLUGINS, useCardFaces } from "../plugins";
 import { queryValues } from "../query";
-import { markRoleOf } from "../../../../core/mark-roles.ts";
 import { PageRow, ProjectChildren, useFinishedCards } from "./project-page";
 import { genId, PROJECT_COLORS } from "./page-ids";
 import { PresenceBar, StartWatcherButton } from "./PresenceBar";
@@ -248,7 +247,7 @@ export function Page(
         >
           {isStory && (
             <span className={`-mb-3 ${SECTION_LABEL}`}>
-              {markRoleOf(page.content ?? []) === "ticket" ? "TICKET" : "USER STORY"}
+              {page.mark_role === "ticket" ? "TICKET" : "USER STORY"}
             </span>
           )}
           <div className="flex items-center gap-2">
@@ -263,10 +262,7 @@ export function Page(
               >
                 <EntityIcon
                   icon={page.icon}
-                  fallback={pageGlyph(
-                    page.kind,
-                    markRoleOf(page.content ?? []),
-                  )}
+                  fallback={pageGlyph(page.kind, page.mark_role)}
                   className={page.icon ? "" : "text-ink-muted"}
                   size={isProject ? 32 : 22}
                 />

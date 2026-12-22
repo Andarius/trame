@@ -111,7 +111,7 @@ export function PluginPage({ id }: { id: string }) {
         <span className="text-[14px] font-semibold">{cur.label}</span>
         <p className="m-0 whitespace-pre-wrap text-[12px] text-blocked">Failed to load: {cur.error}</p>
         <p className="m-0 text-[11.5px] text-ink-muted">
-          Fix or remove the package folder under <code>plugins/wasm/</code>, then restart Trame.
+          Fix or remove the package folder under <code>plugins/native/</code> or <code>plugins/wasm/</code>, then restart Trame.
         </p>
       </>
     );
@@ -144,8 +144,14 @@ export function PluginPage({ id }: { id: string }) {
             )}
           </div>
           <span className="text-[11.5px] text-ink-muted">
-            To install: <code>git pull</code> in the plugin's checkout, run{" "}
-            <code>just plugins-install</code> in Trame's, then restart Trame.
+            {cur.process
+              ? <>To install: <code>git pull</code>, then <code>just install</code> in the plugin's checkout.</>
+              : (
+                <>
+                  To install: <code>git pull</code> in the plugin's checkout, run{" "}
+                  <code>just plugins-install</code> in Trame's, then restart Trame.
+                </>
+              )}
           </span>
         </div>
       )}

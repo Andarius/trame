@@ -1,6 +1,9 @@
 // WebAssembly plugins: components implementing wit/plugin.wit, loaded at boot from
 // <root>/plugins/wasm/<id>/plugin.wasm, so a plugin ships without rebuilding Trame.
-use super::api::{self, CliCommand, CliFuture, CliReply, RouteFuture, Write};
+use super::{
+    api::{self, CliCommand, CliFuture, CliReply, RouteFuture, Write},
+    block_on, leak,
+};
 use crate::{db::Db, routes::Native};
 use anyhow::{Context, Result, anyhow, bail};
 use axum::{
@@ -487,10 +490,6 @@ struct Manifest {
     tick: Option<Duration>,
 }
 
-fn leak(s: String) -> &'static str {
-    Box::leak(s.into_boxed_str())
-}
-
 impl Manifest {
     fn from_wit(m: types::Manifest) -> Self {
         let commands = m
@@ -640,28 +639,6 @@ impl WasmPlugin {
             value @ Value::Object(_) => Ok(value),
             other => bail!("expected a JSON object, got {other}"),
         }
-    }
-}
-
-/// Runs `fut` to completion from synchronous code on any thread: a multi-thread runtime's
-/// worker, a blocking thread, a current-thread runtime (tests) or no runtime at all.
-fn block_on<T: Send>(fut: impl Future<Output = T> + Send) -> T {
-    use tokio::runtime::{Handle, RuntimeFlavor};
-    match Handle::try_current() {
-        Ok(h) if h.runtime_flavor() == RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(|| h.block_on(fut))
-        }
-        _ => std::thread::scope(|s| {
-            s.spawn(|| {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("a runtime starts")
-                    .block_on(fut)
-            })
-            .join()
-            .expect("plugin call thread")
-        }),
     }
 }
 
@@ -858,34 +835,6 @@ mod tests {
                 allowed(&hosts, &reqwest::Url::parse(url).unwrap()),
                 ok,
                 "{url}"
-            );
-        }
-    }
-
-    #[test]
-    fn block_on_runs_from_any_thread_or_runtime() {
-        let work = || {
-            block_on(async {
-                tokio::task::yield_now().await;
-                7
-            })
-        };
-        assert_eq!(work(), 7, "no runtime");
-        for runtime in [
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap(),
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .unwrap(),
-        ] {
-            assert_eq!(
-                runtime.block_on(async { work() }),
-                7,
-                "{:?}",
-                runtime.handle().runtime_flavor()
             );
         }
     }

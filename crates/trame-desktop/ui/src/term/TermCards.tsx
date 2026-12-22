@@ -822,7 +822,9 @@ export function TermCards(
         <ForkState state={a.done ? "done" : "running"} />
         <AccountDot dir={x.account}><AgentIcon a={{ harness: x.agent, icon: null }} /></AccountDot>
         <span className="min-w-0 flex-1 truncate">{a.description ?? a.kind ?? "subagent"}</span>
-        {a.model && <span className="shrink-0 font-mono text-[10px] text-ink-faint/70">{a.model}</span>}
+        {a.kind === "fork"
+          ? <span className="shrink-0 text-[10.5px] text-ink-faint">fork</span>
+          : a.model && <span className="shrink-0 font-mono text-[10px] text-ink-faint/70">{a.model}</span>}
         <span className="shrink-0 font-mono text-[10.5px] text-ink-faint">{since && <TermAge since={since} />}</span>
       </div>
     );

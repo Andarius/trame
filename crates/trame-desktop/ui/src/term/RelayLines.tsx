@@ -4,11 +4,12 @@
 // The agent relay in the agents list: who waits on whom, and each agent's recent peers.
 import { AgentIcon, SECTION_LABEL } from "./controls";
 import { TermAge } from "./TermCards";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { type PeerLine, type RelayGraph, type RelayLink, agentLabel, peerLines, relayAgentOf, unreadFor } from "./relay-model";
 import { deliverRelay } from "./term-api";
 
 const RECENT_MS = 30 * 60_000;
+const RESEND_MS = 60_000;
 const STATE_TONE = { waiting: "text-wait", unread: "text-wait", sent: "text-ink-faint", read: "text-ink-faint", lost: "text-ink-faint" } as const;
 
 const clientOf = (graph: RelayGraph, name: string) => graph.agents.find((a) => a.name === name)?.client ?? "";
@@ -59,12 +60,21 @@ export function RelayPeers(
 
 // "✉ 2 waiting · Deliver": unread relay mail; Deliver types the notice into the agent, only on this click
 function MailRow({ term, count, senders, since }: { term: string; count: number; senders: string[]; since: number }) {
-  const [state, setState] = useState<"idle" | "sending" | "failed">("idle");
+  const [state, setState] = useState<"idle" | "sending" | "sent" | "failed">("idle");
+  // the row stays until the agent reads its inbox: Deliver comes back after a minute, or with newer mail
+  useEffect(() => {
+    if (state !== "sent") return;
+    const timer = setTimeout(() => setState("idle"), RESEND_MS);
+    return () => clearTimeout(timer);
+  }, [state]);
+  useEffect(() => setState("idle"), [count]);
   return (
     <div
       id={`relay-mail-${term}`}
       className="flex w-full flex-row items-center gap-1.5 py-0.5 pl-6 pr-2 text-[11px] text-wait"
-      title={`unread from ${senders.join(", ")}: Deliver types a line asking the agent to read its relay inbox`}
+      title={state === "sent"
+        ? "typed into the agent: this goes away once it reads its relay inbox"
+        : `unread from ${senders.join(", ")}: Deliver types a line asking the agent to read its relay inbox`}
     >
       <span className="w-3 shrink-0 text-center">✉</span>
       <span className="min-w-0 flex-1 truncate tabular-nums">
@@ -73,14 +83,14 @@ function MailRow({ term, count, senders, since }: { term: string; count: number;
       <button
         type="button"
         id={`relay-deliver-${term}`}
-        disabled={state === "sending"}
-        className="shrink-0 rounded border border-wait/40 px-1.5 hover:bg-wait/10 disabled:opacity-50"
+        disabled={state === "sending" || state === "sent"}
+        className="shrink-0 rounded border border-wait/40 px-1.5 hover:bg-wait/10 disabled:opacity-60"
         onClick={() => {
           setState("sending");
-          deliverRelay(term).then(() => setState("idle"), () => setState("failed"));
+          deliverRelay(term).then(() => setState("sent"), () => setState("failed"));
         }}
       >
-        {state === "failed" ? "Retry" : "Deliver"}
+        {state === "failed" ? "Retry" : state === "sending" ? "Sending…" : state === "sent" ? "✓ Sent" : "Deliver"}
       </button>
     </div>
   );
