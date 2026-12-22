@@ -209,7 +209,7 @@ export function TermCards(
   const left = (x: TermSession) =>
     !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working" && !sectionPinned.has(x.id) && isLeftOver(x, openCount(followUps(x)));
   const running = termSessions.filter(listed)
-    .sort((a, b) => Number(sectionPinned.has(b.id)) - Number(sectionPinned.has(a.id)) || Number(isWaiting(b)) - Number(isWaiting(a)) || Number(left(a)) - Number(left(b)) || seen(b) - seen(a) || a.term.localeCompare(b.term));
+    .sort((a, b) => Number(sectionPinned.has(b.id)) - Number(sectionPinned.has(a.id)) || Number(isWaiting(b)) - Number(isWaiting(a)) || Number(left(a)) - Number(left(b)) || seen(b) - seen(a));
   const pins = running.filter((x) => pinned.has(x.id));
   // idle past the cut-off: folded into one row at the bottom of their section, opened per section until a reload
   const [foldOlder] = useFoldOlder();

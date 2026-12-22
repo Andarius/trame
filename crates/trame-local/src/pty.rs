@@ -2700,6 +2700,8 @@ async fn running_in_shells() -> Vec<Running> {
             running.push(item);
         }
         codex_turns(&mut running, codex.as_deref());
+        // the shells come from a hash map: agents with no activity time would change places at each launch
+        running.sort_by(|a, b| a.term.cmp(&b.term));
         running
     })
     .await
