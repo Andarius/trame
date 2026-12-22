@@ -1,0 +1,50 @@
+---
+title: "v0.50.0 — Run agents on your other machines"
+sidebar:
+  label: "v0.50.0"
+---
+
+Agent View runs on your other machines can now be driven, started and moved, not only watched. A laptop can hand its work to a machine that stays on, and sleep.
+
+## Features
+
+- **Drive a run on another machine.** On that machine, set **Your other machines** to **Control** in Settings › Agents, then prompt, answer, stop and resume its runs from here. **Take over** moves the keyboard from one window to the other. Off stays the default (#759).
+
+![Driving a run on another machine](https://raw.githubusercontent.com/Andarius/trame/caca0fd4/docs/remote-control.png)
+
+- **Start an agent on another machine.** Pick the machine in **New terminal**, then one of the folders it allows. The agent works in the real folder, still asks before risky actions, and can't start in a mode that approves everything. A setting on the machine can force the sandbox (#764).
+
+![Starting an agent on another machine](https://raw.githubusercontent.com/Andarius/trame/caca0fd4/docs/remote-start.png)
+
+- **Continue on another machine.** In a run's ⋯ menu, this moves a Claude Code or Codex conversation to another machine with the unpushed and uncommitted work of its folder. Nothing is pushed to git, and the folder here stays as it was. If the move fails, the agent resumes here (#768).
+
+![Choosing the machine a run continues on](https://raw.githubusercontent.com/Andarius/trame/caca0fd4/docs/remote-move.png)
+
+![A run that continues on another machine](https://raw.githubusercontent.com/Andarius/trame/caca0fd4/docs/remote-moved.png)
+
+- **A new session of the same agent.** Ctrl+N (⌘N on macOS) starts another session of the focused pane's agent, on the same account and in the same folder.
+
+![A new session of the same agent](https://raw.githubusercontent.com/Andarius/trame/caca0fd4/docs/new-session-same-agent.png)
+
+- **An agent's last screen comes back.** After a relaunch, an agent's tab shows its last output again behind the Resume bar, instead of a blank screen.
+
+![An agent's last screen after a relaunch](https://raw.githubusercontent.com/Andarius/trame/caca0fd4/docs/agents-restored-screen.png)
+
+## Fixes
+
+- A fork has its own menu, and closing it stops it and takes it off the list.
+
+![The menu of a forked agent](https://raw.githubusercontent.com/Andarius/trame/caca0fd4/docs/agents-fork-menu.png)
+
+- A suspended agent moves to the suspended section at once (#762).
+- An agent no longer waits on a relay message whose recipient ended (#766).
+
+## Other
+
+- The hub's public links and the Telegram Mini App are routed over HTTPS through Traefik (#767).
+- `hub/deploy-node.sh` installs Trame without a window on a server, so agents can run there (#764).
+
+## Upgrading
+
+- The sync protocol is the same (13). Redeploy the hub (`just db-deploy <host>`) and update every machine to drive, start or move runs.
+- A move needs a checkout of the same repo and a signed-in CLI on the other machine.
