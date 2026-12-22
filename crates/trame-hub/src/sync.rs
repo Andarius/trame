@@ -39,7 +39,7 @@ fn mutation(m: &Value) -> Check<Mutation> {
         .map(|e| e.name.as_str())
         .collect();
     let entity = validate::option(m.get("entity"), &names)?;
-    let id = validate::uuid(m.get("id"))?;
+    let id = validate::row_id(m.get("id"))?;
     let op = validate::option(m.get("op"), &["upsert", "delete"])?;
     let value = &m["value"];
     validate::record(m.get("value"))?;
@@ -500,6 +500,12 @@ mod tests {
             ),
             (
                 headers(&token),
+                json!({"cursor": 0, "mutations": [{"mutationId": "m", "entity": "pages", "id": "nope", "op": "upsert", "value": {}}]}),
+                400,
+                "invalid sync request: Invalid UUID",
+            ),
+            (
+                headers(&token),
                 json!({"cursor": 0, "mutations": [], "limit": 5000}),
                 400,
                 "invalid sync request: Too big: expected number to be <=2000",
@@ -716,14 +722,14 @@ mod tests {
                  insert into page_comments (page_id, block_id, body, author_id, origin)
                    values ('{shared}', 'b1', 'root note', '{MEMBER}', 'm');
                  insert into user_project_agents (id, user_id, project_id, provider, origin) values
-                   ('00000000-0000-4000-8000-0000000000f1', '{guest_id}', '{private}', 'codex', 'g'),
+                   ('5d41402a-bc4b-ea76-39d9-11c5d3a7c0f1', '{guest_id}', '{private}', 'codex', 'g'),
                    ('00000000-0000-4000-8000-0000000000f2', '{MEMBER}', '{private}', 'claude', 'm');"
             ))
             .unwrap();
         let snapshot = json!({"cursor": null, "mutations": []});
         let now = || chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
-        // unshared: profiles, its own device and its own agent picks only
+        // unshared: profiles, its own device and its own agent picks only (their ids are md5, with no UUID version)
         let r = sync(&t, &api, &guest, &snapshot);
         let mut entities: Vec<_> = r["changes"]
             .as_array()
@@ -735,7 +741,7 @@ mod tests {
         assert_eq!(entities, ["users", "devices", "user_project_agents"]);
         assert_eq!(
             ids(&r, "user_project_agents"),
-            ["00000000-0000-4000-8000-0000000000f1"]
+            ["5d41402a-bc4b-ea76-39d9-11c5d3a7c0f1"]
         );
 
         // a share exposes exactly the subtree and its attached database
@@ -776,7 +782,7 @@ mod tests {
                 page("00000000-0000-4000-8000-0000000000d6", "escape", &now(), MEMBER, &json!({"parent_id": private})),
                 grab,
                 comment("00000000-0000-4000-8000-0000000000c2", MEMBER),
-                agent("00000000-0000-4000-8000-0000000000f1", &guest_id),
+                agent("5d41402a-bc4b-ea76-39d9-11c5d3a7c0f1", &guest_id),
                 agent("00000000-0000-4000-8000-0000000000f2", MEMBER),
             ]}),
         );

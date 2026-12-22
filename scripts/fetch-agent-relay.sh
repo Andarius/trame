@@ -6,15 +6,15 @@ set -euo pipefail
 
 package="$1"
 target="$2"
-version=v0.1.2
+version=v0.3.0
 case "$target" in
     x86_64-unknown-linux-gnu)
         asset=agent-relay-linux-amd64
-        sha=d5edaa2f123418af35621c977e7e9692b63bee9566be1ab6a47d6e5fa6fdf5e7
+        sha=1be43c74b5f2703f075f6a66a943c680e344253cddff5b32cb8f6eefe92d2aaa
         ;;
     aarch64-apple-darwin)
         asset=agent-relay-darwin-arm64
-        sha=76340baa9f1b599fbeecd5402c1485d50e1ff81cbe211dc44ea069b9eb6d553a
+        sha=a458791ccfe3c86354eb5099ff7695ac7cb25487e6daa23cbd7f9c4e217f9973
         ;;
     *) echo "unsupported agent relay target: $target" >&2; exit 2 ;;
 esac

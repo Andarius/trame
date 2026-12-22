@@ -564,7 +564,8 @@ hostEvents.dispatchEvent = (nodeId, name, payloadJSON) => {
     defaultPrevented: false, preventDefault() { this.defaultPrevented = true; },
   };
   const invoke = () => {
-    if (typeof handler === "function") (handler as EventHandler)(event);
+    if (name === "onKeyDown") dispatchWindowKey(event, true);
+    if (!event.propagationStopped && typeof handler === "function") (handler as EventHandler)(event);
     if (bubbles) {
       // up to this window's root: keys never into the window that opened it, clicks not out of a `<portal>` either
       const edge = (n: typeof node) => n?.kind === "window" || (name !== "onKeyDown" && n?.kind === "portal");

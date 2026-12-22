@@ -9,13 +9,22 @@
 import json
 import os
 import sys
+import time
 
 args = sys.argv[1:]
+if args == ["auth", "status"]:
+    print(json.dumps({"loggedIn": not os.path.exists(os.path.expanduser("~/.signed-out"))}))
+    sys.exit()
 with open(os.environ["FAKE_LOG"], "a") as log:
     leaked = sorted(k for k in os.environ if k.startswith(("CLAUDE", "ANTHROPIC_")))
     log.write(json.dumps({"args": args, "leaked": leaked, "run": os.environ.get("TRAME_AGENT_RUN"), "cwd": os.getcwd()}) + "\n")
 flag = "--resume" if "--resume" in args else "--session-id"
 session = args[args.index(flag) + 1]
+if flag == "--resume" and os.path.exists(os.path.expanduser("~/.no-resume")):
+    sys.stderr.write(f"No conversation found with session ID: {session}\n")
+    sys.exit(1)
+if flag == "--resume" and os.path.exists(os.path.expanduser("~/.slow-resume")):
+    time.sleep(2)
 mode = args[args.index("--permission-mode") + 1] if "--permission-mode" in args else "default"
 pending = {}
 

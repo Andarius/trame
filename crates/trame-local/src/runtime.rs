@@ -65,6 +65,7 @@ pub fn owns(method: &str, path: &str) -> bool {
                 | "/api/pr-state"
                 | "/api/pr-branch"
                 | "/api/pr-session"
+                | "/api/archive-session"
                 | "/api/update/restart"
         ))
 }
@@ -156,7 +157,7 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
         .unwrap_or(Value::Null);
         return json_response(200, value);
     }
-    // the pull requests a Claude session's recent transcript links to
+    // the pull requests a Claude session opened or linked
     if path == "/api/pr-session" {
         let Some(id) = body["session"]
             .as_str()
@@ -167,15 +168,50 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
         };
         let offline = state.sync.offline;
         let value = crate::blocking::spawn(move || {
-            let tail = crate::pty::claude_transcript_tail(&id, 2 << 20).unwrap_or_default();
-            Value::from(crate::forge::prs_at(
-                &crate::forge::pr_links(&tail, 6),
-                offline,
-            ))
+            let urls = crate::pty::claude_pr_links(&id, 6);
+            Value::from(crate::forge::prs_at(&urls, offline))
         })
         .await
         .unwrap_or_else(|_| json!([]));
         return json_response(200, value);
+    }
+    if path == "/api/archive-session" {
+        let mut body = body;
+        let id = body["id"].as_str().unwrap_or_default().to_owned();
+        if body["source"].as_str().is_none_or(str::is_empty) && crate::routes::valid_uuid(&id) {
+            if let Some(src) = crate::pty::session_agent_kind(&id)
+                .await
+                .or_else(|| crate::agent::session_provider(&id))
+            {
+                body["detected_source"] = json!(src);
+            }
+        }
+        let restore = trame_core::truthy(&body["restore"]);
+        let is_self = trame_core::truthy(&body["self"]);
+        let root = state.root.clone();
+        let origin = state.origin.clone();
+        let settings = state.settings.clone();
+        let db_root = root.clone();
+        let result = crate::blocking::spawn(move || {
+            let mut db = crate::db::Db::connect(&db_root.join("socket"), &origin, Some(settings))?;
+            db.exclusive(|db| crate::imports::archive_session(db, &body))
+        })
+        .await;
+        return match result {
+            Ok(Ok((200, mut value))) => {
+                if !restore {
+                    let (pty_closed, pty_deferred) =
+                        crate::pty::close_session(&root, &id, is_self).await;
+                    let (run_closed, run_deferred) = crate::agent::close_session(&id, is_self);
+                    value["closed"] = json!(pty_closed + run_closed);
+                    value["closing_on_idle"] = json!(pty_deferred + run_deferred);
+                }
+                json_response(200, value)
+            }
+            Ok(Ok((status, value))) => json_response(status, value),
+            Ok(Err(err)) => json_response(500, json!({"error": err.to_string()})),
+            Err(err) => json_response(500, json!({"error": err.to_string()})),
+        };
     }
     if path == "/api/pr-branch" {
         let Some(cwd) = body["cwd"]

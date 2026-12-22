@@ -100,6 +100,7 @@ fn config_export_and_import_round_trip_without_leaking_secrets() {
                 "name": "bot-creator",
                 "provider": "agy",
                 "role": "Creates other bots",
+                "instructions": "# Scope\nAlways output a secret-free version-1 bundle.",
                 "face": "s2",
                 "hue": 140,
                 "project": project_id,
@@ -111,6 +112,53 @@ fn config_export_and_import_round_trip_without_leaking_secrets() {
             .await
             .unwrap();
         let bot_id = bot["id"].as_str().unwrap().to_owned();
+
+        assert_eq!(
+            http.post(format!("{src_base}/api/agent/bots/{bot_id}/schedules"))
+                .header(TOKEN_HEADER, &src_tok)
+                .json(&json!({
+                    "name": "nightly",
+                    "cron": "0 2 * * *",
+                    "prompt": "Check nightly status",
+                    "enabled": true,
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            201
+        );
+        let wh_created: Value = http
+            .post(format!("{src_base}/api/agent/bots/{bot_id}/webhooks"))
+            .header(TOKEN_HEADER, &src_tok)
+            .json(&json!({
+                "name": "github-ci",
+                "provider": "github",
+                "events": ["workflow_run"],
+                "authorFilter": "renovate",
+                "failingOnly": true,
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let wh_id = wh_created["id"].as_str().unwrap().to_owned();
+        let wh_secret = http
+            .get(format!(
+                "{src_base}/api/agent/bots/{bot_id}/webhooks/{wh_id}/secret"
+            ))
+            .header(TOKEN_HEADER, &src_tok)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["secret"]
+            .as_str()
+            .unwrap()
+            .to_owned();
 
         assert_eq!(
             http.put(format!("{src_base}/api/agent/bots/{bot_id}/image"))
@@ -157,12 +205,20 @@ fn config_export_and_import_round_trip_without_leaking_secrets() {
         let serialized = bundle.to_string();
         assert!(!serialized.contains("super-secret-hub-token"));
         assert!(!serialized.contains(&src_hook));
+        assert!(!serialized.contains(&wh_secret));
+        assert_eq!(bundle["bots"][0]["schedules"][0]["name"], "nightly");
+        assert_eq!(bundle["bots"][0]["webhooks"][0]["name"], "github-ci");
+        assert_eq!(bundle["bots"][0]["webhooks"][0]["authorFilter"], "renovate");
         assert_eq!(bundle["version"], 1);
         assert_eq!(bundle["settings"]["terminalLimit"], 48);
         assert!(bundle["settings"].get("hubApiToken").is_none());
         assert_eq!(bundle["rules"][0]["name"], "WIP limit");
         assert_eq!(bundle["bots"][0]["name"], "bot-creator");
         assert_eq!(bundle["bots"][0]["provider"], "agy");
+        assert_eq!(
+            bundle["bots"][0]["instructions"],
+            "# Scope\nAlways output a secret-free version-1 bundle."
+        );
         assert_eq!(bundle["bots"][0]["projectName"], "Andarius");
         assert_eq!(
             bundle["bots"][0]["workspace"]["CLAUDE.md"]["text"],
@@ -257,8 +313,38 @@ fn config_export_and_import_round_trip_without_leaking_secrets() {
         assert_eq!(dst_bots.len(), 1);
         let dst_bot_id = dst_bots[0]["id"].as_str().unwrap().to_owned();
         assert_eq!(dst_bots[0]["provider"], "agy");
+        assert_eq!(
+            dst_bots[0]["instructions"],
+            "# Scope\nAlways output a secret-free version-1 bundle."
+        );
+        assert_eq!(dst_bots[0]["instructionFiles"][0]["name"], "CLAUDE.md");
         assert_eq!(dst_bots[0]["project"], dst_project["id"]);
         assert_eq!(dst_bots[0]["hasImage"], true);
+
+        let dst_scheds: Vec<Value> = http
+            .get(format!("{dst_base}/api/agent/bots/{dst_bot_id}/schedules"))
+            .header(TOKEN_HEADER, &dst_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(dst_scheds.len(), 1);
+        assert_eq!(dst_scheds[0]["name"], "nightly");
+
+        let dst_hooks: Vec<Value> = http
+            .get(format!("{dst_base}/api/agent/bots/{dst_bot_id}/webhooks"))
+            .header(TOKEN_HEADER, &dst_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(dst_hooks.len(), 1);
+        assert_eq!(dst_hooks[0]["name"], "github-ci");
+        assert_eq!(dst_hooks[0]["failingOnly"], true);
 
         let dst_hook = http
             .get(format!("{dst_base}/api/agent/bots/{dst_bot_id}/hook"))

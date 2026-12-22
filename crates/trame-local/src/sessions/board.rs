@@ -42,32 +42,196 @@ fn mark_role_col(db: &Db) -> String {
 }
 
 pub fn search(db: &mut Db, q: &str) -> Result<Value> {
-    let mut pat = String::from("%");
-    for c in q.chars() {
+    let trimmed = q.trim();
+    let mut escaped = String::new();
+    for c in trimmed.chars() {
         if matches!(c, '\\' | '%' | '_') {
-            pat.push('\\');
+            escaped.push('\\');
         }
-        pat.push(c);
+        escaped.push(c);
     }
-    pat.push('%');
+    let pat = format!("%{escaped}%");
+    let prefix_pat = format!("{escaped}%");
     // an id or its first characters (6+ hex) also matches cards, pages, databases and agent sessions
-    let id = q.trim().to_ascii_lowercase();
+    let id = trimmed.to_ascii_lowercase();
     let id_pat = (id.len() >= 6 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'))
         .then(|| format!("{id}%"));
     let mark_role = mark_role_col(db);
-    Ok(json!(db.query(&format!("select * from (
-       select 'session' as kind,id::text as id,title,coalesce(summary,'') as sub,
-              '' as icon,status as meta,'' as color,last_touched as at,null::text as mark_role
-         from sessions where not deleted and (title ilike $1 or summary ilike $1 or coalesce(next_step,'') ilike $1
-           or id::text like $2 or claude_id::text like $2)
-       union all
-       select case when kind='project' then 'client' else 'page' end,id::text,title,
-              coalesce(brief,''),coalesce(icon,''),kind,coalesce(color,''),updated_at,{mark_role}
-         from pages where not deleted and (title ilike $1 or brief ilike $1 or content::text ilike $1 or id::text like $2)
-       union all
-       select 'database',id::text,name,'',coalesce(icon,''),'database','',updated_at,null::text
-         from udb_databases where not deleted and (name ilike $1 or id::text like $2)
-     ) hits order by at desc limit 20"), &[json!(pat), json!(id_pat)])?))
+    let sql_limit = if trimmed.is_empty() { 20 } else { 60 };
+    let body_match = if trimmed.is_empty() {
+        "false"
+    } else {
+        "jsonb_typeof(content) = 'array' and exists (select 1 from jsonb_array_elements(content) b where coalesce(b->>'text','') ilike $1)"
+    };
+    let body_hit = if trimmed.is_empty() {
+        "''"
+    } else {
+        "case when title ilike $1 or brief ilike $1 then '' else coalesce((select b->>'text' from jsonb_array_elements(content) b where coalesce(b->>'text','') ilike $1 limit 1), '') end"
+    };
+    let rows = db.query(
+        &format!(
+            "with recursive page_proj(id, proj_title, depth) as (
+               select id, title, 0 from pages where not deleted and kind='project'
+               union all
+               select c.id, pp.proj_title, pp.depth + 1
+                 from pages c join page_proj pp on c.parent_id = pp.id
+                where not c.deleted and c.kind <> 'project' and pp.depth < 16
+             )
+             select kind,id,title,sub,icon,meta,color,at,mark_role,project,extra_text from (
+               select 'session' as kind,s.id::text as id,s.title,coalesce(s.summary,'') as sub,
+                      '' as icon,s.status as meta,'' as color,s.last_touched as at,null::text as mark_role,
+                      coalesce((select proj_title from page_proj where id=coalesce(s.page_id,s.client_id) limit 1),
+                               (select title from pages where id=s.client_id and not deleted), '') as project,
+                      coalesce(s.next_step,'') as extra_text,
+                      case when s.title ilike $3 then 0 when s.title ilike $1 then 1 when coalesce(s.summary,'') ilike $1 then 2 else 3 end as sql_rank
+                 from sessions s
+                where not s.deleted and (s.title ilike $1 or s.summary ilike $1 or coalesce(s.next_step,'') ilike $1
+                  or s.id::text like $2 or s.claude_id::text like $2)
+               union all
+               select case when kind='project' then 'client' else 'page' end,id::text,title,
+                      coalesce(brief,''),coalesce(icon,''),kind,coalesce(color,''),updated_at,{mark_role},
+                      case when kind='project' then '' else coalesce((select proj_title from page_proj where id=pages.id limit 1),
+                               (select proj.title from pages proj where proj.id=pages.client_id and not proj.deleted),'') end,{body_hit},
+                      case when title ilike $3 then 0 when title ilike $1 then 1 when coalesce(brief,'') ilike $1 then 2 else 3 end
+                 from pages
+                where not deleted and (title ilike $1 or brief ilike $1 or {body_match} or id::text like $2)
+               union all
+               select 'database',d.id::text,d.name,'',coalesce(d.icon,''),'database','',d.updated_at,null::text,
+                      coalesce((select proj_title from page_proj where id=d.page_id limit 1),''),'',
+                      case when d.name ilike $3 then 0 when d.name ilike $1 then 1 else 2 end
+                 from udb_databases d
+                where not d.deleted and (d.name ilike $1 or d.id::text like $2)
+             ) hits order by sql_rank asc, at desc limit {sql_limit}"
+        ),
+        &[json!(pat), json!(id_pat), json!(prefix_pat)],
+    )?;
+
+    if trimmed.is_empty() {
+        let out: Vec<Value> = rows
+            .into_iter()
+            .map(|mut r| {
+                if let Some(obj) = r.as_object_mut() {
+                    obj.remove("extra_text");
+                    obj.insert("match_in".into(), json!(""));
+                    obj.insert("excerpt".into(), json!(""));
+                }
+                r
+            })
+            .collect();
+        return Ok(json!(out));
+    }
+
+    let mut ranked: Vec<(u8, String, Value)> = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        let Some(obj) = row.as_object_mut() else {
+            continue;
+        };
+        let extra = obj
+            .remove("extra_text")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let kind = obj.get("kind").and_then(Value::as_str).unwrap_or("");
+        let title = obj.get("title").and_then(Value::as_str).unwrap_or("");
+        let sub = obj.get("sub").and_then(Value::as_str).unwrap_or("");
+        let at = obj
+            .get("at")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+
+        let Some((rank, match_in, excerpt)) =
+            classify_hit(kind, title, sub, &extra, trimmed, id_pat.is_some())
+        else {
+            continue;
+        };
+        obj.insert("match_in".into(), json!(match_in));
+        obj.insert("excerpt".into(), json!(excerpt));
+        ranked.push((rank, at, row));
+    }
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    let out: Vec<Value> = ranked.into_iter().take(40).map(|(_, _, v)| v).collect();
+    Ok(json!(out))
+}
+
+fn find_char_match(haystack: &str, needle: &str) -> Option<usize> {
+    let n: Vec<char> = needle.to_lowercase().chars().collect();
+    if n.is_empty() {
+        return None;
+    }
+    let h: Vec<char> = haystack.to_lowercase().chars().collect();
+    h.windows(n.len()).position(|w| w == n.as_slice())
+}
+
+fn classify_hit(
+    kind: &str,
+    title: &str,
+    sub: &str,
+    extra: &str,
+    q: &str,
+    has_id_pat: bool,
+) -> Option<(u8, &'static str, String)> {
+    if let Some(pos) = find_char_match(title, q) {
+        if pos == 0 {
+            return Some((0, "title", String::new()));
+        }
+        let prev = title.chars().nth(pos - 1);
+        let word_start = prev.is_some_and(|c| !c.is_alphanumeric());
+        return Some((if word_start { 1 } else { 2 }, "title", String::new()));
+    }
+    if find_char_match(sub, q).is_some() {
+        return Some((3, "sub", String::new()));
+    }
+    if !extra.is_empty() {
+        let clean = trame_core::todo_marks::strip_marks(extra);
+        if find_char_match(&clean, q).is_some() {
+            let excerpt = make_excerpt(&clean, q, 110);
+            return if kind == "session" {
+                Some((3, "sub", excerpt))
+            } else {
+                Some((4, "body", excerpt))
+            };
+        }
+        if !has_id_pat {
+            return None;
+        }
+    }
+    if has_id_pat {
+        return Some((2, "id", String::new()));
+    }
+    Some((4, "body", String::new()))
+}
+
+fn make_excerpt(text: &str, q: &str, max_chars: usize) -> String {
+    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = collapsed.chars().collect();
+    if chars.len() <= max_chars {
+        return collapsed;
+    }
+    let pos = find_char_match(&collapsed, q).unwrap_or(0);
+    let mut start = pos.saturating_sub(max_chars / 3);
+    if start > 0 {
+        while start < pos && !chars[start - 1].is_whitespace() {
+            start += 1;
+        }
+        while start < pos && chars[start].is_whitespace() {
+            start += 1;
+        }
+    }
+    let mut end = (start + max_chars).min(chars.len());
+    if end < chars.len() {
+        let floor = (pos + q.chars().count()).min(end);
+        while end > floor && !chars[end].is_whitespace() {
+            end -= 1;
+        }
+    }
+    let slice: String = chars[start..end].iter().collect();
+    let trimmed = slice.trim();
+    format!(
+        "{}{}{}",
+        if start > 0 { "…" } else { "" },
+        trimmed,
+        if end < chars.len() { "…" } else { "" }
+    )
 }
 
 pub(super) fn list_events(db: &mut Db, id: &str, limit: Option<i64>) -> Result<Value> {
@@ -276,4 +440,68 @@ pub fn list_due(db: &mut Db) -> Result<Value> {
         .collect();
     due.sort_by(|a, b| a["due"].as_str().cmp(&b["due"].as_str()));
     Ok(json!(due))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{classify_hit, make_excerpt};
+
+    #[test]
+    fn classify_orders_title_before_sub_and_body_and_drops_mark_only_hits() {
+        assert_eq!(
+            classify_hit("page", "Polarsen docs", "", "", "po", false).map(|x| (x.0, x.1)),
+            Some((0, "title"))
+        );
+        assert_eq!(
+            classify_hit("page", "Insights overview post-724", "", "", "po", false)
+                .map(|x| (x.0, x.1)),
+            Some((1, "title"))
+        );
+        assert_eq!(
+            classify_hit("page", "Bot config export", "", "", "po", false).map(|x| (x.0, x.1)),
+            Some((2, "title"))
+        );
+        assert_eq!(
+            classify_hit(
+                "session",
+                "obi dogfooding",
+                "endpoint polish",
+                "",
+                "po",
+                false
+            )
+            .map(|x| (x.0, x.1)),
+            Some((3, "sub"))
+        );
+        let body = classify_hit(
+            "page",
+            "Obitrain webhooks",
+            "",
+            "dispatch POST webhook payload on domain event",
+            "po",
+            false,
+        )
+        .unwrap();
+        assert_eq!((body.0, body.1), (4, "body"));
+        assert!(body.2.contains("POST"));
+        assert_eq!(
+            classify_hit(
+                "page",
+                "Untouched",
+                "",
+                "regular text {{trame:position=1}}",
+                "po",
+                false
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn excerpt_windows_utf8_text_around_match() {
+        let text = "Récap appel Julien / Térence / Sameh — points bloquants sur le connecteur Postgres et l’export CSV quotidien pour la migration";
+        let out = make_excerpt(text, "postgres", 60);
+        assert!(out.contains("Postgres"), "got: {out}");
+        assert!(out.starts_with('…') || out.ends_with('…'), "got: {out}");
+    }
 }

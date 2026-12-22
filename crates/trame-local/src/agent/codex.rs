@@ -70,14 +70,20 @@ pub(crate) fn initialize() -> Value {
 }
 
 /// `thread/start` in `cwd`, or `thread/resume` of `resume`; Codex asks before leaving the workspace.
-pub(crate) fn thread(cwd: &str, resume: Option<&str>) -> (&'static str, Value) {
+pub(crate) fn thread(
+    cwd: &str,
+    resume: Option<&str>,
+    instructions: Option<&str>,
+) -> (&'static str, Value) {
     let mut params = json!({"cwd":cwd,"approvalPolicy":"on-request","sandbox":"workspace-write"});
-    match resume {
-        Some(id) => {
-            params["threadId"] = id.into();
-            ("thread/resume", params)
+    if let Some(id) = resume {
+        params["threadId"] = id.into();
+        ("thread/resume", params)
+    } else {
+        if let Some(text) = instructions.filter(|s| !s.trim().is_empty()) {
+            params["developerInstructions"] = text.into();
         }
-        None => ("thread/start", params),
+        ("thread/start", params)
     }
 }
 
@@ -198,6 +204,16 @@ mod tests {
         ] {
             assert_eq!(decode(line), want, "{line}");
         }
+    }
+
+    #[test]
+    fn thread_sets_developer_instructions_on_start_only() {
+        let (method, params) = thread("/repo", None, Some("Focus on invariants."));
+        assert_eq!(method, "thread/start");
+        assert_eq!(params["developerInstructions"], "Focus on invariants.");
+        let (method, params) = thread("/repo", Some("th-1"), Some("Focus on invariants."));
+        assert_eq!(method, "thread/resume");
+        assert!(params.get("developerInstructions").is_none());
     }
 
     #[test]

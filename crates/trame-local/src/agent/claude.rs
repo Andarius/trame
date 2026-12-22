@@ -11,6 +11,8 @@ pub struct Launch {
     pub account: Option<PathBuf>,
     /// Launch mode for `agy acp` (maps to `--sandbox` and optionally `--dangerously-skip-permissions`).
     pub agy_mode: crate::settings::AgyLaunchMode,
+    /// System prompt appended to the agent's built-in prompt (bots).
+    pub instructions: Option<String>,
 }
 
 /// Arguments for a Claude Code child speaking NDJSON on stdio, resuming `resume` or starting `session`.
@@ -37,6 +39,14 @@ pub(crate) fn args(resume: Option<&str>, session: &str, launch: &Launch) -> Vec<
         if let Some(value) = value {
             out.extend([flag.into(), value.clone()]);
         }
+    }
+    if resume.is_none()
+        && let Some(instructions) = launch
+            .instructions
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+    {
+        out.extend(["--append-system-prompt".into(), instructions.to_owned()]);
     }
     match resume {
         Some(id) => out.extend(["--resume".into(), id.into()]),
@@ -182,6 +192,22 @@ pub(crate) fn decode(line: &str) -> Option<Frame> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn args_appends_instructions_on_fresh_run_only() {
+        let launch = Launch {
+            instructions: Some("Stay concise.".into()),
+            ..Launch::default()
+        };
+        let fresh = args(None, "s1", &launch);
+        let pos = fresh
+            .iter()
+            .position(|a| a == "--append-system-prompt")
+            .unwrap();
+        assert_eq!(fresh[pos + 1], "Stay concise.");
+        let resumed = args(Some("s1"), "s1", &launch);
+        assert!(!resumed.iter().any(|a| a == "--append-system-prompt"));
+    }
 
     #[test]
     fn decode_reads_the_frames_the_supervisor_acts_on() {

@@ -32,6 +32,26 @@ fn session_from_map() -> Option<String> {
     }
     entry["id"].as_str().map(str::to_owned)
 }
+
+pub(crate) fn current_session() -> Option<(String, &'static str)> {
+    if let Some(id) = env::var("ANTIGRAVITY_CONVERSATION_ID")
+        .ok()
+        .filter(|s| !s.is_empty())
+    {
+        return Some((id, "agy"));
+    }
+    if let Some(id) = env::var("CODEX_THREAD_ID").ok().filter(|s| !s.is_empty()) {
+        return Some((id, "codex"));
+    }
+    if let Some(id) = env::var("CLAUDE_CODE_SESSION_ID")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(session_from_map)
+    {
+        return Some((id, "claude"));
+    }
+    None
+}
 fn stamp_transcript(input: &mut Value) {
     if input["agent"] == "codex" || input["agent_name"].is_string() && input["model"].is_string() {
         return;

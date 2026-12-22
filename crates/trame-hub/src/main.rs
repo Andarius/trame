@@ -2,6 +2,7 @@ mod acl;
 mod api;
 mod auth;
 mod comment_links;
+mod handoffs;
 mod links;
 mod realtime;
 mod streams;
@@ -11,6 +12,7 @@ mod testing;
 mod tls;
 mod usage;
 mod validate;
+mod webhooks;
 
 use anyhow::{Result, bail};
 use postgres::{Client, Config, NoTls};
@@ -25,7 +27,8 @@ fn ensure_schema(client: &mut Client) -> Result<()> {
     auth::ensure_schema(client)?;
     trame_local::artifact_links::ensure_schema(client)?;
     usage::ensure_schema(client)?;
-    comment_links::ensure_schema(client)
+    comment_links::ensure_schema(client)?;
+    webhooks::ensure_schema(client)
 }
 
 // TRACKER_LINK_WEB_DIR, else `link-web` beside the binary
@@ -70,6 +73,13 @@ fn serve(config: Config, mut client: Client) -> Result<()> {
     let (api, links) = api::routers(&hub);
     tokio::runtime::Runtime::new()?.block_on(async {
         realtime::start(&hub, config);
+        let expiring = std::sync::Arc::clone(&hub);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_mins(10)).await;
+                expiring.handoffs.expire();
+            }
+        });
         match link_port {
             Some(port) => {
                 tokio::try_join!(tls::serve(&api), tls::serve_plain(links, port)).map(|_| ())

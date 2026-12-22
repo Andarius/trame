@@ -325,7 +325,7 @@ impl Sync {
         loop {
             let mut agents = crate::pty::fleet_snapshot().await;
             agents.extend(crate::agent::fleet_snapshot());
-            let body = json!({"label":label,"kind":kind,"agents":agents});
+            let body = json!({"label":label,"kind":kind,"control":crate::remote::allowed(&self),"agents":agents});
             let pass = self.hub_post(&client, "/api/fleet", &body).await;
             // no hub, or none answering /api/fleet: nobody else is shown
             let remote = match pass {
@@ -423,6 +423,7 @@ impl Sync {
         // run streams to and from other machines share this socket while it lives
         let (out, mut outbox) = tokio::sync::mpsc::channel::<String>(256);
         let _streams = crate::remote::connected(out);
+        crate::agent::webhook::nudge();
         loop {
             tokio::select! {
                 _=heartbeat.tick()=>ws.send(Message::Text("{\"type\":\"ping\"}".into())).await?,
@@ -436,7 +437,8 @@ impl Sync {
                         let v=serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
                         match v["type"].as_str(){
                             Some("changed")=>self.nudge.notify_one(),
-                            Some(kind) if kind.starts_with("stream.")=>crate::remote::handle(&self.root,&v),
+                            Some("webhook.pending")=>crate::agent::webhook::nudge(),
+                            Some(kind) if kind.starts_with("stream.") || kind.starts_with("rpc.")=>crate::remote::handle(self,&v),
                             _=>{},
                         }
                     },

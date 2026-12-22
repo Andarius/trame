@@ -159,13 +159,14 @@ fn supervisor_runs_turns_denies_decisions_and_reconnects() {
         assert!(turn.iter().any(|v| v["kind"] == "item.delta"));
         assert_eq!(assistant_texts(&turn), ["echo: hello"]);
         assert_eq!(turn.last().unwrap()["payload"]["outcome"], "success");
-        for (id, ep, reason) in [("c1", epoch.as_str(), "duplicate command"), ("c2", "old", "stale epoch")] {
+        // a retry gets the first answer again, whatever its epoch, and runs nothing: c3 below isn't refused as busy
+        for (id, ep, want) in [("c1", epoch.as_str(), Value::Null), ("c1", "old", Value::Null), ("c2", "old", json!("stale epoch"))] {
             let r = command(&mut w, id, ep, "prompt", "again").await;
-            assert_eq!((r["accepted"].clone(), r["reason"].clone()), (json!(false), json!(reason)));
+            assert_eq!((r["accepted"].clone(), r["reason"].clone()), (json!(want.is_null()), want));
         }
 
         // a tool the CLI asks about waits for the user's decision
-        command(&mut w, "c3", &epoch, "prompt", "write").await;
+        assert_eq!(command(&mut w, "c3", &epoch, "prompt", "write").await["accepted"], true);
         let asked = until(&mut w, kind("interaction.requested")).await;
         let request = asked.last().unwrap()["payload"]["requestId"].clone();
         let r = send(&mut w, "c3b", &epoch, "answer", json!({"requestId":request,"decision":"deny","message":"no"})).await;

@@ -285,7 +285,7 @@ function KpiTile({ label, value, prev, note, format = fmt, judge, loading, compa
 }
 
 /** Borderless typographic 6-column KPI hairline strip (Open, Done, PRs, Cycle, Agent Hours, Spend). */
-export function KpisStrip({ ctx, cols = 6 }: { ctx: WidgetCtx; cols?: 2 | 3 | 6 }) {
+export function KpisStrip({ ctx, cols = 6, onOpenTime }: { ctx: WidgetCtx; cols?: 2 | 3 | 6; onOpenTime?: () => void }) {
   const cur = ctx.stats?.current;
   const prev = ctx.stats?.previous;
   const openParts = [
@@ -293,12 +293,20 @@ export function KpisStrip({ ctx, cols = 6 }: { ctx: WidgetCtx; cols?: 2 | 3 | 6 
     ...(ctx.tickets.length > 0 ? [`${ctx.tickets.length} ${ctx.tickets.length === 1 ? "ticket" : "tickets"}`] : []),
   ].join(" · ");
   const agentSplit = cur?.byAgent.slice(0, 2).map(([a, ms]) => `${a} ${fmtHours(ms)}`).join(" · ") || undefined;
-  const tiles: { label: string; value: number | null; prev?: number | null; note?: string; format?: (n: number) => string; judge?: "up" | "down"; instant?: boolean }[] = [
+  const tiles: { label: string; value: number | null; prev?: number | null; note?: string; format?: (n: number) => string; judge?: "up" | "down"; instant?: boolean; onClick?: () => void; title?: string }[] = [
     { label: "OPEN CARDS", value: ctx.openSessions.length, note: openParts, instant: true },
     { label: `CARDS DONE (${ctx.range}D)`, value: cur?.done ?? null, prev: prev?.done, judge: "up", note: cur ? `${cur.reopened} reopened` : undefined },
     { label: "PRS MERGED", value: cur?.merged ?? null, prev: prev?.merged, judge: "up", note: cur ? `${cur.prs} with PR` : undefined },
     { label: "MEDIAN CYCLE", value: cur?.cycle ?? null, prev: prev?.cycle, format: duration, judge: "down", note: cur?.closedCount ? `${cur.closedCount} closed` : undefined },
-    { label: "AGENT HOURS", value: cur ? (cur.agentMs > 0 ? cur.agentMs : null) : null, prev: prev && prev.agentMs > 0 ? prev.agentMs : null, format: fmtHours, note: agentSplit },
+    {
+      label: onOpenTime ? "AGENT HOURS ↗" : "AGENT HOURS",
+      value: cur ? (cur.agentMs > 0 ? cur.agentMs : null) : null,
+      prev: prev && prev.agentMs > 0 ? prev.agentMs : null,
+      format: fmtHours,
+      note: agentSplit,
+      onClick: onOpenTime,
+      title: onOpenTime ? "Open Time tab" : undefined,
+    },
     { label: "EST. SPEND", value: cur ? cur.spendUsd : null, prev: prev?.spendUsd, format: usd, note: cur?.cache != null ? `${percent(cur.cache)} cache` : cur?.costCard != null ? `${usd(cur.costCard)}/card` : undefined },
   ];
   const gridCls = cols === 6 ? "grid-cols-6" : cols === 3 ? "grid-cols-3" : "grid-cols-2";
@@ -308,11 +316,9 @@ export function KpisStrip({ ctx, cols = 6 }: { ctx: WidgetCtx; cols?: 2 | 3 | 6 
         const delta = deltaInfo(t.value, t.prev, t.judge);
         const rightLine = (i + 1) % cols !== 0 && i < tiles.length - 1;
         const bottomLine = i + cols < tiles.length;
-        return (
-          <div
-            key={t.label}
-            className={`flex min-w-0 flex-col gap-1 px-4 py-3.5 ${rightLine ? "border-r border-line-soft" : ""} ${bottomLine ? "border-b border-line-soft" : ""}`}
-          >
+        const cellCls = `flex min-w-0 flex-col gap-1 px-4 py-3.5 ${rightLine ? "border-r border-line-soft" : ""} ${bottomLine ? "border-b border-line-soft" : ""}`;
+        const body = (
+          <>
             <span className={SECTION_LABEL}>{t.label}</span>
             <div className="flex flex-row items-baseline gap-2">
               <span className={`font-mono text-[22px] font-semibold leading-tight ${t.value === null || (!t.value && !t.instant) ? "text-ink-faint" : "text-ink"}`}>
@@ -321,6 +327,15 @@ export function KpisStrip({ ctx, cols = 6 }: { ctx: WidgetCtx; cols?: 2 | 3 | 6 
               {delta && <span className={`text-[11px] font-medium ${delta.tone}`}>{delta.text}</span>}
             </div>
             {t.note && <span className="truncate text-[11px] text-ink-faint">{t.note}</span>}
+          </>
+        );
+        return t.onClick ? (
+          <button key={t.label} type="button" title={t.title} onClick={t.onClick} className={`${cellCls} text-left hover:bg-hover/40`}>
+            {body}
+          </button>
+        ) : (
+          <div key={t.label} className={cellCls}>
+            {body}
           </div>
         );
       })}
@@ -1223,27 +1238,56 @@ function useScopedBoard(ctx: WidgetCtx): BoardData | null {
   }, [ctx.board, ctx.page.id, ctx.page.children, ctx.displayed]);
 }
 
-/** Inline stage for lazy Scoped Graph, Scoped Timeline or Scoped Time inside Command Sheet's intelligence footer. */
-export function DeepViewsStage({
-  ctx,
-  showGraph,
-  showTimeline,
-  showTime,
-}: {
-  ctx: WidgetCtx;
-  showGraph: boolean;
-  showTimeline: boolean;
-  showTime: boolean;
-}) {
-  const [active, setActive] = useState<"graph" | "timeline" | "time" | null>(null);
-  const [tall, setTall] = useState(false);
-  const [stageWidth, setStageWidth] = useState(960);
+/** Full-pane Time tab scoped to this project. */
+export function ProjectTimeView({ ctx }: { ctx: WidgetCtx }) {
+  const [width, setWidth] = useState(960);
+  return (
+    <div id="project-tab-panel-time" className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        onLayout={(box) => setWidth(box.width)}
+        className="mx-auto flex w-full max-w-[1260px] flex-col px-7 py-5"
+      >
+        {ctx.rawStats && ctx.rangePeriod ? (
+          <TimeTab
+            data={ctx.rawStats}
+            board={ctx.board ?? null}
+            from={ctx.rangePeriod.from}
+            through={ctx.rangePeriod.through}
+            onOpenSession={ctx.onOpenSession}
+            width={width}
+            projectId={ctx.page.id}
+          />
+        ) : (
+          <span className="py-4 text-xs text-ink-muted">Loading time data…</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Full-pane Timeline tab scoped to this project. */
+export function ProjectTimelineView({ ctx }: { ctx: WidgetCtx }) {
+  const scopedBoard = useScopedBoard(ctx);
+  return (
+    <div id="project-tab-panel-timeline" className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto flex w-full max-w-[1260px] flex-col px-7 py-5">
+        {scopedBoard ? (
+          <Timeline board={scopedBoard} onOpenSession={ctx.onOpenSession} embedded />
+        ) : (
+          <span className="py-4 text-xs text-ink-muted">Loading timeline…</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Full-height interactive Graph tab scoped to this project (mounted lazily when active). */
+export function ProjectGraphView({ ctx, onClose }: { ctx: WidgetCtx; onClose: () => void }) {
   const [due, setDue] = useState<DueTodo[]>([]);
   const scopedBoard = useScopedBoard(ctx);
   const sessionKey = useMemo(() => ctx.displayed.map((s) => s.id).sort().join(","), [ctx.displayed]);
 
   useEffect(() => {
-    if (active !== "graph") return;
     let alive = true;
     const ids = new Set(sessionKey ? sessionKey.split(",") : []);
     void getDue()
@@ -1252,190 +1296,23 @@ export function DeepViewsStage({
       })
       .catch(() => {});
     return () => { alive = false; };
-  }, [active, ctx.page.id, sessionKey]);
-
-  if ((!showGraph && !showTimeline && !showTime) || !scopedBoard) return null;
+  }, [ctx.page.id, sessionKey]);
 
   return (
-    <div id="project-deep-views" className="flex min-w-0 flex-col border-t border-line" onLayout={(box) => setStageWidth(box.width)}>
-      <div className="flex flex-row flex-wrap items-center gap-2 bg-panel px-4 py-2.5">
-        <span className={SECTION_LABEL}>DEEP VIEWS</span>
-        {showGraph && (
-          <button
-            id="project-deep-graph"
-            type="button"
-            onClick={() => setActive((cur) => (cur === "graph" ? null : "graph"))}
-            className={`flex flex-row items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium ${
-              active === "graph" ? "border-copper text-copper bg-copper/10" : "border-line text-ink-soft hover:border-chipline hover:text-ink"
-            }`}
-          >
-            <span>◎ Scoped Graph ({ctx.openSessions.length})</span>
-            {active === "graph" ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-          </button>
-        )}
-        {showTimeline && (
-          <button
-            id="project-deep-timeline"
-            type="button"
-            onClick={() => setActive((cur) => (cur === "timeline" ? null : "timeline"))}
-            className={`flex flex-row items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium ${
-              active === "timeline" ? "border-copper text-copper bg-copper/10" : "border-line text-ink-soft hover:border-chipline hover:text-ink"
-            }`}
-          >
-            <span>◷ Scoped Timeline</span>
-            {active === "timeline" ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-          </button>
-        )}
-        {showTime && (
-          <button
-            id="project-deep-time"
-            type="button"
-            onClick={() => setActive((cur) => (cur === "time" ? null : "time"))}
-            className={`flex flex-row items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium ${
-              active === "time" ? "border-copper text-copper bg-copper/10" : "border-line text-ink-soft hover:border-chipline hover:text-ink"
-            }`}
-          >
-            <span>◔ Scoped Time</span>
-            {active === "time" ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-          </button>
-        )}
-        <span className="min-w-0 flex-1" />
-        {active === "graph" && (
-          <button
-            type="button"
-            onClick={() => setTall((v) => !v)}
-            className="rounded border border-line px-2 py-0.5 text-[10.5px] text-ink-muted hover:bg-hover hover:text-ink"
-          >
-            {tall ? "Compact" : "Expand"}
-          </button>
-        )}
-        {!active && <span className="text-[10.5px] text-ink-faint">Lazy-loaded on demand</span>}
-      </div>
-      {active === "graph" && (
-        <div
-          className="flex min-w-0 overflow-hidden border-t border-line-soft bg-canvas"
-          style={{ height: tall ? 560 : 380 }}
-        >
-          <Graph
-            board={scopedBoard}
-            due={due}
-            openId={null}
-            onOpen={ctx.onOpenSession}
-            onOpenFull={ctx.onOpenSession}
-            onClose={() => setActive(null)}
-            onFilterProject={() => {}}
-          />
-        </div>
+    <div id="project-tab-panel-graph" className="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas">
+      {scopedBoard ? (
+        <Graph
+          board={scopedBoard}
+          due={due}
+          openId={null}
+          onOpen={ctx.onOpenSession}
+          onOpenFull={ctx.onOpenSession}
+          onClose={onClose}
+          onFilterProject={() => {}}
+        />
+      ) : (
+        <span className="p-7 text-xs text-ink-muted">Loading graph…</span>
       )}
-      {active === "timeline" && (
-        <div className="border-t border-line-soft bg-canvas p-4">
-          <Timeline board={scopedBoard} onOpenSession={ctx.onOpenSession} embedded />
-        </div>
-      )}
-      {active === "time" && (
-        <div className="border-t border-line-soft bg-canvas p-4">
-          {ctx.rawStats && ctx.rangePeriod ? (
-            <TimeTab
-              data={ctx.rawStats}
-              board={ctx.board ?? null}
-              from={ctx.rangePeriod.from}
-              through={ctx.rangePeriod.through}
-              onOpenSession={ctx.onOpenSession}
-              width={stageWidth}
-              projectId={ctx.page.id}
-            />
-          ) : (
-            <span className="text-xs text-ink-muted">Loading time data…</span>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Project-scoped force-directed Graph view (collapsed by default so Hermes skips d3-force until opened). */
-export function ProjectGraphWidget({ ctx }: { ctx: WidgetCtx }) {
-  const [open, setOpen] = useState(false);
-  const [tall, setTall] = useState(false);
-  const [due, setDue] = useState<DueTodo[]>([]);
-  const scopedBoard = useScopedBoard(ctx);
-  const sessionKey = useMemo(() => ctx.displayed.map((s) => s.id).sort().join(","), [ctx.displayed]);
-
-  useEffect(() => {
-    if (!open) return;
-    let active = true;
-    const ids = new Set(sessionKey ? sessionKey.split(",") : []);
-    void getDue()
-      .then((list) => {
-        if (!active) return;
-        setDue(list.filter((d) => d.card_id && ids.has(d.card_id)));
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [open, ctx.page.id, sessionKey]);
-
-  if (!scopedBoard) return null;
-
-  return (
-    <div id="project-graph-widget" className={PANEL}>
-      <div className="flex flex-row items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          className="flex flex-row items-center gap-1.5 text-left"
-        >
-          {open ? <ChevronDown size={12} className="text-ink-muted" /> : <ChevronRight size={12} className="text-ink-muted" />}
-          <span className={SECTION_LABEL}>SCOPED GRAPH · {ctx.openSessions.length} OPEN {ctx.openSessions.length === 1 ? "CARD" : "CARDS"}</span>
-          {!open && <span className="text-[10.5px] text-ink-faint">· Click to load</span>}
-        </button>
-        {open && (
-          <button
-            type="button"
-            onClick={() => setTall((v) => !v)}
-            className="rounded border border-line px-2 py-0.5 text-[10.5px] text-ink-muted hover:bg-hover hover:text-ink"
-          >
-            {tall ? "Compact" : "Expand"}
-          </button>
-        )}
-      </div>
-      {open && (
-        <div
-          className="flex min-w-0 overflow-hidden rounded-lg border border-line-soft bg-canvas"
-          style={{ height: tall ? 580 : 380 }}
-        >
-          <Graph
-            board={scopedBoard}
-            due={due}
-            openId={null}
-            onOpen={ctx.onOpenSession}
-            onOpenFull={ctx.onOpenSession}
-            onClose={() => {}}
-            onFilterProject={() => {}}
-          />
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Project-scoped Timeline view (collapsed by default so worklog fetch & Gantt render stay lazy). */
-export function ProjectTimelineWidget({ ctx }: { ctx: WidgetCtx }) {
-  const [open, setOpen] = useState(false);
-  const scopedBoard = useScopedBoard(ctx);
-  if (!scopedBoard) return null;
-
-  return (
-    <div id="project-timeline-widget" className={PANEL}>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex flex-row items-center gap-1.5 self-start text-left"
-      >
-        {open ? <ChevronDown size={12} className="text-ink-muted" /> : <ChevronRight size={12} className="text-ink-muted" />}
-        <span className={SECTION_LABEL}>SCOPED TIMELINE · GANTT &amp; JOURNAL</span>
-        {!open && <span className="text-[10.5px] text-ink-faint">· Click to load</span>}
-      </button>
-      {open && <Timeline board={scopedBoard} onOpenSession={ctx.onOpenSession} embedded />}
     </div>
   );
 }

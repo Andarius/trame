@@ -459,7 +459,13 @@ fn suspended_agent_stops_and_resumes_on_enter() {
             .await
             .unwrap();
         let resumed = format!("resumed:--resume:{session}");
-        let woke = read_until(&mut ws, |f| has(f, &resumed)).await;
+        let woke = read_until(&mut ws, |f| {
+            has(f, &resumed)
+                && f.control
+                    .iter()
+                    .any(|c| c["type"] == "sleep" && c["sleep"].is_null())
+        })
+        .await;
         let wake = woke
             .control
             .iter()
@@ -658,4 +664,138 @@ exec sleep 600
             assert!(saved_terms().iter().all(|r| r["id"] != term));
         }
     });
+}
+
+#[test]
+fn pi_agents_in_one_folder_each_show_their_own_session_state_and_model() {
+    let dir = std::env::temp_dir().join(format!("trame-pi-{}", uuid::Uuid::new_v4().simple()));
+    let (bin, agent, work) = (dir.join("bin"), dir.join("pi-agent"), dir.join("work"));
+    for d in [&bin, &agent, &work] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let node = String::from_utf8(
+        std::process::Command::new("sh")
+            .args(["-c", "command -v node"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    // a stand-in `pi`: titled "pi" as pi is, it writes its session the way pi does once prompted, then waits
+    let script = format!(
+        "#!{}\nprocess.title = 'pi';\nconst fs = require('fs');\n\
+         const cwd = process.cwd();\n\
+         const dir = `${{process.env.PI_CODING_AGENT_DIR}}/sessions/--${{cwd.replace(/^\\//, '').replace(/[/\\\\:]/g, '-')}}--`;\n\
+         fs.mkdirSync(dir, {{ recursive: true }});\n\
+         const id = require('crypto').randomUUID();\n\
+         const at = new Date().toISOString().replace(/[:.]/g, '-');\n\
+         const line = (o) => JSON.stringify(o) + '\\n';\n\
+         fs.writeFileSync(`${{dir}}/${{at}}_${{id}}.jsonl`, line({{ type: 'session', id, cwd }})\n\
+           + line({{ type: 'model_change', provider: 'zai', modelId: 'glm-5.4' }})\n\
+           + line({{ type: 'message', message: {{ role: 'user', content: [] }} }}));\n\
+         setInterval(() => {{}}, 1000);\n",
+        node.trim()
+    );
+    std::fs::write(bin.join("pi"), script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(bin.join("pi"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:/usr/bin:/bin:/usr/sbin", bin.display());
+    let t = TestDb::with_files(
+        &[
+            ("SHELL", "/bin/sh"),
+            ("PATH", &path),
+            ("HOME", dir.to_str().unwrap()),
+            ("PI_CODING_AGENT_DIR", agent.to_str().unwrap()),
+        ],
+        &[],
+    );
+    let base = t.base_url();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let client = reqwest::Client::new();
+        let token = client
+            .get(format!("{base}/api/term/token"))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let sessions = || async {
+            client
+                .get(format!("{base}/api/term/sessions"))
+                .header(TOKEN_HEADER, &token)
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        };
+        let files = || {
+            let mut files: Vec<_> = std::fs::read_dir(agent.join("sessions"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .flat_map(|d| std::fs::read_dir(d.path()).unwrap().flatten().map(|f| f.path()))
+                .collect();
+            files.sort();
+            files
+        };
+        // two pi runs in the same folder, started apart (process start times are to the second on macOS)
+        let mut terms = Vec::new();
+        for n in 1..=2 {
+            let opened = client
+                .post(format!("{base}/api/term"))
+                .header(TOKEN_HEADER, &token)
+                .json(&json!({"cwd":work,"command":"pi"}))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            terms.push(opened["id"].as_str().unwrap().to_owned());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            while files().len() < n {
+                assert!(tokio::time::Instant::now() < deadline, "pi {n} never wrote its session");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        let ids: Vec<String> = files()
+            .iter()
+            .map(|f| f.file_stem().unwrap().to_str().unwrap().rsplit_once('_').unwrap().1.to_owned())
+            .collect();
+        let state = |listed: &Value, term: &str| {
+            let row = listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["term"] == term)
+                .unwrap_or_else(|| panic!("{term} not listed in {listed}"))
+                .clone();
+            (row["agent"].clone(), row["id"].clone(), row["busy"].clone(), row["model"].clone())
+        };
+        let listed = sessions().await;
+        for (term, id) in terms.iter().zip(&ids) {
+            assert_eq!(state(&listed, term), (json!("pi"), json!(id), json!(true), json!("glm-5.4")));
+        }
+        // the first one replies: only it goes idle
+        let mut first = std::fs::OpenOptions::new().append(true).open(&files()[0]).unwrap();
+        std::io::Write::write_all(
+            &mut first,
+            b"{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"model\":\"glm-5.4\"}}\n",
+        )
+        .unwrap();
+        let listed = sessions().await;
+        assert_eq!(state(&listed, &terms[0]).2, json!(false));
+        assert_eq!(state(&listed, &terms[1]).2, json!(true));
+    });
+    std::fs::remove_dir_all(&dir).ok();
 }

@@ -22,6 +22,7 @@ import { IconField, PROPERTY_TYPES, PropertyEditor, PropertyMark } from "./Prope
 import { RowPanel, useRowComments } from "./RowPanel";
 import { aggregate, applyView, boardGroups, groupRows, laneValue, numOf, type Group as RowGroup, type ViewConfig } from "./view-core";
 import { makeTab, parseTabs, type ViewKind, type ViewTab, type ViewTabs } from "./view-tabs";
+import { useTrackSubView } from "../app/view-usage";
 
 export type DatabaseViewProps = {
   databaseId: string;
@@ -555,6 +556,8 @@ function DatabaseContent({ databaseId, pageId, fallback, comments, onLink, onCha
 
   const active = tabs.tabs.find(({ id }) => id === tabs.active) ?? tabs.tabs[0];
   const config = active.config;
+  const dbKind = config.chart ? "chart" : config.summary ? "summary" : config.board ? "board" : "table";
+  useTrackSubView(`db:${dbKind}`, Boolean(standalone || dbKind !== "table"));
   const visible = useMemo(() => data?.properties.filter(({ id, type }) => type === "title" || !config.hidden?.includes(id)) ?? [], [data, config.hidden]);
   const scale = useScale();
   const columns = useMemo(() => visible.map((prop) => ({

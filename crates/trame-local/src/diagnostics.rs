@@ -277,7 +277,9 @@ fn command_args(cmdline: &str) -> Vec<String> {
 #[cfg(target_os = "macos")]
 pub fn processes() -> Vec<Process> {
     let Ok(output) = std::process::Command::new("ps")
-        .args(["-axo", "pid=,ppid=,rss=,time=,command="])
+        .args(["-axo", "pid=,ppid=,rss=,time=,lstart=,command="])
+        // LSTART follows the locale
+        .env("LC_ALL", "C")
         .output()
     else {
         return Vec::new();
@@ -290,6 +292,7 @@ pub fn processes() -> Vec<Process> {
             let ppid = fields.next()?.parse().ok()?;
             let rss = fields.next()?.parse::<u64>().ok()? * 1024;
             let cpu_seconds = cpu_time(fields.next()?)?;
+            let started_at = started_at(&fields.by_ref().take(5).collect::<Vec<_>>().join(" "));
             let exe = fields.next()?;
             let name = exe.rsplit('/').next().unwrap_or(exe).to_owned();
             let args = fields.take(4).map(str::to_owned).collect();
@@ -304,10 +307,18 @@ pub fn processes() -> Vec<Process> {
                 threads: None,
                 fds: None,
                 sockets: None,
-                started_at: None,
+                started_at,
             })
         })
         .collect()
+}
+
+/// Epoch ms of a `ps` LSTART column (local time, to the second): `Sun Dec 20 21:15:42 2026`.
+#[cfg(any(target_os = "macos", test))]
+fn started_at(lstart: &str) -> Option<u64> {
+    let local = chrono::NaiveDateTime::parse_from_str(lstart, "%a %b %e %H:%M:%S %Y").ok()?;
+    let at = local.and_local_timezone(chrono::Local).earliest()?;
+    u64::try_from(at.timestamp_millis()).ok()
 }
 
 /// Seconds in a `ps` TIME column: `[[dd-]hh:]mm:ss[.cc]`.
@@ -516,6 +527,21 @@ mod tests {
         ] {
             assert_eq!(cpu_time(value), wanted, "{value}");
         }
+    }
+
+    #[test]
+    fn ps_lstart_column_parses_to_local_epoch_ms() {
+        let local = chrono::NaiveDate::from_ymd_opt(2026, 12, 6)
+            .unwrap()
+            .and_hms_opt(9, 5, 7)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .unwrap();
+        assert_eq!(
+            started_at("Sun Dec  6 09:05:07 2026"),
+            u64::try_from(local.timestamp_millis()).ok()
+        );
+        assert_eq!(started_at("dim  6 déc 09:05:07 2026"), None);
     }
 
     #[cfg(target_os = "linux")]

@@ -4,9 +4,11 @@
 )]
 
 mod brief;
+mod forks;
 mod idle;
 mod osc7577;
 mod resume;
+mod screens;
 
 pub use resume::helper_args;
 
@@ -111,6 +113,8 @@ pub struct Term {
     task: AtomicBool,
     /// Epoch seconds of its last output or keystroke.
     active: AtomicU64,
+    /// The output offset its saved screen goes to, and when it was saved (epoch seconds).
+    screen_saved: Mutex<(u64, u64)>,
     /// Temp marker created while Trame stops an agent, so a clean-exit SIGTERM handler keeps the shell open.
     keep_shell: PathBuf,
 }
@@ -184,6 +188,23 @@ impl Term {
         buf.sleep = Some(sleep);
         buf.waking = false;
         let _ = self.tx.send(Event::Sleep(sleep));
+    }
+
+    /// Puts the screen the agent had before the relaunch ahead of the new shell's output, which panes hold back.
+    fn restore_screen(&self, screen: &[u8]) {
+        let mut buf = self.buf.lock().unwrap();
+        let printed = std::mem::take(&mut buf.data);
+        buf.data.extend(screen);
+        // the agent's modes, for the shell a failed resume shows
+        buf.data.extend(PROGRAM_MODES_OFF);
+        buf.data.extend(b"\x1b[?1049l");
+        buf.data.extend(printed);
+        buf.end = buf.data.len() as u64;
+        let over = buf.data.len().saturating_sub(RING);
+        buf.data.drain(..over);
+        let at = screen.len() as u64;
+        buf.sleep = Some(Sleep { at, since: None });
+        *self.screen_saved.lock().unwrap() = (at, idle::now());
     }
 
     fn mark_awake(&self) {
@@ -565,6 +586,7 @@ pub fn spawn(
         resume: Mutex::new(ResumeState::default()),
         task: AtomicBool::new(command.is_some()),
         active: AtomicU64::new(idle::now()),
+        screen_saved: Mutex::new((0, 0)),
         keep_shell,
     });
     let (drained_tx, drained) = mpsc::channel::<()>();
@@ -784,17 +806,21 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
         (Method::GET, ["", "api", "term", "sessions"]) => {
             json_response(200, json!(running_in_shells().await))
         }
+        // who talks to whom over the local agent relay, matched to these shells' agents
+        (Method::GET, ["", "api", "term", "relay"]) => json_response(200, relay_graph(root).await),
         // the background sessions `/fork` started, by the session they were forked from
         (Method::GET, ["", "api", "term", "forks"]) => {
-            let forks = crate::blocking::spawn(|| {
-                crate::claude_accounts::all()
-                    .iter()
-                    .flat_map(|a| background_forks(&a.dir.join("jobs"), a.config_dir()))
-                    .collect::<Vec<_>>()
-            })
-            .await
-            .unwrap_or_default();
+            let root = root.to_owned();
+            let forks = crate::blocking::spawn(move || forks::all(&root))
+                .await
+                .unwrap_or_default();
             json_response(200, json!(forks))
+        }
+        // stops a fork no shell is attached to
+        (Method::DELETE, ["", "api", "term", "forks", job]) => {
+            let (root, job) = (root.to_owned(), (*job).to_owned());
+            let closed = crate::blocking::spawn(move || forks::close(&root, &job)).await;
+            closed_response(closed.unwrap_or_else(|e| Err(e.into())).map(|()| true))
         }
         // the running and just-finished subagents of the Claude sessions in `?sessions=a,b`
         (Method::GET, ["", "api", "term", "subagents"]) => {
@@ -1084,6 +1110,24 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             }
         }
         // stop the agent's current turn: the Esc key it reads as an interrupt
+        // type the relay notice into this terminal's agent, on the user's click only
+        (Method::POST, ["", "api", "term", id, "relay-deliver"]) => {
+            let Some(term) = get(id) else {
+                return json_response(404, json!({"error":"not found"}));
+            };
+            let graph = relay_graph(root).await;
+            let Some((line, count)) = crate::relay_graph::notice(&graph, id) else {
+                return json_response(
+                    409,
+                    json!({"error":"no unread relay message for this agent"}),
+                );
+            };
+            term.write(line.as_bytes());
+            // a separate Enter, so the agent doesn't take it as part of a paste
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            term.write(b"\r");
+            json_response(200, json!({"delivered": count}))
+        }
         (Method::POST, ["", "api", "term", id, "interrupt"]) => {
             let Some(term) = registry().terms.lock().unwrap().get(*id).cloned() else {
                 return json_response(404, json!({"error":"not found"}));
@@ -1102,7 +1146,7 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
                 Err(_) => json_response(500, json!({"error":"suspend failed"})),
             }
         }
-        // stop Gemini, even mid-turn, and start it again on the same conversation with the flags picked
+        // stop the agent, even mid-turn, and start it again on the same conversation; Gemini may pick other flags
         (Method::POST, ["", "api", "term", id, "restart"]) => {
             let Some(term) = get(id) else {
                 return json_response(404, json!({"error":"not found"}));
@@ -1110,21 +1154,28 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             let Ok(bytes) = axum::body::to_bytes(req.into_body(), 64 * 1024).await else {
                 return json_response(400, json!({"error":"body unavailable"}));
             };
-            let Ok(flags) = serde_json::from_slice::<AgyFlags>(&bytes) else {
-                return json_response(
-                    400,
-                    json!({"error":"expected {sandbox, mode?, skipPermissions?}"}),
-                );
+            let agy = if bytes.iter().all(u8::is_ascii_whitespace) {
+                None
+            } else {
+                let Ok(flags) = serde_json::from_slice::<AgyFlags>(&bytes) else {
+                    return json_response(
+                        400,
+                        json!({"error":"expected no body, or {sandbox, mode?, skipPermissions?}"}),
+                    );
+                };
+                Some(flags)
             };
             let stopping = term.clone();
-            match crate::blocking::spawn(move || suspend(&stopping, Some(flags), None)).await {
+            match crate::blocking::spawn(move || suspend(&stopping, Some(Restart { agy }), None))
+                .await
+            {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => return json_response(409, json!({"error":e})),
                 Err(_) => return json_response(500, json!({"error":"restart failed"})),
             }
             if !term.wake().await {
                 let error = if term.exited() {
-                    "the shell exited before Gemini could restart"
+                    "the shell exited before the agent could restart"
                 } else {
                     "stopped, but another job is in the foreground: choose Resume"
                 };
@@ -1151,22 +1202,45 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
             }
             json_response(200, json!({"ok":true}))
         }
-        (Method::DELETE, ["", "api", "term", id]) => {
-            let id = (*id).to_owned();
-            let found = crate::blocking::spawn(move || kill(&id))
-                .await
-                .unwrap_or(false);
-            json_response(if found { 200 } else { 404 }, json!({"ok":found}))
-        }
+        (Method::DELETE, ["", "api", "term", id]) => closed_response(close_shell(root, id).await),
         _ => json_response(404, json!({"error":"not found"})),
     }
 }
 
-/// Stops the idle agent in `term` and leaves the tab asleep on its session; `restart`: Gemini, in any state, to wake with these
-/// flags; `idle`: only after that long without activity, and with nothing it started still running.
+/// Ends shell `id`, false when there is none; the background session attached in it stops too, or it would run on.
+async fn close_shell(root: &Path, id: &str) -> anyhow::Result<bool> {
+    let job = running_in_shells()
+        .await
+        .into_iter()
+        .find(|r| r.term == id)
+        .and_then(|r| r.session.job);
+    let (root, id) = (root.to_owned(), id.to_owned());
+    crate::blocking::spawn(move || {
+        let found = kill(&id);
+        job.map_or(Ok(()), |job| forks::close(&root, &job))?;
+        Ok(found)
+    })
+    .await?
+}
+
+fn closed_response(closed: anyhow::Result<bool>) -> Response {
+    match closed {
+        Ok(found) => json_response(if found { 200 } else { 404 }, json!({"ok":found})),
+        Err(e) => json_response(502, json!({"error":format!("{e:#}")})),
+    }
+}
+
+/// A restart: the agent stops in any state and wakes on its session, Gemini with `agy` flags when given.
+#[derive(Clone, Copy)]
+struct Restart {
+    agy: Option<AgyFlags>,
+}
+
+/// Stops the idle agent in `term` and leaves the tab asleep on its session, or stops it to wake again on `restart`;
+/// `idle`: only after that long without activity, and with nothing it started still running.
 fn suspend(
     term: &Term,
-    restart: Option<AgyFlags>,
+    restart: Option<Restart>,
     idle: Option<Duration>,
 ) -> Result<(), &'static str> {
     let shell = term
@@ -1178,15 +1252,17 @@ fn suspend(
     let codex = codex_sessions_dir();
     let codex_names = codex_thread_names(codex.as_deref());
     let vibe = vibe_sessions_dir();
+    let pi = pi_agent_dir();
     let all = crate::diagnostics::processes();
     let mut running = running_agents(
         &all,
         &[(term.id.clone(), shell)],
-        |pid| claude_session(&dirs, pid),
+        |p| claude_session(&dirs, p.pid).or_else(|| claude_attached(&dirs, p)),
         |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
         |p, parent| codex_live_session(codex.as_deref(), p, parent),
         |id| codex_names.get(id).cloned(),
         |p, run, children| vibe_live_session(vibe.as_deref(), p, run, children),
+        |p, all| pi_live_session(pi.as_deref(), p, all),
     );
     // a working Codex refuses, as a working Claude does
     codex_turns(&mut running, codex.as_deref());
@@ -1197,12 +1273,19 @@ fn suspend(
     let osc = term.foreground_record(&state);
     let (pid, mut agent, known) =
         active_agent(term, osc, state.agy, &running).ok_or("no agent to suspend in this shell")?;
-    if let Some(flags) = restart {
+    if restart.is_some() && known.is_some_and(|r| r.session.job.is_some()) {
+        return Err(
+            "a background session keeps running when its shell exits: restart it with claude respawn",
+        );
+    }
+    if let Some(flags) = restart.and_then(|r| r.agy) {
         if agent.kind != "agy" || agent.osc.is_some() {
             return Err("only Gemini restarts with other flags");
         }
         agent.agy = Some(flags);
-    } else if known.is_some_and(|r| r.session.busy || r.session.waiting.is_some()) {
+    } else if restart.is_none()
+        && known.is_some_and(|r| r.session.busy || r.session.waiting.is_some())
+    {
         return Err("the agent is working or waiting on you");
     }
     if let Some(after) = idle {
@@ -1245,17 +1328,19 @@ fn suspend(
         };
         osc.record = latest.record;
     }
-    if let Some(flags) = restart {
+    if let Some(flags) = restart.and_then(|r| r.agy) {
         state.agy = Some(flags);
     }
     agent.suspended = restart.is_none();
     state.asleep = Some(agent);
     drop(state);
     // a suspended agent's pane says so over its frozen screen
-    let note: &[u8] = if restart.is_some() {
-        b"\r\n\x1b[2m[trame] restarting Gemini with the flags picked\x1b[0m\r\n"
-    } else {
-        b""
+    let note: &[u8] = match restart {
+        Some(Restart { agy: Some(_) }) => {
+            b"\r\n\x1b[2m[trame] restarting Gemini with the flags picked\x1b[0m\r\n"
+        }
+        Some(Restart { agy: None }) => b"\r\n\x1b[2m[trame] restarting the agent\x1b[0m\r\n",
+        None => b"",
     };
     // the stopped program can't undo its mouse and key modes: left on, mouse moves type reports into the shell
     term.push(&[PROGRAM_MODES_OFF, note].concat());
@@ -1296,44 +1381,6 @@ fn card_id(value: &Value) -> Result<Option<String>, ()> {
     }
 }
 
-/// A background session started by `/fork`, from Claude Code's `jobs/<job>/state.json` (an internal format: unreadable records are skipped).
-#[derive(Debug, PartialEq, serde::Serialize)]
-struct Fork {
-    job: String, // what `claude attach` takes
-    id: String,
-    parent: String,
-    name: Option<String>,
-    intent: Option<String>,
-    state: Option<String>, // e.g. blocked (waits on you), done, stopped
-    cwd: Option<String>,
-    updated_at: Option<String>, // ISO 8601
-    account: Option<String>,    // the config dir `claude attach` needs, when not the default
-}
-
-fn background_forks(jobs: &Path, account: Option<&Path>) -> Vec<Fork> {
-    let Ok(dirs) = std::fs::read_dir(jobs) else {
-        return Vec::new();
-    };
-    let text = |v: &Value| v.as_str().map(str::to_owned);
-    dirs.flatten()
-        .filter_map(|d| {
-            let state: Value =
-                serde_json::from_slice(&std::fs::read(d.path().join("state.json")).ok()?).ok()?;
-            Some(Fork {
-                job: d.file_name().into_string().ok()?,
-                id: text(&state["sessionId"])?,
-                parent: text(&state["forkParentSessionId"])?,
-                name: text(&state["name"]),
-                intent: text(&state["intent"]),
-                state: text(&state["state"]),
-                cwd: text(&state["cwd"]),
-                updated_at: text(&state["updatedAt"]),
-                account: account.map(|a| a.to_string_lossy().into_owned()),
-            })
-        })
-        .collect()
-}
-
 /// A subagent an agent session spawned, from Claude Code's `<session>/subagents/agent-<id>.meta.json` (an internal format).
 #[derive(Debug, PartialEq, serde::Serialize)]
 struct Subagent {
@@ -1350,6 +1397,12 @@ struct Subagent {
 // a finished subagent stays listed this long; one silent this long without finishing is taken as dead
 const SUBAGENT_RECENT: std::time::Duration = std::time::Duration::from_mins(10);
 const SUBAGENT_STALE: std::time::Duration = std::time::Duration::from_mins(30);
+
+/// The model a subagent was asked to run on; a fork's `inherit` names none.
+fn asked_model(meta: &Value) -> Option<String> {
+    let model = meta["model"].as_str().filter(|m| *m != "inherit")?;
+    Some(model.to_owned())
+}
 
 fn subagents(projects: &Path, sessions: &[String]) -> Vec<Subagent> {
     let roots: Vec<PathBuf> = std::fs::read_dir(projects)
@@ -1398,7 +1451,7 @@ fn subagents(projects: &Path, sessions: &[String]) -> Vec<Subagent> {
                 id: id.trim_start_matches("agent-").to_owned(),
                 kind: text("agentType"),
                 description: text("description"),
-                model: text("model"),
+                model: asked_model(&meta),
                 done,
                 started_at: first_timestamp(&dir.join(format!("{id}.jsonl"))),
                 updated_at: written
@@ -1446,7 +1499,7 @@ fn subagent_detail(projects: &Path, session: &str, id: &str) -> Option<SubagentD
             .ok()?;
     let text = |k: &str| meta[k].as_str().map(str::to_owned);
     let mut d = SubagentDetail {
-        model: text("model"),
+        model: asked_model(&meta),
         effort: text("effort"),
         background: meta["requestShape"] == "background",
         depth: meta["spawnDepth"].as_u64(),
@@ -1542,12 +1595,14 @@ fn tool_call(name: &str, input: &Value) -> String {
 /// The `timestamp` of a transcript's first entry, in epoch ms.
 fn first_timestamp(path: &Path) -> Option<u64> {
     use std::io::BufRead;
-    let mut line = String::new();
-    std::io::BufReader::new(std::fs::File::open(path).ok()?)
-        .read_line(&mut line)
-        .ok()?;
-    let entry: Value = serde_json::from_str(&line).ok()?;
-    let at = chrono::DateTime::parse_from_rfc3339(entry["timestamp"].as_str()?).ok()?;
+    // a fork's transcript opens with an entry that has none
+    let at = std::io::BufReader::new(std::fs::File::open(path).ok()?)
+        .lines()
+        .take(3)
+        .find_map(|line| {
+            let entry: Value = serde_json::from_str(&line.ok()?).ok()?;
+            chrono::DateTime::parse_from_rfc3339(entry["timestamp"].as_str()?).ok()
+        })?;
     u64::try_from(at.timestamp_millis()).ok()
 }
 
@@ -1815,6 +1870,9 @@ struct AgentSession {
     /// tokens its latest reply was written with (prompt, cached or not), Claude only
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<u64>,
+    /// the background job a `claude attach` shows: the daemon runs it, the shell only shows it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    job: Option<String>,
 }
 
 #[derive(Debug, PartialEq, serde::Serialize)]
@@ -2107,12 +2165,50 @@ fn claude_session(dirs: &[PathBuf], pid: u32) -> Option<AgentSession> {
         let raw = std::fs::read(d.join("sessions").join(format!("{pid}.json"))).ok()?;
         Some((at, raw))
     })?;
-    let dir = dirs[at].as_path();
     let file: Value = serde_json::from_slice(&raw).ok()?;
     if file["pid"].as_u64() != Some(u64::from(pid)) {
         return None;
     }
-    let mut session = parse_claude_session(&file)?;
+    claude_session_at(dirs, at, &file)
+}
+
+/// The background session a `claude attach <job>` process shows, from the daemon's session file for that job.
+fn claude_attached(dirs: &[PathBuf], p: &crate::diagnostics::Process) -> Option<AgentSession> {
+    let job = claude_attach_job(p)?;
+    let (at, file) = dirs.iter().enumerate().find_map(|(at, d)| {
+        std::fs::read_dir(d.join("sessions"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+            .filter_map(|e| serde_json::from_slice::<Value>(&std::fs::read(e.path()).ok()?).ok())
+            .find(|f| f["kind"] == "bg" && f["jobId"] == job)
+            .map(|f| (at, f))
+    })?;
+    let mut session = claude_session_at(dirs, at, &file)?;
+    session.job = Some(job.to_owned());
+    Some(session)
+}
+
+/// The job id of a `claude [flags] attach <job>` process.
+fn claude_attach_job(p: &crate::diagnostics::Process) -> Option<&str> {
+    if p.name != "claude" {
+        return None;
+    }
+    let at = p.args.iter().position(|a| a == "attach")?;
+    let job = p.args.get(at + 1)?;
+    valid_job(job).then_some(job.as_str())
+}
+
+fn valid_job(job: &str) -> bool {
+    job.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && job.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// The session `file` of account `dirs[at]` names, with its model, context and follow-ups from the transcript.
+fn claude_session_at(dirs: &[PathBuf], at: usize, file: &Value) -> Option<AgentSession> {
+    let dir = dirs[at].as_path();
+    let mut session = parse_claude_session(file)?;
     session.account = account_at(dirs, at);
     let tail = transcript_tail(dir, &session.id, 64 * 1024);
     session.model = tail.as_deref().and_then(last_model);
@@ -2129,13 +2225,45 @@ fn account_at(dirs: &[PathBuf], at: usize) -> Option<String> {
     (at > 0).then(|| dirs[at].to_string_lossy().into_owned())
 }
 
-/// The text of the last assistant message in a Claude transcript, read from its tail.
-/// The last `bytes` of session `id`'s transcript.
-/// The last `bytes` of Claude session `id`'s transcript, in whichever account holds it.
-pub(crate) fn claude_transcript_tail(id: &str, bytes: u64) -> Option<String> {
-    crate::claude_accounts::dirs()
+/// The GitHub PRs Claude session `id` opened or linked, newest first, scanned incrementally from its transcript.
+pub(crate) fn claude_pr_links(id: &str, max: usize) -> Vec<String> {
+    use std::io::{BufRead, Seek, SeekFrom};
+    static SEEN: std::sync::LazyLock<Mutex<HashMap<PathBuf, (u64, crate::forge::SessionPrScan)>>> =
+        std::sync::LazyLock::new(Default::default);
+    let Some(path) = crate::claude_accounts::dirs()
         .iter()
-        .find_map(|dir| transcript_tail(dir, id, bytes))
+        .find_map(|dir| transcript_path(dir, id))
+    else {
+        return Vec::new();
+    };
+    let Ok(mut file) = std::fs::File::open(&path) else {
+        return Vec::new();
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return Vec::new();
+    };
+    let mut seen = SEEN.lock().unwrap();
+    let (read, scan) = seen.entry(path).or_default();
+    if len < *read {
+        (*read, *scan) = Default::default();
+    }
+    if *read < len && file.seek(SeekFrom::Start(*read)).is_ok() {
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let Ok(n) = reader.read_until(b'\n', &mut line) else {
+                break;
+            };
+            // a line still being written is read again whole next time
+            if n == 0 || line.last() != Some(&b'\n') {
+                break;
+            }
+            *read += n as u64;
+            scan.line(&line);
+        }
+    }
+    scan.urls(max)
 }
 
 fn transcript_tail(dir: &Path, id: &str, bytes: u64) -> Option<String> {
@@ -2327,6 +2455,7 @@ fn parse_claude_session(file: &Value) -> Option<AgentSession> {
         model: None,
         account: None,
         context: None,
+        job: None,
     })
 }
 
@@ -2344,7 +2473,9 @@ pub(crate) async fn agent_in_shell(term: &str) -> Option<ShellAgent> {
     let r = running_in_shells()
         .await
         .into_iter()
-        .find(|r| r.term == term && matches!(r.agent, "claude" | "agy") && !r.asleep)?;
+        .find(|r| r.term == term && matches!(r.agent, "claude" | "agy") && !r.asleep)
+        // its daemon would keep writing to the conversation
+        .filter(|r| r.session.job.is_none())?;
     let cwd = i32::try_from(r.pid)
         .ok()
         .and_then(process_cwd)
@@ -2357,6 +2488,65 @@ pub(crate) async fn agent_in_shell(term: &str) -> Option<ShellAgent> {
         idle: !r.session.busy && r.session.waiting.is_none(),
         id,
     })
+}
+
+/// The agent kind of a live or asleep Trame shell running session `id`, when archiveable.
+pub(crate) async fn session_agent_kind(id: &str) -> Option<&'static str> {
+    running_in_shells()
+        .await
+        .into_iter()
+        .find(|r| r.session.id == id && matches!(r.agent, "claude" | "codex" | "agy" | "vibe"))
+        .map(|r| r.agent)
+}
+
+/// Closes Trame shells for session `id`: asleep or another session immediately, the caller's own once idle.
+pub(crate) async fn close_session(root: &Path, id: &str, is_self: bool) -> (usize, usize) {
+    let matches: Vec<(String, bool)> = running_in_shells()
+        .await
+        .into_iter()
+        .filter(|r| r.session.id == id)
+        .map(|r| (r.term, r.asleep))
+        .collect();
+    let (mut closed, mut deferred) = (0, 0);
+    for (term, asleep) in matches {
+        if asleep || !is_self {
+            // a fork that did not stop has still lost its shell
+            if close_shell(root, &term).await.unwrap_or(true) {
+                closed += 1;
+            }
+        } else {
+            deferred += 1;
+            let root = root.to_owned();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let mut idle_ticks = 0u8;
+                for _ in 0..300 {
+                    let Some(r) = running_in_shells()
+                        .await
+                        .into_iter()
+                        .find(|r| r.term == term)
+                    else {
+                        return;
+                    };
+                    if r.asleep {
+                        let _ = close_shell(&root, &term).await;
+                        return;
+                    }
+                    if !r.session.busy && r.session.waiting.is_none() {
+                        idle_ticks += 1;
+                        if idle_ticks >= 2 {
+                            let _ = close_shell(&root, &term).await;
+                            return;
+                        }
+                    } else {
+                        idle_ticks = 0;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            });
+        }
+    }
+    (closed, deferred)
 }
 
 /// A shell's `-c` script for `command`, then an interactive shell; an agent's clean exit (`/exit`) ends the
@@ -2404,6 +2594,21 @@ impl Term {
     }
 }
 
+/// The agent relay's graph, matched to the agents in these shells.
+async fn relay_graph(root: &Path) -> Value {
+    let running = running_in_shells().await;
+    let shells: Vec<_> = running
+        .iter()
+        .map(|r| crate::relay_graph::Shell {
+            term: &r.term,
+            pid: r.pid,
+            agent: r.agent,
+            session: &r.session.id,
+        })
+        .collect();
+    crate::relay_graph::graph(root, &shells).await
+}
+
 /// Type `data` into shell `term`, as its keyboard would.
 pub(crate) fn type_into(term: &str, data: &[u8]) -> bool {
     get(term).map(|t| t.write(data)).is_some()
@@ -2444,14 +2649,16 @@ async fn running_in_shells() -> Vec<Running> {
         let codex = codex_sessions_dir();
         let codex_names = codex_thread_names(codex.as_deref());
         let vibe = vibe_sessions_dir();
+        let pi = pi_agent_dir();
         let mut running = running_agents(
             &crate::diagnostics::processes(),
             &shells,
-            |pid| claude_session(&dirs, pid),
+            |p| claude_session(&dirs, p.pid).or_else(|| claude_attached(&dirs, p)),
             |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
             |p, parent| codex_live_session(codex.as_deref(), p, parent),
             |id| codex_names.get(id).cloned(),
             |p, run, children| vibe_live_session(vibe.as_deref(), p, run, children),
+            |p, all| pi_live_session(pi.as_deref(), p, all),
         );
         for term in terms {
             let state = term.resume.lock().unwrap();
@@ -2556,6 +2763,7 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
             model: None,
             account: None,
             context: None,
+            job: agent.job.clone(),
         },
         asleep: true,
         suspended: agent.suspended,
@@ -2657,6 +2865,7 @@ fn agy_live_session(dir: Option<&Path>, pid: u32, arg_id: Option<&str>) -> Agent
             model: None,
             account: None,
             context: None,
+            job: None,
         };
     };
     let name = dir.and_then(|d| crate::imports::agy_annotation_title(d, &id));
@@ -2702,6 +2911,7 @@ fn agy_live_session(dir: Option<&Path>, pid: u32, arg_id: Option<&str>) -> Agent
         model,
         account: None,
         context: None,
+        job: None,
     }
 }
 
@@ -3049,6 +3259,206 @@ fn codex_sessions_dir() -> Option<PathBuf> {
     Some(codex_home()?.join("sessions"))
 }
 
+/// Pi's agent folder: `$PI_CODING_AGENT_DIR`, else `~/.pi/agent`.
+fn pi_agent_dir() -> Option<PathBuf> {
+    std::env::var_os("PI_CODING_AGENT_DIR")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".pi/agent")))
+}
+
+fn is_pi_process(p: &crate::diagnostics::Process) -> bool {
+    let base = |a: &str| a.rsplit('/').next().unwrap_or(a).to_owned();
+    // Linux shows pi's process title; macOS's ps shows `node …/.bin/pi` or `node …/dist/cli.js`
+    base(&p.name) == "pi"
+        || p.args.first().is_some_and(|a| base(a) == "pi")
+        || (base(&p.name) == "node"
+            && p.args
+                .iter()
+                .take(2)
+                .any(|a| base(a) == "pi" || a.ends_with("pi-coding-agent/dist/cli.js")))
+}
+
+/// Where pi keeps the sessions it runs in `cwd`.
+fn pi_session_dir(agent_dir: &Path, cwd: &Path) -> PathBuf {
+    let cwd = cwd.to_string_lossy();
+    let cwd = cwd
+        .strip_prefix('/')
+        .unwrap_or(&cwd)
+        .replace(['/', '\\', ':'], "-");
+    agent_dir.join("sessions").join(format!("--{cwd}--"))
+}
+
+/// A pi session file, named `<creation time>_<id>.jsonl`.
+#[derive(Debug, PartialEq)]
+struct PiFile {
+    created: u64,
+    modified: u64,
+    id: String,
+    path: PathBuf,
+}
+
+fn pi_files(dir: &Path) -> Vec<PiFile> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension().is_none_or(|x| x != "jsonl") {
+                return None;
+            }
+            let (stamp, id) = path.file_stem()?.to_str()?.rsplit_once('_')?;
+            let created =
+                chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%dT%H-%M-%S-%3fZ").ok()?;
+            let modified = e.metadata().ok()?.modified().ok()?;
+            Some(PiFile {
+                created: u64::try_from(created.and_utc().timestamp_millis()).ok()?,
+                modified: u64::try_from(
+                    modified
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()?
+                        .as_millis(),
+                )
+                .ok()?,
+                id: id.to_owned(),
+                path: path.clone(),
+            })
+        })
+        .collect()
+}
+
+// process start times are rounded to the second (macOS) or the clock tick
+const PI_START_SLACK: u64 = 2_000;
+
+/// The file a pi started at `start` writes: the one its `--session` names; else the newest it created, before
+/// `next` (the next pi started in the same folder) did; else, for a resumed session, the older one it writes since.
+fn pi_pick<'a>(
+    files: &'a [PiFile],
+    start: u64,
+    next: Option<u64>,
+    session: Option<&str>,
+) -> Option<&'a PiFile> {
+    if let Some(arg) = session {
+        return files.iter().find(|f| {
+            f.id.starts_with(arg) || f.path.ends_with(arg) || f.path.to_str() == Some(arg)
+        });
+    }
+    let from = start.saturating_sub(PI_START_SLACK);
+    let until = next.map_or(u64::MAX, |n| n.saturating_sub(PI_START_SLACK));
+    files
+        .iter()
+        .filter(|f| (from..until).contains(&f.created))
+        .max_by_key(|f| f.created)
+        .or_else(|| {
+            files
+                .iter()
+                .filter(|f| f.created < from && f.modified >= from)
+                .max_by_key(|f| f.modified)
+        })
+}
+
+/// The session `--session` or `--session-id` names on a pi command line.
+fn pi_session_arg(p: &crate::diagnostics::Process) -> Option<&str> {
+    let mut args = p.args.iter();
+    while let Some(a) = args.next() {
+        if a == "--session" || a == "--session-id" {
+            return args.next().map(String::as_str);
+        }
+        if let Some(v) = a
+            .strip_prefix("--session=")
+            .or_else(|| a.strip_prefix("--session-id="))
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// A running pi's session, from its folder's session files (pi writes one at the first prompt).
+fn pi_live_session(
+    agent_dir: Option<&Path>,
+    p: &crate::diagnostics::Process,
+    all: &[crate::diagnostics::Process],
+) -> AgentSession {
+    let fallback = || AgentSession {
+        id: format!("pi-{}", p.pid),
+        ..AgentSession::default()
+    };
+    let cwd_of = |pid: u32| i32::try_from(pid).ok().and_then(process_cwd);
+    let (Some(agent_dir), Some(cwd), Some(start)) = (agent_dir, cwd_of(p.pid), p.started_at) else {
+        return fallback();
+    };
+    let next = all
+        .iter()
+        .filter(|o| o.pid != p.pid && is_pi_process(o))
+        .filter_map(|o| o.started_at.filter(|&s| s > start).map(|s| (s, o.pid)))
+        .filter(|&(_, pid)| cwd_of(pid).as_deref() == Some(cwd.as_str()))
+        .map(|(s, _)| s)
+        .min();
+    let files = pi_files(&pi_session_dir(agent_dir, Path::new(&cwd)));
+    let Some(file) = pi_pick(&files, start, next, pi_session_arg(p)) else {
+        return fallback();
+    };
+    let tail = crate::imports::transcript::read_tail(&file.path, 256 * 1024).unwrap_or_default();
+    let (busy, model, name) = pi_state(&tail);
+    AgentSession {
+        id: file.id.clone(),
+        named: name.is_some(),
+        name,
+        busy,
+        updated_at: Some(file.modified),
+        model,
+        ..AgentSession::default()
+    }
+}
+
+/// Busy, model and `/name` from a pi session's tail: it appends each message once it ends, so a turn is open while the last
+/// one is the user's, a tool result or a reply stopped for a tool.
+fn pi_state(tail: &str) -> (bool, Option<String>, Option<String>) {
+    let (mut busy, mut model, mut name) = (None, None, None);
+    for entry in tail
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+    {
+        let message = &entry["message"];
+        match entry["type"].as_str() {
+            Some("message") => {
+                if busy.is_none() {
+                    busy = Some(match message["role"].as_str() {
+                        Some("user" | "toolResult") => true,
+                        Some("assistant") => {
+                            matches!(
+                                message["stopReason"].as_str(),
+                                Some("toolUse" | "pending" | "deferred")
+                            )
+                        }
+                        _ => false,
+                    });
+                }
+                if model.is_none() && message["role"] == "assistant" {
+                    model = message["model"].as_str().map(str::to_owned);
+                }
+            }
+            Some("model_change") if model.is_none() => {
+                model = entry["modelId"].as_str().map(str::to_owned);
+            }
+            Some("session_info") if name.is_none() => {
+                name = entry["name"]
+                    .as_str()
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned);
+            }
+            _ => {}
+        }
+        if busy.is_some() && model.is_some() && name.is_some() {
+            break;
+        }
+    }
+    (busy.unwrap_or(false), model, name)
+}
+
 /// Vibe's session folder: `$VIBE_HOME/logs/session`, else `~/.vibe/logs/session`.
 fn vibe_sessions_dir() -> Option<PathBuf> {
     std::env::var_os("VIBE_HOME")
@@ -3257,16 +3667,17 @@ fn vibe_live_session(
     }
 }
 
-/// The Claude (by `session_of`), Codex (`codex_of` for a new one), `agy` and Vibe (`vibe_of`) runs under each
+/// The Claude (by `session_of`), Codex (`codex_of` for a new one), `agy`, Vibe (`vibe_of`) and pi (`pi_of`) runs under each
 /// shell; not what an agent started itself (Claude runs a `/fork` in a daemon below it): those are listed as its forks.
 fn running_agents(
     all: &[crate::diagnostics::Process],
     shells: &[(String, u32)],
-    session_of: impl Fn(u32) -> Option<AgentSession>,
+    session_of: impl Fn(&crate::diagnostics::Process) -> Option<AgentSession>,
     agy_of: impl Fn(u32, Option<&str>) -> AgentSession,
     codex_of: impl Fn(&crate::diagnostics::Process, Option<&str>) -> Option<String>,
     codex_name: impl Fn(&str) -> Option<String>,
     vibe_of: impl Fn(&crate::diagnostics::Process, VibeRun<'_>, &[u32]) -> AgentSession,
+    pi_of: impl Fn(&crate::diagnostics::Process, &[crate::diagnostics::Process]) -> AgentSession,
 ) -> Vec<Running> {
     let mut out: Vec<Running> = Vec::new();
     for (term, pid) in shells {
@@ -3307,11 +3718,13 @@ fn running_agents(
                     .collect();
                 Some(("vibe", vibe_of(&p, run, &children)))
             };
-            let found = session_of(p.pid)
+            let pi = || is_pi_process(&p).then(|| ("pi", pi_of(&p, all)));
+            let found = session_of(&p)
                 .map(|s| ("claude", s))
                 .or_else(|| codex().map(|s| ("codex", s)))
                 .or_else(|| agy().map(|s| ("agy", s)))
-                .or_else(vibe);
+                .or_else(vibe)
+                .or_else(pi);
             if let Some((agent, session)) = found {
                 below_agent.insert(p.pid, out.len());
                 out.push(Running {
@@ -3373,6 +3786,9 @@ struct SavedAgent {
     /// Gemini's flags picked at a restart, in place of the settings' default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agy: Option<AgyFlags>,
+    /// The background job a `claude attach` showed: it attaches again, a second `--resume` would write beside the daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    job: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -3438,6 +3854,7 @@ fn active_agent<'a>(
         suspended: false,
         osc: osc.map(ResumeRecord::capture),
         agy: (kind == "agy").then_some(agy).flatten(),
+        job: known.and_then(|r| r.session.job.clone()),
     };
     if saved.osc.is_none() && resume_command(&saved).is_none() {
         return None;
@@ -3464,14 +3881,16 @@ fn snapshot() -> Vec<Saved> {
     let codex = codex_sessions_dir();
     let codex_names = codex_thread_names(codex.as_deref());
     let vibe = vibe_sessions_dir();
+    let pi = pi_agent_dir();
     let running = running_agents(
         &crate::diagnostics::processes(),
         &shells,
-        |pid| claude_session(&dirs, pid),
+        |p| claude_session(&dirs, p.pid).or_else(|| claude_attached(&dirs, p)),
         |pid, arg_id| agy_live_session(agy.as_deref(), pid, arg_id),
         |p, parent| codex_live_session(codex.as_deref(), p, parent),
         |id| codex_names.get(id).cloned(),
         |p, run, children| vibe_live_session(vibe.as_deref(), p, run, children),
+        |p, all| pi_live_session(pi.as_deref(), p, all),
     );
     terms
         .iter()
@@ -3519,29 +3938,18 @@ fn save_now(last: bool) {
     if STOPPED.load(Ordering::SeqCst) && !last {
         return;
     }
-    let Ok(text) = serde_json::to_string(&snapshot()) else {
+    let shells = snapshot();
+    if let Some(root) = path.parent() {
+        screens::save(root, &shells, last);
+    }
+    let Ok(text) = serde_json::to_string(&shells) else {
         return;
     };
     if written.as_deref() == Some(text.as_str()) {
         return;
     }
-    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let Ok(mut file) = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-    else {
-        return;
-    };
-    if file
-        .write_all(text.as_bytes())
-        .and_then(|()| std::fs::rename(&tmp, &path))
-        .is_ok()
-    {
+    if screens::write_private(&path, text.as_bytes()).is_ok() {
         *written = Some(text);
-    } else {
-        let _ = std::fs::remove_file(tmp);
     }
 }
 
@@ -3597,10 +4005,14 @@ fn resume_command(agent: &SavedAgent) -> Option<String> {
         return None;
     }
     match agent.kind.as_str() {
-        "claude" => Some(format!(
-            "{}claude --resume {id}",
-            crate::claude_accounts::resume_prefix(id)
-        )),
+        "claude" => {
+            let account = crate::claude_accounts::resume_prefix(id);
+            match agent.job.as_deref() {
+                // also starts a job that stopped, after a reboot
+                Some(job) => valid_job(job).then(|| format!("{account}claude attach {job}")),
+                None => Some(format!("{account}claude --resume {id}")),
+            }
+        }
         "codex" => Some(format!("codex resume {id}")),
         "vibe" => Some(format!("vibe --resume {id}")),
         "agy" => Some(format!(
@@ -3688,7 +4100,7 @@ pub fn restore(root: &Path) -> usize {
             let mut state = t.resume.lock().unwrap();
             state.agy = agent.as_ref().and_then(|a| a.agy);
             if agent.is_some() {
-                t.mark_asleep(None);
+                t.restore_screen(&screens::read(root, &t.id));
             }
             state.asleep = agent;
             Some(())
@@ -3997,7 +4409,7 @@ fn process_cwd(pid: i32) -> Option<String> {
 const AGENTS: [(&str, &str); 3] = [("claude", "Claude Code"), ("codex", "Codex"), ("pi", "Pi")];
 
 /// The agents on the user's login-shell PATH (a GUI app's own PATH misses ~/.local/bin, nvm, …).
-fn installed_agents() -> Vec<Value> {
+pub(crate) fn installed_agents() -> Vec<Value> {
     let shell = CommandBuilder::new_default_prog().get_shell();
     let presets = crate::agent::run::ACP_PRESETS;
     let names = AGENTS
@@ -4297,11 +4709,11 @@ fn parse_ghostty(config: &str) -> Option<Value> {
 mod tests {
     use super::{
         AgentSession, AgyFlags, Outside, Saved, SavedAgent, advice_runs, agy_id_from_path, card_id,
-        claude_session, codex_options, find_outside, follow_ups, konsole_colors_in, last_context,
-        last_model, parse_claude_session, parse_ghostty, preview_image, process_cwd, process_name,
-        reopen_plan, reply_follow_ups, reply_text, repo_root, resolve_cwd, resume_command,
-        running_agents, sets_colors, strip_preamble, subagent_detail, usage_rows,
-        vibe_live_session,
+        claude_attached, claude_session, codex_options, find_outside, follow_ups,
+        konsole_colors_in, last_context, last_model, parse_claude_session, parse_ghostty,
+        preview_image, process_cwd, process_name, reopen_plan, reply_follow_ups, reply_text,
+        repo_root, resolve_cwd, resume_command, running_agents, sets_colors, strip_preamble,
+        subagent_detail, subagents, usage_rows, vibe_live_session,
     };
     use crate::diagnostics::Process;
     use serde_json::{Value, json};
@@ -4323,6 +4735,47 @@ mod tests {
             account(42),
             Some(Some(dirs[1].to_string_lossy().into_owned()))
         );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn claude_attach_shows_the_background_session_of_its_job() {
+        let root =
+            std::env::temp_dir().join(format!("trame-attach-{}", uuid::Uuid::new_v4().simple()));
+        let dirs = [root.join(".claude"), root.join(".claude-l")];
+        fs::create_dir_all(dirs[0].join("sessions")).unwrap();
+        fs::create_dir_all(dirs[1].join("sessions")).unwrap();
+        // the attaching shell's own session, and the daemon's for each job
+        let files = [
+            (
+                &dirs[0],
+                30,
+                json!({"pid": 30, "kind": "interactive", "sessionId": "s-parent", "jobId": "7fb29671"}),
+            ),
+            (
+                &dirs[1],
+                31,
+                json!({"pid": 31, "kind": "bg", "sessionId": "s-fork", "jobId": "7fb29671", "status": "waiting"}),
+            ),
+        ];
+        for (dir, pid, file) in files {
+            fs::write(dir.join(format!("sessions/{pid}.json")), file.to_string()).unwrap();
+        }
+        let attached = |name: &str, args: &[&str]| {
+            claude_attached(&dirs, &proc(40, 1, name, args))
+                .map(|s| (s.id, s.waiting, s.account, s.job))
+        };
+        assert_eq!(
+            attached("claude", &["--settings", "/x.json", "attach", "7fb29671"]),
+            Some((
+                "s-fork".to_owned(),
+                Some("input needed".to_owned()),
+                Some(dirs[1].to_string_lossy().into_owned()),
+                Some("7fb29671".to_owned())
+            ))
+        );
+        assert_eq!(attached("claude", &["attach", "0000ffff"]), None);
+        assert_eq!(attached("git", &["attach", "7fb29671"]), None);
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -4485,6 +4938,18 @@ mod tests {
         fs::write(dir.join("agent-a1.jsonl"), lines.join("\n")).unwrap();
         let d = subagent_detail(&projects, "s1", "a1").unwrap();
         let outside = subagent_detail(&projects, "../s1", "a1");
+        // a fork the agent started: no model asked, and no time on its transcript's first entry
+        fs::write(
+            dir.join("agent-f1.meta.json"),
+            json!({"agentType":"fork","isFork":true,"model":"inherit","description":"Check the export"}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("agent-f1.jsonl"),
+            "{\"type\":\"fork-context-ref\"}\n{\"type\":\"assistant\",\"timestamp\":\"2026-12-22T15:00:00.000Z\"}\n",
+        )
+        .unwrap();
+        let listed = subagents(&projects, &["s1".to_owned()]);
         fs::remove_dir_all(&projects).unwrap();
         assert_eq!(
             json!(d),
@@ -4493,6 +4958,11 @@ mod tests {
                    "now":"Grep(\"audit_event\", src/reports)","context":200,"output":17})
         );
         assert_eq!(outside, None);
+        let fork = listed.iter().find(|a| a.id == "f1").unwrap();
+        assert_eq!(
+            json!([fork.kind, fork.model, fork.started_at]),
+            json!(["fork", null, 1_797_951_600_000_u64])
+        );
     }
 
     #[test]
@@ -4748,6 +5218,9 @@ mod tests {
             proc(121, 120, "vibe", &["--resume"]),
             proc(130, 1, "zsh", &[]),
             proc(131, 130, "vibe", &["-p", "check"]),
+            // pi runs under node with its title set to "pi"
+            proc(140, 1, "zsh", &[]),
+            proc(141, 140, "node", &["pi"]),
         ];
         let agy_id = "74a67752-48a8-4e2b-a787-19ad98d013a8";
         let agy_fresh = "3420149f-3b9f-48a4-9c71-8cba238b26bc";
@@ -4764,6 +5237,7 @@ mod tests {
             ("t10".into(), 110),
             ("t11".into(), 120),
             ("t12".into(), 130),
+            ("t13".into(), 140),
         ];
         let claude = |id: &str| AgentSession {
             id: id.into(),
@@ -4779,8 +5253,9 @@ mod tests {
             model: None,
             account: None,
             context: None,
+            job: None,
         };
-        let session = |pid| match pid {
+        let session = |p: &Process| match p.pid {
             11 => Some(claude("c-1")),
             13 => Some(claude("c-fork")),
             40 => Some(claude("c-out")),
@@ -4805,6 +5280,7 @@ mod tests {
                 model: None,
                 account: None,
                 context: None,
+                job: None,
             }
         };
         assert_eq!(
@@ -4819,7 +5295,8 @@ mod tests {
                     _ => None,
                 },
                 |id| (id == "x-new").then(|| "compliance-review".to_owned()),
-                |p, run, children| vibe_live_session(None, p, run, children)
+                |p, run, children| vibe_live_session(None, p, run, children),
+                |p, all| super::pi_live_session(None, p, all)
             )),
             json!([
                 {"term":"t1","agent":"claude","id":"c-1","name":"test","named":true,"busy":true,"waiting":null,"started_at":1,"updated_at":2,"done":false,"follow_ups":null,
@@ -4838,8 +5315,81 @@ mod tests {
                 // once written, and a headless run is no agent
                 {"term":"t10","agent":"vibe","id":"9f34c311-f1f9-2f7c-d376-e46025e035fc","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":111_000},
                 {"term":"t11","agent":"vibe","id":"vibe-121","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":121_000},
+                {"term":"t13","agent":"pi","id":"pi-141","name":null,"named":false,"busy":false,"waiting":null,"started_at":null,"updated_at":null,"done":false,"follow_ups":null,"rss":141_000},
             ])
         );
+        // pi's state comes from its session's last message
+        let line = |v: Value| v.to_string();
+        let start = [
+            line(json!({"type":"session","id":"s"})),
+            line(json!({"type":"model_change","modelId":"glm-5.3"})),
+            line(json!({"type":"session_info","name":"triage"})),
+        ];
+        for (last, busy, model) in [
+            (json!({"role":"user","content":[]}), true, "glm-5.3"),
+            (
+                json!({"role":"assistant","stopReason":"toolUse","model":"glm-5.4"}),
+                true,
+                "glm-5.4",
+            ),
+            (json!({"role":"toolResult","content":[]}), true, "glm-5.3"),
+            (
+                json!({"role":"assistant","stopReason":"stop","model":"glm-5.4"}),
+                false,
+                "glm-5.4",
+            ),
+            (
+                json!({"role":"assistant","stopReason":"aborted","model":"glm-5.4"}),
+                false,
+                "glm-5.4",
+            ),
+        ] {
+            let tail = [
+                &start[..],
+                &[line(json!({"type":"message","message":last}))],
+            ]
+            .concat()
+            .join("\n");
+            assert_eq!(
+                super::pi_state(&tail),
+                (busy, Some(model.to_owned()), Some("triage".to_owned())),
+                "{last}"
+            );
+        }
+        assert_eq!(
+            super::pi_session_dir(Path::new("/a"), Path::new("/home/u/Projects/x")),
+            Path::new("/a/sessions/--home-u-Projects-x--")
+        );
+        // pi's session file: its own new one, not the next pi's in the folder; a resumed one; the one --session names
+        let file = |created: u64, modified: u64, id: &str| super::PiFile {
+            created,
+            modified,
+            id: id.into(),
+            path: std::path::PathBuf::from(format!("/s/{created}_{id}.jsonl")),
+        };
+        let files = [
+            file(1_000_000, 1_100_000, "first"),
+            file(1_060_500, 1_100_000, "second"),
+            file(500_000, 1_150_000, "resumed"),
+            file(400_000, 450_000, "old"),
+        ];
+        let pick =
+            |start, next, arg| super::pi_pick(&files, start, next, arg).map(|f| f.id.as_str());
+        for (start, next, arg, want) in [
+            (999_500, Some(1_060_000), None, Some("first")),
+            (1_060_000, None, None, Some("second")),
+            // a /new later in the same run is its newest
+            (999_500, None, None, Some("second")),
+            (1_140_000, None, None, Some("resumed")),
+            (1_300_000, None, None, None),
+            (1_300_000, None, Some("old"), Some("old")),
+        ] {
+            assert_eq!(
+                pick(start, next, arg),
+                want,
+                "start {start} next {next:?} {arg:?}"
+            );
+        }
         // agy_live_session still reports a fresh agy process before any conversation file exists
         let fresh = super::agy_live_session(None, 999_999, None);
         assert_eq!(fresh.id, "agy-999999");
@@ -4936,6 +5486,77 @@ mod tests {
         ] {
             assert_eq!(found(f.clone()), Err(err), "{f}");
         }
+    }
+
+    #[test]
+    fn a_relaunch_shows_the_screen_each_agent_left() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root =
+            std::env::temp_dir().join(format!("trame-screens-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&root).unwrap();
+        let session = "b4a1e2c3-5d6e-4f70-8a9b-0c1d2e3f4a5b";
+        let agents = ["claude", "codex", "agy", "vibe", "pi"];
+        let shells: Vec<_> = agents
+            .iter()
+            .map(|kind| {
+                let mut agent = json!({"kind": kind, "session": session});
+                if matches!(*kind, "codex" | "pi") {
+                    agent["osc"] = json!({"argv": [kind, session], "cwd": "/", "pid": 7});
+                }
+                let term = super::spawn(None, "/", None, kind, None, None).unwrap();
+                term.push(format!("{kind}'s last answer").as_bytes());
+                // its exit notice and the shell prompt come after the frozen screen
+                term.mark_asleep(Some(1));
+                term.push(b"exit notice");
+                Saved {
+                    id: term.id.clone(),
+                    title: (*kind).into(),
+                    cwd: "/".into(),
+                    card: None,
+                    project: None,
+                    agent: serde_json::from_value(agent).unwrap(),
+                }
+            })
+            .collect();
+        let relaunch = || {
+            for shell in &shells {
+                super::kill(&shell.id);
+            }
+            fs::write(
+                super::saved_file(&root),
+                serde_json::to_vec(&shells).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(super::restore(&root), agents.len());
+        };
+        super::screens::save(&root, &shells, true);
+        // twice: a tab left asleep keeps its screen over the next launch too
+        for _ in 0..2 {
+            relaunch();
+            for (shell, kind) in shells.iter().zip(agents) {
+                let shown = super::get(&shell.id).unwrap().attach(None);
+                let at = usize::try_from(shown.sleep.unwrap().at).unwrap();
+                let screen = String::from_utf8_lossy(&shown.replay[..at]).into_owned();
+                assert!(
+                    screen.ends_with(&format!("{kind}'s last answer")),
+                    "{screen}"
+                );
+                assert!(shown.replay[at..].starts_with(super::PROGRAM_MODES_OFF));
+            }
+            super::screens::save(&root, &shells, true);
+        }
+        let folder = root.join("term-screens");
+        let file = folder.join(format!("{}.out", shells[0].id));
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&folder), mode(&file)), (0o700, 0o600));
+        // an agent that ended, or a closed tab, leaves nothing behind
+        super::screens::save(&root, &shells[1..], true);
+        assert!(!file.exists());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), agents.len() - 1);
+        for shell in &shells {
+            super::kill(&shell.id);
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -5204,6 +5825,7 @@ mod tests {
                 suspended: false,
                 osc: None,
                 agy: None,
+                job: None,
             }),
         };
         let plan = reopen_plan(
@@ -5228,6 +5850,7 @@ mod tests {
                 suspended: false,
                 osc: None,
                 agy: None,
+                job: None,
             })
         };
         let shell = |id: Option<&str>, agent: Option<SavedAgent>, card: Option<&str>| {
@@ -5504,8 +6127,27 @@ mod tests {
                 suspended: false,
                 osc: None,
                 agy: Some(flags),
+                job: None,
             };
             assert_eq!(resume_command(&agent), Some(want));
+        }
+        // an attached background session attaches again, never a second `--resume` beside the daemon
+        for (job, want) in [
+            (Some("7fb29671"), Some("claude attach 7fb29671")),
+            (Some("x; rm -rf ~"), None),
+            (Some("--help"), None),
+        ] {
+            let agent: SavedAgent =
+                serde_json::from_value(json!({"kind":"claude","session":id,"job":job})).unwrap();
+            assert_eq!(resume_command(&agent).as_deref(), want);
+            assert_eq!(
+                super::asleep_agent("t1", &agent)
+                    .unwrap()
+                    .session
+                    .job
+                    .as_deref(),
+                job
+            );
         }
         let saved: SavedAgent = serde_json::from_value(json!({
             "kind":"agy","session":id,"agy":{"sandbox":true,"skipPermissions":false}
@@ -5607,6 +6249,7 @@ mod tests {
             suspended: false,
             osc: None,
             agy: Some(flags),
+            job: None,
         });
         assert!(term.wake_blocking());
         assert_eq!(term.resume.lock().unwrap().agy, Some(flags));
@@ -5632,6 +6275,7 @@ mod tests {
             suspended: false,
             osc: None,
             agy: Some(flags),
+            job: None,
         });
         assert!(term.wake_blocking());
         assert!(within(&|| term.exited()));

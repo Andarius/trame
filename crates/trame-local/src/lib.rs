@@ -36,6 +36,7 @@ pub mod plugins;
 pub mod project_agents;
 pub mod proxy;
 pub mod pty;
+mod relay_graph;
 pub mod remote;
 pub mod repos;
 pub mod routes;
@@ -52,6 +53,7 @@ pub mod terminal;
 pub mod token;
 pub mod udb;
 pub mod update;
+pub mod view_usage;
 pub mod web;
 pub mod whats_new;
 
@@ -360,7 +362,9 @@ pub async fn run(
         }
     }
     // agent-view runs come back stopped: resumed only when the user asks
-    if !config.demo {
+    if config.demo {
+        agent::start_writer(&native);
+    } else {
         let n = agent::restore(&native).await;
         if n > 0 {
             eprintln!("agent view: restored {n} runs");
@@ -374,6 +378,14 @@ pub async fn run(
             let native = native.clone();
             tokio::spawn(async move { agent::connector::bridge(native).await })
         });
+    let schedule_loop = agent::enabled().then(|| {
+        let native = native.clone();
+        tokio::spawn(async move { agent::schedule::runner(native).await })
+    });
+    let webhook_relay = (!offline && !isolated_mode() && agent::enabled()).then(|| {
+        let native = native.clone();
+        tokio::spawn(async move { agent::webhook::relay_poller(native).await })
+    });
     let relay = std::sync::Arc::new(managed_relay::Service::new(
         native.settings.clone(),
         &native.root,
@@ -413,7 +425,10 @@ pub async fn run(
     let _ = shutdown_tx.send(());
     // open terminals hold WebSocket connections the graceful shutdown would wait on
     let _ = blocking::spawn(pty::shutdown).await;
-    for task in [slack_bridge, relay_bridge].into_iter().flatten() {
+    for task in [slack_bridge, relay_bridge, schedule_loop, webhook_relay]
+        .into_iter()
+        .flatten()
+    {
         task.abort();
         let _ = task.await;
     }

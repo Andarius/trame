@@ -6,6 +6,7 @@
 pub(crate) mod canvas;
 mod drag;
 mod files;
+mod find;
 mod focus;
 mod input;
 mod io_turn;
@@ -60,6 +61,7 @@ pub(crate) struct Host {
     terminals: terminals::Mounted,
     scroll: scroll::ScrollState,
     regions: regions::Regions,
+    find: find::Find,
     // elements the regions built since the last frame mark, for `TRAME_DESKTOP_TRACE_PERF`
     region_built: std::rc::Rc<std::cell::Cell<(usize, usize)>>,
     drag: drag::DragState,
@@ -115,6 +117,7 @@ impl Host {
             focus: Focus::default(),
             scroll: scroll::ScrollState::default(),
             regions: regions::Regions::default(),
+            find: find::Find::default(),
             region_built: std::rc::Rc::default(),
             drag: drag::DragState::default(),
             range: range::RangeState::default(),
@@ -216,6 +219,7 @@ impl Host {
                 if revision != self.engine.tree().revision {
                     let touched = self.engine.tree().touched.take();
                     self.regions.committed(self.engine.tree(), &touched, cx);
+                    self.find_committed(cx);
                     self.hovered
                         .retain(|id| self.engine.tree().nodes.contains_key(id));
                     self.active
@@ -333,6 +337,8 @@ struct Inherited {
     column_stretch: bool,
     // the computed font size, for `em` sizes below
     font_size: Option<Pixels>,
+    // the find box this text is under
+    find: Option<find::Key>,
 }
 
 struct Frame<'a> {
@@ -353,6 +359,7 @@ struct Frame<'a> {
     hidden: usize,
     hidden_depth: usize,
     regions: &'a mut regions::Regions,
+    find: &'a find::Find,
     // the regions this frame emitted, and the window map a region frame falls back to
     emitted: Vec<Id>,
     outer: Option<layers::BoundsMap>,
@@ -380,12 +387,25 @@ impl Frame<'_> {
                 if let Some(transform) = inherited.transform {
                     value = transform.apply(value);
                 }
-                let text = style::text(
-                    value.into(),
-                    inherited.tracking,
-                    inherited.overflow_wrap,
-                    inherited.clamped,
-                );
+                let found = inherited
+                    .find
+                    .map(|key| self.find.highlights(key, id, &value))
+                    .unwrap_or_default();
+                let text = if found.is_empty()
+                    || !style::plain_text(
+                        inherited.tracking,
+                        inherited.overflow_wrap,
+                        inherited.clamped,
+                    ) {
+                    style::text(
+                        value.into(),
+                        inherited.tracking,
+                        inherited.overflow_wrap,
+                        inherited.clamped,
+                    )
+                } else {
+                    find::text(value.into(), found)
+                };
                 children.push((0, text));
             } else if node.kind != Kind::Window {
                 children.push(self.element(id, inherited, cx));
@@ -681,6 +701,7 @@ impl Frame<'_> {
             clamped: style.clamped().unwrap_or(inherited.clamped),
             column_stretch: style.stretches_children(),
             font_size: font_size.or(inherited.font_size),
+            find: self.find.key(id).or(inherited.find),
             divider: node.children.first().map(|id| (*id, style.divider())),
             scroller: if scrolls.1 {
                 Some(id)
@@ -1082,6 +1103,7 @@ impl Host {
             hidden: 0,
             hidden_depth: 0,
             regions: &mut self.regions,
+            find: &self.find,
             emitted: Vec::new(),
             outer: None,
         };
@@ -1225,6 +1247,24 @@ impl Host {
     }
 
     /// A region's children, as its view renders them when GPUI cannot reuse the last frame's.
+    /// Renumber find matches; tell each find box its count and scroll its current match into view.
+    fn find_committed(&mut self, cx: &mut Context<Self>) {
+        let effects = self.find.committed(self.engine.tree());
+        for id in effects.scroll {
+            self.scroll.queue_into_view(id);
+        }
+        for (id, count) in effects.counts {
+            let host = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let payload = json!({ "count": count }).to_string();
+                host.update(cx, |host, cx| {
+                    host.turn(Turn::Event(id, c"onFind", &payload), cx);
+                })
+                .ok();
+            });
+        }
+    }
+
     fn render_region(
         &mut self,
         node: Id,
@@ -1269,6 +1309,7 @@ impl Host {
             hidden: 0,
             hidden_depth: 0,
             regions: &mut self.regions,
+            find: &self.find,
             emitted: Vec::new(),
             outer,
         };

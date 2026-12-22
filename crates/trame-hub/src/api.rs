@@ -1,6 +1,7 @@
 use crate::{
     auth::{self, Caller},
     comment_links::{self, Gate, Limiter},
+    handoffs::{self, Handoffs},
     links::Bundle,
     realtime::{self, Realtime},
     sync, usage,
@@ -32,6 +33,7 @@ pub(crate) struct Hub {
     pub(crate) realtime: Realtime,
     links: Option<Bundle>,
     limiter: Limiter,
+    pub(crate) handoffs: Handoffs,
 }
 
 impl Hub {
@@ -51,6 +53,7 @@ impl Hub {
             realtime: Realtime::new(),
             links,
             limiter: Limiter::new(limits),
+            handoffs: Handoffs::default(),
         })
     }
 }
@@ -63,6 +66,7 @@ pub(crate) fn routers(hub: &Arc<Hub>) -> (Router, Router) {
         .route("/l/a/{token}", get(shared_artifact).post(unlock_artifact))
         .route("/l/assets/{*path}", get(asset))
         .route("/l/c/{*rest}", any(comment_link))
+        .route("/l/w/{token}", post(webhook_receive))
         .route("/l/{token}", get(link_page))
         .route("/l/{token}/p/{page}", get(link_page))
         .fallback(async || (StatusCode::NOT_FOUND, "not found"))
@@ -75,6 +79,11 @@ pub(crate) fn routers(hub: &Arc<Hub>) -> (Router, Router) {
         .route("/sync", post(sync_route))
         .route("/usage", get(usage_route).put(usage_route))
         .route("/ws", get(ws))
+        .route("/api/handoffs", post(handoff_put))
+        .route(
+            "/api/handoffs/{id}",
+            get(handoff_get).delete(handoff_delete),
+        )
         .route("/api/{*path}", any(api))
         .route("/api", any(api))
         .route("/api/", any(api))
@@ -132,7 +141,11 @@ const PUBLIC_BODY_LIMIT: usize = 64 * 1024;
 
 /// Reads a request body of at most `limit` bytes before any database slot is taken.
 async fn read_body(body: Body, limit: usize) -> Result<Bytes, Reply> {
-    tokio::time::timeout(Duration::from_secs(30), to_bytes(body, limit))
+    read_body_within(body, limit, Duration::from_secs(30)).await
+}
+
+async fn read_body_within(body: Body, limit: usize, within: Duration) -> Result<Bytes, Reply> {
+    tokio::time::timeout(within, to_bytes(body, limit))
         .await
         .map_err(|_| error(408, "request body timed out"))?
         .map_err(|_| error(413, "request body unavailable or too large"))
@@ -197,6 +210,10 @@ fn dispatch(db: &mut Db, token: &str, request: &Parts, body: Payload) -> Result<
     if let Some(reply) = trame_local::artifact_links::api(db, method, path, &member, &body)? {
         return Ok(reply);
     }
+    let node = db.origin.clone();
+    if let Some(reply) = crate::webhooks::api(db, method, path, &node, &member, &body)? {
+        return Ok(reply);
+    }
     // the fleet is per user: a device only ever sees its own user's other devices
     if path == "/api/fleet" {
         return Ok(match method {
@@ -249,7 +266,8 @@ async fn api(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Response {
             .await
             .map(|b| json_or_null(&b));
         Payload::Link(route, body)
-    } else if trame_local::artifact_links::is_route(method, path) {
+    } else if trame_local::artifact_links::is_route(method, path) || crate::webhooks::is_route(path)
+    {
         // older apps post no body: the defaults
         Payload::Core(
             read_body(body, API_BODY_LIMIT)
@@ -351,6 +369,73 @@ async fn usage_route(
     respond(reply.unwrap_or_else(|e| failed(&e)))
 }
 
+/// The member and machine a handoff request comes from.
+async fn mover(hub: &Arc<Hub>, headers: &HeaderMap) -> Result<(String, String), Reply> {
+    let Some(token) = bearer(headers).map(str::to_owned) else {
+        return Err(error(401, "invalid or missing token"));
+    };
+    let caller = with_db(Arc::clone(hub), move |db| authed(db, &token))
+        .await
+        .map_err(|e| failed(&e))??;
+    let node = caller.node;
+    caller
+        .member
+        .map(|member| (member, node))
+        .ok_or_else(|| error(403, "moving a run is for members only"))
+}
+
+/// `POST /api/handoffs?to=<machine>`: holds a run's package until that machine picks it up.
+async fn handoff_put(
+    State(hub): State<Arc<Hub>>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let (member, node) = match mover(&hub, &headers).await {
+        Ok(mover) => mover,
+        Err(reply) => return respond(reply),
+    };
+    let Some(to) = query.get("to").filter(|to| !to.is_empty() && **to != node) else {
+        return respond(error(400, "to must name another machine"));
+    };
+    let bytes = match read_body_within(body, handoffs::MAX_PACKAGE, Duration::from_mins(5)).await {
+        Ok(bytes) => bytes,
+        Err(reply) => return respond(reply),
+    };
+    respond(match hub.handoffs.put(&member, &node, to, bytes) {
+        Some(id) => (201, json!({"id":id})),
+        None => error(503, "the hub holds too many moves: try again later"),
+    })
+}
+
+async fn handoff_get(
+    State(hub): State<Arc<Hub>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let (member, node) = match mover(&hub, &headers).await {
+        Ok(mover) => mover,
+        Err(reply) => return respond(reply),
+    };
+    match hub.handoffs.get(&member, &node, &id) {
+        Some(bytes) => ([("content-type", "application/octet-stream")], bytes).into_response(),
+        None => respond(error(404, "no such package")),
+    }
+}
+
+async fn handoff_delete(
+    State(hub): State<Arc<Hub>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let (member, node) = match mover(&hub, &headers).await {
+        Ok(mover) => mover,
+        Err(reply) => return respond(reply),
+    };
+    hub.handoffs.remove(&member, &node, &id);
+    respond((200, json!({"ok":true})))
+}
+
 // Browsers can't set headers on a WebSocket: the token rides the query, checked before the upgrade.
 async fn ws(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Response {
     let (mut parts, _) = req.into_parts();
@@ -424,6 +509,59 @@ async fn asset(State(hub): State<Arc<Hub>>, Path(path): Path<String>) -> Respons
         )
             .into_response(),
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+/// Public webhook receiver under `/l/w/{token}`: queues raw payloads for the target node.
+async fn webhook_receive(
+    State(hub): State<Arc<Hub>>,
+    Path(raw_token): Path<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if raw_token.len() < 16 || raw_token.len() > 128 {
+        return respond(error(404, "not found"));
+    }
+    let raw = match read_body(body, crate::webhooks::MAX_WEBHOOK_BODY).await {
+        Ok(bytes) => bytes,
+        Err(reply) => return respond(reply),
+    };
+    let mut forwarded = serde_json::Map::new();
+    for name in [
+        "x-hub-signature-256",
+        "x-github-event",
+        "x-github-delivery",
+        "x-gitlab-token",
+        "x-gitlab-event",
+        "x-gitlab-event-uuid",
+        "x-gitlab-webhook-uuid",
+        "x-trame-hook",
+        "content-type",
+    ] {
+        if let Some(val) = header(&headers, name) {
+            forwarded.insert(name.to_owned(), json!(val));
+        }
+    }
+    let headers_json = Value::Object(forwarded);
+    let key = format!("wh:{raw_token}");
+    if !hub.limiter.allow(&key) {
+        return respond(error(429, "too many webhook deliveries, slow down"));
+    }
+    let notify_hub = Arc::clone(&hub);
+    let outcome = with_db(hub, move |db| {
+        crate::webhooks::enqueue(db, &raw_token, &headers_json, &raw)
+    })
+    .await;
+    match outcome {
+        Ok((reply, Some(node))) => {
+            notify_hub
+                .realtime
+                .streams
+                .notify(&node, &json!({"type": "webhook.pending"}));
+            respond(reply)
+        }
+        Ok((reply, None)) => respond(reply),
+        Err(e) => respond(failed_public(&e)),
     }
 }
 

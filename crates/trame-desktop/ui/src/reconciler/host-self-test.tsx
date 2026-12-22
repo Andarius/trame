@@ -40,6 +40,20 @@ export function testHostRefs() {
   hostEvents.dispatchEvent(0, "hostLayout", "[]");
   if (cleanups !== 1) throw new Error("Unmounted measurement ran a stale layout effect");
 
+  // a menu's shortcut is not typed into the terminal behind it
+  const seen: string[] = [];
+  const shortcut = (e: KeyboardEvent) => {
+    seen.push("menu");
+    if (e.key === "w") e.stopPropagation();
+  };
+  render(<button ref={trigger} onKeyDown={() => void seen.push("terminal")}>Open</button>);
+  window.addEventListener("keydown", shortcut, true);
+  for (const key of ["w", "x"]) hostEvents.dispatchEvent(trigger.current!.id!, "onKeyDown", JSON.stringify({ key }));
+  window.removeEventListener("keydown", shortcut, true);
+  hostEvents.dispatchEvent(trigger.current!.id!, "onKeyDown", '{"key":"w"}');
+  if (seen.join() !== "menu,menu,terminal,terminal") throw new Error(`Capturing key listener ran out of order: ${seen}`);
+  render(null);
+
   const field = createRef<HostRef>();
   render(<richtext ref={field} value="a🧪b" />);
   const fieldId = field.current?.id;

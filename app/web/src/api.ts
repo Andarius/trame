@@ -158,6 +158,9 @@ export type SearchHit = {
   color: string; // project (client) chip color, "" elsewhere
   at: string;
   mark_role?: "ticket" | "linked-story" | null;
+  project?: string;
+  match_in?: "title" | "sub" | "body" | "id" | "";
+  excerpt?: string;
 };
 export const search = (q: string) =>
   fetch(`/api/search?q=${encodeURIComponent(q)}`).then((r) =>

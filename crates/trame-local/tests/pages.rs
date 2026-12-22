@@ -2,7 +2,7 @@ mod common;
 
 use common::TestDb;
 use serde_json::{Value, json};
-use trame_local::{db::Db, pages, pg, routes::hub_handle, udb::formula::Executor};
+use trame_local::{db::Db, pages, pg, routes::hub_handle, sessions, udb::formula::Executor};
 
 #[allow(
     clippy::needless_pass_by_value,
@@ -613,4 +613,49 @@ fn updates_routes_story_conversion_events_and_recursive_deletion() {
     }
     assert_eq!(card(&mut t, &id)["deleted"], false);
     assert_eq!(card(&mut t, &id)["specs_page_id"], child);
+}
+
+#[test]
+fn search_ranks_title_before_body_with_excerpts_and_skips_json_keys() {
+    let mut t = TestDb::new();
+    let proj = create(&mut t, json!({"title":"Polarsen","kind":"project"}));
+    let body_only = create(
+        &mut t,
+        json!({
+            "title":"Obitrain webhooks",
+            "kind":"page",
+            "parent_id":proj,
+            "content":[{"type":"text","id":"b1","text":"dispatch POST webhook payload on domain event"}]
+        }),
+    );
+    let json_key_only = create(
+        &mut t,
+        json!({
+            "title":"Unrelated notes",
+            "kind":"page",
+            "content":[{"type":"text","id":"b2","text":"nothing relevant here"}]
+        }),
+    );
+    let hits = sessions::search(&mut t.db, "po").unwrap();
+    let arr = hits.as_array().unwrap();
+    let proj_idx = arr.iter().position(|h| h["id"] == proj).unwrap();
+    let body_idx = arr.iter().position(|h| h["id"] == body_only).unwrap();
+    assert!(
+        proj_idx < body_idx,
+        "prefix title must rank before newer body match"
+    );
+    assert_eq!(arr[proj_idx]["match_in"], "title");
+    assert_eq!(arr[body_idx]["match_in"], "body");
+    assert_eq!(arr[body_idx]["project"], "Polarsen");
+    assert!(arr[body_idx]["excerpt"].as_str().unwrap().contains("POST"));
+
+    // "type" is a JSON key in every block, never visible text
+    let type_hits = sessions::search(&mut t.db, "type").unwrap();
+    assert!(
+        !type_hits
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["id"] == json_key_only)
+    );
 }

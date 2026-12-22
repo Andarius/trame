@@ -27,6 +27,10 @@ type NativeProps<K extends Kind> = Omit<ReactJSX.IntrinsicElements[K], "ref" | "
     scrollWidth: number;
     scrollHeight: number;
   }) => void;
+  // find in this box: the renderer highlights the matches of findQuery, findCurrent the current one, and reports the count
+  findQuery?: string;
+  findCurrent?: number;
+  onFind?: (event: { count: number }) => void;
   virtualRowHeight?: number;
   systemTheme?: boolean;
   uiScale?: number;

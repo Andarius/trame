@@ -130,6 +130,8 @@ fn store_into(map: &mut BTreeMap<String, Entry>, device: &str, user: &str, d: &V
         .as_str()
         .filter(|k| matches!(*k, "laptop" | "desktop" | "server"))
         .unwrap_or("desktop");
+    // what this device lets the user's others do with its runs
+    let control = crate::remote::mode(&d["control"]);
     let agents = d["agents"]
         .as_array()
         .map(|a| {
@@ -143,7 +145,7 @@ fn store_into(map: &mut BTreeMap<String, Entry>, device: &str, user: &str, d: &V
         device.to_owned(),
         Entry {
             user: user.to_owned(),
-            snapshot: json!({"device":device,"label":label,"kind":kind,"at":at,"agents":agents}),
+            snapshot: json!({"device":device,"label":label,"kind":kind,"control":control,"at":at,"agents":agents}),
         },
     );
 }
@@ -165,7 +167,7 @@ mod tests {
 
     #[test]
     fn a_device_sees_its_users_other_fresh_agents_only() {
-        let body = |name: &str| json!({"label":name,"agents":[{"id":"s1","agent":"claude","name":name,"busy":true,"cwd":"/home/x"},{"agent":"no id"}]});
+        let body = |name: &str| json!({"label":name,"control":"control","agents":[{"id":"s1","agent":"claude","name":name,"busy":true,"cwd":"/home/x"},{"agent":"no id"}]});
         let store = |device: &str, user: &str, at: i64| {
             store_into(
                 &mut devices().lock().unwrap(),
@@ -183,6 +185,7 @@ mod tests {
         assert_eq!(seen.as_array().unwrap().len(), 1);
         assert_eq!(seen[0]["label"], "mac");
         assert_eq!(seen[0]["kind"], "desktop");
+        assert_eq!(seen[0]["control"], "control");
         // unknown fields and agents without an id are dropped
         assert_eq!(
             seen[0]["agents"],

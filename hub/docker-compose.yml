@@ -74,9 +74,9 @@ services:
     labels:
       traefik.enable: "true"
       traefik.docker.network: proxy
-      # PathPrefix, not Host: the front proxy (DSM) rewrites the Host header on the way in
-      traefik.http.routers.trame-links.rule: PathPrefix(`/l/`)
-      traefik.http.routers.trame-links.entrypoints: web
+      # Host is required: Traefik's certResolver reads the certificate domain from it
+      traefik.http.routers.trame-links.rule: Host(`${TRACKER_LINK_HOST:-links.example.com}`) && PathPrefix(`/l/`)
+      traefik.http.routers.trame-links.entrypoints: web,websecure
       traefik.http.services.trame-links.loadbalancer.server.port: "8444"
     networks:
       - default

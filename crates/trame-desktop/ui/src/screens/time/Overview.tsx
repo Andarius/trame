@@ -1,6 +1,7 @@
 // Insights → Time → Overview: where the time went, in five plain sub-tabs (after the Codex "Where did my time go?").
 import { useState } from "react";
 import { usePreference } from "../controls";
+import { useTrackSubView } from "../../app/view-usage";
 import { Bar, CanvasPlot, type CanvasShape, Cols, Dot, Empty, fmtDay, fmtDur, fmtH, fmtPct, Legend, Note, Panel, Question, Seg, Stack, TabBar, TONE, type ViewProps } from "./kit";
 import { HOUR, type StoryStat, type Totals } from "./model";
 import { type Ctx, hoursFormat, KeyRow, LinkButton, Method, Metric, plural, SeriesPlot, StoryDetail, StoryRows, type Tab, TABS, weekBucket } from "./overview-kit";
@@ -9,6 +10,7 @@ import { Explorer, Fragmentation, Rhythm } from "./overview-tabs";
 
 export function Overview(props: ViewProps) {
   const [tab, setTab] = usePreference<Tab>("trame:insightsTimeOverviewTab", "overview", (saved) => TABS.find((t) => t.value === saved)?.value ?? "overview");
+  useTrackSubView(`time:overview:${tab}`);
   const [open, setOpen] = useState<{ story: string; at: string } | null>(null);
   const story = open ? props.model.stories.find((s) => s.id === open.story) ?? null : null;
   const ctx: Ctx = {

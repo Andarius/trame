@@ -19,6 +19,10 @@ export function forkCommand({ agent, id, account, term }: Pick<TermSession, "age
   if (agent === "codex" && id !== term && UUID.test(id)) {
     return `codex fork ${id}${prompt ? ` -- ${shellWord(prompt)}` : ""}`;
   }
+  // pi forks a saved session into the folder it starts in
+  if (agent === "pi" && UUID.test(id)) {
+    return `pi --fork ${id}${prompt ? ` -- ${shellWord(prompt)}` : ""}`;
+  }
 }
 
 // agent CLI `command` starting on `prompt`: Gemini takes its first prompt as `-i`, the others as an argument

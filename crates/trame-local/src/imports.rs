@@ -625,14 +625,7 @@ pub(crate) fn transcript_path(db: &Db, source: &str, id: &str) -> Result<Option<
         return Ok(None);
     }
     if source == "claude" {
-        let name = format!("{id}.jsonl");
-        return Ok(claude_dirs(db)?.into_iter().find_map(|(dir, _)| {
-            fs::read_dir(dir)
-                .ok()?
-                .flatten()
-                .map(|project| project.path().join(&name))
-                .find(|path| path.is_file())
-        }));
+        return Ok(claude_copies(db, id)?.next());
     }
     if source == "agy" {
         let path = transcript_dir(db, "TRACKER_AGY_DIR", "agy-sessions")?
@@ -643,6 +636,75 @@ pub(crate) fn transcript_path(db: &Db, source: &str, id: &str) -> Result<Option<
     }
     Ok(None)
 }
+/// Every transcript of Claude session `id`: one conversation can be under several folders.
+fn claude_copies(db: &Db, id: &str) -> Result<impl Iterator<Item = PathBuf>> {
+    let name = format!("{id}.jsonl");
+    Ok(claude_dirs(db)?
+        .into_iter()
+        .filter_map(|(dir, _)| fs::read_dir(dir).ok())
+        .flat_map(Iterator::flatten)
+        .map(move |project| project.path().join(&name))
+        .filter(|path| path.is_file()))
+}
+
+/// Puts the transcript of a conversation from another machine where `source`'s CLI resumes it in `cwd`.
+/// An older copy of the same conversation is replaced, one that went its own way is refused; tells the
+/// new file's path when nothing was there before.
+pub(crate) fn place_transcript(
+    db: &Db,
+    source: &str,
+    id: &str,
+    name: &str,
+    cwd: &Path,
+    content: &[u8],
+) -> Result<Option<PathBuf>> {
+    let plain = !name.contains(['/', '\\']) && name.ends_with(&format!("{id}.jsonl"));
+    if !valid_uuid(id) || !plain {
+        anyhow::bail!("the package names no conversation");
+    }
+    let copies: Vec<PathBuf> = if source == "claude" {
+        claude_copies(db, id)?.collect()
+    } else {
+        transcript_path(db, source, id)?.into_iter().collect()
+    };
+    for copy in &copies {
+        if !content.starts_with(&fs::read(copy)?) {
+            anyhow::bail!("this conversation went on separately there: continue it there instead");
+        }
+    }
+    let old = copies.first();
+    let path = match (source, old) {
+        // on the account that already has it, else the default one
+        ("claude", _) => old
+            .and_then(|p| Some(p.parent()?.parent()?.to_owned()))
+            .or_else(|| Some(claude_dirs(db).ok()?.first()?.0.clone()))
+            .context("no Claude folder")?
+            .join(claude_folder(cwd))
+            .join(format!("{id}.jsonl")),
+        ("codex", Some(old)) => old.clone(),
+        ("codex", None) => transcript_dir(db, "TRACKER_CODEX_DIR", "codex-sessions")?
+            .join(chrono::Local::now().format("%Y/%m/%d").to_string())
+            .join(name),
+        _ => anyhow::bail!("this agent's conversations can't move"),
+    };
+    write_atomic(&path, content)?;
+    for copy in copies.iter().filter(|copy| **copy != path) {
+        fs::remove_file(copy)?;
+    }
+    Ok(copies.is_empty().then_some(path))
+}
+
+/// The folder Claude Code keeps `cwd`'s transcripts in: every character but letters and digits as `-`.
+fn claude_folder(cwd: &Path) -> String {
+    cwd.to_string_lossy()
+        .encode_utf16()
+        .map(|unit| match u8::try_from(unit) {
+            Ok(b) if b.is_ascii_alphanumeric() => char::from(b),
+            _ => '-',
+        })
+        .collect()
+}
+
 pub fn transcript_is_local(db: &Db, source: &str, id: &str) -> Result<bool> {
     Ok(transcript_path(db, source, id)?.is_some())
 }
@@ -977,6 +1039,100 @@ fn set_archived(db: &mut Db, body: &Value) -> Result<Value> {
         })?;
     }
     Ok(json!({ "ignored": archived }))
+}
+
+fn valid_source(source: &str) -> Option<&'static str> {
+    match source {
+        "claude" => Some("claude"),
+        "codex" => Some("codex"),
+        "agy" => Some("agy"),
+        "vibe" => Some("vibe"),
+        _ => None,
+    }
+}
+
+fn detect_source(db: &mut Db, id: &str) -> Result<Option<&'static str>> {
+    if let Some(row) = db
+        .query(
+            "select agent from sessions where (id=$1 or claude_id=$1) and not deleted and agent is not null order by last_touched desc limit 1",
+            &[json!(id)],
+        )?
+        .into_iter()
+        .next()
+        && let Some(src) = row["agent"].as_str().and_then(valid_source)
+    {
+        return Ok(Some(src));
+    }
+    for src in ["codex", "agy", "claude"] {
+        if transcript_path(db, src, id)?.is_some() {
+            return Ok(Some(src));
+        }
+    }
+    if let Ok(dir) = transcript_dir(db, "TRACKER_AGY_DIR", "agy-sessions")
+        && (dir
+            .join("annotations")
+            .join(format!("{id}.pbtxt"))
+            .is_file()
+            || dir.join("brain").join(id).is_dir())
+    {
+        return Ok(Some("agy"));
+    }
+    Ok(None)
+}
+
+/// Archives or restores an agent session, refusing while any linked card is still in a non-terminal status.
+pub fn archive_session(db: &mut Db, body: &Value) -> Result<(u16, Value)> {
+    let Some(id) = body["id"].as_str().filter(|s| valid_uuid(s)) else {
+        return Ok((400, json!({"error": "invalid session id"})));
+    };
+    let restore = trame_core::truthy(&body["restore"]);
+    let force = trame_core::truthy(&body["force"]);
+    let source = if let Some(raw) = body["source"].as_str().filter(|s| !s.is_empty()) {
+        let Some(src) = valid_source(raw) else {
+            return Ok((
+                400,
+                json!({"error": format!("unknown source {raw}; expected claude, codex, agy or vibe")}),
+            ));
+        };
+        src
+    } else {
+        let detected = if let Some(src) = body["detected_source"].as_str().and_then(valid_source) {
+            Some(src)
+        } else {
+            detect_source(db, id)?
+        };
+        let Some(src) = detected else {
+            return Ok((
+                400,
+                json!({"error": format!("could not determine agent source for session {id}; pass --source claude|codex|agy|vibe")}),
+            ));
+        };
+        src
+    };
+    if !restore && !force {
+        let open = db.query(
+            "select id, title, status from sessions
+              where (claude_id=$1 or id=$1)
+                and not deleted
+                and status not in (select key from statuses where terminal and not deleted)
+              order by last_touched desc",
+            &[json!(id)],
+        )?;
+        if !open.is_empty() {
+            return Ok((
+                409,
+                json!({"error": "linked card is not done", "open_cards": open}),
+            ));
+        }
+    }
+    set_archived(
+        db,
+        &json!({"claudeId": id, "source": source, "ignored": !restore}),
+    )?;
+    Ok((
+        200,
+        json!({"id": id, "source": source, "archived": !restore}),
+    ))
 }
 fn import(db: &mut Db, body: &Value) -> Result<Value> {
     let items = body["items"].as_array().cloned().unwrap_or_default();
