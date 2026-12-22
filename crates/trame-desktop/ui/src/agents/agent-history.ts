@@ -41,8 +41,76 @@ const KINDS: Record<string, Kind> = {
 };
 export const toolKind = (name: string): Kind => KINDS[name] ?? "other";
 
+// Compare the recorded input, never a shortened display label or an agent's prose.
+function commandKey(tool: Tool) {
+  const command = tool.input.command ?? tool.input.cmd;
+  if (typeof command === "string" ? !command.trim() : !Array.isArray(command) || !command.length) return null;
+  const args = Object.keys(tool.input).filter(k => k !== "description").sort().map(k => [k, tool.input[k]]);
+  return JSON.stringify([tool.name, args]);
+}
+
+export function turnActivity(work: Keyed[], results: Map<string, Result>) {
+  const tools: Tool[] = [], commands: Tool[] = [], edits: Tool[] = [];
+  const errors = new Set<string>();
+  const failedCommands = new Map<string, string[]>();
+  const positions = new Map<string, number>();
+  for (const { key, item } of work) if (item.kind === "result") positions.set(item.toolId, key);
+  let missing = 0, recovered = 0;
+  for (const { key, item } of work) {
+    if (item.kind !== "tool") continue;
+    tools.push(item);
+    const result = results.get(item.id);
+    if (!result) missing++;
+    else if (result.error) errors.add(item.id);
+    const kind = toolKind(item.name);
+    if (kind === "edit" || (kind === "run" && toolDiffs(item))) edits.push(item);
+    if (kind !== "run") continue;
+    commands.push(item);
+    if (!result) continue;
+    const command = commandKey(item);
+    if (!command) continue;
+    const failed = failedCommands.get(command) ?? [];
+    if (result.error) {
+      failed.push(item.id);
+      failedCommands.set(command, failed);
+    } else if (failed.length) {
+      // Parallel calls aren't retries. A failure must have arrived before the new call.
+      const previous = failed.filter(id => (positions.get(id) ?? Infinity) < key);
+      for (const id of previous) errors.delete(id);
+      if (previous.length) recovered++;
+      failedCommands.set(command, failed.filter(id => errors.has(id)));
+    }
+  }
+  return { tools, commands, edits, failed: errors.size, missing, recovered };
+}
+
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 const base = (p: string) => p.split("/").pop() ?? p;
+
+// Only link literal inline code to unambiguous calls in the same turn.
+export function turnReferences({ commands, edits }: ReturnType<typeof turnActivity>) {
+  type Match = { kind: "commands" | "edits"; source: string; calls: Tool[] };
+  const refs = new Map<string, Match | null>();
+  const add = (label: string, kind: Match["kind"], source: string, call: Tool) => {
+    if (!label) return;
+    const ref = refs.get(label);
+    if (ref === undefined) refs.set(label, { kind, source, calls: [call] });
+    else if (!ref || ref.kind !== kind || ref.source !== source) refs.set(label, null);
+    else if (ref.calls.at(-1) !== call) ref.calls.push(call);
+  };
+  for (const call of commands) {
+    const cmd = str(call.input.command ?? call.input.cmd);
+    const key = commandKey(call);
+    if (cmd && key) add(cmd, "commands", key, call);
+  }
+  for (const call of edits) {
+    for (const { file } of toolDiffs(call) ?? []) {
+      add(file, "edits", file, call);
+      if (base(file) !== file) add(base(file), "edits", file, call);
+    }
+  }
+  return refs;
+}
 
 // the argument Claude Code prints after the tool name: `Bash(cargo test)`, `Edit(pty.rs)`
 export const toolArg = ({ input }: Tool) => {

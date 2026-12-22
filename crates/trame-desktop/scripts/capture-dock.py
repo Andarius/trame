@@ -148,7 +148,6 @@ def run(app, log: Path, args: argparse.Namespace) -> None:
         driver.click("agents-toggle")
         wait_for(app, "the fake agents' rows", lambda: all(f"term-agent-{t}" in driver.rects() for t in terms) or None)
         time.sleep(4)  # the folded agents have no row to wait for
-        # each click regroups the list: let it settle before reading the next row
         for term in terms:
             time.sleep(0.8)
             driver.click(f"term-agent-{term}")
@@ -156,6 +155,19 @@ def run(app, log: Path, args: argparse.Namespace) -> None:
         driver.click(f"term-agent-{terms[0]}")
         time.sleep(2.5)
         shots: dict[str, Image.Image] = {"agents": settled_image(app, bounds)}
+        # A focused terminal must surrender text input to the agent picker.
+        driver.key("k", "Control_L", "Shift_L", settle=0.3)
+        driver.center("agents-query")
+        for letter in "drain":
+            driver.key(letter)
+        driver.wait(
+            lambda: {key for key in driver.rects() if key.startswith("agent-result-")} == {f"agent-result-{terms[2]}"},
+            "search by pending permission from a focused terminal",
+        )
+        driver.key("Escape")
+        driver.click("agents-inbox")
+        driver.center(f"agent-result-{terms[2]}")
+        driver.click("agents-all")
         driver.click("term-tool-followups")
         time.sleep(0.6)
         shots["followups"] = settled_image(app, bounds)
@@ -169,7 +181,7 @@ def run(app, log: Path, args: argparse.Namespace) -> None:
         shots["hover"] = settled_image(app, bounds)
         driver.move(700, 450)
         time.sleep(0.4)
-        # the folded agents were never revealed, so the dock has not loaded their shells: a reload restores them all
+        # Reload with the older agents still folded.
         driver.key("r", "Control_L")
         time.sleep(8)
         driver.move(700, 450)

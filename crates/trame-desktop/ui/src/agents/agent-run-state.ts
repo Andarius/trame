@@ -24,6 +24,7 @@ export type Interaction = {
   decisions?: PermissionDecision[];
   decisionLabels?: Partial<Record<PermissionDecision, string>>;
 };
+export const REQUEST_LABEL = { permission: "Permission requested", question: "Question to answer", plan: "Plan to review" };
 type RunCapabilities = { modes: boolean; effortRestarts?: boolean; resume?: boolean | null; resumeInTerminal?: boolean };
 export type RunState = {
   status: RunStatus;
@@ -60,6 +61,8 @@ export type RunSummary = {
   epoch: string;
   status: RunStatus;
   sessionId: string;
+  model?: string | null;
+  waiting?: { kind: Interaction["kind"]; since: number } | null;
   provider?: Provider;
   bot?: string | null; // the bot that started it
   account?: string | null; // the config dir of its Claude account, when not the default

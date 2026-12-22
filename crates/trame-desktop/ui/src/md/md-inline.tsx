@@ -2,20 +2,22 @@
 // SPDX-License-Identifier: MIT
 
 // Adapted from Trame app/web/src/md/md-inline.tsx (licenses/trame-MIT.txt).
-import { useMemo, type ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { isMetadataMark } from "../plugins";
 import { openInBrowser, openPath } from "../api";
 import { PrChip, SentryChip } from "./chips";
 import { PR_HREF, SENTRY_ISSUE, parseInline, type InlineToken } from "./inline-tokens";
 
 export type LinkHandler = (href: string) => void;
+type CodeRenderer = (text: string) => ReactNode;
+export const InlineCode = createContext<CodeRenderer | null>(null);
 type Align = "left" | "center" | "right";
 // size is the surrounding text size in px: pills, marks and code scale with it as the web's em units do.
 // after flows right behind the last word, wrapping with the text.
 type Props = { text: string; className?: string; onLink?: LinkHandler; align?: Align; done?: boolean; linkLabels?: boolean; size?: number; after?: ReactNode };
 type Widget = Extract<InlineToken, { kind: "link" | "image" | "pill" | "mark" }>;
 type Fragment = { text: string; style: string };
-type InlinePiece = { word: Fragment[] } | { widget: Widget; style: string };
+type InlinePiece = { word: Fragment[] } | { widget: Widget; style: string } | { code: ReactNode };
 const atomic = "max-w-full shrink-0 whitespace-pre";
 
 const markLabels: Record<string, string> = { created_at: "added", completed_at: "done", updated_at: "edited" };
@@ -120,7 +122,7 @@ function InlineWidget({ token, style, onLink, done, linkLabels, size }: {
   );
 }
 
-function wordGroups(tokens: InlineToken[], size: number): InlinePiece[] {
+function wordGroups(tokens: InlineToken[], size: number, renderCode: CodeRenderer | null): InlinePiece[] {
   const pieces: InlinePiece[] = [];
   let word: Fragment[] = [];
   const flush = () => {
@@ -147,9 +149,14 @@ function wordGroups(tokens: InlineToken[], size: number): InlinePiece[] {
         case "issue":
           addText(token.text, `${style} font-mono ${em(size, 0.92)} text-copper`);
           break;
-        case "code":
-          addText(token.text, `${style} rounded bg-panel px-1 font-mono ${em(size, 0.92)} text-ink`);
+        case "code": {
+          const code = renderCode?.(token.text);
+          if (code) {
+            flush();
+            pieces.push({ code });
+          } else addText(token.text, `${style} rounded bg-panel px-1 font-mono ${em(size, 0.92)} text-ink`);
           break;
+        }
         case "text":
           for (const chunk of token.text.match(/\S+|\s+/g) ?? []) {
             if (!chunk.trim()) {
@@ -173,12 +180,15 @@ function InlineText({ text, className = "", onLink = openMarkdownLink, align = "
   const tokens = useMemo(() => parseInline(text), [text]);
   const first = tokens[0];
   const plain = !after && tokens.length === 1 && first.kind === "text" ? first.text : undefined;
-  const pieces = useMemo(() => plain === undefined ? wordGroups(tokens, size) : [], [plain, tokens, size]);
+  const renderCode = useContext(InlineCode);
+  const pieces = useMemo(() => plain === undefined ? wordGroups(tokens, size, linkLabels ? null : renderCode) : [], [plain, tokens, size, linkLabels, renderCode]);
   if (!tokens.length && !after) return null;
   if (plain !== undefined) return <span className={`min-w-0 ${className}`} style={{ textAlign: align }}>{plain}</span>;
   return (
     <div className={`flex min-w-0 flex-row flex-wrap items-baseline ${justify[align]} ${className}`}>
-      {pieces.map((piece, index) => "widget" in piece ? (
+      {pieces.map((piece, index) => "code" in piece ? (
+        <span key={index} className="flex max-w-full shrink-0 flex-row items-baseline">{piece.code}</span>
+      ) : "widget" in piece ? (
         <InlineWidget key={index} token={piece.widget} style={piece.style} onLink={onLink} done={done} linkLabels={linkLabels} size={size} />
       ) : piece.word.length === 1 ? (
         <span key={index} className={`${atomic} ${piece.word[0].style}`}>{piece.word[0].text}</span>

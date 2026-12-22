@@ -107,7 +107,7 @@ export function TermGroupPopout({ project, board, presence, onLink, card }: { pr
             <DockIcon size={12} />
           </IconButton>
         </div>
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-3">
+        <div className="flex min-h-0 flex-1 flex-col px-3 py-3">
           <TermCards
             board={board}
             presence={presence}

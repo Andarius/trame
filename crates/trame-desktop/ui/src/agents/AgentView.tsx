@@ -18,6 +18,7 @@ import {
   modesFor,
   type Provider,
   PROVIDER_NAME,
+  REQUEST_LABEL,
   type Reply,
   restartRun,
   startRun,
@@ -38,7 +39,7 @@ import { MoveBanner, MoveDialog } from "./MoveRun";
 const STATUS: Record<RunStatus, { label: string; tone: string }> = {
   starting: { label: "starting", tone: "text-ink-faint" },
   ready: { label: "ready", tone: "text-live" },
-  busy: { label: "working", tone: "text-wait" },
+  busy: { label: "working", tone: "text-live" },
   interrupting: { label: "stopping the turn", tone: "text-wait" },
   stopped: { label: "stopped", tone: "text-ink-faint" },
   failed: { label: "failed", tone: "text-blocked" },
@@ -46,7 +47,7 @@ const STATUS: Record<RunStatus, { label: string; tone: string }> = {
 const btn = "rounded-md border border-line px-2.5 py-1 text-[12px] text-ink-soft hover:text-ink disabled:opacity-50";
 const BOTTOM = 1e9;
 
-// A run Trame owns: its conversation as Claude Code prints it, the decisions it waits on, and a composer.
+// The conversation, pending requests and composer for a supervised run.
 // Memoized: the app keeps visited runs mounted behind the dock, so its own renders must not reach them.
 export const AgentView = memo(function AgentView(
   { runId, active = true, onClosed, onTerminal, onOpenRun }: {
@@ -86,6 +87,7 @@ export const AgentView = memo(function AgentView(
   }, [items, state?.interactions]);
   const results = useMemo(() => resultsOf(items), [items]);
   const scroller = useRef<HostRef>(null);
+  const request = useRef<HostRef>(null);
   const turnRefs = useRef<TurnRefs>(new Map());
   const pin = useRef<Pin>({ pinned: true, height: 0 });
   useLayoutEffect(() => {
@@ -137,6 +139,7 @@ export const AgentView = memo(function AgentView(
   const asking = state.interactions.some((x) => x.kind === "question");
   const busy = state.status === "busy" || state.status === "interrupting";
   const ended = state.status === "stopped" || state.status === "failed";
+  const pending = ended || state.status === "interrupting" ? undefined : state.interactions[0];
   const folder = state.cwd.split("/").pop() || state.cwd;
   const provider = state.provider ?? "claude";
   const who = PROVIDER_NAME[provider];
@@ -174,6 +177,7 @@ export const AgentView = memo(function AgentView(
       folder={folder}
       writer={writer}
       connected={run.connected}
+      onReview={pending ? () => request.current?.scrollIntoView() : undefined}
       send={send}
       actions={remote ? remoteActions : [
         ...resumable,
@@ -258,6 +262,7 @@ export const AgentView = memo(function AgentView(
               {turns.map((t, i) => (
                 <TurnView
                   key={t.key}
+                  provider={provider}
                   turn={t}
                   results={results}
                   refs={turnRefs.current}
@@ -274,7 +279,9 @@ export const AgentView = memo(function AgentView(
                 </div>
               )}
               {state.interactions.map((x) => (
-                <InteractionCard key={x.requestId} x={x} who={who} provider={provider} disabled={!writer} send={send} />
+                <div key={x.requestId} ref={x === pending ? request : undefined} className="flex shrink-0 flex-col">
+                  <InteractionCard x={x} who={who} provider={provider} disabled={!writer} send={send} />
+                </div>
               ))}
             </div>
           </div>
@@ -287,6 +294,7 @@ export const AgentView = memo(function AgentView(
             stopped={ended}
             canResume={canResume}
             busy={busy}
+            pending={pending?.kind}
             active={active}
             onSend={prompt}
             onInterrupt={interrupt}
@@ -315,7 +323,7 @@ const PAD = 8;
 
 // The textarea keeps its own state so streaming renders never touch what is being typed.
 const Composer = memo(function Composer(
-  { bar, who, commands, ready, active, stopped, canResume, busy, onSend, onInterrupt, onCycleMode, watching, asking }: {
+  { bar, who, commands, ready, active, stopped, canResume, busy, pending, onSend, onInterrupt, onCycleMode, watching, asking }: {
     asking: boolean;
     bar: ReactNode;
     // a run whose machine lets this one only watch: its status line, nothing to type or stop
@@ -328,6 +336,7 @@ const Composer = memo(function Composer(
     ready: boolean;
     active: boolean;
     busy: boolean;
+    pending?: Interaction["kind"];
     onSend: (text: string) => Promise<Reply>;
     onInterrupt: () => void;
   },
@@ -390,6 +399,8 @@ const Composer = memo(function Composer(
           style={{ height: rows * LINE + PAD }}
           placeholder={stopped
             ? canResume ? `Stopped · write to resume ${who}` : `${who} has stopped`
+            : pending
+            ? REQUEST_LABEL[pending]
             : ready
             ? `Message ${who}…`
             : busy
@@ -529,11 +540,12 @@ type Action = { key: string; label: string; hint: string; run: () => void };
 type MenuName = "mode" | "model" | "effort" | "more";
 
 function RunBar(
-  { state, folder, writer, connected, send, actions }: {
+  { state, folder, writer, connected, onReview, send, actions }: {
     state: RunState;
     folder: string;
     writer: boolean;
     connected: boolean;
+    onReview?: () => void;
     send: Send;
     actions: Action[];
   },
@@ -617,7 +629,10 @@ function RunBar(
         <AccountDot dir={state.account}><AgentIcon a={{ harness: state.provider ?? "claude", icon: null }} /></AccountDot>
         <AccountTag dir={state.account} />
         <span className="truncate text-ink-soft">{folder}</span>
-        {state.status !== "ready" && <span className={`shrink-0 ${status.tone}`}>· {status.label}</span>}
+        {onReview ? (
+          <button type="button" id="agent-review" title="Jump to the pending request" onClick={onReview}
+            className="shrink-0 rounded bg-wait/[0.12] px-1.5 py-0.5 text-wait hover:bg-wait/20">↓ Needs you</button>
+        ) : state.status !== "ready" && <span className={`shrink-0 ${status.tone}`}>· {status.label}</span>}
         {(state.queued ?? 0) > 0 && <span className="shrink-0 text-wait" title="messages waiting for an idle moment">· {state.queued} queued</span>}
         {state.relay && (
           <span className={`shrink-0 ${state.relayError ? "text-blocked" : "text-ink-faint"}`} title={state.relayError ?? "listening on the agent relay"}>

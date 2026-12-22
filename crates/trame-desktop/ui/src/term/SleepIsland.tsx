@@ -6,7 +6,7 @@ import { agentName } from "../agents/presence";
 import { CloseIcon, MoonIcon, PlayIcon } from "../ui/icons";
 import { AgentIcon } from "./controls";
 import { closeTerminal, repoName, resumeTerminal, useTermDock, useTermSessions } from "./term-api";
-import { shortModel } from "./TermCards";
+import { shortModel } from "./agent-inbox";
 
 // "just now", "12m", "6h", "2d"
 const ago = (since: number, now: number) => {
