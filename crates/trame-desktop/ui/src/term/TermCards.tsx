@@ -18,7 +18,7 @@ import { type AgentPresence, type Live } from "../agents/presence";
 import { GroupMenu } from "./GroupMenu";
 import { Elapsed } from "../app/WorkingNow";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
-import { AgentViewIcon, ArchiveIcon, CloseIcon, DeviceIcon, FolderIcon, ForkIcon, HandoffIcon, LinkIcon, MoonIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TerminalIcon } from "../ui/icons";
+import { AgentViewIcon, ArchiveIcon, CloseIcon, DetachIcon, DeviceIcon, FolderIcon, ForkIcon, HandoffIcon, LinkIcon, MoonIcon, NestIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TerminalIcon } from "../ui/icons";
 import { fmtMem } from "../ui/ui";
 import Icon from "../components/lucide";
 import { AgentIcon, appConfirm, EntityIcon, MenuRow, Popover, PresenceDot, SECTION_LABEL } from "./controls";
@@ -189,9 +189,16 @@ export function TermCards(
   const fleet = useFleet();
   // each agent's /fork jobs, /advices runs and subagents (polled with the Runs tool window)
   const runs = runsBySession(usePolledRuns(shellSessions.filter((x) => x.agent === "claude").map((x) => x.id)), shellSessions);
-  // a fork attached in a shell is listed under the agent it was forked from, when that one runs in a shell too
-  const forkShells = new Set([...runs].flatMap(([parent, r]) =>
-    shellSessions.some((s) => s.id === parent) ? r.forks.flatMap((f) => (f.term ? [f.term] : [])) : []));
+  // by shell, the forks attached in one whose agent runs in a shell too: under that agent, unless detached (kept by job)
+  const [detached, setDetached] = useLocalStorage("trame:termDetachedForks", new Set<string>(), SET_CODEC);
+  const forkShells = new Map(shellSessions.flatMap((parent) =>
+    (runs.get(parent.id)?.forks ?? []).flatMap((f) => (f.term ? [[f.term, { f, parent }] as const] : []))));
+  const topLevel = (f: ForkRun) => !!f.term && detached.has(f.job);
+  const setTopLevel = (f: ForkRun, on: boolean) => {
+    const known = new Set([...runs.values()].flatMap((r) => r.forks.map((x) => x.job)));
+    const next = new Set([...detached].filter((job) => known.has(job) && job !== f.job));
+    setDetached(on ? next.add(f.job) : next);
+  };
   // the hooks report model, step and question per card: an agent gets its shell's card's
   const liveOf = (x: TermSession) => {
     const c = terms[x.term]?.card;
@@ -202,7 +209,12 @@ export function TermCards(
   const followUps = (x: TermSession) => followUpsOf(x, started, terms, termSessions, isWaiting);
   // agents in their project's own window are listed there, not here
   const inWindow = (x: TermSession) => !!out[x.term]?.group;
-  const listed = (x: TermSession) => !forkShells.has(x.term) && (popout ? popout.only(x) : !inWindow(x));
+  // a nested row has no rows under it: a fork of a nested fork is listed on its own
+  const nested = (x: TermSession): boolean => {
+    const fork = forkShells.get(x.term);
+    return !!fork && !topLevel(fork.f) && !nested(fork.parent);
+  };
+  const listed = (x: TermSession) => !nested(x) && (popout ? popout.only(x) : !inWindow(x));
   // agents waiting on you stay in their project, first in it, and are counted in the header
   const asking = termSessions.filter((x) => listed(x) && isWaiting(x));
   // idle agents whose follow-ups have waited over a day: last in their section, the AGENTS header's menu suspends them
@@ -537,6 +549,7 @@ export function TermCards(
     const l = liveOf(x);
     const fu = followUps(x);
     const fork = forkCommand(x);
+    const from = forkShells.get(x.term);
     const waiting = isWaiting(x);
     const working = !waiting && (l?.state === "working" || x.busy);
     return (
@@ -593,6 +606,7 @@ export function TermCards(
                   }));
                 }
                 : undefined}
+              nest={from && topLevel(from.f) ? { under: sessionLabel(from.parent), run: () => setTopLevel(from.f, false) } : undefined}
               onHandoff={["writing", "starting"].includes(handoffs[x.term]?.state ?? "") ? undefined : () => (setMenu(key), setHandoffFor(key))}
               onAgentView={!popout && x.agent === "claude" && !x.job
                 ? () => terminalToRun(x.term).then((r) => onSelectAgent(r.id), (e: Error) => setLaunchError(e.message))
@@ -614,7 +628,8 @@ export function TermCards(
           <>
             <span className="flex w-full flex-row items-center gap-2" title={`${x.agent} · ${x.id}`}>
               {dot(waiting, working, !waiting && !working && x.done, openCount(fu))}
-              <span className="min-w-0 flex-1 truncate">{sessionLabel(x)}</span>
+              <span className="min-w-0 flex-1 truncate">{from?.f.intent || sessionLabel(x)}</span>
+              {from && <span className="shrink-0 text-[10.5px] text-ink-faint" title={`forked from ${sessionLabel(from.parent)}`}>fork</span>}
               {handoffFrom[x.term] && (
                 <span className="flex shrink-0 flex-row items-center gap-0.5 text-[10.5px] text-ink-faint" title={`handed off from ${handoffFrom[x.term].label}`}>
                   from <AgentIcon a={{ harness: handoffFrom[x.term].agent, icon: null }} size={11} />
@@ -628,7 +643,7 @@ export function TermCards(
         ))}
         {onSelectRelay && <RelayPeers graph={relay} links={links} term={x.term} session={x.id} onOpen={onSelectRelay} />}
         {handoffs[x.term] && handoffRow(x, handoffs[x.term], waiting)}
-        {(runs.get(x.id)?.forks ?? []).map((f) => forkRow(f, x))}
+        {(runs.get(x.id)?.forks ?? []).filter((f) => !topLevel(f)).map((f) => forkRow(f, x))}
         {ownWorkers(x, runs.get(x.id)?.advices).map((w) => workerRow(w, x))}
         {(runs.get(x.id)?.subs ?? []).map((a) => subRow(a, x))}
         {(runs.get(x.id)?.advices ?? []).map((a) => adviceRow(a, x))}
@@ -758,6 +773,10 @@ export function TermCards(
     };
     const items: ActionItem[] = [
       { id: "open", label: f.term ? "Show" : "Open in a terminal", icon: <TerminalIcon />, combo: { key: "enter", label: "↵" }, run: () => void open(), group: 0 },
+      {
+        id: "detach", label: "Detach to top level", icon: <DetachIcon />, combo: { key: "d", label: "D" }, run: () => (setTopLevel(f, true), void open()), group: 0,
+        title: "list it as an agent of its own, open in a tab",
+      },
       {
         id: "archive", label: "Close & archive", icon: <ArchiveIcon />, combo: { key: "a", shift: true, label: "⇧A" }, run: () => void endFork(f, true),
         tone: "danger", group: 1, title: "stop the fork and archive its conversation (leaves Recent; still in All sessions)",
@@ -1537,7 +1556,7 @@ const STATE_LABEL: Record<MenuState, string> = { idle: "Idle", working: "Working
 const STATE_DOT: Record<MenuState, string> = { idle: "bg-ink-faint", working: "bg-live", waiting: "bg-wait", suspended: "border border-dashed border-ink-faint", asleep: "border border-dashed border-ink-faint" };
 
 // an agent row's right-click menu: its state and memory, then workspace, conversation and process actions
-export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, onHandoff, onAgentView, onStop, onSuspend, onResume, onRestart, onRestartWith, onArchive, onClose, keys }: {
+export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, nest, onHandoff, onAgentView, onStop, onSuspend, onResume, onRestart, onRestartWith, onArchive, onClose, keys }: {
   x: Pick<TermSession, "rss">;
   state: MenuState;
   since: string | null;
@@ -1546,6 +1565,7 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
   onPin: (kind: "top" | "section") => void;
   onLink: () => void;
   onFork?: () => void;
+  nest?: { under: string; run: () => void }; // a detached fork: back under the agent it was forked from
   onHandoff?: () => void; // pick the agent that takes this work over
   onAgentView?: () => void;
   onStop: () => void;
@@ -1567,6 +1587,9 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
     { id: "link", label: "Link to card…", icon: <LinkIcon />, combo: { key: "l", label: "L" }, run: onLink, group: 0 },
     ...(onFork
       ? [{ id: "fork", label: "Fork", icon: <ForkIcon />, combo: { key: "f", shift: true, label: "⇧F" }, run: onFork, group: 1, title: "a new agent in a new shell that starts from this conversation" }]
+      : []),
+    ...(nest
+      ? [{ id: "nest", label: "Move back under its agent", icon: <NestIcon />, combo: { key: "d", label: "D" }, run: nest.run, group: 1, title: `list this fork under "${nest.under}" again` }]
       : []),
     ...(onHandoff && !asleep
       ? [{
