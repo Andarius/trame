@@ -35,10 +35,13 @@ cd "$(dirname "$0")/.."
 [[ "$(ssh "$HOST" 'uname -sm')" == "Linux x86_64" ]] || { echo "$HOST: only Linux x86_64 is supported" >&2; exit 1; }
 PG=.scratch/package/pg
 [ -x "$PG/usr/lib/postgresql/18/bin/postgres" ] || scripts/rust-package.sh prepare
-cargo build --release --locked -p trame-local --bin trame-local -p trame-sandbox-relay
+cargo build --release --locked -p trame-local --bin trame-local -p trame-sandbox-relay --bin trame-sandbox-relay
 
 ssh "$HOST" "mkdir -p ~/$DIR/bin ~/$DATA/certs && chmod 700 ~/$DATA"
 rsync -a --delete "$PG/" "$HOST:$DIR/pg/"
+# creating the database takes libpq, which this copy of PostgreSQL leaves to the system
+ssh "$HOST" "test -d ~/$DATA/postgres || ! ldd ~/$DIR/pg/usr/lib/postgresql/18/bin/initdb | grep 'not found'" ||
+  { echo "$HOST lacks a library PostgreSQL needs; for libpq.so.5: sudo apt install libpq5" >&2; exit 1; }
 for bin in trame-local trame-sandbox-relay; do
   scp -q "target/release/$bin" "$HOST:$DIR/bin/$bin.new"
   ssh "$HOST" "! ldd ~/$DIR/bin/$bin.new | grep -q 'not found'" ||
