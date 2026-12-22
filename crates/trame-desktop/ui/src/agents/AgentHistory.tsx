@@ -480,11 +480,27 @@ export function resultsOf(items: Keyed[]) {
   return out;
 }
 
+export function HistoryChanges({ items, more }: { items: Keyed[]; more: boolean }) {
+  const changes = useMemo(() => fileChanges(items), [items]);
+  if (!changes.length) return null;
+  return (
+    <div className="flex shrink-0 flex-col gap-1.5">
+      <div className={SECTION_LABEL}>CHANGES{more ? " · LOADED" : ""}</div>
+      {changes.map((c) => (
+        <div key={c.file} className="flex flex-row gap-2 font-mono text-[11px]" title={c.file}>
+          <span className="min-w-0 flex-1 truncate text-ink-soft">{c.file.split("/").pop()}</span>
+          <span className="text-active">+{c.add}</span>
+          {c.del > 0 && <span className="text-blocked">−{c.del}</span>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 // the right rail: the caller's own section, files changed and a prompt index to jump between turns
 export function HistoryRail(
   { side, items, turns, more, onJump }: { side?: ReactNode; items: Keyed[]; turns: Turn[]; more: boolean; onJump: (key: number) => void },
 ) {
-  const changes = useMemo(() => fileChanges(items), [items]);
   const prompts = turns.filter((t) => t.prompt);
   // hidden to a thin strip, for more room; remembered across views
   const [shown, setShown] = useLocalStorage("trame:termHistoryRail", true, BOOL_CODEC);
@@ -504,18 +520,7 @@ export function HistoryRail(
     <div id="history-rail" className="relative flex w-60 shrink-0 flex-col gap-5 overflow-y-auto border-l border-line px-4 py-4 text-[12px]">
       <div className="absolute right-2 top-2.5">{toggle}</div>
       {side}
-      {changes.length > 0 && (
-        <div className="flex shrink-0 flex-col gap-1.5">
-          <div className={SECTION_LABEL}>CHANGES{more ? " · LOADED" : ""}</div>
-          {changes.map((c) => (
-            <div key={c.file} className="flex flex-row gap-2 font-mono text-[11px]" title={c.file}>
-              <span className="min-w-0 flex-1 truncate text-ink-soft">{c.file.split("/").pop()}</span>
-              <span className="text-active">+{c.add}</span>
-              {c.del > 0 && <span className="text-blocked">−{c.del}</span>}
-            </div>
-          ))}
-        </div>
-      )}
+      <HistoryChanges items={items} more={more} />
       <div className="flex shrink-0 flex-col gap-0.5">
         <div className={`${SECTION_LABEL} mb-1`}>PROMPTS</div>
         {more && <span className="px-1.5 text-ink-faint">earlier ones above ↑</span>}

@@ -11,6 +11,7 @@ import { useRefreshAt } from "../app/clock";
 import { RecentList } from "../agents/RecentList";
 import { archiveSession } from "../agents/scan";
 import { deleteRun, runToTerminal, terminalToRun, useAgentRuns } from "../agents/agent-run";
+import { RUN, runSession } from "../agents/agent-sidebar";
 import type { RunSummary } from "../agents/agent-run-state";
 import { AccountDot } from "../agents/claude-accounts";
 import { type AgentPresence, type Live } from "../agents/presence";
@@ -1383,21 +1384,7 @@ export function TermCards(
 }
 
 // an agent view run as a shell of the list: its folder, project and repo come from its cwd
-const RUN = "run:";
 const isRun = (term: string) => term.startsWith(RUN);
-const runSession = (r: RunSummary): TermSession => ({
-  term: `${RUN}${r.id}`,
-  agent: r.provider ?? "claude",
-  id: r.sessionId || r.id,
-  name: r.cwd.split("/").pop() || r.cwd,
-  named: false,
-  busy: r.status === "busy" || r.status === "interrupting" || r.status === "starting",
-  waiting: r.status === "failed" ? "failed" : null,
-  started_at: null,
-  updated_at: null,
-  done: false,
-  account: r.account ?? undefined,
-});
 const runInfo = (r: RunSummary): TermInfo => ({ id: `${RUN}${r.id}`, title: r.cwd.split("/").pop() || r.cwd, cwd: r.cwd, card: null, project: null, exited: false });
 
 const FLEET_POLL_MS = 5_000;

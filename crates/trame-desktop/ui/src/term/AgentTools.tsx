@@ -4,8 +4,10 @@
 // Adapted from Trame app/web/src/term/AgentTools.tsx and the tool stripe of app/web/src/app/App.tsx (licenses/trame-MIT.txt).
 
 import { type ReactNode, useEffect, useState } from "react";
+import { cardTasks, extraPrLinks, linkedPr, type RunSidebar, type ToolPr } from "../agents/agent-sidebar";
+import { getPrInfo } from "../md/chips";
 import type { AgentPresence } from "../agents/presence";
-import { type BoardData, type BranchPr, branchPr, openInBrowser, type PrCheck, type Session, sessionPrs } from "../api";
+import { type BoardData, type BranchPr, branchPr, getPage, openInBrowser, type PrCheck, type Session, sessionPrs } from "../api";
 import Icon from "../components/lucide";
 import { keysOf, showCombo } from "../app/keymap";
 import { createPortal } from "../reconciler";
@@ -18,6 +20,7 @@ import { liveRuns, runsBySession, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, startFollowUp, useFollowStarted } from "./follow-ups";
 import { FollowBar } from "./FollowBar";
 import { BOOL_CODEC, enumCodec, useLocalStorage } from "./preferences";
+import { UUID } from "./trame-links";
 import { forkCommand } from "./shell-quote";
 import { liveCwd, revealTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
 import { ADVISOR_HARNESS, ForkState } from "./TermCards";
@@ -30,9 +33,34 @@ export type Tool = typeof TOOLS[number];
 export type ToolButton = { id: Tool; label: string; icon: ReactNode; badge?: number; tone?: string; dot?: string };
 const TOOL_CODEC = enumCodec(["", ...TOOLS] as const);
 
+type ToolSession = TermSession & { card?: Session | null; conversation?: RunSidebar["conversation"] };
+
+function claudeSession(x: ToolSession | null) {
+  return x?.agent === "claude" && x.id !== x.conversation?.runId && UUID.test(x.id) ? x.id : null;
+}
+
+function useCardTasks(page: string | null, busy?: boolean) {
+  const [tasks, setTasks] = useState<{ page: string; value: ReturnType<typeof cardTasks> }>();
+  useEffect(() => {
+    if (!page) return;
+    let gone = false;
+    const load = () => void getPage(page).then(({ content }) => {
+      if (!gone) setTasks({ page, value: cardTasks(content) });
+    }).catch(() => {});
+    load();
+    const timer = setInterval(load, 60_000);
+    return () => {
+      gone = true;
+      clearInterval(timer);
+    };
+  }, [page, busy]);
+  return tasks?.page === page ? tasks.value : undefined;
+}
+
 // the stripe's state for the agent (`term`) or card shown: its buttons, the window open, whether it docks;
 // a card drawer open elsewhere (`drawer`) takes the card details' place
-export function useTermTools({ board, presence, term, card, visible, drawer = false }: {
+export function useTermTools({ board, presence, term, card, visible, drawer = false, run }: {
+  run?: RunSidebar | null;
   board: BoardData | null;
   presence: AgentPresence;
   term: string | null;
@@ -43,15 +71,24 @@ export function useTermTools({ board, presence, term, card, visible, drawer = fa
   const { terms } = useTermDock();
   const sessions = useTermSessions(visible);
   const started = useFollowStarted();
-  const [tool, setTool] = useLocalStorage<Tool | "">("trame:termTool", "card", TOOL_CODEC);
-  // beside the terminal when pinned, else slid over it (the terminal keeps its size) until a click in it
-  const [pinned, setPinned] = useLocalStorage("trame:termToolPinned", false, BOOL_CODEC);
-  const agent = term ? sessions.find((x) => x.term === term) ?? null : null;
-  const toolCard = card ??
-    (agent ? board?.sessions.find((s) => s.id === terms[agent.term]?.card || s.claude_id === agent.id) ?? null : null);
-  const cwd = useLiveCwd(visible && agent ? agent.term : null, agent ? terms[agent.term]?.cwd ?? null : null);
+  const terminalTool = useLocalStorage<Tool | "">("trame:termTool", "card", TOOL_CODEC);
+  const runTool = useLocalStorage<Tool | "">("trame:termRunTool", "all", TOOL_CODEC);
+  const terminalPinned = useLocalStorage("trame:termToolPinned", false, BOOL_CODEC);
+  const runPinned = useLocalStorage("trame:termRunToolPinned", true, BOOL_CODEC);
+  const [tool, setTool] = run ? runTool : terminalTool;
+  const [pinned, setPinned] = run ? runPinned : terminalPinned;
+  const source = run ?? (term ? sessions.find((x) => x.term === term) : null);
+  const cardId = source && (terms[source.term]?.card ?? presence.live.find(({ a }) => a.agent_id === source.id)?.a.session_id);
+  const toolCard = card ?? (source && board
+    ? board.sessions.find((s) => s.id === cardId) ?? board.sessions.find((s) => s.claude_id === source.id || s.id === source.id) ?? null
+    : null);
+  const tasks = useCardTasks(run && visible ? toolCard?.specs_page_id ?? null : null, run?.busy);
+  const agent: ToolSession | null = source ? { ...source, ...tasks, card: toolCard } : null;
+  const live = useLiveCwd(visible && agent && !run ? agent.term : null, agent ? terms[agent.term]?.cwd ?? null : null);
+  const cwd = run?.conversation.cwd ?? live;
   const pr = useBranchPr(visible ? cwd : null);
-  const runs = runsBySession(usePolledRuns(agent?.agent === "claude" ? [agent.id] : []), agent ? [agent] : []);
+  const session = claudeSession(agent);
+  const runs = runsBySession(usePolledRuns(session ? [session] : []), agent ? [agent] : []);
   const byCard = new Map(presence.live.map((l) => [l.a.session_id, l]));
   const waiting = (s: TermSession) => !!s.waiting || byCard.get(terms[s.term]?.card ?? "")?.state === "waiting";
   const ci = pr && ciState(pr);
@@ -157,7 +194,7 @@ export function ToolStripe({ tools, open, onOpen, pinned, onPinned, foot }: {
       <div className="flex-1" />
       <IconButton
         tone={pinned ? undefined : "close"}
-        title={pinned ? "slide the panel over the terminal" : "keep the panel docked beside the terminal"}
+        title={pinned ? "slide the panel over the workspace" : "keep the panel docked beside the workspace"}
         aria-label="Keep the panel docked"
         aria-pressed={pinned}
         onClick={() => onPinned(!pinned)}
@@ -214,12 +251,11 @@ export function useLiveCwd(term: string | null, start: string | null) {
 
 // the PR of the branch checked out in `cwd`, refreshed every minute (the backend caches as long)
 export function useBranchPr(cwd: string | null) {
-  const [pr, setPr] = useState<BranchPr | null>(null);
+  const [current, setCurrent] = useState<{ cwd: string; pr: BranchPr | null }>();
   useEffect(() => {
-    setPr(null);
     if (!cwd) return;
     let gone = false;
-    const load = () => void branchPr(cwd).then((p) => !gone && setPr(p));
+    const load = () => void branchPr(cwd).then((pr) => !gone && setCurrent({ cwd, pr }));
     load();
     const t = setInterval(load, 60_000);
     return () => {
@@ -227,7 +263,7 @@ export function useBranchPr(cwd: string | null) {
       clearInterval(t);
     };
   }, [cwd]);
-  return pr;
+  return current?.cwd === cwd ? current.pr : null;
 }
 
 // the ring's arc from 12 o'clock, on the 24px icon grid
@@ -315,9 +351,9 @@ export function PrLine({ pr }: { pr: BranchPr }) {
   );
 }
 // failed red, running amber, passed green
-export const ciState = (pr: BranchPr) =>
+export const ciState = (pr: ToolPr) =>
   pr.checks.some((c) => c.state === "failed") ? "failed" : pr.checks.some((c) => c.state === "running") ? "running" : pr.checks.length ? "done" : null;
-const ciTone = (pr: BranchPr) => ({ failed: "text-blocked", running: "text-wait", done: "text-live" })[ciState(pr) ?? "done"];
+const ciTone = (pr: ToolPr) => ({ failed: "text-blocked", running: "text-wait", done: "text-live" })[ciState(pr) ?? "done"];
 
 const STATE_LABEL: Record<FollowUp["state"], string> = {
   todo: "not started",
@@ -348,7 +384,7 @@ function useFollowUpData(x: TermSession, waiting: (s: TermSession) => boolean) {
 }
 
 function FollowUpsBody({ x, done, open, from, fork }: {
-  x: TermSession;
+  x: ToolSession;
   done: string[];
   open: FollowUp[];
   from: ReturnType<typeof useTermDock>["terms"][string] | undefined;
@@ -371,7 +407,13 @@ function FollowUpsBody({ x, done, open, from, fork }: {
               state={state}
               started={!!term}
               fork={fork}
-              onClick={() => void (term ? revealTerminal(term) : startFollowUp(x, item, { cwd: from?.cwd, card: from?.card, project: from?.project }))}
+              draft={!!x.conversation && !term}
+              disabled={!term && !!x.conversation && !x.conversation.draft}
+              onClick={() => {
+                if (term) void revealTerminal(term);
+                else if (x.conversation) x.conversation.draft?.(item);
+                else void startFollowUp(x, item, { cwd: from?.cwd, card: from?.card, project: from?.project });
+              }}
             />
           ))}
         </div>
@@ -382,7 +424,7 @@ function FollowUpsBody({ x, done, open, from, fork }: {
 // the open follow-ups of `x`'s last reply in full, each starting an agent on it or showing the one started
 // `waiting`: an agent asks for you, from its shell or through its hooks' presence
 export function FollowUpsPanel({ x, waiting, footer, onClose }: {
-  x: TermSession; waiting: (s: TermSession) => boolean; footer?: ReactNode; onClose: () => void;
+  x: ToolSession; waiting: (s: TermSession) => boolean; footer?: ReactNode; onClose: () => void;
 }) {
   const { done, open, from, fork } = useFollowUpData(x, waiting);
   return (
@@ -444,15 +486,17 @@ function FollowProgress({ done, open }: { done: string[]; open: FollowUp[] }) {
 
 // one follow-up: its text and progress; a click starts an agent on it (a `fork` of the agent's conversation), or shows the one `started`
 export function FollowUpRow(
-  { item, state, started, fork = false, onClick }: { item: string; state: FollowUp["state"]; started: boolean; fork?: boolean; onClick: () => void },
+  { item, state, started, fork = false, draft = false, disabled, onClick }: {
+    item: string; state: FollowUp["state"]; started: boolean; fork?: boolean; draft?: boolean; disabled?: boolean; onClick: () => void;
+  },
 ) {
   return (
     <button
       type="button"
-      disabled={state === "done"}
-      title={started ? "show the agent on it" : state === "done" ? undefined : fork ? "fork this conversation to work on it" : "start an agent on it"}
+      disabled={disabled || state === "done"}
+      title={draft ? "add to your draft" : started ? "show the agent on it" : state === "done" ? undefined : fork ? "fork this conversation to work on it" : "start an agent on it"}
       onClick={onClick}
-      className={`group/fu flex w-full flex-row items-start gap-2 rounded-md border px-2.5 py-2 text-left ${
+      className={`group/fu flex w-full disabled:opacity-60 flex-row items-start gap-2 rounded-md border px-2.5 py-2 text-left ${
         state === "done"
           ? "border-transparent"
           : state === "waiting"
@@ -471,7 +515,7 @@ export function FollowUpRow(
       </span>
       {state !== "done" && (
         <span className="mt-px shrink-0 text-[11px] text-copper opacity-70 group-hover/fu:opacity-100">
-          {started ? "show ▸" : fork ? "fork ▸" : "start ▸"}
+          {draft ? "draft ↙" : started ? "show ▸" : fork ? "fork ▸" : "start ▸"}
         </span>
       )}
     </button>
@@ -486,8 +530,9 @@ const ago = (ms: number | null) => {
 };
 type Run = { key: string; state: string; agent: string; name: string; kind: string; at: number | null; live: boolean; card: () => ReactNode };
 
-function useRunsData(x: TermSession) {
-  const r = runsBySession(usePolledRuns(x.agent === "claude" ? [x.id] : []), [x]).get(x.id);
+function useRunsData(x: ToolSession) {
+  const session = claudeSession(x);
+  const r = runsBySession(usePolledRuns(session ? [session] : []), [x]).get(x.id);
   const parent = sessionLabel(x);
   const runs: Run[] = [
     ...(r?.forks ?? []).map((f): Run => {
@@ -553,13 +598,29 @@ export function RunsPanel({ x, footer, onClose }: { x: TermSession; footer?: Rea
   );
 }
 
-function usePrData(x: TermSession, pr: BranchPr | null) {
+function usePrData(x: ToolSession, pr: BranchPr | null) {
   const passed = pr?.checks.filter((c) => c.state === "done" || c.state === "skipped").length ?? 0;
   const tone = pr ? ({ failed: "bad", running: "wait", done: "live" } as const)[ciState(pr) ?? "done"] : ("plain" as const);
-  // the PRs the session linked to, from other worktrees too; the branch's own is shown above them
-  const linked = useSessionPrs(x.agent === "claude" ? x.id : null).filter((p) => p.url !== pr?.url);
-  const all = pr ? [pr, ...linked] : linked;
-  return { linked, all, passed, tone };
+  const known = useSessionPrs(claudeSession(x)).filter((p) => p.url !== pr?.url);
+  const urls = extraPrLinks(pr ? [pr, ...known] : known, x.card?.pr_url, x.conversation?.links ?? []);
+  const [details, setDetails] = useState<Map<string, ToolPr>>(new Map());
+  const key = urls.filter((url) => url.startsWith("https://")).slice(0, 20).join("\n");
+  useEffect(() => {
+    if (!key) return;
+    let gone = false;
+    const load = async () => {
+      const pairs = await Promise.all(key.split("\n").map(async (url) => [url, linkedPr(url, await getPrInfo(url))] as const));
+      if (!gone) setDetails(new Map(pairs));
+    };
+    void load();
+    const timer = setInterval(load, 60_000);
+    return () => {
+      gone = true;
+      clearInterval(timer);
+    };
+  }, [key]);
+  const linked = [...known, ...urls.map((url) => details.get(url) ?? linkedPr(url))];
+  return { linked, all: pr ? [pr, ...linked] : linked, passed, tone };
 }
 
 function PrCompactToggle({ compact, onToggle, id }: { compact: boolean; onToggle: () => void; id?: string }) {
@@ -577,9 +638,9 @@ function PrCompactToggle({ compact, onToggle, id }: { compact: boolean; onToggle
 }
 
 function PrBody({ pr, linked, all, compact, filter, onFilter, hideMissingBranch = false }: {
-  pr: BranchPr | null;
-  linked: BranchPr[];
-  all: BranchPr[];
+  pr: ToolPr | null;
+  linked: ToolPr[];
+  all: ToolPr[];
   compact: boolean;
   filter: PrFilter;
   onFilter: (f: PrFilter) => void;
@@ -588,7 +649,7 @@ function PrBody({ pr, linked, all, compact, filter, onFilter, hideMissingBranch 
   const Card = compact ? PrRow : PrCard;
   // a filter whose PRs are all gone shows them all again
   const active = filter !== "all" && all.some((p) => prState(p) === filter) ? filter : "all";
-  const shown = (p: BranchPr) => active === "all" || prState(p) === active;
+  const shown = (p: ToolPr) => active === "all" || prState(p) === active;
   const rest = linked.filter(shown);
   return (
     <>
@@ -607,7 +668,7 @@ function PrBody({ pr, linked, all, compact, filter, onFilter, hideMissingBranch 
 }
 
 // the PR of the agent's branch and its CI checks
-export function PrPanel({ x, pr, onClose }: { x: TermSession; pr: BranchPr | null; onClose: () => void }) {
+export function PrPanel({ x, pr, onClose }: { x: ToolSession; pr: BranchPr | null; onClose: () => void }) {
   const { linked, all, passed, tone } = usePrData(x, pr);
   const [compact, setCompact] = useLocalStorage("trame:prCompact", false, BOOL_CODEC);
   const [filter, setFilter] = useLocalStorage<PrFilter>("trame:prFilter", "all", PR_FILTER_CODEC);
@@ -625,7 +686,7 @@ export function PrPanel({ x, pr, onClose }: { x: TermSession; pr: BranchPr | nul
   );
 }
 
-function PrCard({ pr }: { pr: BranchPr }) {
+function PrCard({ pr }: { pr: ToolPr }) {
   const dur = (c: PrCheck) =>
     c.state === "running" ? (c.started ? `running · ${ago(c.started)}` : "running") : c.seconds !== null ? `${Math.floor(c.seconds / 60)}m ${String(c.seconds % 60).padStart(2, "0")}s` : "";
   return (
@@ -636,12 +697,12 @@ function PrCard({ pr }: { pr: BranchPr }) {
         <PrAuthor pr={pr} size={16} />
         <PrStatePill pr={pr} />
       </div>
-      <div className="flex flex-row items-center gap-1.5 pl-[21px] font-mono text-[10.5px] text-ink-faint">
+      {pr.head && pr.base && <div className="flex flex-row items-center gap-1.5 pl-[21px] font-mono text-[10.5px] text-ink-faint">
         <BranchIcon size={11} />
         <span className="min-w-0 truncate">{pr.head} → {pr.base}</span>
-        <span className="ml-auto text-live">+{pr.additions}</span>
-        <span className="text-blocked">−{pr.deletions}</span>
-      </div>
+        {pr.additions !== undefined && <span className="ml-auto text-live">+{pr.additions}</span>}
+        {pr.deletions !== undefined && <span className="text-blocked">−{pr.deletions}</span>}
+      </div>}
       {pr.checks.length > 0 && (
         <div className="mt-1 flex flex-col">
           {pr.checks.map((c, i) => (
@@ -655,7 +716,7 @@ function PrCard({ pr }: { pr: BranchPr }) {
       )}
       <div className="mt-1 flex flex-row gap-1.5">
         <Button size="sm" variant="outline" onClick={() => void openInBrowser(pr.url)}>{`Open on ${forgeName(pr.url)}`}</Button>
-        <Button size="sm" variant="ghost" onClick={() => void navigator.clipboard?.writeText(pr.head)}>Copy branch</Button>
+        {pr.head && <Button size="sm" variant="ghost" onClick={() => void navigator.clipboard?.writeText(pr.head)}>Copy branch</Button>}
       </div>
     </div>
   );
@@ -664,18 +725,19 @@ function PrCard({ pr }: { pr: BranchPr }) {
 const PR_FILTERS = ["all", "open", "draft", "merged", "closed"] as const;
 type PrFilter = typeof PR_FILTERS[number];
 const PR_FILTER_CODEC = enumCodec(PR_FILTERS);
-const prState = (pr: BranchPr): Exclude<PrFilter, "all"> =>
-  pr.draft && pr.state === "OPEN" ? "draft" : pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : "open";
+const prState = (pr: ToolPr): Exclude<PrFilter, "all"> | "unknown" =>
+  pr.draft && pr.state === "OPEN" ? "draft" : pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : pr.state === "OPEN" ? "open" : "unknown";
 
 // a PR's state in its color, as the link preview shows it: open green, draft grey, merged purple, closed red
-function PrStatePill({ pr }: { pr: BranchPr }) {
+function PrStatePill({ pr }: { pr: ToolPr }) {
   const state = prState(pr);
+  if (state === "unknown") return null;
   const color = PR_STATE_COLOR[state];
   return <Pill style={{ color, borderColor: color }}>{state}</Pill>;
 }
 
 // the PR author's avatar, or the login's initial for a bot or when the image can't load
-function PrAuthor({ pr, size }: { pr: BranchPr; size: number }) {
+function PrAuthor({ pr, size }: { pr: ToolPr; size: number }) {
   const a = pr.author;
   if (!a) return null;
   const name = a.login.replace(/^app\//, "");
@@ -687,7 +749,7 @@ function PrAuthor({ pr, size }: { pr: BranchPr; size: number }) {
 }
 
 // one chip per state the PRs are in, with its count; a click shows only that state, again shows them all
-function PrFilters({ prs, filter, onFilter }: { prs: BranchPr[]; filter: PrFilter; onFilter: (f: PrFilter) => void }) {
+function PrFilters({ prs, filter, onFilter }: { prs: ToolPr[]; filter: PrFilter; onFilter: (f: PrFilter) => void }) {
   const count = (f: PrFilter) => f === "all" ? prs.length : prs.filter((p) => prState(p) === f).length;
   return (
     <div className="flex flex-row flex-wrap items-center gap-1 px-1 pb-2 text-[10.5px]">
@@ -713,13 +775,13 @@ function PrFilters({ prs, filter, onFilter }: { prs: BranchPr[]; filter: PrFilte
 const forgeName = (url: string) => isGitLab(url) ? "GitLab" : url.includes("github.") ? "GitHub" : "the forge";
 
 // a PR on one line, its failing or running checks under it; a click opens it in the browser
-function PrRow({ pr }: { pr: BranchPr }) {
+function PrRow({ pr }: { pr: ToolPr }) {
   const open = pr.checks.filter((c) => c.state === "failed" || c.state === "running");
   const passed = pr.checks.filter((c) => c.state === "done" || c.state === "skipped").length;
   return (
     <div
       className="flex cursor-pointer flex-col gap-0.5 rounded-md border border-line bg-panel px-2 py-1.5 hover:bg-hover"
-      title={`${pr.head} → ${pr.base} · open on ${forgeName(pr.url)}`}
+      title={pr.head && pr.base ? `${pr.head} → ${pr.base} · open on ${forgeName(pr.url)}` : pr.url}
       onClick={() => void openInBrowser(pr.url)}
     >
       <div className="flex flex-row items-center gap-1.5 text-[12px]">
@@ -740,10 +802,11 @@ function PrRow({ pr }: { pr: BranchPr }) {
   );
 }
 
-function SessionBody({ x, cwd, pr }: { x: TermSession; cwd: string | null; pr: BranchPr | null }) {
+function SessionBody({ x, cwd, pr }: { x: ToolSession; cwd: string | null; pr: BranchPr | null }) {
   const rows: [string, string | null][] = [
+    ["Card", x.card?.title ?? null],
     ["Folder", cwd?.replace(/^\/home\/[^/]+|^\/Users\/[^/]+/, "~") ?? null],
-    ["Branch", pr?.head ?? null],
+    ["Branch", pr?.head ?? x.card?.branch ?? null],
     ["Model", x.model ?? null],
     ["Account", x.agent === "claude" ? (x.account?.split("/").pop() ?? "default") : null],
     ["Context", x.context ? contextLabel(x.context) : null],
@@ -758,12 +821,13 @@ function SessionBody({ x, cwd, pr }: { x: TermSession; cwd: string | null; pr: B
           <span className="min-w-0 flex-1 font-mono text-[11px] text-ink-soft [overflow-wrap:anywhere]">{v}</span>
         </div>
       ))}
+      {x.conversation?.changes}
     </div>
   );
 }
 
 // where and how the agent runs: folder, branch, model, account, context, memory, start
-export function SessionPanel({ x, cwd, pr, footer, onClose }: { x: TermSession; cwd: string | null; pr: BranchPr | null; footer?: ReactNode; onClose: () => void }) {
+export function SessionPanel({ x, cwd, pr, footer, onClose }: { x: ToolSession; cwd: string | null; pr: BranchPr | null; footer?: ReactNode; onClose: () => void }) {
   return (
     <ToolWindow label="Session" title="Session" x={x} footer={footer} onClose={onClose}>
       <SessionBody x={x} cwd={cwd} pr={pr} />
@@ -816,7 +880,7 @@ function AllSection({ id, title, icon, active, open, onToggle, count, inlineExtr
 
 // Follow-ups, Runs, PR & CI and Session in one view: active sections open on top, empty ones folded to one muted line
 export function AllPanel({ x, cwd, pr, waiting, onClose }: {
-  x: TermSession; cwd: string | null; pr: BranchPr | null; waiting: (s: TermSession) => boolean; onClose: () => void;
+  x: ToolSession; cwd: string | null; pr: BranchPr | null; waiting: (s: TermSession) => boolean; onClose: () => void;
 }) {
   const fu = useFollowUpData(x, waiting);
   const runs = useRunsData(x);

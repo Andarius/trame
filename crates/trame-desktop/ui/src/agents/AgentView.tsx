@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Adapted from Trame app/web/src/agents/AgentView.tsx (licenses/trame-MIT.txt).
-import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, type Ref, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "../md/md";
 import { Popover } from "../plugins/web-api-overlays";
 import type { HostRef } from "../reconciler";
@@ -27,7 +27,8 @@ import {
   remoteRun,
   useAgentRun,
 } from "./agent-run";
-import { Diffs, HistoryRail, jumpTo, type Pin, pinOnScroll, resultsOf, ToolInput, type TurnRefs, TurnView } from "./AgentHistory";
+import { appendTask, conversationDetails, type RunSidebar, runSession } from "./agent-sidebar";
+import { Diffs, HistoryChanges, HistoryRail, jumpTo, type Pin, pinOnScroll, resultsOf, ToolInput, type TurnRefs, TurnView } from "./AgentHistory";
 import { QuestionCard } from "./QuestionCard";
 import { AccountDot, AccountTag } from "./claude-accounts";
 
@@ -45,7 +46,13 @@ const BOTTOM = 1e9;
 // A run Trame owns: its conversation as Claude Code prints it, the decisions it waits on, and a composer.
 // Memoized: the app keeps visited runs mounted behind the dock, so its own renders must not reach them.
 export const AgentView = memo(function AgentView(
-  { runId, active = true, onClosed, onTerminal }: { runId: string; active?: boolean; onClosed: (id: string) => void; onTerminal: (term: string) => void },
+  { runId, active = true, onClosed, onTerminal, onSidebar }: {
+    runId: string;
+    active?: boolean;
+    onClosed: (id: string) => void;
+    onTerminal: (term: string) => void;
+    onSidebar?: (sidebar: RunSidebar | null) => void;
+  },
 ) {
   const run = useAgentRun(runId);
   const remote = useMemo(() => remoteRun(runId), [runId]);
@@ -60,6 +67,31 @@ export const AgentView = memo(function AgentView(
     const pending = state?.interactions.filter((x) => x.kind === "question").map((x) => x.toolUseId);
     return toTurns(pending?.length ? items.filter(({ item }) => item.kind !== "tool" || !pending.includes(item.id)) : items);
   }, [items, state?.interactions]);
+  const draftTask = useRef<(item: string) => void>(null);
+  const localTools = !remote && !!onSidebar;
+  const { cwd, sessionId, provider: harness, account, model, droppedItems } = state ?? {};
+  const status = state?.status;
+  const canDraft = writer && status === "ready" && !state?.interactions.length;
+  useLayoutEffect(() => {
+    if (active && !remote && onSidebar) return () => onSidebar(null);
+  }, [active, remote, onSidebar]);
+  // Only the visible conversation supplies the shared tools. Streaming text stays in the transcript.
+  useLayoutEffect(() => {
+    if (!active || remote || !onSidebar) return;
+    if (!status || cwd === undefined || sessionId === undefined || run.gone) {
+      onSidebar(null);
+      return;
+    }
+    const agent = runSession({ id: runId, cwd, sessionId, provider: harness, status, account });
+    const { links, ...tasks } = conversationDetails(turns, agent.busy);
+    onSidebar({
+      ...agent, ...tasks, model,
+      conversation: {
+        runId, cwd, links, draft: canDraft ? (item) => draftTask.current?.(item) : undefined,
+        changes: <HistoryChanges items={items} more={!!droppedItems} />,
+      },
+    });
+  }, [active, remote, onSidebar, runId, run.gone, status, cwd, sessionId, harness, account, model, turns, canDraft, items, droppedItems]);
   const results = useMemo(() => resultsOf(items), [items]);
   const scroller = useRef<HostRef>(null);
   const turnRefs = useRef<TurnRefs>(new Map());
@@ -84,7 +116,6 @@ export const AgentView = memo(function AgentView(
   const prompt = useCallback((text: string) => latest.current.prompt(text), []);
   // a message written to a stopped run resumes it, then goes out once it is ready
   const queued = useRef<string | null>(null);
-  const status = state?.status;
   useEffect(() => {
     if (status !== "ready" || !writer || !queued.current) return;
     const text = queued.current;
@@ -231,6 +262,7 @@ export const AgentView = memo(function AgentView(
           </div>
           {notice && <span className="px-6 pb-1 text-[11.5px] text-blocked">{notice}</span>}
           <Composer
+            draftTask={draftTask}
             bar={bar}
             who={who}
             commands={state.commands}
@@ -246,15 +278,17 @@ export const AgentView = memo(function AgentView(
             asking={asking}
           />
         </div>
-        <HistoryRail
-          items={items}
-          turns={turns}
-          more={state.droppedItems > 0}
-          onJump={(key) => {
-            pin.current.pinned = false;
-            jumpTo(scroller.current, turnRefs.current, key);
-          }}
-        />
+        {!localTools && (
+          <HistoryRail
+            items={items}
+            turns={turns}
+            more={state.droppedItems > 0}
+            onJump={(key) => {
+              pin.current.pinned = false;
+              jumpTo(scroller.current, turnRefs.current, key);
+            }}
+          />
+        )}
       </div>
     </div>
   );
@@ -266,7 +300,8 @@ const PAD = 8;
 
 // The textarea keeps its own state so streaming renders never touch what is being typed.
 const Composer = memo(function Composer(
-  { bar, who, commands, ready, active, stopped, canResume, busy, onSend, onInterrupt, onCycleMode, watching, asking }: {
+  { draftTask, bar, who, commands, ready, active, stopped, canResume, busy, onSend, onInterrupt, onCycleMode, watching, asking }: {
+    draftTask: Ref<(item: string) => void>;
     asking: boolean;
     bar: ReactNode;
     // a run on another machine: its status line only, nothing to type or stop
@@ -287,6 +322,13 @@ const Composer = memo(function Composer(
   const [sending, setSending] = useState(false);
   const [focused, setFocused] = useState(false);
   const box = useRef<HostRef>(null);
+  useImperativeHandle(draftTask, () => (item) => {
+    if (!ready || !active || asking || watching || sending) return;
+    const next = appendTask(text, item);
+    setText(next);
+    box.current?.focus();
+    box.current?.setSelectionRange(next.length, next.length);
+  });
   const commandDraft = ready && text.startsWith("/") && !/\s/.test(text);
   const matches = commandDraft ? commands?.filter(({ name }) => name.startsWith(text.slice(1))) : undefined;
   useEffect(() => {
