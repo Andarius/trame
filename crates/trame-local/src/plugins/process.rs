@@ -1,9 +1,8 @@
 // Runs the packages of <root>/plugins/native/<id>/ and proxies to them; docs: crates/trame-desktop/docs/PLUGINS.md
 use super::{
-    api::{self, CliCommand, CliFuture, CliReply, RouteFuture},
-    block_on, leak,
+    api::{self, CliCommand, CliFuture, CliReply, Native, RouteFuture},
+    block_on,
 };
-use crate::routes::Native;
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
     body::Body,
@@ -64,14 +63,12 @@ pub fn dir(root: &Path) -> PathBuf {
     root.join("plugins/native")
 }
 
+/// Every package loaded so far: loading one again reuses it, so a reload leaks nothing.
+static LOADED: Mutex<Vec<&'static ProcessPlugin>> = Mutex::new(Vec::new());
+
 pub struct ProcessPlugin {
     id: &'static str,
-    label: &'static str,
-    glyph: &'static str,
-    description: &'static str,
-    version: Option<(&'static str, &'static str)>,
-    page_icon: Option<(&'static str, &'static str)>,
-    card_faces: Option<&'static str>,
+    manifest: &'static Manifest,
     commands: &'static [CliCommand],
     dir: PathBuf,
     live: Mutex<Option<Live>>,
@@ -146,7 +143,7 @@ fn mark_roles(dir: &Path) -> Result<Vec<crate::pages::MarkRule>> {
 
 impl ProcessPlugin {
     /// Checks one package folder; the folder name must be the manifest's id.
-    fn load(dir: PathBuf) -> Result<Self> {
+    fn load(dir: PathBuf) -> Result<&'static Self> {
         let raw: Value = serde_json::from_slice(&std::fs::read(dir.join("plugin.json"))?)
             .context("bad plugin.json")?;
         // before the rest: another protocol's manifest may not even parse
@@ -168,30 +165,31 @@ impl ProcessPlugin {
             "the package has no plugin executable"
         );
         crate::pages::add_mark_roles(mark_roles(&dir).context("bad mark-roles.json")?);
-        let pair = |(a, b)| (leak(a), leak(b));
-        let commands: Vec<_> = m
+        let mut loaded = lock(&LOADED);
+        if let Some(known) = loaded.iter().find(|p| p.dir == dir && *p.manifest == m) {
+            return Ok(known);
+        }
+        let manifest: &'static Manifest = Box::leak(Box::new(m));
+        let commands: Vec<_> = manifest
             .commands
-            .into_iter()
+            .iter()
             .map(|c| CliCommand {
-                name: leak(c.name),
-                usage: leak(c.usage),
-                summary: leak(c.summary),
+                name: &c.name,
+                usage: &c.usage,
+                summary: &c.summary,
             })
             .collect();
-        Ok(Self {
-            id: leak(m.id),
-            label: leak(m.label),
-            glyph: leak(m.glyph),
-            description: leak(m.description),
-            version: m.version.map(pair),
-            page_icon: m.page_icon.map(pair),
-            card_faces: m.card_faces.map(leak),
+        let plugin: &'static Self = Box::leak(Box::new(Self {
+            id: &manifest.id,
+            manifest,
             commands: Box::leak(commands.into_boxed_slice()),
             dir,
             live: Mutex::default(),
             badge: Mutex::default(),
             status: watch::Sender::default(),
-        })
+        }));
+        loaded.push(plugin);
+        Ok(plugin)
     }
 
     /// `plugin.<ext>` of the package, if it ships that part of a frontend.
@@ -242,6 +240,7 @@ impl ProcessPlugin {
         let requests = std::os::unix::net::UnixListener::bind(&*socket)?;
         let sessions = tokio::net::UnixListener::bind(&host)?;
         let stopping = Arc::<Stopping>::default();
+        self.status.send_replace(Status::Starting);
         let (finished, done) = mpsc::channel();
         let supervisor = tokio::spawn({
             let (socket, stopping) = (socket.clone(), stopping.clone());
@@ -585,27 +584,31 @@ async fn proxy(socket: &Path, mut req: Request<Body>) -> Result<Response> {
     Ok(res)
 }
 
+fn pair(p: Option<&(String, String)>) -> Option<(&str, &str)> {
+    p.map(|(a, b)| (a.as_str(), b.as_str()))
+}
+
 impl api::Plugin for ProcessPlugin {
     fn id(&self) -> &'static str {
         self.id
     }
     fn label(&self) -> &'static str {
-        self.label
+        &self.manifest.label
     }
     fn glyph(&self) -> &'static str {
-        self.glyph
+        &self.manifest.glyph
     }
     fn description(&self) -> &'static str {
-        self.description
+        &self.manifest.description
     }
     fn version(&self) -> Option<(&'static str, &'static str)> {
-        self.version
+        pair(self.manifest.version.as_ref())
     }
     fn page_icon(&self) -> Option<(&'static str, &'static str)> {
-        self.page_icon
+        pair(self.manifest.page_icon.as_ref())
     }
     fn card_faces(&self) -> Option<&'static str> {
-        self.card_faces
+        self.manifest.card_faces.as_deref()
     }
     fn badge(&self, _slice: &Value) -> Option<u64> {
         *lock(&self.badge)
@@ -627,7 +630,7 @@ impl api::Plugin for ProcessPlugin {
         self.ask("settings-view", slice)
             .ok()
             .filter(Value::is_object)
-            .unwrap_or_else(|| json!({"error": format!("{} is not running", self.label)}))
+            .unwrap_or_else(|| json!({"error": format!("{} is not running", self.manifest.label)}))
     }
     fn route(&'static self, _native: Native, _sub: String, req: Request<Body>) -> RouteFuture {
         Box::pin(async move {
@@ -699,7 +702,7 @@ fn socket_name(kind: char, id: &str) -> String {
 }
 
 /// The package in `folder`, or why it cannot run.
-pub fn load(folder: &Path, taken: &[&str]) -> Result<ProcessPlugin> {
+pub fn load(folder: &Path, taken: &[&str]) -> Result<&'static ProcessPlugin> {
     let name = folder.file_name().unwrap_or_default().to_string_lossy();
     // the folder is the id
     ensure!(
@@ -724,6 +727,32 @@ pub fn folders(root: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unchanged_package_loads_as_the_same_plugin() {
+        let root = crate::scratch_root(
+            &crate::workspace().join(format!(".scratch/plugin-load-{}", uuid::Uuid::new_v4())),
+        )
+        .unwrap();
+        let dir = dir(&root).join("hello");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plugin"), "").unwrap();
+        let load_version = |version: &str| {
+            let manifest = json!({"protocol": PROTOCOL, "id": "hello", "label": "Hello", "glyph": "h",
+                "description": "", "version": [version, "owner/hello"]});
+            std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+            load(&dir, &[]).unwrap()
+        };
+        let first = load_version("1.0.0");
+        assert!(std::ptr::eq(first, load_version("1.0.0")));
+        let updated = load_version("1.1.0");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(!std::ptr::eq(first, updated));
+        assert_eq!(
+            api::Plugin::version(updated),
+            Some(("1.1.0", "owner/hello"))
+        );
+    }
 
     #[test]
     fn socket_names_fit_beside_postgresqls_whatever_the_id() {

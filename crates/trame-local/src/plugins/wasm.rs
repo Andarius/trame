@@ -1,10 +1,10 @@
 // WebAssembly plugins: components implementing wit/plugin.wit, loaded at boot from
 // <root>/plugins/wasm/<id>/plugin.wasm, so a plugin ships without rebuilding Trame.
 use super::{
-    api::{self, CliCommand, CliFuture, CliReply, RouteFuture, Write},
+    api::{self, CliCommand, CliFuture, CliReply, Native, RouteFuture, Write},
     block_on, leak,
 };
-use crate::{db::Db, routes::Native};
+use crate::db::Db;
 use anyhow::{Context, Result, anyhow, bail};
 use axum::{
     body::Body,

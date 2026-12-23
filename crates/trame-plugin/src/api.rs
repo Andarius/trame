@@ -1,11 +1,8 @@
-use crate::{CliCommand, CliReply};
 use axum::{
-    body::Body,
-    http::{Request, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
-use serde_json::{Value, json};
-use std::{future::Future, path::PathBuf, pin::Pin};
+use serde_json::Value;
 
 pub use tokio::task::spawn_blocking as blocking;
 pub use trame_core::{
@@ -17,60 +14,6 @@ pub use trame_core::{
     todo_marks::{read_marks, strip_marks, write_mark},
     trim as js_trim, truthy,
 };
-
-pub type RouteFuture = Pin<Box<dyn Future<Output = Response> + Send + 'static>>;
-pub type CliFuture = Pin<Box<dyn Future<Output = CliReply> + Send + 'static>>;
-
-/// The running Trame, as a plugin sees it.
-#[derive(Clone, Debug)]
-pub struct Native {
-    /// Trame's data folder; a plugin's own files go directly under it.
-    pub root: PathBuf,
-    pub origin: String,
-    pub settings: PathBuf,
-}
-
-/// trame-local's `Plugin` trait; its documentation is the reference.
-pub trait Plugin: Send + Sync + 'static {
-    fn id(&self) -> &'static str;
-    fn label(&self) -> &'static str;
-    fn glyph(&self) -> &'static str;
-    fn description(&self) -> &'static str;
-    fn version(&self) -> Option<(&'static str, &'static str)> {
-        None
-    }
-    /// Read once, when the package is built.
-    fn page_icon(&self) -> Option<(&'static str, &'static str)> {
-        None
-    }
-    fn card_faces(&self) -> Option<&'static str> {
-        None
-    }
-    fn badge(&self, _slice: &Value) -> Option<u64> {
-        None
-    }
-    fn ungated(&self, _sub: &str) -> bool {
-        false
-    }
-    fn sanitize(&self, _raw: &Value, _current: &Value) -> Value {
-        json!({})
-    }
-    fn settings_view(&self, slice: &Value) -> Value {
-        slice.clone()
-    }
-    fn route(&'static self, native: Native, sub: String, req: Request<Body>) -> RouteFuture;
-    fn start(&'static self, _native: Native) -> Option<tokio::task::JoinHandle<()>> {
-        None
-    }
-    fn commands(&self) -> &'static [CliCommand] {
-        &[]
-    }
-    fn command(&'static self, _native: Native, _name: String, _args: Vec<String>) -> CliFuture {
-        Box::pin(async { CliReply::fail("this plugin has no commands") })
-    }
-    fn on_enabled(&'static self, _native: &Native) {}
-    fn stop(&'static self) {}
-}
 
 pub struct MarkRule {
     pub mark: String,

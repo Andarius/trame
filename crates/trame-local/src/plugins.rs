@@ -79,6 +79,7 @@ pub fn registry() -> impl Iterator<Item = &'static dyn Plugin> {
         .chain(wasm_plugins())
 }
 
+#[cfg(feature = "wasm-plugins")]
 fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
@@ -109,9 +110,7 @@ fn load_process(
     folder: &std::path::Path,
     taken: &[&str],
 ) -> Result<&'static process::ProcessPlugin, String> {
-    process::load(folder, taken)
-        .map(|p| &*Box::leak(Box::new(p)))
-        .map_err(|e| format!("{e:#}"))
+    process::load(folder, taken).map_err(|e| format!("{e:#}"))
 }
 
 /// Reads the installed packages at each backend start, like [`load_wasm`]; `start_all` runs them.
@@ -161,7 +160,7 @@ async fn reload(state: &Native, id: &str) -> Response {
         let _ = crate::blocking::spawn(move || api::Plugin::stop(old)).await;
     }
     if let Some(next) = next {
-        api::Plugin::start(next, state.clone());
+        api::Plugin::start(next, state.plugin());
     }
     if let Ok(mut p) = PROCESSES.write() {
         p.plugins.retain(|p| api::Plugin::id(*p) != id);
@@ -245,7 +244,9 @@ pub(crate) fn mark_roles() -> Vec<crate::pages::MarkRule> {
 
 /// Starts the plugin tasks.
 pub fn start_all(native: &Native) -> Vec<tokio::task::JoinHandle<()>> {
-    registry().filter_map(|p| p.start(native.clone())).collect()
+    registry()
+        .filter_map(|p| p.start(native.plugin()))
+        .collect()
 }
 
 /// Trame is exiting.
@@ -384,7 +385,7 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
                 return json_response(500, json!({"error": e.to_string()}));
             }
             if enabled {
-                plugin.on_enabled(&state);
+                plugin.on_enabled(&state.plugin());
             }
             json_response(200, json!({"enabled": enabled}))
         }
@@ -410,7 +411,7 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
             };
             match api::cli_call(plugin, &body) {
                 Ok((name, args)) => {
-                    let reply = Box::pin(plugin.command(state, name, args)).await;
+                    let reply = Box::pin(plugin.command(state.plugin(), name, args)).await;
                     json_response(
                         200,
                         json!({"code": reply.code, "text": reply.text, "json": reply.json}),
@@ -420,7 +421,7 @@ pub async fn serve(state: Native, req: Request<Body>) -> Response {
             }
         }
         // boxed: the proxying plugins' futures would otherwise bloat every plugin request
-        Owned::Route => Box::pin(plugin.route(state, sub.to_owned(), req)).await,
+        Owned::Route => Box::pin(plugin.route(state.plugin(), sub.to_owned(), req)).await,
     }
 }
 

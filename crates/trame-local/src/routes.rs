@@ -21,6 +21,17 @@ pub struct Native {
     pub open: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
+impl Native {
+    /// What a plugin sees of it.
+    pub fn plugin(&self) -> crate::plugins::api::Native {
+        crate::plugins::api::Native {
+            root: self.root.clone(),
+            origin: self.origin.clone(),
+            settings: self.settings.clone(),
+        }
+    }
+}
+
 pub fn owns(method: &str, path: &str) -> bool {
     if crate::runtime::owns(method, path) {
         return true;
