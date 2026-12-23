@@ -1,37 +1,88 @@
 name: Docs
 
+# Pages serves the gh-pages branch: master at the root, each docs PR under pr-preview/pr-<N>/
 on:
   push:
     branches: [master]
+    paths: [docs-site/**, .github/workflows/docs.yml]
+  pull_request:
+    types: [opened, reopened, synchronize, closed]
     paths: [docs-site/**, .github/workflows/docs.yml]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
+# deploys of different refs may overlap: they rebase onto each other (force: false)
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: docs-${{ github.event.number || github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  deploy:
+  # runs the PR's code and its dependencies, so it gets a read-only token
+  build:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22.24.0"
       - name: Build the docs site
         run: cd docs-site && npm ci && npm run build
         env:
-          PAGES_BASE: /trame
-      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+          PAGES_BASE: ${{ github.event_name == 'pull_request' && format('/trame/pr-preview/pr-{0}', github.event.number) || '/trame' }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: docs-site
           path: docs-site/dist
-      - id: deploy
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+          retention-days: 1
+
+  site:
+    needs: build
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: docs-site
+          path: dist
+      - run: touch dist/.nojekyll # Jekyll would drop _astro/
+      - uses: JamesIves/github-pages-deploy-action@fa24774553152dd7873cd16ebd8d959b010c5445 # v4.9.0
+        with:
+          folder: dist
+          branch: gh-pages
+          clean-exclude: pr-preview/
+          force: false
+
+  preview:
+    needs: build
+    # a fork's token can't write; `build` is skipped when the PR closes
+    if: >-
+      !cancelled() && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (needs.build.result == 'success' || github.event.action == 'closed')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event.action != 'closed'
+        with:
+          name: docs-site
+          path: dist
+      - uses: rossjrw/pr-preview-action@873417d2df72380da1f3978378fb58560bcde976 # v1.8.2
+        with:
+          source-dir: dist
+          qr-code: "false"
