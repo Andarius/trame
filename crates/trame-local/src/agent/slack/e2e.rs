@@ -14,7 +14,7 @@ use crate::agent::{
 use axum::{
     Json, Router,
     extract::{
-        Path as RoutePath, WebSocketUpgrade,
+        Path as RoutePath, Query, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     routing::{get, post},
@@ -22,6 +22,7 @@ use axum::{
 use tokio::{sync::mpsc, task::JoinHandle};
 
 const MESSAGE: &str = "1700000000.000001";
+const THREAD: &str = "1699999990.000000";
 
 /// Run `exercise` in a child test process with fake Claude: runs live in a process-wide registry.
 fn in_child<F: Future<Output = ()>>(name: &str, exercise: impl FnOnce(PathBuf) -> F) {
@@ -112,6 +113,15 @@ impl FakeSlack {
         self.envelope(event, "events_api", mention).await;
     }
 
+    /// A reply in a thread that mentions nobody.
+    async fn reply_from(&mut self, event: &str, user: &str, channel: &str, text: &str) {
+        let reply = json!({"type":"event_callback","team_id":"T1","api_app_id":self.app.id,"event_id":event,
+            "event_time":SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
+            "event":{"type":"message","channel":channel,"user":user,"text":text,
+                "ts":"1700000000.000000","thread_ts":THREAD}});
+        self.envelope(event, "events_api", reply).await;
+    }
+
     async fn click(&mut self, id: &str, card: &Value) {
         self.click_from(id, "U1", card).await;
     }
@@ -173,6 +183,17 @@ async fn serve(
             "/api/users.info",
             get(|| async {
                 Json(json!({"ok":true,"user":{"profile":{"image_48":"https://avatars.example.com/u.png"}}}))
+            }),
+        )
+        .route(
+            // in C7 the app's bot spoke last, elsewhere someone else did
+            "/api/conversations.replies",
+            get(move |Query(query): Query<HashMap<String, String>>| async move {
+                let last = if query["channel"] == "C7" { app.user } else { "U6" };
+                Json(json!({"ok":true,"messages":[
+                    {"ts":THREAD,"user":"U5","text":"asked"},
+                    {"ts":"1699999999.000000","user":last,"text":"answered"},
+                ]}))
             }),
         )
         .route(
@@ -549,6 +570,23 @@ fn a_bots_own_app_starts_it_for_its_people_only() {
             own_slack.click_from("clicked", "U5", &stop).await;
             own_slack.posted("ada stopped").await;
             assert_eq!(started(&root), 1);
+
+            // a reply that mentions nobody starts ada where she spoke last, not after someone else
+            own_slack.reply_from("Ev3", "U5", "C8", "and then?").await;
+            own_slack.reply_from("Ev4", "U5", "C7", "and then?").await;
+            let card = own_slack.posted("ada is starting").await;
+            assert_eq!(
+                (&card["channel"], &card["thread_ts"]),
+                (&json!("C7"), &json!(THREAD))
+            );
+            // fake Claude echoes its prompt: the thread came with the reply
+            let done = own_slack.posted("ada finished").await;
+            let answer = done["blocks"][0]["text"].as_str().unwrap();
+            assert!(
+                answer.contains("U9: answered") && answer.ends_with("and then?"),
+                "{answer}"
+            );
+            assert_eq!(started(&root), 2);
             assert!(
                 shared.posted.try_recv().is_err(),
                 "the shared app stays quiet"

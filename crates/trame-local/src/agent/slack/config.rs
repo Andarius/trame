@@ -200,26 +200,60 @@ async fn access(native: &Native, team: Option<String>) -> Result<Result<Stored, 
     Ok(Ok(fresh))
 }
 
-/// Create the bot's app from its manifest; Slack answers with its id.
-async fn create(access: &str, manifest: &Value) -> Result<String, String> {
-    let body: Value = client()?
-        .post(format!("{}apps.manifest.create", api::endpoint()))
+/// Call a manifest method with a configuration access token; the error is what to show.
+async fn manifest_call(
+    access: &str,
+    method: &str,
+    body: &Value,
+    did: &str,
+) -> Result<Value, String> {
+    let answer: Value = client()?
+        .post(format!("{}{method}", api::endpoint()))
         .bearer_auth(access)
-        .json(&json!({"manifest": manifest.to_string()}))
+        .json(body)
         .send()
         .await
         .map_err(|_| "Slack could not be reached".to_owned())?
         .json()
         .await
         .map_err(|_| "Slack sent an unexpected answer".to_owned())?;
-    if body["ok"] != true {
-        return Err(format!("Slack did not create the app: {}", refused(&body)));
+    if answer["ok"] != true {
+        return Err(format!("Slack did not {did} the app: {}", refused(&answer)));
     }
-    body["app_id"]
+    Ok(answer)
+}
+
+/// Create the bot's app from its manifest; Slack answers with its id.
+async fn create(access: &str, manifest: &Value) -> Result<String, String> {
+    let body = json!({"manifest": manifest.to_string()});
+    manifest_call(access, "apps.manifest.create", &body, "create").await?["app_id"]
         .as_str()
         .filter(|id| slack_id(id, "A"))
         .map(str::to_owned)
         .ok_or_else(|| "Slack sent no app id".into())
+}
+
+/// Give the existing `app` the scopes and events a bot app has today, keeping the rest of its
+/// manifest; whether its scopes, then its events, grew.
+async fn upgrade(access: &str, app: &str) -> Result<(bool, bool), String> {
+    let mut held = manifest_call(
+        access,
+        "apps.manifest.export",
+        &json!({"app_id": app}),
+        "read",
+    )
+    .await?;
+    let mut manifest = held["manifest"].take();
+    if !manifest.is_object() {
+        return Err("Slack sent no manifest".into());
+    }
+    let grew = own::upgrade(&mut manifest);
+    if grew != (false, false) {
+        // an update replaces the whole manifest
+        let body = json!({"app_id": app, "manifest": manifest.to_string()});
+        manifest_call(access, "apps.manifest.update", &body, "update").await?;
+    }
+    Ok(grew)
 }
 
 /// The pages a person still visits for an app: install it, and generate its Socket Mode token.
@@ -292,7 +326,8 @@ pub(in crate::agent) async fn route(
 }
 
 /// `POST /api/agent/bots/:id/slack/app {team?}`: the Slack app for this bot, created with the
-/// workspace's configuration token unless Trame already made one.
+/// workspace's configuration token unless Trame already made one. `{update:true}` instead gives
+/// the app the bot is connected to today's scopes and events; `reinstall` says its scopes grew.
 pub(in crate::agent) async fn app(native: &Native, id: &str, body: &Value) -> Response {
     let owned = id.to_owned();
     let found = with_db(native, move |db| {
@@ -301,15 +336,36 @@ pub(in crate::agent) async fn app(native: &Native, id: &str, body: &Value) -> Re
             "select team_id, app_id from agent_bot_slack_app where bot_id = $1::uuid",
             &[json!(owned)],
         )?;
-        Ok((bot, made.into_iter().next()))
+        Ok((bot, made.into_iter().next(), own::get(db, &owned)?))
     })
     .await;
-    let Ok((bot, made)) = found else {
+    let Ok((bot, made, connected)) = found else {
         return db_failed();
     };
     let Some(bot) = bot else {
         return json_response(404, json!({"error":"no such bot"}));
     };
+    if body["update"] == true {
+        let Some((team, app)) = connected.and_then(|c| Some((c.team, c.app?))) else {
+            return json_response(404, json!({"error":"this bot has no Slack app"}));
+        };
+        let held = match access(native, Some(team)).await {
+            Ok(Ok(held)) => held,
+            Ok(Err(e)) => return json_response(400, json!({"error":e})),
+            Err(()) => return db_failed(),
+        };
+        return match upgrade(&held.access, &app).await {
+            Ok((scopes, events)) => {
+                let mut shown = json!({"appId":app,"team":held.team,"updated":scopes || events,"reinstall":scopes});
+                shown
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(pages(&app).as_object().unwrap().clone());
+                json_response(200, shown)
+            }
+            Err(e) => json_response(400, json!({"error":e})),
+        };
+    }
     let team = body["team"].as_str().map(str::to_owned);
     if let Some(made) = made
         && team.as_deref().is_none_or(|t| made["team_id"] == t)

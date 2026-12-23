@@ -2021,6 +2021,24 @@ async fn fake_slack_api() -> std::net::SocketAddr {
                     assert_eq!(manifest["settings"]["socket_mode_enabled"], true);
                     json!({"ok":true,"app_id":"A0NEW","oauth_authorize_url":"https://slack.com/oauth/v2/authorize?client_id=1"})
                 }
+                // an app from before the history scopes and the message events
+                ("apps.manifest.export", "Bearer xoxe.xoxp-1-cfg") => {
+                    json!({"ok":true,"manifest":{
+                        "display_information":{"name":"Renamed in Slack"},
+                        "oauth_config":{"scopes":{"bot":["app_mentions:read","chat:write"]}},
+                        "settings":{"socket_mode_enabled":true,"event_subscriptions":{"bot_events":["app_mention"]}},
+                    }})
+                }
+                ("apps.manifest.update", "Bearer xoxe.xoxp-1-cfg") => {
+                    let body: Value = serde_json::from_str(&body).unwrap();
+                    let manifest: Value = serde_json::from_str(body["manifest"].as_str().unwrap()).unwrap();
+                    assert_eq!(body["app_id"], "A0FIX");
+                    assert_eq!(manifest["display_information"]["name"], "Renamed in Slack");
+                    let has = |list: &Value, item: &str| list.as_array().unwrap().iter().any(|v| v == item);
+                    assert!(has(&manifest["oauth_config"]["scopes"]["bot"], "channels:history"));
+                    assert!(has(&manifest["settings"]["event_subscriptions"]["bot_events"], "message.channels"));
+                    json!({"ok":true,"app_id":"A0FIX","permissions_updated":true})
+                }
                 ("auth.test", "Bearer xoxb-good") => {
                     json!({"ok":true,"team_id":"T0FIX","team":"Fixture","user":"ada","user_id":"U0FIX","bot_id":"B0FIX"})
                 }
@@ -2276,6 +2294,38 @@ fn a_configuration_token_creates_each_bots_app_once() {
         assert_eq!(
             (&again["appId"], &again["created"]),
             (&json!("A0NEW"), &json!(false))
+        );
+
+        // an update is for the app the bot is connected to: it keeps its manifest and adds to it
+        let update = json!({"update":true});
+        let early = app(http.post(&create).json(&update)).await.unwrap();
+        assert_eq!(early.status(), 404, "not connected yet");
+        let connect =
+            json!({"appToken":"xapp-1-A0FIX-1-good","botToken":"xoxb-good","anyone":true});
+        let slack = create.trim_end_matches("/app");
+        assert_eq!(
+            app(http.put(slack).json(&connect)).await.unwrap().status(),
+            200
+        );
+        let updated: Value = app(http.post(&create).json(&update))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                &updated["appId"],
+                &updated["updated"],
+                &updated["reinstall"],
+                &updated["installUrl"]
+            ),
+            (
+                &json!("A0FIX"),
+                &json!(true),
+                &json!(true),
+                &json!("https://api.slack.com/apps/A0FIX/oauth")
+            )
         );
         token
     });

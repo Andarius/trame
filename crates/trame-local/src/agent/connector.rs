@@ -21,7 +21,9 @@ use self::protocol::{Ack, AckState, Delivery, Event, Hello, Kind, Status, VERSIO
 use super::run::Provider;
 use super::runner::{self, Local, Offered};
 use super::slack::{
-    Access, Config, Input, Ledger, Mention, api::Api, own, status_card, stop_card, timestamp,
+    Access, Config, Input, Ledger, Mention, UNREAD,
+    api::{Api, Earlier},
+    own, status_card, stop_card, timestamp,
 };
 
 const MAX_TRACKED_RUNS: usize = 8;
@@ -621,8 +623,10 @@ async fn card(
         }
     };
     let task = match api.context(&mention).await {
-        Some(context) => format!("{context}\n\n{task}"),
-        None => task,
+        Earlier::Read(Some(context)) => format!("{context}\n\n{task}"),
+        Earlier::Read(None) => task,
+        Earlier::Refused => format!("{UNREAD}\n\n{task}"),
+        Earlier::NotAsked => return,
     };
     let from = format!("Slack user {}", mention.user);
     let avatar = api.avatar(&mention.user).await;

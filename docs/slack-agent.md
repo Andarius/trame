@@ -1,6 +1,6 @@
 # Run bots from Slack
 
-Give a bot its own Slack app and mention it as `@ada` in any channel it is invited to, or mention the shared `@Trame` app in its configured channel with the bot's name. Either way a mention starts a fresh run of that bot. Trame posts a card in the thread with what the agent is doing (`Running a command`, `Editing files`), who asked, the model, and the agent's latest reply, which ends up being its answer. While the agent works, a **Stop** button sits under the card and interrupts that turn. **View the run** opens the conversation on the machine named in the card. When the agent needs a permission or an answer, open the run and respond in Trame.
+Give a bot its own Slack app and mention it as `@ada` in any channel it is invited to, or mention the shared `@Trame` app in its configured channel with the bot's name. Either way a mention starts a fresh run of that bot, and so does a reply to a bot's own app in its thread. Trame posts a card in the thread with what the agent is doing (`Running a command`, `Editing files`), who asked, the model, and the agent's latest reply, which ends up being its answer. While the agent works, a **Stop** button sits under the card and interrupts that turn. **View the run** opens the conversation on the machine named in the card. When the agent needs a permission or an answer, open the run and respond in Trame.
 
 ## Create a bot
 
@@ -30,6 +30,8 @@ Drag the **Bots** rail icon, or one bot, out of the main window. You can also cl
 
 A bot with its own Slack app is a Slack user of its own: `@ada fix the flaky test` in any channel it is in starts a run of `ada`, with no name prefix. Its cards are posted as `@ada`.
 
+In a thread, a reply that mentions nobody reaches the bot when it answers it: the last message before it from someone else is the bot's. After `@ada look at the errors above`, `and the second one?` in the thread starts a second run. A reply that mentions someone else, or that follows another person's message, is left alone.
+
 1. On the bot's page, under **Started by → Slack**, choose **Create in Slack**. Slack opens with an app named after the bot. Pick the workspace, then **Create**.
 2. Optionally choose **Download icon** and upload the PNG in the app's **Basic Information → Display Information**.
 3. In the app's **Basic Information → App-Level Tokens**, generate a token with the `connections:write` scope.
@@ -52,6 +54,15 @@ The terminal hides each token as you paste it. You should see `@ada is in <works
 
 Trame checks both tokens with Slack before it keeps them, and keeps them on this machine only. The card then shows `@ada in <workspace>`. Send `@ada summarize the README` in that channel: a status card appears in the thread. Start with `with codex:` to run that task with another agent. The **Slack** switch pauses the bot's app; **Disconnect** forgets its tokens. A bot's own app listens while Trame runs on this machine; bots of remote runners answer through the shared app.
 
+### Update an app created earlier
+
+An app created before Trame's bot apps had the history scopes or the message events lacks them. Its agent gets the mention alone, without the conversation before it, and a thread reply reaches it only when it mentions it. `tramecli bot slack ada --update` adds what is missing to the app's manifest and keeps the rest:
+
+1. The first time, it asks for the workspace's app configuration token, as when it creates an app.
+2. When the app's scopes grew, it opens the app's **OAuth & Permissions** page. Choose **Reinstall to Workspace**, then **Allow**. The bot's tokens stay the same.
+
+You should see `ada's app A0123ABCD gained scopes: reinstall it, its tokens stay the same`, or `already has today's scopes and events` when nothing was missing.
+
 ## Configure the shared Slack app
 
 Create a Slack app using [the manifest](slack-agent-manifest.yaml). Install it in your workspace and invite its bot to the channel. In **Basic Information → App-Level Tokens**, generate an app token with the `connections:write` scope. In **OAuth & Permissions**, retrieve the installed bot token. [Slack Socket Mode setup](https://docs.slack.dev/apis/events-api/using-socket-mode/)
@@ -73,7 +84,7 @@ Quit any running Trame instance before starting the desktop executable with thes
 
 ## Try it
 
-In the configured channel, send `@Trame my-project: summarize the README`, where `my-project` is the bot's name. With a single bot offered to Slack, `@Trame summarize the README` is enough. The card shows the requester's picture, the machine, the model, what the agent is doing and its latest reply, up to 11,000 characters. The full transcript and tool approvals stay in the desktop app. The picture needs the app's `users:read` scope; without it the card shows the requester's name only. The `assistant:write` scope labels the bot as an agent in Slack; an app created before it is labeled once its manifest gains the scope and it is reinstalled. The agent also reads the conversation the mention follows: the thread's earlier messages, or the channel's last few for a mention that starts no thread. This needs the `channels:history`, `groups:history`, `im:history` and `mpim:history` scopes; an app created before them gets the mention alone until its manifest gains them and it is reinstalled. A reply in the thread reaches the bot only when it mentions it. Open the link from the named machine, then choose **Open in Trame**.
+In the configured channel, send `@Trame my-project: summarize the README`, where `my-project` is the bot's name. With a single bot offered to Slack, `@Trame summarize the README` is enough. The card shows the requester's picture, the machine, the model, what the agent is doing and its latest reply, up to 11,000 characters. The full transcript and tool approvals stay in the desktop app. The picture needs the app's `users:read` scope; without it the card shows the requester's name only. The `assistant:write` scope labels the bot as an agent in Slack; an app created before it is labeled once its manifest gains the scope and it is reinstalled. The agent also reads the conversation the mention follows: the thread's earlier messages, or the channel's last few for a mention that starts no thread, with the text of their attachments, such as an alert's. This needs the `channels:history`, `groups:history`, `im:history` and `mpim:history` scopes. An app created before them gets the mention alone, and its agent is told that Slack refused the conversation, until its manifest gains them and it is reinstalled. With the shared app, a reply in the thread reaches the bot only when it mentions it. Open the link from the named machine, then choose **Open in Trame**.
 
 ## Connect another agent over the relay
 

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::target::{RequestFailure, Target, local_target};
 
-const USAGE: &str = "usage: tramecli bot list | export <bot> [file] [--url <base>] | import [file] [--bot <name>] [--dry-run] [--replace] [--url <base>] | slack <bot> [--team <T…> | --app <A…>] [--allow <U…,U…> | --anyone]";
+const USAGE: &str = "usage: tramecli bot list | export <bot> [file] [--url <base>] | import [file] [--bot <name>] [--dry-run] [--replace] [--url <base>] | slack <bot> [--team <T…> | --app <A…>] [--allow <U…,U…> | --anyone] | slack <bot> --update";
 const CONFIG_PAGE: &str = "https://api.slack.com/apps";
 /// connecting checks both tokens with Slack
 const SLOW: Duration = Duration::from_secs(30);
@@ -105,6 +105,8 @@ struct Flags {
     app: Option<String>,
     allowed: Vec<String>,
     anyone: bool,
+    /// give the app the bot is connected to today's scopes and events
+    update: bool,
 }
 
 impl Flags {
@@ -127,8 +129,18 @@ impl Flags {
                     flags.allowed.extend(members(list));
                 }
                 "--anyone" => flags.anyone = true,
+                "--update" => flags.update = true,
                 _ => bail!(USAGE),
             }
+        }
+        if flags.update
+            && flags
+                != (Self {
+                    update: true,
+                    ..Self::default()
+                })
+        {
+            bail!("--update takes no other option: it updates the app the bot is connected to");
         }
         if flags.team.is_some() && flags.app.is_some() {
             bail!("--team picks where a new app is made; --app connects one that exists");
@@ -195,9 +207,15 @@ async fn slack(app: &App, name: &str, flags: &Flags) -> Result<i32> {
     );
     let base = format!("/api/agent/bots/{id}/slack");
     let status = app.call(Method::GET, &base, None).await?;
+    if flags.update {
+        if status["connected"] != true {
+            bail!("{name} has no Slack app yet: run tramecli bot slack {name}");
+        }
+        return update_app(app, &base, name).await;
+    }
     if status["connected"] == true {
         eprintln!(
-            "@{} is already in {}; disconnect it in the app to start over",
+            "@{} is already in {}; --update gives its app today's scopes and events, or disconnect it in the app to start over",
             status["botName"].as_str().unwrap_or(name),
             status["teamName"].as_str().unwrap_or_default()
         );
@@ -253,15 +271,12 @@ async fn slack(app: &App, name: &str, flags: &Flags) -> Result<i32> {
     Ok(0)
 }
 
-/// Create the bot's Slack app, or reuse the one Trame made for it before.
-async fn create_app(app: &App, base: &str, name: &str, team: Option<&str>) -> Result<Value> {
-    eprintln!("1. Create the {name} app in Slack");
-    let create = json!({"team": team});
-    let made = match app
-        .call(Method::POST, &format!("{base}/app"), Some(&create))
-        .await
-    {
-        Ok(made) => made,
+/// POST to the bot's app route, asking for the workspace's configuration token the first time;
+/// `body` is given the workspace that token is for.
+async fn app_route(app: &App, base: &str, body: impl Fn(Option<&str>) -> Value) -> Result<Value> {
+    let path = format!("{base}/app");
+    match app.call(Method::POST, &path, Some(&body(None))).await {
+        Ok(made) => Ok(made),
         Err(e) if reason(&e).contains("configuration token") => {
             eprintln!("  Trame needs this workspace's app configuration token, once:");
             visit(
@@ -277,17 +292,36 @@ async fn create_app(app: &App, base: &str, name: &str, team: Option<&str>) -> Re
                 )
                 .await
                 .map_err(|e| anyhow::anyhow!(reason(&e)))?;
-            let team = held["team"].as_str().map(str::to_owned);
-            app.call(
-                Method::POST,
-                &format!("{base}/app"),
-                Some(&json!({"team": team})),
-            )
-            .await
-            .map_err(|e| anyhow::anyhow!(reason(&e)))?
+            app.call(Method::POST, &path, Some(&body(held["team"].as_str())))
+                .await
+                .map_err(|e| anyhow::anyhow!(reason(&e)))
         }
         Err(e) => bail!(reason(&e)),
-    };
+    }
+}
+
+/// Give the app `name` is connected to the scopes and events a bot app has today.
+async fn update_app(app: &App, base: &str, name: &str) -> Result<i32> {
+    let done = app_route(app, base, |_| json!({"update": true})).await?;
+    let app_id = done["appId"].as_str().unwrap_or_default();
+    if done["updated"] != true {
+        eprintln!("{name}'s app {app_id} already has today's scopes and events");
+    } else if done["reinstall"] == true {
+        eprintln!("{name}'s app {app_id} gained scopes: reinstall it, its tokens stay the same");
+        visit(
+            done["installUrl"].as_str().unwrap_or_default(),
+            "Reinstall to Workspace, then Allow",
+        );
+    } else {
+        eprintln!("{name}'s app {app_id} is updated; nothing to reinstall");
+    }
+    Ok(0)
+}
+
+/// Create the bot's Slack app, or reuse the one Trame made for it before.
+async fn create_app(app: &App, base: &str, name: &str, team: Option<&str>) -> Result<Value> {
+    eprintln!("1. Create the {name} app in Slack");
+    let made = app_route(app, base, |held| json!({"team": held.or(team)})).await?;
     let app_id = made["appId"].as_str().unwrap_or_default();
     eprintln!(
         "  {} app {app_id}",
@@ -356,6 +390,14 @@ mod tests {
                     ..Flags::default()
                 }),
             ),
+            (
+                "--update",
+                Some(Flags {
+                    update: true,
+                    ..Flags::default()
+                }),
+            ),
+            ("--update --anyone", None),
             ("--app", None),
             ("--app a0123abcd", None),
             ("--app A0123/../x", None),
