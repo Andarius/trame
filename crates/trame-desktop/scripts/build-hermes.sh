@@ -9,7 +9,7 @@ build=${HERMES_BUILD_DIR:-"$main/.build/hermes"}
 source_dir=${HERMES_SOURCE_DIR:-"$(dirname "$build")/hermes-src"}
 rev=820aa0d4b5fe5d3ed7900e1274211ef561081b3f
 if [[ -x "$build/bin/hermesc" && -f "$build/lib/libhermesvmlean_a.a" &&
-      -f "$build/lib/libhermesvm_a.a" && -f "$build/jsi/libjsi.a" && -f "$build/external/boost/boost_1_86_0/libs/context/libboost_context.a" &&
+      -f "$build/lib/libhermesvm_a.a" && -f "$build/API/hermes/libcompileJS.a" && -f "$build/jsi/libjsi.a" && -f "$build/external/boost/boost_1_86_0/libs/context/libboost_context.a" &&
       -f "$source_dir/API/hermes/hermes.h" ]]; then
   exit 0
 fi
@@ -32,4 +32,4 @@ cmake -S "$source_dir" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DHERMES_ENABLE_TEST_SUITE=OFF -DHERMES_ENABLE_NAPI=OFF \
   -DHERMES_ENABLE_DEBUGGER=OFF -DHERMES_ENABLE_INTL=OFF \
   -DHERMES_ENABLE_CORE_EXTENSIONS=OFF -DHERMES_ENABLE_CONTRIB_EXTENSIONS=OFF
-cmake --build "$build" --target hermesvmlean_a hermesvm_a hermesc jsi -j "${JOBS:-2}"
+cmake --build "$build" --target hermesvmlean_a hermesvm_a compileJS hermesc jsi -j "${JOBS:-2}"

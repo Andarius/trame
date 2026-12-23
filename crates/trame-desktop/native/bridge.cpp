@@ -1,3 +1,4 @@
+#include <hermes/CompileJS.h>
 #include <hermes/hermes.h>
 #include <jsi/instrumentation.h>
 #include <jsi/jsi.h>
@@ -28,6 +29,32 @@ template <typename F> static bool checked(F action) noexcept {
   return false;
 }
 
+// src/script_cache.rs
+extern "C" uint8_t *script_lookup(const char *name, const uint8_t *source, size_t len, uint32_t version, size_t *size);
+extern "C" void script_release(uint8_t *bytes, size_t len);
+extern "C" void script_store(const char *name, const uint8_t *source, size_t len, uint32_t version);
+
+struct CachedScript : jsi::Buffer {
+  uint8_t *bytes;
+  size_t len;
+  CachedScript(uint8_t *bytes, size_t len) : bytes(bytes), len(len) {}
+  ~CachedScript() override { script_release(bytes, len); }
+  size_t size() const override { return len; }
+  const uint8_t *data() const override { return bytes; }
+};
+
+// the options `engine_open` runs sources with
+extern "C" bool script_compile(const uint8_t *source, size_t len, const char *name,
+                               void (*take)(void *, const uint8_t *, size_t), void *context) noexcept {
+  hermes::CompileJSOptions options;
+  options.enableES6BlockScoping = true;
+  std::string bytecode;
+  if (!hermes::compileJS(std::string(reinterpret_cast<const char *>(source), len), name, bytecode, options, nullptr))
+    return false;
+  take(context, reinterpret_cast<const uint8_t *>(bytecode.data()), bytecode.size());
+  return true;
+}
+
 extern "C" const char *engine_error() noexcept { return last_error.c_str(); }
 
 extern "C" Engine *engine_open(const uint8_t *bytes, size_t size, const char *source_name, bool self_test,
@@ -52,8 +79,17 @@ extern "C" Engine *engine_open(const uint8_t *bytes, size_t size, const char *so
     install("hostEvalScript", 2, [](auto &rt, auto &, const auto *args, size_t n) {
       if (n != 2 || !args[0].isString() || !args[1].isString())
         throw jsi::JSError(rt, "Expected a script name and source text");
+      auto name = args[0].getString(rt).utf8(rt);
       auto source = std::make_shared<jsi::StringBuffer>(args[1].getString(rt).utf8(rt));
-      rt.evaluateJavaScript(std::move(source), args[0].getString(rt).utf8(rt));
+      static const uint32_t version =
+          jsi::castInterface<facebook::hermes::IHermesRootAPI>(facebook::hermes::makeHermesRootAPI())->getBytecodeVersion();
+      size_t size = 0;
+      if (auto *bytes = script_lookup(name.c_str(), source->data(), source->size(), version, &size)) {
+        rt.evaluateJavaScript(std::make_shared<CachedScript>(bytes, size), name);
+      } else {
+        rt.evaluateJavaScript(source, name);
+        script_store(name.c_str(), source->data(), source->size(), version);
+      }
       return jsi::Value::undefined();
     });
     install("nativeFlushOps", 1, [flush, context](auto &rt, auto &, const auto *args, size_t n) {
