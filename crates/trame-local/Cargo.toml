@@ -19,7 +19,7 @@ uuid = { version = "1.29.3", features = ["v4", "v5"] }
 
 trame-core = { path = "../trame-core" }
 trame-plugin = { path = "../trame-plugin", default-features = false }
-hyper = { version = "1.13.1", features = ["client", "http1"] }
+hyper = { version = "1.13.1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 bytes = "1.12.2"
 regex = "1.13.2"
@@ -36,6 +36,8 @@ rustls-pemfile = "2.2.0"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 wasmtime = { version = "50.0.5", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation", "anyhow", "async"], optional = true }
 wasmtime-wasi = { version = "50.0.5", default-features = false, features = ["p2"], optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
+tokio-rustls = { version = "0.26", default-features = false }
 
 [features]
 default = ["wasm-plugins"]

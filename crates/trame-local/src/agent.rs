@@ -32,6 +32,7 @@ pub(crate) mod runner;
 pub(crate) mod sandbox;
 pub(crate) mod schedule;
 pub(crate) mod slack;
+pub(crate) mod tools;
 pub(crate) mod webhook;
 
 use claude::Launch;
@@ -201,6 +202,9 @@ async fn saved_runs(native: &Native) -> Vec<Value> {
 /// The runs open when Trame last stopped, back as stopped runs showing their latest history.
 /// Nothing restarts by itself: an old prompt or decision is never sent again.
 pub async fn restore(native: &Native) -> usize {
+    if let Err(e) = with_db(native, tools::load).await {
+        eprintln!("agent view: could not read the bots' tools: {e:#}");
+    }
     let records = saved_runs(native).await;
     start_writer(native);
     let mut n = 0;
@@ -1242,6 +1246,7 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
                         }
                     }
                     save();
+                    tools::remember(id, Vec::new());
                     slack::own::reconcile().await;
                     funnel::wake();
                     json_response(200, json!({"ok":true}))
@@ -1274,6 +1279,31 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
             slack::own::route(native, method, id, &body).await
         }
         (&Method::POST, [id, "slack", "app"]) => slack::config::app(native, id, &body).await,
+        (&Method::GET, [id, "tools"]) => {
+            let owned = (*id).to_owned();
+            match with_db(native, move |db| Ok(tools::list(db, &owned))).await {
+                Ok(Ok(list)) => json_response(200, Value::Array(list)),
+                Ok(Err(r)) => refused(r),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::PUT, [id, "tools", name]) => {
+            let (owned, name) = ((*id).to_owned(), (*name).to_owned());
+            match with_db(native, move |db| Ok(tools::save(db, &owned, &name, &body))).await {
+                Ok(Ok(tool)) => json_response(200, tool),
+                Ok(Err(r)) => refused(r),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::DELETE, [id, "tools", name]) => {
+            let (owned, name) = ((*id).to_owned(), (*name).to_owned());
+            match with_db(native, move |db| Ok(tools::remove(db, &owned, &name))).await {
+                Ok(Ok(true)) => json_response(200, json!({"ok":true})),
+                Ok(Ok(false)) => json_response(404, json!({"error":"no such tool"})),
+                Ok(Err(r)) => refused(r),
+                Err(_) => db_failed(),
+            }
+        }
         (&Method::GET, [id, "schedules"]) => {
             let owned = (*id).to_owned();
             match with_db(native, move |db| schedule::list(db, &owned)).await {

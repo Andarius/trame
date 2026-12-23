@@ -4,6 +4,7 @@
 //! running it bare.
 
 pub(crate) mod proxy;
+pub(crate) mod swap;
 
 use serde_json::{Map, Value, json};
 use std::{
@@ -11,6 +12,7 @@ use std::{
     io::Write,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use tokio::process::Command;
 
@@ -22,6 +24,25 @@ const RELAY: &str = "/run/trame/relay";
 const SOCKET: &str = "/run/trame/proxy.sock";
 /// The agent's CLI, mounted where nothing the agent writes can redirect the mount.
 const AGENT: &str = "/run/trame/agent";
+/// The programs of the bot's tools.
+const BIN: &str = "/run/trame/bin";
+/// The machine's certificate authorities, and the one made for the run.
+const CA: &str = "/run/trame/ca.pem";
+/// What programs read to find `CA`.
+const CA_ENV: &[&str] = &[
+    "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "GIT_SSL_CAINFO",
+];
+const CA_BUNDLES: &[&str] = &[
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+];
+const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const LIMITS: &[&str] = &[
     "MemoryMax=4G",
     "MemorySwapMax=0",
@@ -343,15 +364,43 @@ pub(crate) fn command(
         private_file(&path, content.as_bytes()).map_err(failed)?;
         etc_files.push((path, format!("/etc/{name}")));
     }
-    let allow = proxy::Allow(
-        tools
-            .needs
-            .hosts
+    let mut hosts: Vec<(String, u16)> = tools
+        .needs
+        .hosts
+        .iter()
+        .map(|h| ((*h).to_owned(), 443))
+        .collect();
+    // the bot's tools: their hosts, their programs, and the authority that lets the proxy read them
+    let bot_tools = super::tools::of_bot(&sandbox.bot);
+    let mut mounts = Vec::new();
+    let mut tool_env = Vec::new();
+    let swaps = if bot_tools.is_empty() {
+        None
+    } else {
+        let (swaps, authority) = swap::Swaps::new(&bot_tools)
+            .map_err(|_| "could not prepare the sandbox: no certificate authority")?;
+        let mut bundle = CA_BUNDLES
             .iter()
-            .map(|h| ((*h).to_owned(), 443))
-            .collect(),
-    );
-    let task = proxy::serve(&socket, allow, on_deny).map_err(failed)?;
+            .find_map(|path| std::fs::read(path).ok())
+            .ok_or("could not prepare the sandbox: this machine has no certificate bundle")?;
+        bundle.extend_from_slice(b"\n");
+        bundle.extend_from_slice(authority.as_bytes());
+        let ca = file("ca");
+        files.push(ca.clone());
+        private_file(&ca, &bundle).map_err(failed)?;
+        mounts.push((ca, CA.to_owned()));
+        tool_env.extend(CA_ENV.iter().map(|k| ((*k).to_owned(), CA.to_owned())));
+        for tool in &bot_tools {
+            hosts.extend(tool.hosts.iter().map(|h| (h.clone(), 443)));
+            tool_env.extend(tool.env.iter().map(|k| (k.clone(), tool.placeholder())));
+            tool_env.extend(tool.set.iter().cloned());
+            if let Some(program) = &tool.program {
+                mounts.push(tool_program(program)?);
+            }
+        }
+        Some(Arc::new(swaps))
+    };
+    let task = proxy::serve(&socket, proxy::Allow(hosts), swaps, on_deny).map_err(failed)?;
     let guard = Guard { task, files };
     let lang = std::env::var("LANG")
         .ok()
@@ -360,8 +409,13 @@ pub(crate) fn command(
                 .all(|b| b.is_ascii_alphanumeric() || b"_.@-".contains(&b))
         })
         .unwrap_or_else(|| "C.UTF-8".into());
+    let path = if mounts.len() > 1 {
+        format!("{BIN}:{PATH}")
+    } else {
+        PATH.to_owned()
+    };
     let mut env = vec![
-        ("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin".to_owned()),
+        ("PATH".to_owned(), path),
         ("HOME".into(), tools.home.display().to_string()),
         ("USER".into(), user.clone()),
         ("LOGNAME".into(), user),
@@ -386,6 +440,12 @@ pub(crate) fn command(
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
     );
+    // a tool's variable never replaces one the sandbox sets itself
+    for (key, value) in tool_env {
+        if !env.iter().any(|(k, _)| *k == key) {
+            env.push((key, value));
+        }
+    }
     let agent_state = tools.home.join(tools.needs.state);
     let plan = Plan {
         home: &tools.home,
@@ -397,6 +457,7 @@ pub(crate) fn command(
         relay: &tools.relay,
         socket: &socket,
         files: &etc_files,
+        mounts: &mounts,
         env: &env,
         args,
     };
@@ -439,6 +500,8 @@ struct Plan<'a> {
     relay: &'a Path,
     socket: &'a Path,
     files: &'a [(PathBuf, String)],
+    /// Read-only files under `/run/trame`.
+    mounts: &'a [(PathBuf, String)],
     env: &'a [(String, String)],
     args: &'a [String],
 }
@@ -485,6 +548,9 @@ fn bwrap_args(plan: &Plan<'_>, system: &[OsString]) -> Vec<OsString> {
         &plan.socket,
         &SOCKET,
     ]);
+    for (path, dest) in plan.mounts {
+        push(&[&"--ro-bind", path, dest]);
+    }
     let bind = if plan.writable { "--bind" } else { "--ro-bind" };
     push(&[&bind, &plan.cwd, &plan.cwd]);
     push(&[&"--remount-ro", &"/", &"--chdir", &plan.cwd]);
@@ -495,6 +561,25 @@ fn bwrap_args(plan: &Plan<'_>, system: &[OsString]) -> Vec<OsString> {
     push(&[&RELAY, &port, &SOCKET, &"--", &AGENT]);
     a.extend(plan.args.iter().map(OsString::from));
     a
+}
+
+/// A tool's program and where the sandbox finds it: the real file, under its own name.
+fn tool_program(program: &Path) -> Result<(PathBuf, String), &'static str> {
+    let missing = "a tool's program is missing on this machine";
+    let name = program
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| {
+            n.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+        .ok_or(missing)?;
+    let real = program
+        .canonicalize()
+        .ok()
+        .filter(|p| p.is_file())
+        .ok_or(missing)?;
+    Ok((real, format!("{BIN}/{name}")))
 }
 
 /// `/bin`, `/lib` and the like: links into `/usr` on most systems, real folders on some.
@@ -555,7 +640,7 @@ fn ids() -> (u32, u32) {
 }
 
 /// `name` on PATH (or the usual system folders), or `name` itself when it is a path.
-fn which(name: &str) -> Option<PathBuf> {
+pub(crate) fn which(name: &str) -> Option<PathBuf> {
     if name.contains('/') {
         return Path::new(name).is_file().then(|| name.into());
     }
@@ -705,6 +790,10 @@ mod tests {
                         PathBuf::from("/run/user/1/trame-sandbox/r.passwd"),
                         "/etc/passwd".into(),
                     )],
+                    mounts: &[(
+                        PathBuf::from("/home/u/.local/bin/gcx"),
+                        format!("{BIN}/gcx"),
+                    )],
                     env: &[("HOME".into(), "/home/u".into())],
                     args: &["-p".into()],
                 },
@@ -823,6 +912,75 @@ mod tests {
         assert!(
             sandbox.state("1a2b").join("projects").is_dir(),
             "the session stays in the run's state"
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+    /// As `live_sandbox_holds_and_runs_claude`, without the prompt; `gh` is tried when installed.
+    #[tokio::test]
+    #[ignore = "runs the real sandbox and the network"]
+    async fn live_sandbox_swaps_a_tools_token() {
+        use crate::agent::tools::{Tool, remember};
+        let base =
+            std::env::temp_dir().join(format!("trame-sandbox-{}", uuid::Uuid::new_v4().simple()));
+        let sandbox = Sandbox {
+            root: base.clone(),
+            bot: "0b0c".into(),
+        };
+        let work = sandbox.workspace();
+        std::fs::create_dir_all(&work).unwrap();
+        let tool = |name: &str, host: &str, env: &str, secret: &str| Tool {
+            name: name.into(),
+            hosts: vec![host.into()],
+            env: vec![env.into()],
+            set: vec![],
+            program: None,
+            secret: secret.into(),
+        };
+        remember(
+            "0b0c",
+            vec![
+                tool("echo", "httpbin.org", "ECHO_TOKEN", "the-real-token"),
+                tool("gh", "api.github.com", "GH_TOKEN", "ghp_not-a-real-token"),
+            ],
+        );
+        let denied = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = denied.clone();
+        let on_deny: proxy::OnDeny = Arc::new(move |target: &str, reason: &str| {
+            seen.lock().unwrap().push(format!("{target}: {reason}"));
+        });
+        // httpbin answers with the headers it got: the token only where the proxy put it
+        let probes = "printenv ECHO_TOKEN
+            curl -s -m 20 -H \"Authorization: Bearer $ECHO_TOKEN\" https://httpbin.org/headers | grep -o 'Bearer [^\"]*'
+            curl -s -m 20 -H \"X-Probe: $ECHO_TOKEN\" https://httpbin.org/headers | grep -o 'trame_secret_echo_'
+            command -v gh > /dev/null && { gh api user 2>&1 | grep -o 'HTTP 401' || echo gh-failed; }
+            env | grep -c 'real-token'";
+        let args = ["-c".to_owned(), probes.to_owned()];
+        let (mut cmd, guard) = command(
+            &sandbox,
+            Provider::Claude,
+            "/bin/bash",
+            &args,
+            &work,
+            "1a2c",
+            on_deny,
+        )
+        .unwrap();
+        let out = cmd.output().await.unwrap();
+        drop(guard);
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let mut lines: Vec<&str> = said.lines().collect();
+        lines.retain(|l| *l != "HTTP 401");
+        assert_eq!(
+            lines,
+            [
+                "trame_secret_echo_",
+                "Bearer the-real-token",
+                "trame_secret_echo_",
+                "0"
+            ],
+            "{said}\n{}\n{:?}",
+            String::from_utf8_lossy(&out.stderr),
+            denied.lock().unwrap()
         );
         std::fs::remove_dir_all(&base).unwrap();
     }

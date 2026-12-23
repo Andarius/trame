@@ -818,6 +818,21 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
         }
         // who talks to whom over the local agent relay, matched to these shells' agents
         (Method::GET, ["", "api", "term", "relay"]) => json_response(200, relay_graph(root).await),
+        // send a message still waiting for its answer on to another agent: `{message, to}`
+        (Method::POST, ["", "api", "term", "relay", "forward"]) => {
+            let bytes = axum::body::to_bytes(req.into_body(), 4096)
+                .await
+                .unwrap_or_default();
+            let body = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+            let (Some(id), Some(to)) = (body["message"].as_str(), body["to"].as_str()) else {
+                return json_response(400, json!({"error":"expected {message, to}"}));
+            };
+            let graph = relay_graph(root).await;
+            match crate::relay_graph::forward(root, &graph, id, to).await {
+                Ok(()) => json_response(200, json!({"ok":true})),
+                Err(e) => json_response(409, json!({"error":e})),
+            }
+        }
         // the background sessions `/fork` started, by the session they were forked from
         (Method::GET, ["", "api", "term", "forks"]) => {
             let root = root.to_owned();

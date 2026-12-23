@@ -15,7 +15,8 @@ from capture_workspace import SIZE, open_api, seeded_board, settled_bounds, sett
 OUT = ROOT / ".scratch" / "parity-agents2" / "bots"
 SAVED = capture.SHOTS / "bot-icon.png"
 PICTURE = capture.SHOTS / "bot-picture.png"
-APP_TOKEN, BOT_TOKEN = "xapp1A2B3C4D5E6F", "xoxb9Z8Y7X6W"
+# the app-level token names its app, which opens the install page
+APP_TOKEN, BOT_TOKEN = "xapp-1-A0AB12CD3-1-9f8e7d", "xoxb9Z8Y7X6W"
 # (name, face, hue, role, agent)
 BOTS = [
     ("triage", "s1", 28, "Triages failing checks and opens a fix PR", "claude"),
@@ -76,6 +77,8 @@ def steps(bots: list[dict[str, str]]) -> list[tuple[str, list[str], list[str], s
         ("wiring", [f"bot-row-{first}", "bot-tab-wiring"], [f"text:{BOTS[0][0]}", "tab:Wiring"], "bot-wiring"),
         ("settings", [f"bot-row-{first}", "bot-tab-settings"], [f"text:{BOTS[0][0]}", "tab:Settings"], "bot-settings"),
         ("slack", [f"bot-row-{first}", "bot-way-slack"], [f"text:{BOTS[0][0]}", "btn:^Slack"], "bot-way-slack"),
+        # Native only: the other way in, for a Slack app that exists already.
+        ("slack-existing", [f"bot-row-{first}", "bot-way-slack", "bot-slack-existing"], [], "bot-slack-install"),
         ("run", [f"bot-row-{first}", "bot-run-now"], [f"text:{BOTS[0][0]}", "btn:Run now"], "bot-run-task"),
         ("trust", [f"bot-row-{first}", "bot-trust"], [f"text:{BOTS[0][0]}", "btn:Sandboxed|Not sandboxed"], "bot-trust"),
         # Native only: the host writes the icon where TRAME_DESKTOP_SAVE_PATH says instead of opening the dialog.
@@ -111,8 +114,11 @@ def run(app: subprocess.Popen[bytes], log: Path, port_file: Path, reference: Pat
                     _, target, text = element.split(":", 2)
                     driver.click(target)
                     driver.key("End")
-                    for char in text.replace("\n", "\0"):
-                        driver.key("Return" if char == "\0" else char)
+                    for char in text:
+                        if char.isupper():
+                            driver.key(char.lower(), "Shift_L")
+                        else:
+                            driver.key({"\n": "Return", "-": "minus"}.get(char, char))
                 else:
                     driver.click(element)
                 time.sleep(0.4)

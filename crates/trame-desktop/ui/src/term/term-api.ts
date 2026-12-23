@@ -923,10 +923,15 @@ const subscribeRelay = (l: () => void) => {
   };
 };
 export const useRelayGraph = () => useSyncExternalStore(subscribeRelay, () => relay);
+const refreshRelay = () => (clearTimeout(relayTimer), pollRelay());
 // type the relay notice into the agent of shell `id`, then refresh the graph
 export const deliverRelay = async (id: string) => {
   const r = (await call(`/api/term/${id}/relay-deliver`, { method: "POST" })) as { delivered: number };
-  clearTimeout(relayTimer);
-  pollRelay();
+  refreshRelay();
   return r;
+};
+// send a message on to the relay agent `to`; its sender gets the answer
+export const forwardRelay = async (message: string, to: string) => {
+  await call("/api/term/relay/forward", { method: "POST", body: JSON.stringify({ message, to }) });
+  refreshRelay();
 };

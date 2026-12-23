@@ -2283,6 +2283,52 @@ fn a_bot_gets_its_own_slack_app_without_its_tokens_leaking() {
 }
 
 #[test]
+fn a_bots_tool_is_kept_without_ever_showing_its_token() {
+    let t = TestDb::new();
+    let base = t.base_url();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let http = reqwest::Client::new();
+        let token = agent_token(&base).await;
+        let app = |req: reqwest::RequestBuilder| req.header(TOKEN_HEADER, &token).send();
+        let bots = format!("{base}/api/agent/bots");
+        let bot: Value = app(http.post(&bots).json(&json!({"name":"ada"})))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let tools = format!("{bots}/{}/tools", bot["id"].as_str().unwrap());
+        let gh = format!("{tools}/gh");
+
+        for (body, want) in [
+            (json!({"secret":"ghp_s3cret","hosts":["10.0.0.1"]}), 400),
+            (json!({"secret":"ghp_s3cret"}), 200),
+            (json!({"vars":{"GH_REPO":"a/b"}}), 200),
+        ] {
+            let sent = app(http.put(&gh).json(&body)).await.unwrap();
+            assert_eq!(sent.status(), want, "{body}");
+            assert!(!sent.text().await.unwrap().contains("s3cret"), "{body}");
+        }
+        let listed = app(http.get(&tools)).await.unwrap().text().await.unwrap();
+        assert!(!listed.contains("s3cret"), "{listed}");
+        let listed: Value = serde_json::from_str(&listed).unwrap();
+        assert_eq!(
+            listed,
+            json!([{
+                "name":"gh","hosts":["api.github.com","github.com"],"env":["GH_TOKEN"],
+                "vars":{"GH_REPO":"a/b"},"program":null,"placeholder":"trame_secret_gh_","token":true,
+            }])
+        );
+        for want in [200, 404] {
+            assert_eq!(app(http.delete(&gh)).await.unwrap().status(), want);
+        }
+        let listed: Value = app(http.get(&tools)).await.unwrap().json().await.unwrap();
+        assert_eq!(listed, json!([]));
+    });
+}
+
+#[test]
 fn a_configuration_token_creates_each_bots_app_once() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let slack = rt.block_on(fake_slack_api());

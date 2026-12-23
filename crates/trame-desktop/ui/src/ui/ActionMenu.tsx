@@ -62,7 +62,7 @@ export function ActionMenu({ head, items, done, keys = true }: { head?: ActionHe
       {items.map((i, n) => (
         <div key={i.id}>
           {n > 0 && items[n - 1].group !== i.group && <div className="my-1 h-px bg-line" />}
-          <MenuRow
+          <MenuRow id={`action-${i.id}`}
             disabled={!i.run}
             title={i.title}
             className={`${i.tone ? TONE[i.tone][0] : ""} disabled:cursor-default disabled:text-ink-faint disabled:hover:bg-transparent`}
