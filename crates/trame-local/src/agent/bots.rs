@@ -453,16 +453,18 @@ pub(crate) fn provider(name: &str) -> Option<Provider> {
 
 /// The Slack bot name a mention is for and its task: `name: task` or `name with codex: task` names
 /// one, else the only one offered. A prefix that is no offered bot's name stays part of the task.
+/// An `[agent=codex]` tag picks the agent wherever it stands.
 pub(crate) fn route(offered: &[String], text: &str) -> Result<Routed, String> {
-    let (name, agent, task) = addressed(text);
+    let (text, tag) = tagged(text);
+    let (name, agent, task) = addressed(&text);
     if let Some(bot) = name.and_then(|n| offered.iter().find(|b| *b == n)) {
-        return Ok((bot.clone(), task.to_owned(), agent));
+        return Ok((bot.clone(), task.to_owned(), tag.or(agent)));
     }
     let mut names: Vec<&str> = offered.iter().map(String::as_str).collect();
     names.sort_unstable();
     match offered {
         [] => Err("No bot is offered to Slack.".into()),
-        [bot] => Ok((bot.clone(), text.trim().to_owned(), None)),
+        [bot] => Ok((bot.clone(), text.trim().to_owned(), tag)),
         _ => Err(format!(
             "Start with a bot's name, as in `{}: your task`. Bots here: {}.",
             names[0],
@@ -471,22 +473,51 @@ pub(crate) fn route(offered: &[String], text: &str) -> Result<Routed, String> {
     }
 }
 
-/// The task and agent of a mention of bot `name`'s own app: `with <agent>: task` (or `name with
-/// <agent>: task`) picks the agent; a plain `name: task` drops the name.
+/// The task and agent of a mention of bot `name`'s own app: an `[agent=<agent>]` tag anywhere, or
+/// `with <agent>: task` (or `name with <agent>: task`), picks the agent; a plain `name: task`
+/// drops the name.
 pub(crate) fn own_task(name: &str, text: &str) -> (String, Option<Provider>) {
-    if let (Some(n), agent, task) = addressed(text)
+    let (text, tag) = tagged(text);
+    if let (Some(n), agent, task) = addressed(&text)
         && n == name
     {
-        return (task.to_owned(), agent);
+        return (task.to_owned(), tag.or(agent));
     }
     if let Some((head, task)) = text.split_once(':')
         && !task.trim().is_empty()
         && let ["with", agent] = head.split_whitespace().collect::<Vec<_>>().as_slice()
         && let Some(agent) = provider(agent)
     {
-        return (task.trim().to_owned(), Some(agent));
+        return (task.trim().to_owned(), tag.or(Some(agent)));
     }
-    (text.trim().to_owned(), None)
+    (text.trim().to_owned(), tag)
+}
+
+/// `text` without its first `[agent=<agent>]` (or `[provider=<agent>]`) tag, and the agent it
+/// names; a tag that names no agent stays in the text.
+fn tagged(text: &str) -> (String, Option<Provider>) {
+    let mut from = 0;
+    while let Some(open) = text[from..].find('[').map(|at| from + at) {
+        let Some(close) = text[open..].find(']').map(|at| open + at) else {
+            break;
+        };
+        if let Some((key, agent)) = text[open + 1..close].split_once('=')
+            && matches!(
+                key.trim().to_ascii_lowercase().as_str(),
+                "agent" | "provider"
+            )
+            && let Some(agent) = provider(&agent.trim().to_ascii_lowercase())
+        {
+            let rest = format!(
+                "{} {}",
+                text[..open].trim_end(),
+                text[close + 1..].trim_start()
+            );
+            return (rest.trim().to_owned(), Some(agent));
+        }
+        from = open + 1;
+    }
+    (text.to_owned(), None)
 }
 
 /// Split `name: task` or `name with <agent>: task` when `name` could be a bot; otherwise the whole
@@ -833,6 +864,14 @@ mod tests {
             routed(&one, "note: keep this"),
             Ok(("trame".into(), "note: keep this".into(), None))
         );
+        assert_eq!(
+            routed(&two, "[agent=codex] web: deploy"),
+            Ok(("web".into(), "deploy".into(), Some(Provider::Codex)))
+        );
+        assert_eq!(
+            routed(&one, "deploy [agent=codex]"),
+            Ok(("trame".into(), "deploy".into(), Some(Provider::Codex)))
+        );
         assert!(
             routed(&two, "note: keep this")
                 .unwrap_err()
@@ -842,8 +881,10 @@ mod tests {
     }
 
     #[test]
-    fn a_bots_own_app_takes_the_whole_text_but_an_agent_prefix() {
+    fn a_bots_own_app_takes_the_whole_text_but_the_agent_it_names() {
         let codex = Some(Provider::Codex);
+        let vibe = Provider::parse("vibe");
+        assert!(vibe.is_some());
         for (text, want) in [
             ("fix the test", ("fix the test", None)),
             ("with codex: fix", ("fix", codex)),
@@ -851,6 +892,20 @@ mod tests {
             ("ada: fix", ("fix", None)),
             ("note: keep this", ("note: keep this", None)),
             ("with gpt: fix", ("with gpt: fix", None)),
+            ("[agent=vibe] fix", ("fix", vibe)),
+            (
+                "fix [1] the test [ Provider = Vibe ]",
+                ("fix [1] the test", vibe),
+            ),
+            (
+                "look [agent=pi] at this",
+                ("look at this", Some(Provider::Pi)),
+            ),
+            ("ada: [agent=codex] fix", ("fix", codex)),
+            // the tag wins over the prefix
+            ("with codex: [agent=vibe] fix", ("fix", vibe)),
+            ("[agent=gpt] fix", ("[agent=gpt] fix", None)),
+            ("[mode=vibe] fix [agent", ("[mode=vibe] fix [agent", None)),
         ] {
             let (task, agent) = own_task("ada", text);
             assert_eq!((task.as_str(), agent), want, "{text}");

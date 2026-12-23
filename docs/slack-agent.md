@@ -50,7 +50,7 @@ A bot with its own Slack app is a Slack user of its own: `@ada fix the flaky tes
 
 The terminal hides each token as you paste it. You should see `@ada is in <workspace>`. Running the command again reuses the app Trame created. To connect an app that already exists, such as one kept from a deleted bot, pass its App ID (**Basic Information → App Credentials**): `tramecli bot slack ada --app A0123ABCD` skips step 1. `tramecli bot --help` lists the options.
 
-Trame checks both tokens with Slack before it keeps them, and keeps them on this machine only. The card then shows `@ada in <workspace>`. Send `@ada summarize the README` in that channel: a status card appears in the thread. Start with `with codex:` to run that task with another agent. The **Slack** switch pauses the bot's app; **Disconnect** forgets its tokens. A bot's own app listens while Trame runs on this machine; bots of remote runners answer through the shared app.
+Trame checks both tokens with Slack before it keeps them, and keeps them on this machine only. The card then shows `@ada in <workspace>`. Send `@ada summarize the README` in that channel: a status card appears in the thread. Put `[agent=codex]` anywhere in the message, or start it with `with codex:`, to run that task with another agent: `@ada [agent=vibe] summarize the README`. The shared app takes the same tag. The **Slack** switch pauses the bot's app; **Disconnect** forgets its tokens. A bot's own app listens while Trame runs on this machine; bots of remote runners answer through the shared app.
 
 ## Configure the shared Slack app
 
