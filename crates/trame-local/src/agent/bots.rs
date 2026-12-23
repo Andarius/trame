@@ -5,7 +5,7 @@ use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -22,6 +22,7 @@ static STARTING: Mutex<()> = Mutex::new(());
 const MAX_BOTS: i64 = 64;
 const COLUMNS: &str =
     "id, name, provider, cwd, mode, model, effort, slack, hook, role, face, hue, sandbox, project_id, instructions,
+    agent_defaults,
     exists (select 1 from agent_bot_images i where i.bot_id = agent_bots.id) as has_image,
     (select json_build_object('botUser', s.bot_user_id, 'botName', s.bot_user_name,
                               'teamName', s.team_name)
@@ -36,6 +37,23 @@ const FACES: &[&str] = &[
 /// Largest avatar an upload may be.
 pub(crate) const MAX_IMAGE: usize = 256 << 10;
 
+/// The model and effort an agent starts a bot's runs on; None leaves the choice to the agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Defaults {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl Defaults {
+    fn is_empty(&self) -> bool {
+        self.model.is_none() && self.effort.is_none()
+    }
+
+    fn json(&self) -> Value {
+        json!({"model":self.model,"effort":self.effort})
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Bot {
     pub id: String,
@@ -44,8 +62,11 @@ pub(crate) struct Bot {
     /// None: runs use its own workspace
     pub cwd: Option<PathBuf>,
     pub mode: Option<String>,
+    /// its own agent's
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// the other agents' model and effort, by agent name
+    pub others: BTreeMap<&'static str, Defaults>,
     /// offered to Slack mentions
     pub slack: bool,
     /// its runs start sandboxed, or not at all
@@ -79,6 +100,7 @@ impl Bot {
             "id":self.id,"name":self.name,"provider":self.provider.name(),"cwd":self.cwd,
             "workspace":workspace(root, &self.id),
             "mode":self.mode,"model":self.model,"effort":self.effort,"slack":self.slack,"sandbox":self.sandbox,
+            "agentDefaults":defaults_json(&self.all_defaults()),
             // why its runs could not start sandboxed on this machine, asked for or not
             "sandboxProblem":super::sandbox::ready(self.provider).err(),
             "live":load.live,"working":load.working,"waiting":load.waiting,
@@ -109,6 +131,7 @@ impl Bot {
             mode: text("mode"),
             model: text("model"),
             effort: text("effort"),
+            others: stored_defaults(&r["agent_defaults"]),
             slack: r["slack"] == true,
             sandbox: r["sandbox"] == true,
             hook,
@@ -131,6 +154,51 @@ impl Bot {
             ..Launch::default()
         }
     }
+
+    /// The other agents' model and effort as a bundle carries them: `{agent: {model, effort}}`.
+    pub(crate) fn others_json(&self) -> Value {
+        defaults_json(&self.others)
+    }
+
+    /// Every agent with a model or an effort set, the bot's own included.
+    fn all_defaults(&self) -> BTreeMap<&'static str, Defaults> {
+        let mut all = self.others.clone();
+        let own = Defaults {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        };
+        all.remove(self.provider.name());
+        if !own.is_empty() {
+            all.insert(self.provider.name(), own);
+        }
+        all
+    }
+}
+
+/// `{agent: {model, effort}}` as stored; unknown agents and empty entries are left out.
+fn stored_defaults(value: &Value) -> BTreeMap<&'static str, Defaults> {
+    let text = |v: &Value| v.as_str().map(str::to_owned).filter(|s| valid_choice(s));
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(agent, d)| {
+            let defaults = Defaults {
+                model: text(&d["model"]),
+                effort: text(&d["effort"]),
+            };
+            Some((provider(agent)?.name(), defaults)).filter(|(_, d)| !d.is_empty())
+        })
+        .collect()
+}
+
+fn defaults_json(defaults: &BTreeMap<&'static str, Defaults>) -> Value {
+    Value::Object(
+        defaults
+            .iter()
+            .map(|(agent, d)| ((*agent).to_owned(), d.json()))
+            .collect(),
+    )
 }
 
 /// A bot's name is how Slack and the relay address it: `[a-z0-9-]`, up to 32, starting alphanumeric.
@@ -217,8 +285,10 @@ impl From<anyhow::Error> for Refused {
 }
 
 /// Create (`id` None) or update a bot from the app's
-/// `{name, provider, cwd, mode, model, effort, slack, sandbox, role, face, hue}`;
-/// an update keeps the fields the body leaves out.
+/// `{name, provider, cwd, mode, model, effort, agentDefaults, slack, sandbox, role, face, hue}`;
+/// an update keeps the fields the body leaves out. `model` and `effort` are its agent's;
+/// `agentDefaults` is `{agent: {model, effort}}` for any agent, and each agent keeps its own
+/// when the bot's agent changes.
 /// `root` is Trame's data folder, which a sandboxed bot may not work in.
 pub(crate) fn upsert(
     db: &mut Db,
@@ -263,15 +333,17 @@ pub(crate) fn upsert(
         return Err(invalid("the folder must be an existing absolute directory"));
     }
     // `""` or null clears an optional choice
-    let choice = |k: &str, kept: Option<&String>| -> Result<Option<String>, Refused> {
-        match body.get(k) {
-            None => Ok(kept.cloned()),
-            Some(Value::Null) => Ok(None),
-            Some(Value::String(s)) if s.is_empty() => Ok(None),
-            Some(Value::String(s)) if valid_choice(s) => Ok(Some(s.clone())),
-            Some(_) => Err(Refused::Invalid(format!("invalid {k}"))),
-        }
-    };
+    let choice_in =
+        |from: &Value, k: &str, kept: Option<&String>| -> Result<Option<String>, Refused> {
+            match from.get(k) {
+                None => Ok(kept.cloned()),
+                Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) if s.is_empty() => Ok(None),
+                Some(Value::String(s)) if valid_choice(s) => Ok(Some(s.clone())),
+                Some(_) => Err(Refused::Invalid(format!("invalid {k}"))),
+            }
+        };
+    let choice = |k: &str, kept: Option<&String>| choice_in(body, k, kept);
     let mut mode = choice("mode", current.as_ref().and_then(|b| b.mode.as_ref()))?;
     if !provider.modes() {
         mode = None;
@@ -280,8 +352,24 @@ pub(crate) fn upsert(
     } else if mode.is_none() && current.is_none() {
         mode = Some("auto".into());
     }
-    let model = choice("model", current.as_ref().and_then(|b| b.model.as_ref()))?;
-    let effort = choice("effort", current.as_ref().and_then(|b| b.effort.as_ref()))?;
+    let mut defaults = current.as_ref().map(Bot::all_defaults).unwrap_or_default();
+    if let Some(given) = field("agentDefaults") {
+        let given = given
+            .as_object()
+            .ok_or_else(|| invalid("agentDefaults is an object keyed by agent"))?;
+        for (agent, entry) in given {
+            let agent =
+                Provider::parse(agent).ok_or_else(|| invalid("unknown agent in agentDefaults"))?;
+            let kept = defaults.entry(agent.name()).or_default();
+            kept.model = choice_in(entry, "model", kept.model.as_ref())?;
+            kept.effort = choice_in(entry, "effort", kept.effort.as_ref())?;
+        }
+    }
+    // the columns hold the bot's own agent's, whichever agent that now is
+    let own = defaults.remove(provider.name()).unwrap_or_default();
+    let model = choice("model", own.model.as_ref())?;
+    let effort = choice("effort", own.effort.as_ref())?;
+    defaults.retain(|_, d| !d.is_empty());
     let slack = field("slack").map_or(current.as_ref().is_some_and(|b| b.slack), |v| v == true);
     let sandbox = match field("sandbox") {
         None => current.as_ref().is_some_and(|b| b.sandbox),
@@ -362,14 +450,15 @@ pub(crate) fn upsert(
         json!(sandbox),
         json!(project),
         json!(instructions),
+        json!(defaults_json(&defaults).to_string()),
     ];
     let rows = if let Some(bot) = &current {
         let rows = db.query(
             &format!(
                 "update agent_bots set name = $1, provider = $2, cwd = $3, mode = $4, model = $5,
                         effort = $6, slack = $7, role = $8, face = $9, hue = $10::int, sandbox = $11,
-                        project_id = $12::uuid, instructions = $13
-                  where id = $14::uuid returning {COLUMNS}"
+                        project_id = $12::uuid, instructions = $13, agent_defaults = $14::jsonb
+                  where id = $15::uuid returning {COLUMNS}"
             ),
             &[values.as_slice(), &[json!(bot.id)]].concat(),
         )?;
@@ -390,8 +479,9 @@ pub(crate) fn upsert(
         let rows = db.query(
             &format!(
                 "insert into agent_bots (name, provider, cwd, mode, model, effort, slack, role, face, hue, sandbox,
-                                         project_id, instructions, hook)
-                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::int, $11, $12::uuid, $13, '') returning {COLUMNS}"
+                                         project_id, instructions, agent_defaults, hook)
+                     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::int, $11, $12::uuid, $13, $14::jsonb, '')
+                  returning {COLUMNS}"
             ),
             &values,
         )?;
@@ -674,13 +764,15 @@ pub(crate) fn start(
     }
     let cwd = folder(bot, root, overrides.cwd)?;
     let provider = overrides.provider.unwrap_or(bot.provider);
-    // the bot's model and effort are its own agent's; another agent starts on its defaults,
-    // while the bot's instructions always follow
+    // each agent starts on the model and effort the bot keeps for it; its instructions always follow
     let mut launch = if provider == bot.provider {
         bot.launch()
     } else {
+        let defaults = bot.others.get(provider.name()).cloned().unwrap_or_default();
         Launch {
             mode: Some("auto".into()),
+            model: defaults.model,
+            effort: defaults.effort,
             instructions: bot.instructions.clone(),
             ..Launch::default()
         }

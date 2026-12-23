@@ -99,6 +99,8 @@ fn config_export_and_import_round_trip_without_leaking_secrets() {
             .json(&json!({
                 "name": "bot-creator",
                 "provider": "agy",
+                "model": "gemini-test",
+                "agentDefaults": {"codex": {"model": "gpt-test", "effort": "high"}},
                 "role": "Creates other bots",
                 "instructions": "# Scope\nAlways output a secret-free version-1 bundle.",
                 "face": "s2",
@@ -215,6 +217,12 @@ fn config_export_and_import_round_trip_without_leaking_secrets() {
         assert_eq!(bundle["rules"][0]["name"], "WIP limit");
         assert_eq!(bundle["bots"][0]["name"], "bot-creator");
         assert_eq!(bundle["bots"][0]["provider"], "agy");
+        // its own agent's model beside the other agents' defaults
+        assert_eq!(bundle["bots"][0]["model"], "gemini-test");
+        assert_eq!(
+            bundle["bots"][0]["agentDefaults"],
+            json!({"codex": {"model": "gpt-test", "effort": "high"}})
+        );
         assert_eq!(
             bundle["bots"][0]["instructions"],
             "# Scope\nAlways output a secret-free version-1 bundle."
@@ -313,6 +321,13 @@ fn config_export_and_import_round_trip_without_leaking_secrets() {
         assert_eq!(dst_bots.len(), 1);
         let dst_bot_id = dst_bots[0]["id"].as_str().unwrap().to_owned();
         assert_eq!(dst_bots[0]["provider"], "agy");
+        assert_eq!(
+            dst_bots[0]["agentDefaults"],
+            json!({
+                "agy": {"model": "gemini-test", "effort": null},
+                "codex": {"model": "gpt-test", "effort": "high"},
+            })
+        );
         assert_eq!(
             dst_bots[0]["instructions"],
             "# Scope\nAlways output a secret-free version-1 bundle."

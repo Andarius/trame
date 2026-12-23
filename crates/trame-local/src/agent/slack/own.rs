@@ -672,6 +672,7 @@ mod tests {
             mode: None,
             model: None,
             effort: None,
+            others: std::collections::BTreeMap::new(),
             slack: true,
             sandbox: false,
             hook: String::new(),

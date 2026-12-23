@@ -259,6 +259,9 @@ fn export_bundle(
             item.insert("mode".into(), json!(bot.mode));
             item.insert("model".into(), json!(bot.model));
             item.insert("effort".into(), json!(bot.effort));
+            if !bot.others.is_empty() {
+                item.insert("agentDefaults".into(), bot.others_json());
+            }
             item.insert("slack".into(), json!(bot.slack));
             item.insert("role".into(), json!(bot.role));
             item.insert("instructions".into(), json!(bot.instructions));
@@ -915,6 +918,9 @@ fn import_bundle(
             }
             if let Some(e) = entry.get("effort") {
                 body.insert("effort".into(), e.clone());
+            }
+            if let Some(d) = entry.get("agentDefaults") {
+                body.insert("agentDefaults".into(), d.clone());
             }
             if let Some(s) = entry.get("slack") {
                 body.insert("slack".into(), s.clone());

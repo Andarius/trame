@@ -960,6 +960,11 @@ impl Run {
             payload["since"] = chrono::Utc::now().timestamp_millis().into();
         }
         apply(&mut inner.state, kind, &payload);
+        if kind == "run.info"
+            && let Some(models) = payload["models"].as_array().filter(|m| !m.is_empty())
+        {
+            super::remember_models(self.provider, models);
+        }
         if kind == "run.info" && matches!(self.provider, Provider::Acp(_)) {
             payload["capabilities"] = inner.state.capabilities();
         }

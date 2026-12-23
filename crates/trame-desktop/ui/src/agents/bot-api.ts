@@ -7,6 +7,7 @@ import { resizeImage, saveTextFile } from "../reconciler/services";
 import { appConfirm } from "../term/controls";
 import { termToken } from "../term/term-api";
 import type { RunSummary } from "./agent-run-state";
+import type { KnownModels, StoredDefaults } from "./bot-agent-defaults.ts";
 import type { BlockedHost, BotTool, ToolInput, ToolPreset } from "./bot-tools.ts";
 
 // A bot: a named agent setup that Slack, a hook or the app starts fresh runs from.
@@ -17,8 +18,9 @@ export type Bot = {
   cwd: string | null; // null: its runs use `workspace`
   workspace: string; // the folder Trame keeps for it
   mode: string | null;
-  model: string | null;
+  model: string | null; // its own agent's, as is `effort`
   effort: string | null;
+  agentDefaults: StoredDefaults; // every agent with a model or an effort set, its own included
   slack: boolean;
   sandbox: boolean; // its runs start sandboxed, or not at all
   sandboxProblem: string | null; // why this machine could not start it sandboxed now, on or off
@@ -39,7 +41,7 @@ export type Bot = {
 export type Face = `${"f" | "s" | "c" | "b"}${1 | 2 | 3 | 4}`;
 export type BotInput =
   & Partial<Pick<Bot, "name" | "provider" | "cwd" | "mode" | "model" | "effort" | "slack" | "sandbox" | "face" | "project">>
-  & { role?: string; hue?: number | null; instructions?: string | null };
+  & { role?: string; hue?: number | null; instructions?: string | null; agentDefaults?: StoredDefaults };
 export type BotHook = { url: string; token: string; header: string };
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -54,6 +56,10 @@ export const listBots = () => call<Bot[]>("/api/agent/bots");
 export const createBot = (b: BotInput) => call<Bot>("/api/agent/bots", { method: "POST", body: JSON.stringify(b) });
 export const updateBot = (id: string, b: BotInput) =>
   call<Bot>(`/api/agent/bots/${id}`, { method: "PATCH", body: JSON.stringify(b) });
+// the models each agent last advertised on this machine; the last answer shows while the next one loads
+let lastModels: KnownModels | null = null;
+export const knownAgentModels = () => lastModels;
+export const agentModels = () => call<KnownModels>("/api/agent/models").then((known) => (lastModels = known));
 export const deleteBot = (id: string) => call<{ ok: boolean }>(`/api/agent/bots/${id}`, { method: "DELETE" });
 export const botHook = (id: string) => call<BotHook>(`/api/agent/bots/${id}/hook`);
 export const rotateBotHook = (id: string) => call<BotHook>(`/api/agent/bots/${id}/hook`, { method: "POST" });
