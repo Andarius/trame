@@ -202,7 +202,7 @@ sleeps:</p>
 <p>Sign in to Gemini (<code dir="auto">agy</code>) over SSH: the service reads the sign-in saved that way, not one saved in a desktop keyring.</p>
 </li>
 <li>
-<p>On a server without a keyring, Vibe’s setup must skip it, so that the key goes to <code dir="auto">~/.vibe/.env</code>:</p>
+<p>Sign in to Vibe with the keyring skipped, so that the sign-in goes to a file in <code dir="auto">~/.vibe</code>, where the service reads it:</p>
 <div class="expressive-code"><figure class="frame is-terminal not-content"><figcaption class="header"><span class="title"></span><span class="sr-only">Terminal window</span></figcaption><pre data-language="bash"><code><div class="ec-line"><div class="code"><span style="--0:#C5E478;--1:#3B61B0">PYTHON_KEYRING_BACKEND</span><span style="--0:#C792EA;--1:#8844AE">=</span><span style="--0:#ECC48D;--1:#3B61B0">keyring.backends.fail.Keyring</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">vibe</span><span style="--0:#D6DEEB;--1:#403F53"> </span><span style="--0:#82AAFF;--1:#3B61B0">--setup</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring vibe --setup"><div></div></button></div></figure></div>
 </li>
 </ul>
