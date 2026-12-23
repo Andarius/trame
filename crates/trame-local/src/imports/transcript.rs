@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -50,6 +50,15 @@ pub fn read_tail(path: &Path, max: u64) -> std::io::Result<String> {
 fn lines(text: &str) -> impl Iterator<Item = Value> + '_ {
     text.split('\n')
         .filter_map(|line| serde_json::from_str(line).ok())
+}
+
+/// What `user` first finds in a transcript's start.
+pub(crate) fn first_prompt(path: &Path, user: fn(&Value) -> Option<String>) -> Option<String> {
+    BufReader::new(File::open(path).ok()?.take(HEAD as u64))
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_slice(&line).ok())
+        .find_map(|event| user(&event))
 }
 
 fn first_line(text: &str, codex: bool) -> Option<String> {
@@ -123,8 +132,28 @@ pub(crate) fn claude_user(event: &Value) -> Option<String> {
     if event["type"] != "user" {
         return None;
     }
-    let content = &event["message"]["content"];
-    let text = if let Some(s) = content.as_str() {
+    first_line(&message_text(&event["message"]), false)
+}
+
+pub(crate) fn pi_user(event: &Value) -> Option<String> {
+    if event["type"] != "message" || event["message"]["role"] != "user" {
+        return None;
+    }
+    let text = message_text(&event["message"]);
+    // the files given with a prompt come before it
+    first_line(text.rsplit_once("</file>").map_or(&text, |(_, t)| t), false)
+}
+
+pub(crate) fn vibe_user(event: &Value) -> Option<String> {
+    event["payload"]["delta"]
+        .as_array()?
+        .iter()
+        .find_map(|d| first_line(d["state"]["session"]["preview"].as_str()?, false))
+}
+
+fn message_text(message: &Value) -> String {
+    let content = &message["content"];
+    if let Some(s) = content.as_str() {
         s.to_owned()
     } else if let Some(parts) = content.as_array() {
         parts
@@ -135,8 +164,7 @@ pub(crate) fn claude_user(event: &Value) -> Option<String> {
             .join(" ")
     } else {
         String::new()
-    };
-    first_line(&text, false)
+    }
 }
 
 pub(crate) fn codex_user(event: &Value) -> Option<String> {

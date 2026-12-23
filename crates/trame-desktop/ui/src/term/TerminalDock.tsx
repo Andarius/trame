@@ -31,6 +31,7 @@ import {
   liveCwd,
   seeTerm,
   termNow,
+  sessionName,
   useTermSessions,
   useUnseenTerms,
   mergeTab,
@@ -123,7 +124,7 @@ export default function TerminalDock(
   const view = useView();
   // a shell running a /rename-d agent session is called by that name, and shows the agent's icon
   const sessions = useTermSessions(visible);
-  const named = new Map(sessions.filter((x) => x.named).map((x) => [x.term, x.name]));
+  const named = new Map(sessions.map((x) => [x.term, sessionName(x)]));
   const agentIn = new Map(sessions.map((x) => [x.term, x.agent]));
   const sessionIn = new Map(sessions.map((x) => [x.term, x]));
   const unseen = useUnseenTerms(visible);
@@ -933,7 +934,7 @@ function ShellTab({ id, tab, shown, focused }: { id: string; tab: string; shown:
   const folder = cwd ? cwd.replace(/\/+$/, "").split("/").pop() || "/" : terms[id]?.title;
   const sessions = useTermSessions();
   const running = sessions.find((x) => x.term === id);
-  const title = [(running?.named && running.name) || folder, shown && now?.process].filter(Boolean).join(" : ");
+  const title = [sessionName(running) ?? folder, shown && now?.process].filter(Boolean).join(" : ");
   const why = needsYou([running], useUnseenTerms());
   const board = useContext(BoardContext);
   const t = terms[id];

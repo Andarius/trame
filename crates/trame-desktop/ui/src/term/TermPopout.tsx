@@ -10,7 +10,7 @@ import { DockIcon } from "../ui/icons";
 import { IconButton } from "../ui/ui";
 import { AgentIcon } from "./controls";
 import { TerminalView, useTermLook } from "./TerminalView";
-import { closeWindow, TERM_POPOUT, termNow, type TermNow, useHandoffTarget, useTermSessions } from "./term-api";
+import { closeWindow, sessionName, TERM_POPOUT, termNow, type TermNow, useHandoffTarget, useTermSessions } from "./term-api";
 
 // one shell in a window of its own (`t-<id>`), titled "folder : process"; closing the window sends it back to the dock
 export function TermPopout({ id, onLink }: { id: string; onLink: (url: string) => void }) {
@@ -27,7 +27,7 @@ export function TermPopout({ id, onLink }: { id: string; onLink: (url: string) =
     };
   }, [id]);
   const folder = now?.cwd?.replace(/\/+$/, "").split("/").pop() || null;
-  const title = [(running?.named && running.name) || folder, now?.process].filter(Boolean).join(" : ") || "Terminal";
+  const title = [sessionName(running) ?? folder, now?.process].filter(Boolean).join(" : ") || "Terminal";
   const win = `${TERM_POPOUT}${id}`;
   return (
     <HostWindow name={win} title={title} width={900} height={560} onClose={() => closeWindow(win)}>
