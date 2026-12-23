@@ -25,6 +25,7 @@ export type TermInfo = {
   card: string | null;
   project?: string | null;
   exited: boolean;
+  open?: boolean; // asked to resume a conversation a shell already has: this is that shell
 };
 export type TermOpts = {
   cwd?: string | null;
@@ -310,6 +311,10 @@ const create = async (opts: TermOpts) => {
 // `into` adds it as a tab of the pane holding that shell, when that pane is still there, else a tab in `win`'s dock
 export async function openTerminal(opts: TermOpts, into?: { tab: string; term: string } | null, win?: string | null) {
   const info = await create(opts);
+  if (info.open) {
+    await revealTerminal(info.id, win);
+    return info;
+  }
   const dst = into && state.tabs.find((t) => t.id === into.tab && leaves(t.root).includes(into.term));
   if (dst) {
     const next = { ...dst, root: addTerms(dst.root, into!.term, [info.id]), focus: info.id };
@@ -335,6 +340,10 @@ export async function openTerminalAt(opts: TermOpts, at?: { tab: string; term: s
   if (!at || !fits(state.tabs.find((t) => t.id === at.tab))) return openTerminal(opts, null, win);
   const home = winOf(at.tab);
   const info = await create(opts);
+  if (info.open) {
+    await revealTerminal(info.id, win);
+    return info;
+  }
   const dst = state.tabs.find((t) => t.id === at.tab);
   if (!fits(dst)) {
     set(addTab(tab(group([info.id]), undefined, home)));

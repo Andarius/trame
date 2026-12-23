@@ -132,6 +132,8 @@ struct ResumeState {
     handoff: Option<resume::Handoff>,
     suspending: bool,
     agy: Option<AgyFlags>,
+    /// The restored conversation and its last activity before the relaunch (epoch ms).
+    activity: Option<(String, u64)>,
 }
 
 struct LiveRecord {
@@ -440,6 +442,10 @@ impl Term {
         if let Some(flags) = agent.agy {
             state.agy = Some(flags);
         }
+        state.activity = agent
+            .updated_at
+            .filter(|_| !agent.suspended)
+            .map(|at| (agent.session.clone(), at));
         drop(state);
         if agent.osc.is_some() {
             save_now(false);
@@ -2660,6 +2666,7 @@ async fn running_in_shells() -> Vec<Running> {
             |p, run, children| vibe_live_session(vibe.as_deref(), p, run, children),
             |p, all| pi_live_session(pi.as_deref(), p, all),
         );
+        keep_activity(&mut running, &terms);
         for term in terms {
             let state = term.resume.lock().unwrap();
             let item = if let Some(agent) = &state.asleep {
@@ -2706,6 +2713,54 @@ async fn running_in_shells() -> Vec<Running> {
     })
     .await
     .unwrap_or_default()
+}
+
+/// Claude reports a status change this soon after it starts, before any turn.
+const LAUNCH_MS: u64 = 10_000;
+
+/// Resuming a restored agent isn't activity: until its first turn it keeps the time it had before the relaunch.
+fn keep_activity(running: &mut [Running], terms: &[Arc<Term>]) {
+    for r in running.iter_mut().filter(|r| r.agent == "claude") {
+        if let Some(term) = terms.iter().find(|t| t.id == r.term)
+            && let Some((session, at)) = &term.resume.lock().unwrap().activity
+            && *session == r.session.id
+            && untouched(&r.session)
+        {
+            r.session.updated_at = Some(*at);
+        }
+    }
+}
+
+fn untouched(session: &AgentSession) -> bool {
+    !session.busy
+        && session.waiting.is_none()
+        && session
+            .updated_at
+            .zip(session.started_at)
+            .is_some_and(|(at, started)| at.saturating_sub(started) < LAUNCH_MS)
+}
+
+/// When a saved agent last did something, for one saved without it (epoch ms). Claude touches its transcript as it
+/// quits, so its last message tells.
+fn last_activity(agent: &SavedAgent) -> Option<u64> {
+    match agent.kind.as_str() {
+        "claude" => crate::claude_accounts::dirs()
+            .iter()
+            .find_map(|d| last_message_at(&transcript_tail(d, &agent.session, 256 * 1024)?)),
+        "agy" => agy_live_session(agy_dir().as_deref(), 0, Some(&agent.session)).updated_at,
+        _ => None,
+    }
+}
+
+fn last_message_at(tail: &str) -> Option<u64> {
+    tail.lines().rev().find_map(|line| {
+        let entry: Value = serde_json::from_str(line).ok()?;
+        if entry["type"] != "user" && entry["type"] != "assistant" {
+            return None;
+        }
+        let at = chrono::DateTime::parse_from_rfc3339(entry["timestamp"].as_str()?).ok()?;
+        u64::try_from(at.timestamp_millis()).ok()
+    })
 }
 
 /// What an asleep Claude agent's transcript still tells: its model, follow-ups and last activity.
@@ -3894,7 +3949,7 @@ fn snapshot() -> Vec<Saved> {
     let codex_names = codex_thread_names(codex.as_deref());
     let vibe = vibe_sessions_dir();
     let pi = pi_agent_dir();
-    let running = running_agents(
+    let mut running = running_agents(
         &crate::diagnostics::processes(),
         &shells,
         |p| claude_session(&dirs, p.pid).or_else(|| claude_attached(&dirs, p)),
@@ -3904,6 +3959,7 @@ fn snapshot() -> Vec<Saved> {
         |p, run, children| vibe_live_session(vibe.as_deref(), p, run, children),
         |p, all| pi_live_session(pi.as_deref(), p, all),
     );
+    keep_activity(&mut running, &terms);
     terms
         .iter()
         .filter_map(|t| {
@@ -4047,14 +4103,17 @@ type Reopen = (
 
 /// What to reopen from the saved shells: folders resolved here, ids and agent sessions validated.
 /// `limit` is for awake shells only, so it never drops an agent: those come back asleep.
+/// A conversation saved in several tabs reopens once, in the tab used last.
 fn reopen_plan(
-    saved: Vec<Saved>,
+    mut saved: Vec<Saved>,
     home: &Path,
     folders: &[(String, String)],
     limit: usize,
 ) -> Vec<Reopen> {
     let uuid = |v: Option<String>| v.filter(|v| crate::routes::valid_uuid(v));
     let mut awake = 0;
+    let mut open = std::collections::HashSet::new();
+    saved.sort_by_key(|s| std::cmp::Reverse(s.agent.as_ref().and_then(|a| a.updated_at)));
     saved
         .into_iter()
         .filter_map(|s| {
@@ -4074,7 +4133,11 @@ fn reopen_plan(
                     .and_then(Path::to_str)
                     .map(str::to_owned)
             })?;
-            if agent.is_none() {
+            if let Some(a) = &agent {
+                if !open.insert((a.kind.clone(), a.session.clone())) {
+                    return None;
+                }
+            } else {
                 awake += 1;
                 if awake > limit {
                     return None;
@@ -4121,7 +4184,10 @@ pub fn restore(root: &Path) -> usize {
             if agent.is_some() {
                 t.restore_screen(&screens::read(root, &t.id));
             }
-            state.asleep = agent;
+            state.asleep = agent.map(|mut a| {
+                a.updated_at = a.updated_at.or_else(|| last_activity(&a));
+                a
+            });
             Some(())
         })
         .count()
@@ -4167,7 +4233,64 @@ fn terminal_limit(root: &Path) -> usize {
     )
 }
 
+/// The conversation (or Claude background job) `command` continues; a fork starts its own, and a prompt after the id
+/// still has to run.
+fn resumed(command: &str) -> Option<&str> {
+    let mut words = command.split_whitespace().rev();
+    let id = words.next()?;
+    matches!(words.next()?, "--resume" | "resume" | "attach").then_some(id)
+}
+
+/// Conversations just resumed, with their shell: the agent takes a moment to be listed, and a double click must not
+/// start it twice.
+static RESUMING: tokio::sync::Mutex<Vec<(String, String, Instant)>> =
+    tokio::sync::Mutex::const_new(Vec::new());
+const RESUMING_FOR: Duration = Duration::from_secs(15);
+
+/// The shell where a conversation is already open: two agents on one would both write to it.
+async fn already_open(id: &str, resuming: &[(String, String, Instant)]) -> Option<Arc<Term>> {
+    let just_resumed = resuming
+        .iter()
+        .find(|(session, _, at)| session == id && at.elapsed() < RESUMING_FOR)
+        .and_then(|(_, term, _)| get(term))
+        .filter(|t| !t.exited());
+    if just_resumed.is_some() {
+        return just_resumed;
+    }
+    let r = running_in_shells()
+        .await
+        .into_iter()
+        .find(|r| r.session.id == id || r.session.job.as_deref() == Some(id))?;
+    let term = get(&r.term)?;
+    if r.asleep {
+        term.wake().await;
+    }
+    Some(term)
+}
+
 async fn create(root: &Path, body: &Value) -> Response {
+    let Some(id) = body["command"].as_str().and_then(resumed) else {
+        return create_shell(root, body).await.0;
+    };
+    let mut resuming = RESUMING.lock().await;
+    resuming.retain(|(_, _, at)| at.elapsed() < RESUMING_FOR);
+    let open = already_open(id, &resuming).await;
+    let (response, term) = match &open {
+        Some(term) => {
+            let mut summary = term.summary();
+            summary["open"] = json!(true);
+            (json_response(200, summary), Some(term.id.clone()))
+        }
+        None => create_shell(root, body).await,
+    };
+    if let Some(term) = term {
+        resuming.push((id.to_owned(), term, Instant::now()));
+    }
+    response
+}
+
+/// A new shell, and its id once it started.
+async fn create_shell(root: &Path, body: &Value) -> (Response, Option<String>) {
     // no cwd: the home directory
     let home = std::env::var("HOME").unwrap_or_default();
     let asked = match &body["cwd"] {
@@ -4180,11 +4303,9 @@ async fn create(root: &Path, body: &Value) -> Response {
         let suggested = rehome(Path::new(repo), Path::new(&home))
             .and_then(|p| p.to_str().map(str::to_owned))
             .unwrap_or_else(|| repo.to_owned());
-        return json_response(
-            400,
-            json!({"error":format!("no folder for this card on this machine ({asked})"),
-                   "code":"missing_cwd","asked":asked,"repo":repo,"suggested":suggested}),
-        );
+        let missing = json!({"error":format!("no folder for this card on this machine ({asked})"),
+            "code":"missing_cwd","asked":asked,"repo":repo,"suggested":suggested});
+        return (json_response(400, missing), None);
     };
     let limit = terminal_limit(root);
     let terms: Vec<_> = registry().terms.lock().unwrap().values().cloned().collect();
@@ -4194,11 +4315,9 @@ async fn create(root: &Path, body: &Value) -> Response {
         .count()
         >= limit
     {
-        return json_response(
-            409,
-            json!({"error":format!("{limit} terminals awake, the most allowed: close or suspend one, or raise the limit in Settings › Terminals"),
-                   "code":"terminal_limit","limit":limit}),
-        );
+        let full = json!({"error":format!("{limit} terminals awake, the most allowed: close or suspend one, or raise the limit in Settings › Terminals"),
+            "code":"terminal_limit","limit":limit});
+        return (json_response(409, full), None);
     }
     let command = body["command"]
         .as_str()
@@ -4216,23 +4335,32 @@ async fn create(root: &Path, body: &Value) -> Response {
                 .unwrap_or_else(|| cwd.clone())
         });
     let Ok(card) = card_id(&body["card"]) else {
-        return json_response(400, json!({"error":"card must be a card id"}));
+        return (
+            json_response(400, json!({"error":"card must be a card id"})),
+            None,
+        );
     };
     let project = match &body["project"] {
         Value::Null => None,
         project => match project.as_str().filter(|p| crate::routes::valid_uuid(p)) {
             Some(project) => Some(project.to_owned()),
-            None => return json_response(400, json!({"error":"project must be a project id"})),
+            None => {
+                return (
+                    json_response(400, json!({"error":"project must be a project id"})),
+                    None,
+                );
+            }
         },
     };
     let spawned = crate::blocking::spawn(move || {
-        spawn(None, &cwd, command.as_deref(), &title, card, project).map(|t| t.summary())
+        spawn(None, &cwd, command.as_deref(), &title, card, project)
+            .map(|t| (t.summary(), t.id.clone()))
     })
     .await;
     match spawned {
-        Ok(Ok(summary)) => json_response(200, summary),
-        Ok(Err(e)) => json_response(500, json!({"error":e.to_string()})),
-        Err(_) => json_response(500, json!({"error":"spawn failed"})),
+        Ok(Ok((summary, id))) => (json_response(200, summary), Some(id)),
+        Ok(Err(e)) => (json_response(500, json!({"error":e.to_string()})), None),
+        Err(_) => (json_response(500, json!({"error":"spawn failed"})), None),
     }
 }
 
@@ -5810,6 +5938,60 @@ mod tests {
     }
 
     #[test]
+    fn only_a_plain_resume_is_already_open() {
+        let id = "6f0a2c1e-0000-4000-8000-0000000000aa";
+        for (command, want) in [
+            (format!("claude --resume {id}"), Some(id)),
+            (
+                format!("cd '/a b' && CLAUDE_CONFIG_DIR=/c claude --resume {id}"),
+                Some(id),
+            ),
+            (format!("codex resume {id}"), Some(id)),
+            (format!("agy --sandbox --resume {id}"), Some(id)),
+            ("claude attach 1a2b3c4d".to_owned(), Some("1a2b3c4d")),
+            (format!("claude --resume {id} --fork-session"), None),
+            (format!("claude --resume {id} 'go on'"), None),
+            (format!("codex fork {id}"), None),
+            ("claude".to_owned(), None),
+        ] {
+            assert_eq!(super::resumed(&command), want, "{command}");
+        }
+    }
+
+    #[test]
+    fn resuming_an_agent_is_not_activity() {
+        let session = |status: &str, updated: u64| {
+            let file =
+                json!({"sessionId":"c-1","status":status,"startedAt":100_000,"updatedAt":updated});
+            super::parse_claude_session(&file).unwrap()
+        };
+        for (status, updated, want) in [
+            ("idle", 101_000, true),
+            ("busy", 101_000, false),
+            ("waiting", 101_000, false),
+            ("idle", 160_000, false),
+        ] {
+            assert_eq!(
+                super::untouched(&session(status, updated)),
+                want,
+                "{status} {updated}"
+            );
+        }
+        // what Claude writes as it quits comes after the last message
+        let tail = concat!(
+            r#"{"type":"user","timestamp":"1970-01-01T00:00:01.000Z"}"#,
+            "\n",
+            r#"{"type":"assistant","timestamp":"1970-01-01T00:00:02.500Z"}"#,
+            "\n",
+            r#"{"type":"system","timestamp":"1970-01-01T00:01:00.000Z"}"#,
+            "\n",
+            r#"{"type":"cost-state"}"#,
+            "\n",
+        );
+        assert_eq!(super::last_message_at(tail), Some(2_500));
+    }
+
+    #[test]
     fn saved_shells_reopen_with_their_agent_resumed() {
         let dir =
             std::env::temp_dir().join(format!("trame-reopen-{}", uuid::Uuid::new_v4().simple()));
@@ -5901,9 +6083,22 @@ mod tests {
                 shell(Some(t1), None, None),
             ]
         );
+        // a conversation saved in two tabs reopens in the one used last
+        let twice = [(t1, None), (s1, Some(5)), (card, Some(3))].map(|(id, at)| {
+            let mut tab = saved(id, &cwd, Some(("claude", s1)), None);
+            tab.agent.as_mut().unwrap().updated_at = at;
+            tab
+        });
+        let plan = reopen_plan(twice.into(), Path::new("/nonexistent-home"), &[], 32);
+        let ids: Vec<_> = plan.iter().map(|p| p.0.as_deref()).collect();
+        assert_eq!(ids, [Some(s1)]);
         // past the limit, every agent still comes back; only plain shells are cut
         let kinds = ["claude", "codex", "agy", "vibe"];
-        let many = (0..40).map(|i| saved(t1, &cwd, kinds.get(i % 5).map(|k| (*k, s1)), None));
+        let sessions: Vec<_> = (0..40).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        let many = (0..40).map(|i| {
+            let agent = kinds.get(i % 5).map(|k| (*k, sessions[i].as_str()));
+            saved(t1, &cwd, agent, None)
+        });
         let plan = reopen_plan(many.collect(), Path::new("/nonexistent-home"), &[], 4);
         let (agents, shells): (Vec<_>, Vec<_>) = plan.iter().partition(|p| p.2.is_some());
         assert_eq!((agents.len(), shells.len()), (32, 4));
