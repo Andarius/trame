@@ -22,6 +22,7 @@ export type Bot = {
   slack: boolean;
   sandbox: boolean; // its runs start sandboxed, or not at all
   sandboxProblem: string | null; // why this machine could not start it sandboxed now, on or off
+  sandboxTool: string | null; // the tool to add when its agent's API key is all that is missing
   live: number; // its runs still running (idle or not), against its cap
   working: number; // of those, the ones mid-turn
   waiting: number; // of those, the ones asking a person something

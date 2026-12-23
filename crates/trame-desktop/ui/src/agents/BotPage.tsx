@@ -109,7 +109,7 @@ export function BotPage(
 const ALL_FACES = FACE_STYLES.flatMap((s) => s.faces);
 type Draft = "look" | "agent" | "mode" | "folder" | "trust" | "tools";
 // what a sandboxed run reaches, as agent/sandbox.rs sets it
-const SANDBOX_NET: Partial<Record<Agent, string>> = { claude: "Anthropic only", codex: "OpenAI only" };
+const SANDBOX_NET: Partial<Record<Agent, string>> = { claude: "Anthropic only", codex: "OpenAI only", vibe: "Mistral only", pi: "Z.AI only" };
 const SANDBOX_CAPS = "4 GB · 512 processes · 2 CPUs";
 // modes that act without asking: outside the sandbox they act as you
 const UNATTENDED: ReadonlySet<string> = new Set(["auto", "acceptEdits"]);
@@ -568,7 +568,7 @@ function TrustChip(
               Run in a sandbox
               <Switch
                 on={bot.sandbox}
-                disabled={!bot.sandbox && !!bot.sandboxProblem}
+                disabled={!bot.sandbox && !!bot.sandboxProblem && !bot.sandboxTool}
                 label={bot.sandbox ? "run as you, outside the sandbox" : "run in a sandbox"}
                 onChange={(sandbox) => void save({ sandbox }, true)}
               />

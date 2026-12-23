@@ -2338,6 +2338,9 @@ fn a_bots_tool_is_kept_without_ever_showing_its_token() {
         assert_eq!(presets[2]["name"], "gcx");
         assert_eq!(presets[2]["server"], "GRAFANA_SERVER");
         assert!(presets[0]["installed"].is_boolean());
+        // an agent's key can be added on any machine: it has no program
+        assert_eq!(presets[3]["agent"], "vibe");
+        assert_eq!(presets[3]["installed"], true);
     });
 }
 

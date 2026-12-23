@@ -55,3 +55,10 @@ lists the hosts the sandbox blocked in the bot's runs, to add with `--host`.
   tramecli bot tool ada gh
   tramecli bot tool ada sentry
   tramecli bot tool ada gcx --host acme.grafana.net
+
+A sandboxed bot on Vibe or pi runs on an API key instead of your login. Make a
+key for the bot, then add it as a tool:
+
+  tramecli bot tool ada vibe    Vibe: a Mistral API key
+  tramecli bot tool ada zai     pi: a Z.AI API key, the one pi provider that
+                                runs sandboxed

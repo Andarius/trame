@@ -798,7 +798,7 @@ pub(crate) async fn start_for(
         bot: REMOTE_BOT.to_owned(),
     });
     if let Some(sandbox) = &sandbox {
-        sandbox::check(sandbox, provider, &cwd)?;
+        sandbox::check(sandbox, provider, launch.model.as_deref(), &cwd)?;
     }
     start_run(
         sync,
@@ -892,7 +892,10 @@ pub(crate) fn offered(sandboxed: bool) -> Vec<Value> {
                 .as_str()
                 .or_else(|| a["command"].as_str())?;
             let provider = Provider::parse(name)?;
-            let refused = sandboxed.then(|| sandbox::ready(provider).err()).flatten();
+            let refused = sandboxed
+                .then(|| sandbox::ready(provider, REMOTE_BOT, None).err())
+                .flatten()
+                .map(|r| r.why);
             Some(json!({"provider":provider.name(),"label":a["label"],"account":a["account"],"refused":refused}))
         })
         .collect()
@@ -1157,11 +1160,14 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
         bots::log(&bot.id, event.outcome(&started));
         return match started {
             Ok(run) => json_response(201, run.summary()),
-            Err(e @ "text required, up to 64 KiB") => json_response(400, json!({"error":e})),
-            Err(e @ "this bot already has as many runs as it may") => {
-                json_response(429, json!({"error":e}))
+            Err(e) => {
+                let status = match e.as_str() {
+                    "text required, up to 64 KiB" => 400,
+                    "this bot already has as many runs as it may" => 429,
+                    _ => 500,
+                };
+                json_response(status, json!({"error":e}))
             }
-            Err(e) => json_response(500, json!({"error":e})),
         };
     }
     if let (&Method::POST, [id, "webhooks", wid, "receive"]) = (method, rest) {
@@ -1368,7 +1374,7 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
             };
             match schedule::fire(native, &bot, &sched) {
                 Ok(run) => json_response(201, run),
-                Err(e @ "this bot already has as many runs as it may") => {
+                Err(e) if e == "this bot already has as many runs as it may" => {
                     json_response(429, json!({"error":e}))
                 }
                 Err(e) => json_response(500, json!({"error":e})),

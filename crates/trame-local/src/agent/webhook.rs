@@ -1106,7 +1106,7 @@ pub(crate) fn receive(
                 &parsed.event,
                 parsed.delivery_id.as_deref(),
                 "error",
-                Some(err),
+                Some(&err),
                 None,
                 &parsed.summary_lines.join(" · "),
             );

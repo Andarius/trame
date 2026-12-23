@@ -338,19 +338,18 @@ async fn tool(app: &App, bot: &str, name: &str, flags: &ToolFlags, json_out: boo
         println!("  program: {program}");
     }
     let held = if env.is_empty() {
-        saved["placeholder"].as_str().unwrap_or_default().to_owned()
+        let placeholder = saved["placeholder"].as_str().unwrap_or_default();
+        format!("{placeholder} stands for the token")
     } else {
-        env
+        format!("{env} holds a placeholder")
     };
     if hosts.is_empty() {
         println!(
-            "In {bot}'s sandbox, {held} holds a placeholder. {name} has no host yet, so its token goes nowhere: \
+            "In {bot}'s sandbox, {held}. {name} has no host yet, so its token goes nowhere: \
              let {bot} use it once, see what was blocked with `tramecli bot tools {bot}`, then add --host."
         );
     } else {
-        println!(
-            "In {bot}'s sandbox, {held} holds a placeholder; Trame sends the real token to {hosts} only."
-        );
+        println!("In {bot}'s sandbox, {held}; Trame sends the real token to {hosts} only.");
     }
     Ok(0)
 }

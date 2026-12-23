@@ -75,12 +75,15 @@ pub(crate) struct Load {
 impl Bot {
     /// What the app shows; the hook secret only through its own route.
     pub(crate) fn summary(&self, root: &Path, load: Load) -> Value {
+        let refused = super::sandbox::ready(self.provider, &self.id, self.model.as_deref()).err();
         json!({
             "id":self.id,"name":self.name,"provider":self.provider.name(),"cwd":self.cwd,
             "workspace":workspace(root, &self.id),
             "mode":self.mode,"model":self.model,"effort":self.effort,"slack":self.slack,"sandbox":self.sandbox,
             // why its runs could not start sandboxed on this machine, asked for or not
-            "sandboxProblem":super::sandbox::ready(self.provider).err(),
+            "sandboxProblem":refused.as_ref().map(|r| &r.why),
+            // the tool to add when that is all it lacks
+            "sandboxTool":refused.as_ref().and_then(|r| r.tool),
             "live":load.live,"working":load.working,"waiting":load.waiting,
             "role":self.role,"face":self.face,"hue":self.hue.unwrap_or_else(|| name_hue(&self.name)),
             "project":self.project,"instructions":self.instructions,
@@ -668,9 +671,9 @@ pub(crate) fn start(
     text: &str,
     sender: &str,
     overrides: Overrides,
-) -> Result<Arc<Run>, &'static str> {
+) -> Result<Arc<Run>, String> {
     if text.trim().is_empty() || text.len() > 64 << 10 {
-        return Err("text required, up to 64 KiB");
+        return Err("text required, up to 64 KiB".into());
     }
     let cwd = folder(bot, root, overrides.cwd)?;
     let provider = overrides.provider.unwrap_or(bot.provider);
@@ -698,7 +701,7 @@ pub(crate) fn start(
             root: root.to_path_buf(),
             bot: bot.id.clone(),
         };
-        super::sandbox::check(&sandbox, provider, &cwd)?;
+        super::sandbox::check(&sandbox, provider, launch.model.as_deref(), &cwd)?;
         Some(sandbox)
     } else {
         None
@@ -707,14 +710,14 @@ pub(crate) fn start(
     let _starting = STARTING.lock().unwrap();
     let full = "this bot already has as many runs as it may";
     if !super::bot_room(&bot.id, MAX_LIVE) {
-        return Err(full);
+        return Err(full.into());
     }
     let run = super::launch_run(cwd.clone(), provider, None, launch, Vec::new(), sandbox)
         .map_err(|_| "could not start the agent")?;
     run.set_bot(Some(&bot.id));
     if !super::bot_trim(&bot.id, MAX_LIVE) {
         run.stop();
-        return Err(full);
+        return Err(full.into());
     }
     run.deliver(from, text, Some(sender))?;
     super::save();
@@ -773,7 +776,7 @@ pub(crate) struct Event<'a> {
 
 impl<'a> Event<'a> {
     /// What `start` made of it: its run, or why none started.
-    pub(crate) fn outcome(self, started: &'a Result<Arc<Run>, &'static str>) -> Self {
+    pub(crate) fn outcome(self, started: &'a Result<Arc<Run>, String>) -> Self {
         match started {
             Ok(run) => Self {
                 decision: "started",
@@ -782,7 +785,7 @@ impl<'a> Event<'a> {
             },
             Err(reason) => Self {
                 decision: "skipped",
-                reason: Some(*reason),
+                reason: Some(reason),
                 warning: None,
                 ..self
             },

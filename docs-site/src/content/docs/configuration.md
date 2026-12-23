@@ -124,6 +124,6 @@ Exports produce a versioned JSON object (`version: 1`) containing zero secrets:
 - **Slack app config (`slackConfig`)**: exports non-secret metadata (`teamId`, `teamName`, `appId`, `botUserId`, `botUserName`, `botSlackId`, `allowed`, `anyone`) without tokens. On import, `appId` is restored so `tramecli bot slack <name>` reuses the existing Slack app; if `secrets.json` has no tokens for that bot, a warning reminds you to connect them.
 - **Missing folder (`cwd`)**: if an imported bot names a folder that does not exist on the target machine, Trame falls back to the bot's own workspace and returns a warning.
 - **Missing project (`projectName`)**: if no matching project page exists, the bot is left unassigned and a warning is returned.
-- **Sandbox mismatch**: if a bot requests `sandbox: true` on a host without `bwrap`/`systemd-run` or for a provider without sandbox support (only `claude` and `codex` run sandboxed), sandbox mode is disabled on import with a warning.
+- **Sandbox mismatch**: if a bot requests `sandbox: true` on a host without `bwrap`/`systemd-run` or for a provider without sandbox support (`claude`, `codex`, `vibe` and `pi` run sandboxed), sandbox mode is disabled on import with a warning.
 - **Workspace path safety**: imports reject absolute paths, `..` traversal, null bytes, and `.git/` entries with HTTP `400`.
 - **What is not exported**: secrets (`secrets.json`, `connectors.env`), Slack OAuth/Socket tokens, bot run history (`agent_bot_runs`), and board data (cards, pages, databases — those sync through the hub).

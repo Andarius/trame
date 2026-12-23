@@ -102,6 +102,34 @@ An app created before Trame's bot apps had the history scopes or the message eve
 
 You should see `ada's app A0123ABCD gained scopes: reinstall it, its tokens stay the same`, or `already has today's scopes and events` when nothing was missing.
 
+## Run a bot in a sandbox
+
+A sandboxed bot sees its own folder and the system's programs, nothing else of your machine: not your files, not your logins. It reaches its agent's hosts and those of its [tools](#give-a-sandboxed-bot-a-tool) only. This needs Linux, with `bwrap` (bubblewrap) and `systemd-run`.
+
+| Agent | What it needs | What the sandbox holds |
+| --- | --- | --- |
+| Claude Code | Your Claude login on this machine | Its access token, without the refresh token |
+| Codex | Your ChatGPT login on this machine | Its access token, without the refresh token |
+| Vibe | A Mistral API key, added to the bot as the `vibe` tool | A placeholder |
+| pi | A Z.AI API key, added to the bot as the `zai` tool | A placeholder |
+
+Gemini does not run sandboxed.
+
+For Claude Code and Codex, open the **Not sandboxed** chip under the bot's name and turn on **Run in a sandbox**. Vibe and pi do not use your login there, so give the bot a key first:
+
+1. Create an API key for this bot in the Mistral or Z.AI console, with a spending limit. Do not reuse your own: anything the bot runs can spend it.
+2. Open the **Not sandboxed** chip under the bot's name and turn on **Run in a sandbox**. The chip reads **Sandbox can't start** until the bot has its key.
+3. Open the **Tools** chip, choose **Add tool**, then **Mistral API key** or **Z.AI API key**, and paste the key. From the terminal: `tramecli bot tool ada vibe` or `tramecli bot tool ada zai`.
+4. Check it: the first chip now reads **Sandboxed**. The bot's next run uses the key.
+
+What changes in the sandbox for Vibe and pi:
+
+- Usage counts on the key, not on your Vibe or pi login.
+- Your settings stay out: Vibe's `config.toml`, MCP servers and connectors, pi's extensions and packages.
+- pi runs Z.AI's models only. Without a model on the bot, it takes the default model of your pi settings.
+- Vibe must be installed with `uv tool` or pipx, and pi with its installer or npm. Trame mounts their packages read-only.
+- A run another machine starts here has no bot, so no key: Vibe and pi are refused there when **Sandbox the agents they start** is on.
+
 ## Give a sandboxed bot a tool
 
 A bot with **Sandboxed** on runs without your files, your logins, or any program outside `/usr`, and reaches its agent's hosts only. A tool adds one program and one service to that sandbox without the service's token: the sandbox holds a placeholder, and Trame puts the real token in as each request leaves, for that tool's hosts only. The bot can use the service; it cannot read the token, so it cannot repeat it in Slack.
@@ -117,13 +145,15 @@ You need a sandboxed bot and a token made for it.
 
 From the terminal, `tramecli bot tool ada gh` does the same and asks for the token with the echo off; `tramecli bot tools ada` lists the tools.
 
-`gh`, `sentry` and `gcx` need nothing more than their name, and `gcx` its Grafana host:
+These need nothing more than their name, and `gcx` its Grafana host:
 
 | Tool | Command | Variable in the sandbox | Hosts that get the token |
 | --- | --- | --- | --- |
 | GitHub CLI | `tramecli bot tool ada gh` | `GH_TOKEN` | `api.github.com`, `github.com` |
 | Sentry CLI | `tramecli bot tool ada sentry` | `SENTRY_AUTH_TOKEN` | `sentry.io`, `us.sentry.io`, `de.sentry.io` |
 | Grafana CLI | `tramecli bot tool ada gcx --host acme.grafana.net` | `GRAFANA_TOKEN`, with `GRAFANA_SERVER` set to the host | the host you give |
+| Mistral API key, for Vibe | `tramecli bot tool ada vibe` | `MISTRAL_API_KEY` | `api.mistral.ai`, `chat.mistral.ai` |
+| Z.AI API key, for pi | `tramecli bot tool ada zai` | none: pi's login file holds the placeholder | `api.z.ai` |
 
 Any other program works the same way when it reads its token from a variable and sends it in the `Authorization` header: choose **Custom program**, or run `tramecli bot tool ada acme --program acme-cli --env ACME_TOKEN --host api.acme.example`. `tramecli bot --help` lists the options. **Remove** on a tool, or `tramecli bot tool ada gh --remove`, takes it away.
 
@@ -158,6 +188,8 @@ Trame keeps the token in its secrets file on this machine, readable by you only;
 | The tool answers `401` or "invalid token" | The token is wrong, expired, or lacks a right | Run `tramecli bot tool ada <tool>` again and paste a new token |
 | `<tool> is not installed on this machine` | Trame did not find the program on your `PATH` | Install it, or pass `--program /path/to/it` |
 | `this tool needs its token` | The tool was saved without a token | Run the command again and paste the token |
+| `Vibe needs an API key to run sandboxed` or `pi needs an API key to run sandboxed` | The bot has no `vibe` or `zai` tool, or the tool has no token | Add the tool and paste the key |
+| `pi's provider <name> cannot run sandboxed yet` | The bot's model, or your pi default, is not one of Z.AI's | Choose a `zai/…` model for the bot |
 
 ## Configure the shared Slack app
 
