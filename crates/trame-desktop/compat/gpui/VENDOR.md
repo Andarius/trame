@@ -27,6 +27,9 @@ without breaking it, and a space at the end of a line hangs past the wrap width.
 `Style::grid_template_columns` takes CSS track lists (`GridTrack`: lengths, `fr`, `auto`,
 `min-content`, `max-content`, `minmax()`), where `grid_cols` only makes equal tracks.
 
+An image samples only its own atlas tile (`fs_poly_sprite`): tiles touch, so a scaled image's edges
+would otherwise blend in the neighbouring tile.
+
 A press keeps a div's hover: the pointer must leave the hitbox before the listener reports it
 away.
 

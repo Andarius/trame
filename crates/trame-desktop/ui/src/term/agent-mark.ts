@@ -28,8 +28,9 @@ const HARNESS_ICON = new Map([
   ["glm", "zai"],
   ["zai", "zai"],
 ]);
+// rasterized at 2x the usual 14px, to stay sharp on HiDPI
 const MARKS = new Map(Object.entries(ICONS).map(([name, icon]) => {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="${icon.viewBox}"><path fill="${ICON_COLOR[name] ?? "#7b8496"}" d="${icon.d}"/></svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="${icon.viewBox}"><path fill="${ICON_COLOR[name] ?? "#7b8496"}" d="${icon.d}"/></svg>`;
   return [name, `data:image/svg+xml,${encodeURIComponent(svg)}`];
 }));
 

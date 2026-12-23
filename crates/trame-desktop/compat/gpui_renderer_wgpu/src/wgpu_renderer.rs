@@ -3039,6 +3039,52 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn scaled_image_does_not_sample_neighbouring_tiles() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        // BGRA: a blue 4x4 tile with red texels all around it
+        let mut pixels = image::RgbaImage::from_pixel(12, 12, image::Rgba([0, 0, 255, 255]));
+        for y in 4..8 {
+            for x in 4..8 {
+                pixels.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+            }
+        }
+        let key = gpui::AtlasKey::Image(gpui::RenderImageParams {
+            image_id: gpui::ImageId(0),
+            frame_index: 0,
+        });
+        let mut tile = renderer
+            .sprite_atlas()
+            .get_or_insert_with(key, &mut || {
+                Ok(Some((device_size(12, 12), pixels.as_raw().into())))
+            })?
+            .expect("the image fits the atlas");
+        tile.bounds.origin.x.0 += 4;
+        tile.bounds.origin.y.0 += 4;
+        tile.bounds.size = device_size(4, 4);
+
+        let bounds = solid_quad(0.0, 0.0, 8.0, 8.0, gpui::red()).bounds;
+        let mut scene = Scene::default();
+        scene.insert_primitive(PolychromeSprite {
+            order: 0,
+            pad: 0,
+            tile,
+            grayscale: false.into(),
+            opacity: 1.0,
+            bounds,
+            content_mask: ContentMask { bounds },
+            corner_radii: Corners::default(),
+        });
+        scene.finish();
+
+        let image = renderer.render_scene_to_image(&scene, device_size(8, 8))?;
+        for (x, y, _) in image.enumerate_pixels() {
+            assert_pixel(&image, x, y, BLUE);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn headless_renderer_reuses_target_for_same_size() -> anyhow::Result<()> {
         let mut renderer = WgpuHeadlessRenderer::new()?;
         let target_texture = |renderer: &WgpuHeadlessRenderer| {
