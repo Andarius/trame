@@ -111,18 +111,21 @@ terminal token (`x-trame-term`):
 | `GET /api/remote/<machine>/move/<run>` | what would travel, and the checkout it would go to |
 | `POST /api/remote/<machine>/move/<run>` `{ label?, text? }` | starts the move; `text` is the first prompt there |
 | `DELETE /api/remote/<machine>/move/<run>` | calls off a waiting move, or clears a failed one |
+| `GET /api/remote/<machine>/runs/<run>/bring` | what would travel from there, and the checkout here it would go to |
+| `POST /api/remote/<machine>/runs/<run>/bring` `{ cmdId, text? }` | `{ ok: true }` once that machine agreed to move its run here |
+| `DELETE /api/remote/<machine>/runs/<run>/bring` | calls off a waiting move here, or clears a failed one |
 
 - `text` is the first prompt, and `worktree` the branch to make in a new worktree.
-- A refusal is a `502` with `{ error }`.
+- A refusal is a `502` with `{ error }`, a missing `cmdId` a `400`.
 
 ```text
 caller → target  { type: "rpc.req", reqId, to, cmdId, op, params }
 target → caller  { type: "rpc.res", reqId, result }  or  { type: "rpc.res", reqId, error }
 ```
 
-`op` is `machine.info`, `run.start`, `run.read`, `run.say`, `move.offer` or `run.adopt`.
+`op` is `machine.info`, `run.start`, `run.read`, `run.say`, or [one of a move's](#moves).
 
-- **Time:** the app gives up after 20 s. A start with a `text` answers once the agent is ready, which can take longer.
+- **Time:** the app gives up after 20 s, or 60 s for `move.preview` and `run.send`, which ask it something back. A start with a `text` answers once the agent is ready, which can take longer.
 - **Safe to repeat:** the target keeps the result of a `cmdId` for 5 minutes, so asking again returns the first run. A
   failure is not kept.
 - **At once:** a machine has 16 unanswered calls at most.
@@ -147,3 +150,20 @@ target → caller  { type: "rpc.res", reqId, result }  or  { type: "rpc.res", re
 
 The package's `id` is also the `cmdId` of `run.adopt`, and is saved with the run it became. A repeated request finds that
 run instead of starting a second one.
+
+| `op` | Asked by | What the other machine does |
+|---|---|---|
+| `move.offer` `{ provider, remote, grant? }` | the machine the run is on | names its checkout of the repo, or says why it can't take the run |
+| `run.adopt` `{ handoff, grant? }` | the machine the run is on | fetches the package `handoff`, and answers once the agent runs |
+| `move.preview` `{ run, grant }` | the machine that wants the run | says what would travel |
+| `run.send` `{ run, grant, label, text }` | the machine that wants the run | moves it to the one that asked, shown as `label` |
+| `move.cancel` `{ run }` | the machine that wants the run | calls off a waiting move, or clears a failed one |
+
+- **Each needs Control** on the machine asked, except the first two when they carry a grant.
+- **A grant** is a random id from the machine that wants the run. It lets one run of that one machine in, past
+  **Your other machines** and **Sandbox the agents they start**.
+- **It ends** once the run arrived or was called off from there, after 24 h, or when the app that gave it restarts. A
+  refused package may be asked for again for 5 minutes.
+- **Progress** is in the run's state, on its stream: `move` `{ to, label, phase, runId, error }`, with `runId` the new run.
+  `phase` is `waiting`, `sending`, `starting`, `moved`, `unsure` or `failed`, as in
+  [the steps of a move](../other-machines/#continue-a-run-on-another-machine).
