@@ -137,8 +137,11 @@ pub fn start_writer(native: &Native) {
 
 /// Record every run, so the next launch lists them stopped.
 fn save() {
-    let writer = WRITER.lock().unwrap();
-    let Some(writer) = writer.as_ref() else {
+    static ORDER: Mutex<()> = Mutex::new(());
+    // the last snapshot sent must be the last taken
+    let _order = ORDER.lock().unwrap();
+    // `record` runs under a run's lock: WRITER can't be held while taking those
+    let Some(writer) = WRITER.lock().unwrap().clone() else {
         return;
     };
     let records: Vec<Value> = runs()
