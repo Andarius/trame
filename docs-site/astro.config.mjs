@@ -75,7 +75,9 @@ export default defineConfig({
 					items: [
 						{ label: 'Native runtime', slug: 'native-runtime' },
 						{ label: 'Data model', slug: 'data-model' },
-						{ label: 'Hub API & sync', slug: 'sync-walkthrough' },
+						{ label: 'Sync', slug: 'sync-walkthrough' },
+						{ label: 'Hub API', slug: 'hub-api' },
+						{ label: 'Agents on other machines', slug: 'other-machines' },
 						{ label: 'Plugins', slug: 'plugins' },
 						{ label: 'Bot webhooks', slug: 'bot-webhooks' },
 						{ label: 'Configuration & secrets', slug: 'configuration' },

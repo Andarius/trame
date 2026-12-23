@@ -17,7 +17,12 @@ import Default from '@astrojs/starlight/components/Sidebar.astro';
 	const text = (el: Element | null) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
 	const plain = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 	// a pasted message can carry another port or count than the documented one
-	const shape = (s: string) => plain(s).replace(/^…\s*/, '').replace(/\d+/g, '0');
+	const shape = (s: string) => plain(s).replace(/\d+/g, '0');
+	// a pasted message holds every part of the documented one, whose names are written …
+	const says = (pasted: string, message: string) => {
+		const parts = shape(message).split(/\s*…\s*/);
+		return parts.join('').length > 8 && parts.every((part) => shape(pasted).includes(part));
+	};
 
 	/** The page's sections, with their table rows (src/markdown/facts.mjs) and their text. */
 	function readPage() {
@@ -71,7 +76,7 @@ import Default from '@astrojs/starlight/components/Sidebar.astro';
 					const rows = facts.filter(
 						(fact) =>
 							plain(fact.label + ' ' + text(fact.el)).includes(query) ||
-							(shape(fact.label).length > 8 && shape(query).includes(shape(fact.label)))
+							says(query, fact.label)
 					);
 					const named = plain(label).includes(query);
 					const block = named ? undefined : blocks.find((b) => plain(text(b)).includes(query));

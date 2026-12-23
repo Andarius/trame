@@ -1,6 +1,6 @@
 ---
 // Boxes joined by arrows, left to right, top to bottom when narrow. An array of nodes is a choice between them;
-// an `exit` is where the flow leaves a box, and the sidebar's filter finds it by its status.
+// an `exit` is where the flow leaves a box: a `status` the reader can look up, a plain text, or both.
 import TrameIcon from './TrameIcon.astro';
 
 type Tone = 'ok' | 'bad' | 'off';
@@ -10,7 +10,7 @@ interface Node {
 	sub?: string;
 	href?: string;
 	tone?: Tone;
-	exit?: { status: string; tone?: Tone; text?: string };
+	exit?: { status?: string; tone?: Tone; text?: string };
 }
 interface Props {
 	caption: string;
@@ -29,7 +29,7 @@ const arrows = (i: number) => [
 <figure class="flow not-content">
 	<ol style={`--n:${columns.length}`} class:list={{ exits: columns.flat().some((node) => node.exit) }}>
 		{columns.map((column, i) => (
-			<li id={column[0].exit && `fact-${column[0].exit.status}`} data-fact={column[0].exit?.status}>
+			<li id={column[0].exit?.status && `fact-${column[0].exit.status}`} data-fact={column[0].exit?.status}>
 				<div class="boxes">
 					{column.map(({ icon, label, sub, href, tone }) => {
 						const Box = href ? 'a' : 'div';
@@ -45,8 +45,8 @@ const arrows = (i: number) => [
 				</div>
 				{column.map(({ exit }) => exit && (
 					<p class="exit">
-						<span><i class={`dot ${exit.tone ?? 'off'}`} /><code>{exit.status}</code></span>
-						{exit.text}
+						<span><i class={`dot ${exit.tone ?? 'off'}`} />{exit.status ? <code>{exit.status}</code> : exit.text}</span>
+						{exit.status && exit.text}
 					</p>
 				))}
 			</li>

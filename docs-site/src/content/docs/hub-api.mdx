@@ -1,0 +1,149 @@
+---
+title: Hub API
+description: What passes between your machines and the hub, by which route, and how long the hub keeps it.
+---
+
+import Flow from '../../components/Flow.astro';
+
+The hub (`crates/trame-hub`) is the only server your machines talk to. It stores what they share and passes the rest on.
+
+<Flow
+	caption="Your machines sign in with a device token. It names the user, and a machine only reaches those of the same user."
+	nodes={[
+		{ icon: 'laptop', label: 'Your machine', sub: 'HTTPS and one WebSocket' },
+		{ icon: 'trame', label: 'Hub', sub: 'checks the device token' },
+		[
+			{ icon: 'database', label: 'Stored', sub: 'synced data, usage totals, waiting webhooks' },
+			{ icon: 'clock', label: 'In memory', sub: 'the list of agents, moves' },
+			{ icon: 'send', label: 'Passed on', sub: 'nudges, run streams, calls' },
+		],
+	]}
+/>
+
+| What | Route | The hub keeps it |
+|---|---|---|
+| [Synced data](../sync-walkthrough/) | `POST /sync` | in its database |
+| Nudges to sync | `/ws` | no |
+| [Usage totals](#usage-totals) | `/usage` | in its database |
+| [Running agents](#running-agents) | `POST /api/fleet` | 30 s, in memory |
+| [Run streams](#run-streams) | `/ws` | no |
+| [Calls to a machine](#calls-to-a-machine) | `/ws` | no |
+| [Moves](#moves) | `/api/handoffs` | 1 h at most, in memory |
+| [Webhook deliveries](../bot-webhooks/) | `POST /l/w/<token>` | 24 h at most, in its database |
+
+Usage, running agents and moves are for members: a guest gets a `403`.
+
+## Usage totals
+
+Insights counts prompts and tokens from every machine. Each app reads its own Claude Code and Codex transcripts and sends
+daily counts, never text.
+
+| Route | What it does |
+|---|---|
+| `PUT /usage` `{ from, rows }` | replaces this device's rows from the day `from`; sent every 15 minutes at most, changed days only |
+| `GET /usage?since=YYYY-MM-DD` | the rows of the user's other devices |
+
+A row is `{ d, p, r, a, m, prompts, tokens }`: day, project, repo, agent and model, then the counts.
+
+## Running agents
+
+Every 5 s each app sends `POST /api/fleet` `{ label, kind, control, agents }` and gets the user's other devices back. A
+machine that stops sending disappears from the others after 30 s.
+
+- `kind` is `laptop` (it has a battery), `server` (Linux without a display) or `desktop`.
+- `control` is what the machine [lets the others do](../other-machines/#allow-it): `off`, `observe` or `control`.
+- An agent keeps a fixed list of short fields: no folder path, only a run's folder name as its `title`. A device lists 50
+  agents at most.
+
+## Run streams
+
+A window opens `/api/remote/<machine>/runs/<run>/ws` on its own app, with the frames of a local run.
+
+<Flow
+	caption="The machine that runs the agent reads its setting again for every command."
+	nodes={[
+		{ icon: 'monitor', label: 'Window' },
+		{ icon: 'laptop', label: 'Its app', sub: 'the viewer' },
+		{ icon: 'trame', label: 'Hub', sub: 'same user only' },
+		{ icon: 'server', label: 'Other app', sub: 'the target' },
+		{ icon: 'bot', label: 'Run' },
+	]}
+/>
+
+```text
+viewer → target  { type: "stream.open", streamId, to, runId, role, epoch?, afterSeq? }
+target → viewer  { type: "stream.frame", streamId, frame }
+viewer → target  { type: "stream.cmd", streamId, cmd: { commandId, epoch, kind, payload } }
+either → other   { type: "stream.close", streamId, reason }
+```
+
+The hub adds `from`, the sender's machine. A `frame` is `attached`, `snapshot`, `event`, `lease` or `reply`.
+
+| `role` | Who drives |
+|---|---|
+| `writer-if-free` | this window, unless another one drives; sent when a run opens |
+| `writer` | this window, taken from whoever drives; sent by **Take over** |
+| `viewer` | nobody new: it watches |
+
+- **Commands** are the local ones (`prompt`, `answer`, `interrupt`, `stop`, `setMode`, `setModel`, `setEffort`), plus
+  `restart` for a stopped run.
+- **Sent twice, run once:** a repeated `commandId` gets the first answer. The window sends an unanswered command again when
+  it reattaches, for 15 s.
+- **`writerOn`** names the machine that drives, or is null when it is the run's own.
+
+| Limit | Value |
+|---|---|
+| Snapshot | the latest 100 items; `droppedItems` counts the rest |
+| Streams | 16 per viewer, 16 per target |
+| Queue | 256 messages per socket; a viewer that falls behind is closed and reattaches |
+
+## Calls to a machine
+
+One question, one answer. [Starting agents and moving runs](../other-machines/) use these routes of the local app, with the
+terminal token (`x-trame-term`):
+
+| Route | Answer |
+|---|---|
+| `GET /api/remote/<machine>` | the agents and folders it offers, and whether it sandboxes them |
+| `POST /api/remote/<machine>/runs` `{ cmdId, cwd, provider?, mode?, model?, effort?, account?, text?, worktree? }` | the new run and its `branch` |
+| `GET /api/remote/<machine>/runs/<id>` | the run, with `answer`, `failed`, `waiting` and `queued` |
+| `POST /api/remote/<machine>/runs/<id>/inbox` `{ cmdId, text }` | `{ queued }`; the message starts a turn once the agent is free |
+| `GET /api/remote/<machine>/move/<run>` | what would travel, and the checkout it would go to |
+| `POST /api/remote/<machine>/move/<run>` `{ label?, text? }` | starts the move; `text` is the first prompt there |
+| `DELETE /api/remote/<machine>/move/<run>` | calls off a waiting move, or clears a failed one |
+
+- `text` is the first prompt, and `worktree` the branch to make in a new worktree.
+- A refusal is a `502` with `{ error }`.
+
+```text
+caller → target  { type: "rpc.req", reqId, to, cmdId, op, params }
+target → caller  { type: "rpc.res", reqId, result }  or  { type: "rpc.res", reqId, error }
+```
+
+`op` is `machine.info`, `run.start`, `run.read`, `run.say`, `move.offer` or `run.adopt`.
+
+- **Time:** the app gives up after 20 s. A start with a `text` answers once the agent is ready, which can take longer.
+- **Safe to repeat:** the target keeps the result of a `cmdId` for 5 minutes, so asking again returns the first run. A
+  failure is not kept.
+- **At once:** a machine has 16 unanswered calls at most.
+- **`run.say`** reaches only agents started from another machine, and none in a mode that approves everything.
+
+## Moves
+
+<Flow
+	caption="The package never reaches the hub's database, and only the machine it was sent to can read it."
+	nodes={[
+		{ icon: 'laptop', label: 'From', sub: 'packs the conversation and the git work' },
+		{ icon: 'trame', label: 'Hub', sub: 'holds the package' },
+		{ icon: 'server', label: 'To', sub: 'fetches it, then starts the agent' },
+	]}
+/>
+
+| Route | Answer |
+|---|---|
+| `POST /api/handoffs?to=<machine>` with the package as the body | `201` `{ id }`; the hub holds 512 MB of packages at most |
+| `GET /api/handoffs/<id>` | the package |
+| `DELETE /api/handoffs/<id>` | forgets it, for either machine |
+
+The package's `id` is also the `cmdId` of `run.adopt`, and is saved with the run it became. A repeated request finds that
+run instead of starting a second one.
