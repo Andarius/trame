@@ -19,7 +19,7 @@ use tokio::{
 use super::bots::Bot;
 use super::connector::{
     Connector, Refusal,
-    protocol::{Ack, AckState, Delivery, Event, Hello, Kind, Status, VERSION},
+    protocol::{Ack, AckState, Came, Delivery, Event, Hello, Kind, Status, VERSION},
 };
 use super::run::{Claim, Provider, Run};
 
@@ -221,6 +221,7 @@ pub(crate) async fn serve<T: Transport>(
                     text,
                     from,
                     agent,
+                    came,
                 } => {
                     let job = Start {
                         transport: transport.clone(),
@@ -234,7 +235,7 @@ pub(crate) async fn serve<T: Transport>(
                     starts.spawn(async move {
                         let id = job.delivery.clone();
                         let agent = agent.as_deref().and_then(super::bots::provider);
-                        job.run(&bot, &text, &from, agent).await;
+                        job.run(&bot, &text, &from, agent, came).await;
                         let _ = finished.send(id);
                     });
                 }
@@ -262,13 +263,21 @@ struct Start<T> {
 }
 
 impl<T: Transport> Start<T> {
-    async fn run(&self, bot: &str, text: &str, from: &str, agent: Option<Provider>) {
+    async fn run(
+        &self,
+        bot: &str,
+        text: &str,
+        from: &str,
+        agent: Option<Provider>,
+        came: Option<Came>,
+    ) {
         let offered = self.offered.clone();
         let found = tokio::task::spawn_blocking(move || offered())
             .await
             .unwrap_or_default()
             .into_iter()
             .find(|b| b.name == bot);
+        let id = found.as_ref().map(|bot| bot.id.clone());
         let started = found
             .ok_or("this machine no longer offers that bot")
             .and_then(|bot| {
@@ -278,6 +287,23 @@ impl<T: Transport> Start<T> {
                 };
                 super::bots::start(&bot, &self.root, from, text, "slack", overrides)
             });
+        if let Some(id) = id {
+            // an older connector says nothing of where a start came from
+            let came = came.unwrap_or_else(|| Came {
+                sender: from.to_owned(),
+                said: text.to_owned(),
+                ..Default::default()
+            });
+            let event = super::bots::Event {
+                source: "slack",
+                origin: &came.origin,
+                sender: &came.sender,
+                said: &came.said,
+                warning: came.warning.as_deref(),
+                ..Default::default()
+            };
+            super::bots::log(&id, event.outcome(&started));
+        }
         let run = started.and_then(|run| {
             let epoch = run.snapshot()["epoch"].as_str().map(str::to_owned);
             Ok((run, epoch.ok_or("the run has no epoch")?))

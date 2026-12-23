@@ -962,26 +962,30 @@ pub(crate) fn receive(
     if !wh.enabled {
         record_delivery(
             db,
-            &wh.id,
+            bot,
+            wh,
             via,
             &raw_event,
             raw_did,
             "disabled",
             Some("webhook disabled"),
             None,
+            "",
         );
         return (202, json!({"ignored": true, "reason": "webhook disabled"}));
     }
     let Some(sec) = crate::secrets::bot_webhook_secret(&native.root, &bot.name, &wh.name) else {
         record_delivery(
             db,
-            &wh.id,
+            bot,
+            wh,
             via,
             &raw_event,
             raw_did,
             "error",
             Some("webhook secret missing on this machine"),
             None,
+            "",
         );
         return (
             500,
@@ -991,33 +995,37 @@ pub(crate) fn receive(
     if !verify_signature(&wh.provider, &sec, headers, raw_body) {
         record_delivery(
             db,
-            &wh.id,
+            bot,
+            wh,
             via,
             &raw_event,
             raw_did,
             "rejected",
             Some("invalid signature or token"),
             None,
+            "",
         );
         return (401, json!({"error": "invalid webhook signature or token"}));
     }
     let Ok(body) = serde_json::from_slice::<Value>(raw_body) else {
         record_delivery(
             db,
-            &wh.id,
+            bot,
+            wh,
             via,
             &raw_event,
             raw_did,
             "error",
             Some("invalid JSON payload"),
             None,
+            "",
         );
         return (400, json!({"error": "invalid JSON payload"}));
     };
     let parsed = match wh.provider.as_str() {
         "github" => {
             let Some(ev) = parse_github(headers, &body) else {
-                record_delivery(db, &wh.id, via, "ping", raw_did, "pong", None, None);
+                record_delivery(db, bot, wh, via, "ping", raw_did, "pong", None, None, "");
                 return (200, json!({"ok": true, "pong": true}));
             };
             ev
@@ -1028,13 +1036,15 @@ pub(crate) fn receive(
     if is_duplicate(&wh.id, parsed.delivery_id.as_deref()) {
         record_delivery(
             db,
-            &wh.id,
+            bot,
+            wh,
             via,
             &parsed.event,
             parsed.delivery_id.as_deref(),
             "duplicate",
             Some("duplicate delivery"),
             None,
+            &parsed.summary_lines.join(" · "),
         );
         return (
             202,
@@ -1044,13 +1054,15 @@ pub(crate) fn receive(
     if let Err(reason) = filter_event(wh, &parsed) {
         record_delivery(
             db,
-            &wh.id,
+            bot,
+            wh,
             via,
             &parsed.event,
             parsed.delivery_id.as_deref(),
             "ignored",
             Some(&reason),
             None,
+            &parsed.summary_lines.join(" · "),
         );
         return (202, json!({"ignored": true, "reason": reason}));
     }
@@ -1072,13 +1084,15 @@ pub(crate) fn receive(
         Ok(run) => {
             record_delivery(
                 db,
-                &wh.id,
+                bot,
+                wh,
                 via,
                 &parsed.event,
                 parsed.delivery_id.as_deref(),
                 "started",
                 None,
                 Some(&run.id),
+                &parsed.summary_lines.join(" · "),
             );
             (201, run.summary())
         }
@@ -1086,13 +1100,15 @@ pub(crate) fn receive(
             forget(&wh.id, parsed.delivery_id.as_deref());
             record_delivery(
                 db,
-                &wh.id,
+                bot,
+                wh,
                 via,
                 &parsed.event,
                 parsed.delivery_id.as_deref(),
                 "error",
                 Some(err),
                 None,
+                &parsed.summary_lines.join(" · "),
             );
             let code = if err == "this bot already has as many runs as it may" {
                 429
@@ -1107,14 +1123,48 @@ pub(crate) fn receive(
 #[expect(clippy::too_many_arguments)]
 fn record_delivery(
     db: &mut Db,
-    webhook_id: &str,
+    bot: &bots::Bot,
+    wh: &Webhook,
     via: &str,
     event: &str,
     delivery_id: Option<&str>,
     status: &str,
     reason: Option<&str>,
     run_id: Option<&str>,
+    // its summary, once parsed
+    said: &str,
 ) {
+    let webhook_id = wh.id.as_str();
+    let decision = match status {
+        "started" => "started",
+        "rejected" => "rejected",
+        "duplicate" => "duplicate",
+        "ignored" | "pong" => "ignored",
+        // off, or the bot could not start it
+        _ => "skipped",
+    };
+    bots::log(
+        &bot.id,
+        bots::Event {
+            source: "webhook",
+            provider: Some(&wh.provider),
+            origin: &format!("{} · via {via}", wh.name),
+            sender: event,
+            said: if said.is_empty() {
+                delivery_id.unwrap_or_default()
+            } else {
+                said
+            },
+            decision,
+            reason: if status == "pong" {
+                Some("a ping")
+            } else {
+                reason
+            },
+            warning: None,
+            run: run_id,
+        },
+    );
     let _ = db.query(
         "update agent_bot_webhooks set last_event_at = now(), last_status = $2, last_error = $3
           where id = $1::uuid",

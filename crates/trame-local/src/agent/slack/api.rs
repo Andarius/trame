@@ -42,8 +42,9 @@ pub(in crate::agent) enum Earlier {
     Read(Option<String>),
     /// the app may not read conversations: it lacks its history scopes
     Refused,
-    /// a thread reply that names nobody, and does not answer the bot
-    NotAsked,
+    /// a thread reply that names nobody, and does not answer the bot; `heard` when the bot
+    /// took part in that thread
+    NotAsked { heard: bool },
 }
 
 impl Api {
@@ -181,7 +182,7 @@ impl Api {
         let body = match self.read(method, &query).await {
             Ok(body) => body,
             // a reply that names nobody starts nothing unless its thread says it is the bot's
-            Err(_) if mention.reply_to.is_some() => return Earlier::NotAsked,
+            Err(_) if mention.reply_to.is_some() => return Earlier::NotAsked { heard: false },
             Err(Failure::MissingScope) => {
                 eprintln!("Slack {method} refused: the app lacks its history scopes");
                 return Earlier::Refused;
@@ -195,7 +196,8 @@ impl Api {
         if let Some(bot) = &mention.reply_to
             && !super::answers(mention, messages, bot)
         {
-            return Earlier::NotAsked;
+            let heard = messages.iter().any(|m| m["user"] == bot.as_str());
+            return Earlier::NotAsked { heard };
         }
         let mut ids: Vec<&str> = messages
             .iter()
@@ -209,20 +211,41 @@ impl Api {
         let names: HashMap<String, String> = ids
             .iter()
             .zip(profiles)
-            .filter_map(|(id, user)| {
-                let user = user?;
-                let name = [
-                    &user["profile"]["display_name"],
-                    &user["real_name"],
-                    &user["name"],
-                ]
-                .into_iter()
-                .filter_map(Value::as_str)
-                .find(|n| !n.trim().is_empty())?;
-                Some(((*id).to_owned(), name.trim().to_owned()))
-            })
+            .filter_map(|(id, user)| Some(((*id).to_owned(), display_name(&user?)?)))
             .collect();
         Earlier::Read(super::context(mention, messages, &names))
+    }
+
+    /// Who sent `mention` and where, by name when the app may read them (`users:read`,
+    /// `channels:read`, `groups:read`).
+    pub(in crate::agent) async fn whence(&self, mention: &Mention) -> (String, String) {
+        let query = format!("channel={}", mention.channel);
+        let (user, channel) = tokio::join!(
+            self.user(&mention.user),
+            self.read("conversations.info", &query)
+        );
+        let sender = user
+            .as_ref()
+            .and_then(display_name)
+            .unwrap_or_else(|| format!("Slack user {}", mention.user));
+        let channel = channel.ok().map(|mut c| c["channel"].take());
+        let place = match &channel {
+            _ if mention.channel.starts_with('D') => "a direct message".to_owned(),
+            Some(c) => match c["name"]
+                .as_str()
+                .filter(|n| !n.is_empty() && n.len() <= 80)
+            {
+                Some(name) => format!("#{name}"),
+                None => "a channel".to_owned(),
+            },
+            None => "a channel".to_owned(),
+        };
+        let origin = if mention.threaded() {
+            format!("{place} · thread")
+        } else {
+            place
+        };
+        (sender, origin)
     }
 
     /// Post `body` to `method` one message at a time; `retry` also retries a temporary failure.
@@ -428,6 +451,20 @@ pub(in crate::agent) async fn verify(app_token: &str, bot_token: &str) -> Result
         return Err("Slack sent no Socket Mode address".into());
     }
     Ok(identity)
+}
+
+/// The name a Slack profile shows.
+fn display_name(user: &Value) -> Option<String> {
+    [
+        &user["profile"]["display_name"],
+        &user["real_name"],
+        &user["name"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .map(str::trim)
+    .find(|n| !n.is_empty())
+    .map(|n| n.chars().take(80).collect())
 }
 
 fn backoff(attempt: u32) -> Duration {

@@ -28,6 +28,9 @@ const STOP: &str = "trame_stop_turn";
 /// How much earlier conversation goes with a mention, its most recent part kept.
 const CONTEXT_BYTES: usize = 16 * 1024;
 /// What the agent is told when Slack refuses the conversation a mention follows.
+/// The same, as the bot's incoming log words it.
+pub(super) const UNREAD_WARNING: &str =
+    "Earlier messages not read: the Slack app lacks its history scopes";
 pub(super) const UNREAD: &str = "Slack refused the earlier messages of this conversation: the Slack app lacks its \
      history scopes. If the request needs them, say that the app must gain them and be reinstalled \
      (`tramecli bot slack <bot> --update` for a bot's own app).";
@@ -71,6 +74,13 @@ impl Access {
                     && (*anyone || allowed.iter().any(|a| a == user))
             }
         }
+    }
+
+    /// Whether a bot's own app could be asked there by that member, were they on its list.
+    fn knows(&self, channel: &Value, user: &Value) -> bool {
+        matches!(self, Self::Anywhere { .. })
+            && channel.as_str().is_some_and(|c| slack_id(c, "CGD"))
+            && user.as_str().is_some_and(|u| slack_id(u, "UW"))
     }
 }
 
@@ -190,6 +200,8 @@ pub(super) struct Stop {
 
 pub(super) enum Input {
     Mention(Mention),
+    /// a mention of a bot's own app from someone who may not ask it
+    Refused(Mention),
     Stop(Stop),
 }
 
@@ -206,10 +218,15 @@ fn parse_event(config: &Config, bot: &Bot, frame: &Value) -> Option<Input> {
             };
             if payload["type"] != "event_callback"
                 || payload["team_id"] != config.team
-                || !config.access.admits(&event["channel"], &event["user"])
                 || !event["bot_id"].is_null()
                 || !event["subtype"].is_null()
             {
+                return None;
+            }
+            let admitted = config.access.admits(&event["channel"], &event["user"]);
+            // a mention from someone off a bot's list is kept, as refused
+            let refused = named && config.access.knows(&event["channel"], &event["user"]);
+            if !admitted && !refused {
                 return None;
             }
             let event_id = payload["event_id"].as_str()?;
@@ -260,7 +277,12 @@ fn parse_event(config: &Config, bot: &Bot, frame: &Value) -> Option<Input> {
             let text = text.trim();
             let (channel, user) = (event["channel"].as_str()?, event["user"].as_str()?);
             (!text.is_empty()).then(|| {
-                Input::Mention(Mention {
+                let kind = if admitted {
+                    Input::Mention
+                } else {
+                    Input::Refused
+                };
+                kind(Mention {
                     event_id,
                     channel: channel.to_owned(),
                     user: user.to_owned(),
@@ -702,28 +724,35 @@ mod tests {
             },
             ..config()
         };
-        for (config, user, channel, bot_id, heard) in [
-            (own(&["U1"], false, None), "U1", "C9", Value::Null, true),
+        let (heard, refused) = (Some("heard"), Some("refused"));
+        for (config, user, channel, bot_id, want) in [
+            (own(&["U1"], false, None), "U1", "C9", Value::Null, heard),
             (
                 own(&["U1"], false, Some("A1")),
                 "U1",
                 "G9",
                 Value::Null,
-                true,
+                heard,
             ),
-            (own(&["U1"], false, None), "U3", "C1", Value::Null, false),
-            (own(&[], true, None), "U3", "C9", Value::Null, true),
-            (own(&[], true, None), "U3", "C9", json!("B7"), false),
+            // off its list: kept for its incoming log, starts nothing
+            (own(&["U1"], false, None), "U3", "C1", Value::Null, refused),
+            (own(&[], true, None), "U3", "C9", Value::Null, heard),
+            (own(&[], true, None), "U3", "C9", json!("B7"), None),
             (
                 own(&["U1"], false, Some("A2")),
                 "U1",
                 "C1",
                 Value::Null,
-                false,
+                None,
             ),
         ] {
             let parsed = parse_event(&config, &bot, &frame(user, channel, bot_id));
-            assert_eq!(parsed.is_some(), heard, "{user} in {channel}");
+            let kind = match &parsed {
+                Some(Input::Mention(_)) => heard,
+                Some(Input::Refused(_)) => refused,
+                _ => None,
+            };
+            assert_eq!(kind, want, "{user} in {channel}");
             if let Some(Input::Mention(m)) = parsed {
                 assert_eq!(
                     (m.event_id.as_str(), m.channel.as_str()),
@@ -789,9 +818,23 @@ mod tests {
                 frame("et les erreurs ?", Some(THREAD)),
                 false,
             ),
+            (
+                "a reply from someone off its list",
+                &Config {
+                    access: Access::Anywhere {
+                        app: None,
+                        allowed: vec!["U7".into()],
+                        anyone: false,
+                    },
+                    ..config()
+                },
+                frame("et les erreurs ?", Some(THREAD)),
+                false,
+            ),
         ] {
             let reply_to = match parse_event(config, &bot, &frame) {
                 Some(Input::Mention(m)) => Some((m.text, m.reply_to)),
+                Some(Input::Refused(_)) => panic!("{name}: a reply is never refused aloud"),
                 _ => None,
             };
             let want = heard.then(|| ("et les erreurs ?".to_owned(), Some("U2".to_owned())));

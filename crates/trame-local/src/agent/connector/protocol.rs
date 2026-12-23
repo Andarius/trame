@@ -31,6 +31,19 @@ pub(crate) struct Delivery {
     pub kind: Kind,
 }
 
+/// What a start came from, for the bot's incoming log.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Came {
+    /// where: `#channel`, `#channel · thread`
+    pub origin: String,
+    pub sender: String,
+    /// the message, without the conversation quoted before it
+    pub said: String,
+    /// what the run got less of
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Kind {
@@ -41,6 +54,8 @@ pub(crate) enum Kind {
         /// `claude` or `codex` when the mention asked for one; else the bot's
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        came: Option<Came>,
     },
     /// Interrupt turn `turn` of incarnation `epoch` of `run`, only while it is that turn.
     Stop {
@@ -143,6 +158,7 @@ mod tests {
                 text: "fix".into(),
                 from: "Slack user U1".into(),
                 agent: None,
+                came: None,
             },
         };
         let stop = Delivery {

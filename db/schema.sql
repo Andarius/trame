@@ -510,6 +510,22 @@ create table if not exists agent_bot_webhook_deliveries (
 );
 create index if not exists agent_bot_webhook_deliveries_wh
 on agent_bot_webhook_deliveries (webhook_id, received_at desc);
+-- what reached a bot and what it did with it (NOT synced; capped per bot)
+create table if not exists agent_bot_events (
+  id uuid primary key default uuidv7(),
+  bot_id uuid not null references agent_bots (id) on delete cascade,
+  source text not null,                   -- slack | webhook | hook | schedule | app
+  provider text,                          -- a webhook's: github | gitlab | generic
+  origin text not null default '',        -- where it came from: a channel, a webhook, a schedule
+  sender text not null default '',        -- who or what sent it
+  said text not null default '',          -- what it said, its first 200 characters
+  decision text not null,                 -- started | ignored | rejected | duplicate | skipped
+  reason text,                            -- why it started nothing
+  warning text,                           -- what its run got less of
+  run_id text,                            -- the run it started
+  received_at timestamptz not null default now()
+);
+create index if not exists agent_bot_events_bot on agent_bot_events (bot_id, received_at desc);
 -- this machine's agent-view runs, listed stopped after a restart (NOT synced)
 create table if not exists agent_runs (
   id text primary key,
