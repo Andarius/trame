@@ -86,6 +86,8 @@ Environment=TRAME_SECRETS_FILE=%h/$DATA/secrets.json
 Environment=TRAME_PG_BIN=%h/$DIR/pg/usr/lib/postgresql/18/bin
 Environment=TRAME_WEB_DIR=%h/$DIR/web
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# agy signed in over SSH keeps it in a file, and looks there only when it sees SSH
+Environment=SSH_CONNECTION=trame-node
 WorkingDirectory=%h
 ExecStart=%h/$DIR/bin/trame-local
 Restart=on-failure
