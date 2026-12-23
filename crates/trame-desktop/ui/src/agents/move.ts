@@ -25,6 +25,30 @@ const ROW: Record<MovePhase, ((on: string) => string) | null> = {
 };
 export const moveLabel = (move: RunMove | null | undefined) => (move ? ROW[move.phase]?.(move.label) ?? null : null);
 
+// `from`: the other machine the run is on, if any; `self`: it comes to this computer
+export function moveText(move: RunMove, from: string | null, self: boolean): string {
+  const to = self ? "this computer" : move.label;
+  const at = self ? "here" : "there";
+  const left = from ? `on ${from}` : "here";
+  const TEXT: Record<MovePhase, string> = {
+    waiting: `The agent is working. It moves to ${to} when this turn ends: keep ${self ? "both machines" : from ?? "this computer"} awake until then.`,
+    sending: `Moving to ${to}: sending the conversation and the work in ${from ? "its" : "this"} folder…`,
+    starting: `Moving to ${to}: starting the agent ${at}…`,
+    moved: `This run continues on ${to}. Its folder and changes are untouched ${left}.`,
+    unsure: `${self ? "This computer" : to} stopped answering${from ? ` ${from}` : ""}. The run may already be going ${at}, so it is stopped ${left}.`,
+    failed: `Not moved to ${to}: ${move.error ?? "it didn't work"}.`,
+  };
+  return TEXT[move.phase];
+}
+
+// why a run on the machine `from` can't come to this computer, and which of the two says so
+export function bringRefusal(p: MovePreview | undefined, from: string): string | null {
+  const [send, take] = [refusal(p?.here), refusal(p?.there)];
+  // the answer names the machine a run goes to "there"
+  const here = take?.replace(/ there\b/, " here").replace("that machine", "this computer");
+  return send ? `${from} can't send it: ${send}` : here ? `This computer can't take it: ${here}` : null;
+}
+
 export const commitsLine = (h: MoveHere) => (h.commits ? `${h.commits}${h.branch ? ` on ${h.branch}` : ""}` : "none");
 export const filesLine = (h: MoveHere) =>
   [h.changed && `${h.changed} changed`, h.added && `${h.added} new file${h.added > 1 ? "s" : ""}`].filter(Boolean).join(" · ") || "none";

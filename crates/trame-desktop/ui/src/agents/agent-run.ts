@@ -39,6 +39,13 @@ export const previewMove = (node: string, id: string) => call<MovePreview>(moveP
 export const startMove = (node: string, id: string, body: { label: string; text: string }) =>
   call<{ ok: boolean }>(movePath(node, id), { method: "POST", body: JSON.stringify(body) });
 export const callOffMove = (node: string, id: string) => call<{ ok: boolean }>(movePath(node, id), { method: "DELETE" });
+const bringPath = (node: string, id: string) => `/api/remote/${encodeURIComponent(node)}/runs/${encodeURIComponent(id)}/bring`;
+// the other way: the run `id` of `node` comes to this computer
+export const previewBring = (node: string, id: string) => call<MovePreview>(bringPath(node, id));
+// the same `cmdId` on a retry never moves it twice
+export const startBring = (node: string, id: string, body: { cmdId: string; text: string }) =>
+  call<{ ok: boolean }>(bringPath(node, id), { method: "POST", body: JSON.stringify(body) });
+export const callOffBring = (node: string, id: string) => call<{ ok: boolean }>(bringPath(node, id), { method: "DELETE" });
 export const restartRun = (id: string) => call<{ ok: boolean }>(`/api/agent/runs/${id}/restart`, { method: "POST" });
 // an idle run continues in a Trame shell, and an idle shell's Claude in the agent view
 export const runToTerminal = (id: string) => call<{ term: string }>(`/api/agent/runs/${id}/handoff`, { method: "POST" });

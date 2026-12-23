@@ -611,7 +611,7 @@ function Workspace() {
                 <div key={id} className={scope && termAgent === id ? "absolute inset-0 z-20 flex min-h-0 flex-col overflow-auto bg-panel" : "hidden"}>
                   {/* a cached region: a hidden run is not rebuilt with the pane */}
                   <div className="contain-strict flex min-h-0 flex-1 flex-col">
-                    <AgentView runId={id} onSidebar={setSidebar} active={!!scope && termAgent === id} onClosed={closeAgent} onTerminal={showTerm} onOpenRun={openAgent} />
+                    <AgentView runId={id} thisNode={status?.nodeId} onSidebar={setSidebar} active={!!scope && termAgent === id} onClosed={closeAgent} onTerminal={showTerm} onOpenRun={openAgent} />
                   </div>
                 </div>
               ))}
