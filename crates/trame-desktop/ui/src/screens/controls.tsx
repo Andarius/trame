@@ -34,6 +34,7 @@ export function usePreference<T>(
   return [value, setValue];
 }
 
+import { FoldMark } from "../ui/icons";
 import { ConfirmDialog } from "../ui/ui";
 export { SegToggle } from "../ui/ui";
 
@@ -81,7 +82,7 @@ export function FoldLabel({ folded, onToggle, children }: { folded: boolean; onT
     <button type="button" aria-expanded={!folded} onClick={onToggle}
       className="group/fold flex flex-row items-center gap-1 text-left hover:text-ink-soft">
       <span>{children}</span>
-      <span aria-hidden="true" className={`text-[10px] leading-none ${folded ? "" : "opacity-0 group-hover/fold:opacity-100"}`}>{folded ? "▸" : "▾"}</span>
+      <FoldMark folded={folded} />
     </button>
   );
 }

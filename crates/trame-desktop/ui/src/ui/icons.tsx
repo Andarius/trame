@@ -96,6 +96,12 @@ export const PopOutIcon = dock([p("M7 2.75H3.25a1.5 1.5 0 0 0-1.5 1.5v8.5a1.5 1.
 export const DockIcon = dock([rect(1.75, 2.75, 12.5, 10.5, 1.5), p("M1.75 9.5h12.5M8 5v3M6.5 6.5 8 8l1.5-1.5")]);
 export const ChevronIcon = ({ size = 16, up = false }: { size?: number; up?: boolean }) =>
   grid([p(up ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4")], size, 1.4);
+// a fold's arrow: right while folded, down on the group's hover while open; drawn, as ▸ sits off the text's middle
+export const FoldMark = ({ folded }: { folded: boolean }) => (
+  <span aria-hidden="true" className={folded ? "" : "opacity-0 group-hover/fold:opacity-100"}>
+    {grid([p(folded ? "M6 4l4 4-4 4" : "M4 6l4 4 4-4")], 10, 1.8)}
+  </span>
+);
 export const MaximizeIcon = ({ size = 16, restore = false }: { size?: number; restore?: boolean }) =>
   grid([p(restore ? "M6.5 2.5v4h-4M9.5 13.5v-4h4M6.5 6.5 2 2M9.5 9.5 14 14" : "M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9")], size, 1.4);
 export const SidebarIcon = ({ size = 15, right = false }: { size?: number; right?: boolean }) =>
