@@ -67,6 +67,7 @@ export type {
   BotSchedule,
   BotSlack,
   BotSlackApp,
+  BotSlackMade,
   BotStats,
   BotWebhook,
   BotWebhookDelivery,
@@ -76,6 +77,7 @@ export type {
   Outcome,
   RunSource,
   SharedSlack,
+  SlackWorkspace,
   Sources,
   StartOptions,
   WebhookProvider,
@@ -89,10 +91,12 @@ import type {
   BotSchedule,
   BotSlack,
   BotSlackApp,
+  BotSlackMade,
   BotStats,
   BotWebhook,
   BotWebhookDelivery,
   SharedSlack,
+  SlackWorkspace,
   StartOptions,
   WebhookProvider,
   WebhookRelayStatus,
@@ -172,6 +176,10 @@ export const refreshBotSlack = (id: string) =>
   call<BotSlack>(`/api/agent/bots/${id}/slack`, { method: "PATCH", body: JSON.stringify({ refresh: true }) });
 export const disconnectBotSlack = (id: string) => call<{ ok: boolean }>(`/api/agent/bots/${id}/slack`, { method: "DELETE" });
 export const sharedSlack = () => call<SharedSlack>("/api/agent/slack");
+export const slackWorkspaces = () => call<SlackWorkspace[]>("/api/agent/slack/config");
+// creates the bot's Slack app in `team`, or finds the one Trame made for it before
+export const createBotSlackApp = (id: string, team: string) =>
+  call<BotSlackMade>(`/api/agent/bots/${id}/slack/app`, { method: "POST", body: JSON.stringify({ team }) });
 export const BOT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
 export const BOT_IMAGE_MAX = 256 * 1024;
 // No canvas here: the host downscales and re-encodes, as the web does with one.
