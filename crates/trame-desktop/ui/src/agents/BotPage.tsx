@@ -664,7 +664,7 @@ function BotView(
   const [composing, setComposing] = useState(false);
   const [width, setWidth] = useState(Infinity);
   const state = botState(bot, runs.data);
-  const tools = useBotTools(bot);
+  const tools = useBotTools(bot, reload);
   return (
     <div id="bot-page" className="flex min-h-full w-full shrink-0 flex-col bg-canvas" onLayout={(box) => setWidth(box.width)}>
       <div className="border-b border-line px-7 pb-[18px] pt-[26px]" style={hueWash(bot.hue)}>

@@ -122,6 +122,8 @@ For Claude Code and Codex, open the **Not sandboxed** chip under the bot's name 
 3. Open the **Tools** chip, choose **Add tool**, then **Mistral API key** or **Z.AI API key**, and paste the key. From the terminal: `tramecli bot tool ada vibe` or `tramecli bot tool ada zai`.
 4. Check it: the first chip now reads **Sandboxed**. The bot's next run uses the key.
 
+![A Vibe bot whose sandbox cannot start gets a Mistral API key as a tool, then reads Sandboxed](bot-agent-key.gif)
+
 What changes in the sandbox for Vibe and pi:
 
 - Usage counts on the key, not on your Vibe or pi login.

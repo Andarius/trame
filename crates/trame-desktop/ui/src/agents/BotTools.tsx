@@ -32,7 +32,8 @@ const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 // One copy of the bot's tools for the header chip, the Wiring card and the setup.
-export function useBotTools(bot: Bot) {
+// `changed`: the bot itself is read again, since its sandbox may start or stop with a key
+export function useBotTools(bot: Bot, changed?: () => void) {
   const list = usePoll(() => botTools(bot.id), 5000, bot.id);
   const presets = usePoll(toolPresets, 30_000, "tool-presets");
   const hostless = !!list.data?.some((t) => !t.hosts.length);
@@ -40,7 +41,7 @@ export function useBotTools(bot: Bot) {
   // `name` null: a new tool
   const [setup, setSetup] = useState<{ name: string | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const done = () => (setError(null), list.reload(), blocked.reload());
+  const done = () => (setError(null), list.reload(), blocked.reload(), changed?.());
   return {
     list: list.data,
     error: error ?? list.error,
@@ -389,7 +390,8 @@ export function ToolSetup({ bot, tools }: { bot: Bot; tools: BotTools }) {
     ? "A variable is letters, digits and _."
     : parsed.error;
   const ready = !problem && !busy && (!!token || (moved && !!editing?.token));
-  const action = !editing ? `Add ${toolName || "tool"}` : !token && moved ? "Save hosts" : editing.token ? "Replace token" : "Set token";
+  const word = keyOf ? "key" : "token";
+  const action = !editing ? (keyOf ? "Add key" : `Add ${toolName || "tool"}`) : !token && moved ? "Save hosts" : editing.token ? `Replace ${word}` : `Set ${word}`;
 
   const choose = (next: string) => {
     setChoice(next);
@@ -528,13 +530,13 @@ export function ToolSetup({ bot, tools }: { bot: Bot; tools: BotTools }) {
             </>
           )}
         </Step>
-        <Step n={3} title="Give it a token" stacked={stacked}>
+        <Step n={3} title={`Give it a ${word}`} stacked={stacked}>
           <div className="flex flex-col gap-1.5 rounded-lg border border-line bg-well px-3 py-2.5">
             <div className="flex flex-row items-center gap-2">
               <ToolIcon name={toolName} size={16} />
               <span className="min-w-0 truncate text-[12.5px] font-semibold text-ink">{toolName || "new tool"}</span>
             </div>
-            <span className="text-[10px] font-medium tracking-[0.8px] text-ink-muted">TOKEN GOES ONLY TO</span>
+            <span className="text-[10px] font-medium tracking-[0.8px] text-ink-muted">{`${word.toUpperCase()} GOES ONLY TO`}</span>
             {parsed.hosts.length
               ? parsed.hosts.map((h, i) => <span key={i} className={`truncate ${HOST}`}>{h}</span>)
               : <span className="text-[11px] text-wait">No host yet</span>}
@@ -546,14 +548,14 @@ export function ToolSetup({ bot, tools }: { bot: Bot; tools: BotTools }) {
               ? `${bot.name} runs on this key, but never reads it. Make a key for this bot only, with a spending limit.`
               : `${bot.name} can use the service, but never reads the token. Make the token read-only, for this bot only.`}
           </span>
-          <Field label="TOKEN">
+          <Field label={word.toUpperCase()}>
             <TextInput
               id="bot-tool-token"
               mono
               type="password"
               autoComplete="off"
               autoFocus={!!editing}
-              placeholder={editing?.token ? "Leave empty to keep its token" : "Paste token"}
+              placeholder={editing?.token ? `Leave empty to keep its ${word}` : `Paste ${word}`}
               aria-label="token"
               value={token}
               onChange={(e) => setToken(e.target.value)}
