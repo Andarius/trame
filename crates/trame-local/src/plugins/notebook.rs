@@ -6,7 +6,8 @@
     reason = "libc::kill for server liveness and stopping a spawned server's process group"
 )]
 
-use crate::{db::Db, routes::Native, settings};
+use super::api::Native;
+use crate::{db::Db, settings};
 use anyhow::{Context, Result, anyhow, bail};
 use axum::{
     body::Body,

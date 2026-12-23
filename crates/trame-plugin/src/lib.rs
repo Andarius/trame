@@ -4,6 +4,7 @@ mod api;
 mod contract;
 #[cfg(feature = "serve")]
 mod db;
+mod plugin;
 #[cfg(feature = "serve")]
 mod serve;
 #[cfg(feature = "serve")]
@@ -14,5 +15,6 @@ pub use api::*;
 pub use contract::*;
 #[cfg(feature = "serve")]
 pub use db::*;
+pub use plugin::*;
 #[cfg(feature = "serve")]
 pub use serve::{manifest, serve};

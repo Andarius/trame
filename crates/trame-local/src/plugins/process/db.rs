@@ -1,5 +1,10 @@
 // Trame's end of a plugin's database session: one connection, one thread, one `Db`.
-use crate::{db::Db, pages, plugins::api, routes::Native, sessions};
+use crate::{
+    db::Db,
+    pages,
+    plugins::api::{self, Native},
+    sessions,
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::{Value, json};
 use std::{

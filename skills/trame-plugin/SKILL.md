@@ -22,7 +22,7 @@ integration tests); `Getsoren/trame-cockpit` is a private one. The in-tree
 `crates/trame-local/src/plugins/notebook.rs` shows a server the plugin spawns or attaches to, a
 same-origin proxy with WebSockets and a full-pane panel.
 
-Read `crates/trame-local/src/plugins/api.rs` and `app/web/src/plugins/index.ts` in the Trame
+Read `crates/trame-plugin/src/plugin.rs` (the trait), `crates/trame-local/src/plugins/api.rs` and `app/web/src/plugins/index.ts` in the Trame
 checkout before coding: they are the contract, and this skill paraphrases them.
 
 **Or WebAssembly.** A plugin that only needs HTTP to known hosts, its settings, page and database
@@ -65,7 +65,7 @@ and `@trame/web-api` from `window.__trame`. Templates for every file: `reference
 
 ## Backend contract (`src/mod.rs`)
 
-`Plugin` methods (`crates/trame-local/src/plugins/api.rs`):
+`Plugin` methods (`crates/trame-plugin/src/plugin.rs`, one trait for both forms):
 
 - `id()` is the URL slug and the settings key; `label()`, `glyph()`, `description()` show in the plugins manager.
 - `version()` returns `Some((VERSION, "owner/name"))` so Trame compares the build against the latest GitHub release and shows "Update available"; a member of a plugins repo returns `"owner/name/<plugin>"` and is compared against its newest `<plugin>-vX.Y.Z` release. Mirror both in `version.ts` for the release workflow.
