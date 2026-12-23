@@ -12,13 +12,16 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpStream, UnixListener, UnixStream},
     sync::Semaphore,
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
 };
 
+use super::swap::{self, Swaps};
+
 const HEAD_MAX: usize = 8 << 10;
+const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
 /// A TLS record's largest body, and its header.
 const RECORD_MAX: usize = (16 << 10) + 256;
-const TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(10);
 /// Tunnels one sandbox may hold open at once.
 const TUNNELS: usize = 64;
 
@@ -43,41 +46,59 @@ impl Allow {
     }
 }
 
-/// Serve `allow` on a new Unix socket at `socket` until the task is aborted.
+/// Serve `allow` on a new Unix socket at `socket` until the task is aborted, its tunnels with it;
+/// requests to the hosts of `swaps` are opened to put their tokens in.
 pub(crate) fn serve(
     socket: &Path,
     allow: Allow,
+    swaps: Option<Arc<Swaps>>,
     on_deny: OnDeny,
 ) -> std::io::Result<JoinHandle<()>> {
     let listener = UnixListener::bind(socket)?;
     let allow = Arc::new(allow);
     let tunnels = Arc::new(Semaphore::new(TUNNELS));
     Ok(tokio::spawn(async move {
+        let mut open = JoinSet::new();
         while let Ok((conn, _)) = listener.accept().await {
+            while open.try_join_next().is_some() {}
             let Ok(permit) = tunnels.clone().try_acquire_owned() else {
                 let _ = conn
                     .try_write(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
                 continue;
             };
-            let (allow, on_deny) = (allow.clone(), on_deny.clone());
-            tokio::spawn(async move {
-                handle(conn, allow, on_deny).await;
+            let (allow, swaps, on_deny) = (allow.clone(), swaps.clone(), on_deny.clone());
+            open.spawn(async move {
+                handle(conn, allow, swaps, on_deny).await;
                 drop(permit);
             });
         }
     }))
 }
 
-async fn handle(mut conn: UnixStream, allow: Arc<Allow>, on_deny: OnDeny) {
+async fn handle(
+    mut conn: UnixStream,
+    allow: Arc<Allow>,
+    swaps: Option<Arc<Swaps>>,
+    on_deny: OnDeny,
+) {
     let Ok(Some((head, early))) = tokio::time::timeout(TIMEOUT, read_head(&mut conn)).await else {
         return;
     };
     let target = head.split(' ').nth(1).unwrap_or("?").to_owned();
-    let (host, upstream) = match tunnel(&head, &allow).await {
-        Ok((host, addr)) => (
-            host,
-            tokio::time::timeout(TIMEOUT, TcpStream::connect(addr)).await,
-        ),
+    let opened = |host: &str, port: u16| swaps.clone().filter(|s| port == 443 && s.opens(host));
+    let found = match listed(&head, &allow) {
+        Ok((host, port)) => {
+            let swaps = opened(&host, port);
+            let addr = match swaps.as_ref().and_then(|s| s.pinned()) {
+                Some(stand_in) => Ok(stand_in),
+                None => resolve(&host, port).await,
+            };
+            addr.map(|addr| (host, addr, swaps))
+        }
+        Err(reason) => Err(reason),
+    };
+    let (host, addr, swaps) = match found {
+        Ok(found) => found,
         Err(reason) => {
             on_deny(&target, reason);
             let refusal = format!(
@@ -87,6 +108,19 @@ async fn handle(mut conn: UnixStream, allow: Arc<Allow>, on_deny: OnDeny) {
             return;
         }
     };
+    if let Some(swaps) = swaps {
+        if conn.write_all(ESTABLISHED).await.is_err() {
+            return;
+        }
+        // what the client sent after its CONNECT is read first
+        let (read, write) = conn.into_split();
+        let stream = tokio::io::join(std::io::Cursor::new(early).chain(read), write);
+        if let Err(reason) = swap::open(stream, &host, addr, swaps).await {
+            on_deny(&target, reason);
+        }
+        return;
+    }
+    let upstream = tokio::time::timeout(TIMEOUT, TcpStream::connect(addr)).await;
     let Ok(Ok(mut upstream)) = upstream else {
         let _ = conn
             .write_all(
@@ -95,11 +129,7 @@ async fn handle(mut conn: UnixStream, allow: Arc<Allow>, on_deny: OnDeny) {
             .await;
         return;
     };
-    if conn
-        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
-        .await
-        .is_err()
-    {
+    if conn.write_all(ESTABLISHED).await.is_err() {
         return;
     }
     let Ok(Some(hello)) = tokio::time::timeout(TIMEOUT, first_record(&mut conn, early)).await
@@ -209,8 +239,8 @@ async fn read_head(conn: &mut UnixStream) -> Option<(String, Vec<u8>)> {
     }
 }
 
-/// Where a `CONNECT` may go: a listed, fully public name and its first address.
-async fn tunnel(head: &str, allow: &Allow) -> Result<(String, SocketAddr), &'static str> {
+/// The listed `host:port` a `CONNECT` asks for.
+fn listed(head: &str, allow: &Allow) -> Result<(String, u16), &'static str> {
     let mut words = head.split("\r\n").next().unwrap_or_default().split(' ');
     if words.next() != Some("CONNECT") {
         return Err("only HTTPS tunnels (CONNECT) go out");
@@ -219,6 +249,11 @@ async fn tunnel(head: &str, allow: &Allow) -> Result<(String, SocketAddr), &'sta
     if !allow.permits(&host, port) {
         return Err("not on the allow-list");
     }
+    Ok((host, port))
+}
+
+/// The first address of `host`, a name whose every address is public.
+async fn resolve(host: &str, port: u16) -> Result<SocketAddr, &'static str> {
     // looked up as an absolute name: the resolver's search domains never apply
     let absolute = format!("{host}.");
     let found = tokio::time::timeout(TIMEOUT, tokio::net::lookup_host((absolute.as_str(), port)))
@@ -229,8 +264,7 @@ async fn tunnel(head: &str, allow: &Allow) -> Result<(String, SocketAddr), &'sta
     if addrs.iter().any(|a| !public(a.ip())) {
         return Err("resolves to a non-public address");
     }
-    let addr = addrs.first().copied().ok_or("name does not resolve")?;
-    Ok((host, addr))
+    addrs.first().copied().ok_or("name does not resolve")
 }
 
 /// `host:port` with `host` a DNS name, lower-cased; IP literals and anything odder are refused.
@@ -441,6 +475,7 @@ mod tests {
         let task = serve(
             &socket,
             allow,
+            None,
             Arc::new(move |target: &str, reason: &str| {
                 seen.lock().unwrap().push(format!("{target} {reason}"));
             }),

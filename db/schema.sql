@@ -570,6 +570,18 @@ create table if not exists agent_bot_slack_app (
   created_at timestamptz not null default now()
 );
 
+-- a sandboxed bot's tools (NOT synced); their tokens are in the secrets file
+create table if not exists agent_bot_tools (
+  bot_id uuid not null references agent_bots (id) on delete cascade,
+  name text not null,
+  hosts jsonb not null default '[]',      -- where the token may be sent
+  env jsonb not null default '[]',        -- variables holding the placeholder
+  vars jsonb not null default '{}',       -- plain variables
+  program text,                           -- a program of this machine the sandbox may run
+  created_at timestamptz not null default now(),
+  primary key (bot_id, name)
+);
+
 create or replace function trame_session_done_at() returns trigger
 language plpgsql as $fn$
 begin

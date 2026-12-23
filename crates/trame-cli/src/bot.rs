@@ -8,12 +8,12 @@ use serde_json::{Value, json};
 
 use crate::target::{RequestFailure, Target, local_target};
 
-const USAGE: &str = "usage: tramecli bot list | export <bot> [file] [--url <base>] | import [file] [--bot <name>] [--dry-run] [--replace] [--url <base>] | slack <bot> [--team <T…> | --app <A…>] [--allow <U…,U…> | --anyone] | slack <bot> --update";
+const USAGE: &str = "usage: tramecli bot list | export <bot> [file] [--url <base>] | import [file] [--bot <name>] [--dry-run] [--replace] [--url <base>] | slack <bot> [--team <T…> | --app <A…>] [--allow <U…,U…> | --anyone] | slack <bot> --update | tool <bot> <name> [--host <h>]… [--env <VAR>]… [--set <K=V>]… [--program <path>] | tool <bot> <name> --remove | tools <bot>";
 const CONFIG_PAGE: &str = "https://api.slack.com/apps";
 /// connecting checks both tokens with Slack
 const SLOW: Duration = Duration::from_secs(30);
 
-/// `tramecli bot`: list the bots, or give one its own Slack app from the terminal.
+/// `tramecli bot`: list the bots, give one its own Slack app, or its sandbox tools.
 pub async fn main(args: &[String], json_out: bool) -> Result<i32> {
     match args.first().map(String::as_str) {
         Some("export") => {
@@ -62,6 +62,18 @@ pub async fn main(args: &[String], json_out: bool) -> Result<i32> {
                 bail!(USAGE)
             };
             slack(&app, name, &Flags::parse(&args[2..])?).await
+        }
+        Some("tool") => {
+            let (Some(bot), Some(name)) = (args.get(1), args.get(2)) else {
+                bail!(USAGE)
+            };
+            tool(&app, bot, name, &ToolFlags::parse(&args[3..])?, json_out).await
+        }
+        Some("tools") => {
+            let (Some(bot), None) = (args.get(1), args.get(2)) else {
+                bail!(USAGE)
+            };
+            tools(&app, bot, json_out).await
         }
         _ => bail!(USAGE),
     }
@@ -190,7 +202,8 @@ fn visit(url: &str, what: &str) {
     eprintln!("  {what}");
 }
 
-async fn slack(app: &App, name: &str, flags: &Flags) -> Result<i32> {
+/// The id and name of the bot called `name` (or holding that id).
+async fn find_bot(app: &App, name: &str) -> Result<(String, String)> {
     let bots = app.call(Method::GET, "/api/agent/bots", None).await?;
     let found = bots.as_array().into_iter().flatten().find(|b| {
         b["id"] == name
@@ -201,10 +214,177 @@ async fn slack(app: &App, name: &str, flags: &Flags) -> Result<i32> {
     let Some(bot) = found else {
         bail!("no bot named {name}: see tramecli bot list");
     };
-    let (id, name) = (
-        bot["id"].as_str().unwrap_or_default(),
-        bot["name"].as_str().unwrap_or_default(),
+    let text = |k: &str| bot[k].as_str().unwrap_or_default().to_owned();
+    Ok((text("id"), text("name")))
+}
+
+#[derive(Default, Debug, PartialEq)]
+struct ToolFlags {
+    hosts: Vec<String>,
+    env: Vec<String>,
+    set: Vec<(String, String)>,
+    program: Option<String>,
+    remove: bool,
+}
+
+impl ToolFlags {
+    fn parse(args: &[String]) -> Result<Self> {
+        let mut flags = Self::default();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            if arg == "--remove" {
+                flags.remove = true;
+                continue;
+            }
+            let Some(value) = args.next() else {
+                bail!(USAGE)
+            };
+            match arg.as_str() {
+                "--host" => flags.hosts.push(value.clone()),
+                "--env" => flags.env.push(value.clone()),
+                "--set" => {
+                    let Some((k, v)) = value.split_once('=') else {
+                        bail!(USAGE)
+                    };
+                    flags.set.push((k.to_owned(), v.to_owned()));
+                }
+                "--program" => flags.program = Some(value.clone()),
+                _ => bail!(USAGE),
+            }
+        }
+        if flags.remove
+            && flags
+                != (Self {
+                    remove: true,
+                    ..Self::default()
+                })
+        {
+            bail!("--remove takes no other option");
+        }
+        Ok(flags)
+    }
+
+    /// The save request: only what was asked, so the rest is kept or taken from the preset.
+    fn body(&self, secret: &str) -> Value {
+        let mut body = json!({});
+        if !self.hosts.is_empty() {
+            body["hosts"] = json!(self.hosts);
+        }
+        if !self.env.is_empty() {
+            body["env"] = json!(self.env);
+        }
+        if !self.set.is_empty() {
+            body["vars"] = self
+                .set
+                .iter()
+                .map(|(k, v)| (k.clone(), json!(v)))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+        }
+        if let Some(program) = &self.program {
+            body["program"] = json!(program);
+        }
+        if !secret.is_empty() {
+            body["secret"] = json!(secret);
+        }
+        body
+    }
+}
+
+/// The strings of a JSON list, joined.
+fn joined(list: &Value) -> String {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+async fn tool(app: &App, bot: &str, name: &str, flags: &ToolFlags, json_out: bool) -> Result<i32> {
+    // the name goes into the URL
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        bail!("a tool name is a-z, 0-9 and inner dashes, up to 32 characters");
+    }
+    let (id, bot) = find_bot(app, bot).await?;
+    let path = format!("/api/agent/bots/{id}/tools/{name}");
+    if flags.remove {
+        app.call(Method::DELETE, &path, None)
+            .await
+            .map_err(|e| anyhow::anyhow!(reason(&e)))?;
+        eprintln!("{name} is removed from {bot}");
+        return Ok(0);
+    }
+    let secret = ask(&format!("Token for {name} (hidden): "), true)?;
+    let saved = app
+        .call(Method::PUT, &path, Some(&flags.body(&secret)))
+        .await
+        .map_err(|e| anyhow::anyhow!(reason(&e)))?;
+    if json_out {
+        println!("{saved}");
+        return Ok(0);
+    }
+    let (hosts, env) = (joined(&saved["hosts"]), joined(&saved["env"]));
+    println!("{name}");
+    println!("  hosts: {hosts}");
+    for (k, v) in saved["vars"].as_object().into_iter().flatten() {
+        println!("  {k}={}", v.as_str().unwrap_or_default());
+    }
+    if let Some(program) = saved["program"].as_str() {
+        println!("  program: {program}");
+    }
+    let held = if env.is_empty() {
+        saved["placeholder"].as_str().unwrap_or_default().to_owned()
+    } else {
+        env
+    };
+    println!(
+        "In {bot}'s sandbox, {held} holds a placeholder; Trame sends the real token to {hosts} only."
     );
+    Ok(0)
+}
+
+async fn tools(app: &App, bot: &str, json_out: bool) -> Result<i32> {
+    let (id, _) = find_bot(app, bot).await?;
+    let list = app
+        .call(Method::GET, &format!("/api/agent/bots/{id}/tools"), None)
+        .await
+        .map_err(|e| anyhow::anyhow!(reason(&e)))?;
+    if json_out {
+        println!("{list}");
+        return Ok(0);
+    }
+    for t in list.as_array().into_iter().flatten() {
+        let vars = t["env"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .chain(
+                t["vars"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|o| o.keys().map(String::as_str)),
+            )
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "{:<12}  {}  {vars}  {}",
+            t["name"].as_str().unwrap_or_default(),
+            joined(&t["hosts"]),
+            t["program"].as_str().unwrap_or_default(),
+        );
+    }
+    Ok(0)
+}
+
+async fn slack(app: &App, name: &str, flags: &Flags) -> Result<i32> {
+    let (id, name) = find_bot(app, name).await?;
+    let (id, name) = (id.as_str(), name.as_str());
     let base = format!("/api/agent/bots/{id}/slack");
     let status = app.call(Method::GET, &base, None).await?;
     if flags.update {
@@ -361,6 +541,28 @@ mod tests {
 
     fn args(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn tool_flags_send_only_what_was_asked() {
+        let cases = [
+            ("", Some(json!({"secret":"s"}))),
+            (
+                "--host a.com --host b.com --env TOKEN --set K=a=b --program gcx",
+                Some(json!({
+                    "hosts":["a.com","b.com"],"env":["TOKEN"],"vars":{"K":"a=b"},
+                    "program":"gcx","secret":"s",
+                })),
+            ),
+            ("--set K", None),
+            ("--host", None),
+            ("--remove --env TOKEN", None),
+            ("--token x", None),
+        ];
+        for (line, want) in cases {
+            let got = ToolFlags::parse(&args(line)).ok().map(|f| f.body("s"));
+            assert_eq!(got, want, "{line}");
+        }
     }
 
     #[test]
