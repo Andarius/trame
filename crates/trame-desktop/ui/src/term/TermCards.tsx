@@ -36,7 +36,7 @@ import { RestartAgy } from "./RestartAgy";
 import { RelayAwaiting, RelayPeers, useDismissed } from "./RelayLines";
 import { relayLinks } from "./relay-model";
 import { ownWorkers } from "./attention";
-import { type ForkRun, loadForks, runsBySession, usePolledRuns } from "./children";
+import { advicesBySubagent, type ForkRun, loadForks, runsBySession, subagentName, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, useFollowStarted } from "./follow-ups";
 import { FollowBar } from "./FollowBar";
 import { dismissHandoff, type Handoff, HandoffTo, handoffAgent, handoffTitle, useHandoffFrom, useHandoffs } from "./handoff";
@@ -717,8 +717,7 @@ export function TermCards(
         {handoffs[x.term] && handoffRow(x, handoffs[x.term], waiting)}
         {(runs.get(x.id)?.forks ?? []).filter((f) => !topLevel(f)).map((f) => forkRow(f, x))}
         {ownWorkers(x, runs.get(x.id)?.advices).map((w) => workerRow(w, x))}
-        {(runs.get(x.id)?.subs ?? []).map((a) => subRow(a, x))}
-        {(runs.get(x.id)?.advices ?? []).map((a) => adviceRow(a, x))}
+        {runRows(x)}
         <button
           type="button"
           onClick={() => pin(x, pinOf(x) ?? "top")}
@@ -912,7 +911,7 @@ export function TermCards(
       >
         <ForkState state={a.done ? "done" : "running"} />
         <AccountDot dir={x.account}><AgentIcon a={{ harness: x.agent, icon: null }} /></AccountDot>
-        <span className="min-w-0 flex-1 truncate">{a.description ?? a.kind ?? "subagent"}</span>
+        <span className="min-w-0 flex-1 truncate">{subagentName(a)}</span>
         {a.kind === "fork"
           ? <span className="shrink-0 text-[10.5px] text-ink-faint">fork</span>
           : a.model && <span className="shrink-0 font-mono text-[10px] text-ink-faint/70">{a.model}</span>}
@@ -920,14 +919,21 @@ export function TermCards(
       </div>
     );
   };
-  // an `/advices` run `x` asked: a click shows the answers (or follows the advisors while they run) in a new shell
-  const adviceRow = (a: Advice, x: TermSession) => {
+  // the subagents of `x`, each over the `/advices` runs it asked, then the runs `x` asked itself
+  const runRows = (x: TermSession) => {
+    const r = runs.get(x.id);
+    if (!r) return null;
+    const { of, rest } = advicesBySubagent(r);
+    return [...r.subs.flatMap((s) => [subRow(s, x), ...of.get(s.id)!.map((a) => adviceRow(a, x, s))]), ...rest.map((a) => adviceRow(a, x))];
+  };
+  // an `/advices` run `x`, or its subagent `by`, asked: a click shows the answers (or follows the advisors while they run) in a new shell
+  const adviceRow = (a: Advice, x: TermSession, by?: Subagent) => {
     const t = terms[x.term];
     const failed = a.advisors.filter((v) => v.status === "failed").map((v) => v.name);
     const key = `adv:${a.run}`;
     const state = a.done ? (failed.length ? "failed" : "done") : "running";
     cards.set(key, () => (
-      <AdviceCard a={a} parent={sessionLabel(x)} state={<ForkState state={state} />} pinned={hover.pinned} harness={(n) => ADVISOR_HARNESS[n] ?? n} />
+      <AdviceCard a={a} parent={by ? subagentName(by) : sessionLabel(x)} state={<ForkState state={state} />} pinned={hover.pinned} harness={(n) => ADVISOR_HARNESS[n] ?? n} />
     ));
     return (
       <button
@@ -942,7 +948,7 @@ export function TermCards(
             title: `advices: ${a.question.split("\n")[0].slice(0, 80)}`,
             command: a.done ? "less answers/*.md" : "tail -f raw/*.log",
           })}
-        className="ml-[19px] flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft"
+        className={`${by ? "ml-[37px]" : "ml-[19px]"} flex flex-row items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-[11.5px] text-ink-muted hover:bg-active-row hover:text-ink-soft`}
       >
         <ForkState state={state} />
         <span className="flex shrink-0 flex-row items-center -space-x-[3px]">

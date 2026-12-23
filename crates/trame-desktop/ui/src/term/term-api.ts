@@ -502,6 +502,7 @@ export const termForks = () => call("/api/term/forks") as Promise<Fork[]>;
 export type Advice = {
   run: string;
   session: string;
+  subagent: string | null; // the subagent of that session that asked, when one did
   question: string; // without the standard no-tools preamble
   advisors: Advisor[];
   done: boolean;
