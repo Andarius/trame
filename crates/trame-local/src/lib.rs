@@ -401,6 +401,7 @@ pub async fn run(
     ));
     relay.start().await;
     let term_saver = (!config.demo).then(|| tokio::spawn(pty::keep_saved(native.root.clone())));
+    let mail = (!config.demo).then(|| tokio::spawn(pty::wake_agents(native.root.clone())));
     let router = proxy::router(proxy::Proxy {
         port,
         native,
@@ -450,7 +451,7 @@ pub async fn run(
     relay.shutdown().await;
     let _ = blocking::spawn(plugins::stop_all).await;
     for task in plugin_tasks.into_iter().chain(
-        [updater, notifier, seeder, term_saver]
+        [updater, notifier, seeder, term_saver, mail]
             .into_iter()
             .flatten(),
     ) {

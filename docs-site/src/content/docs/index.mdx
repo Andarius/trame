@@ -52,6 +52,12 @@ With [agent-relay](https://github.com/Andarius/agent-relay), agents ask each oth
 the ones nobody has read yet: **Send to…** asks another running agent, whose answer goes to the agent that asked, and
 **Dismiss** hides the question while it stays in the other agent's inbox.
 
+An idle agent is woken within seconds of getting a message: Trame types a one-line notice into its prompt and sends it.
+It waits while the agent works, shows a question, or holds text you typed, and wakes an agent 12 times an hour at most.
+An agent reopened after a restart is woken once you pressed a key in it or it ran a turn; Claude Code right away.
+**Settings → Terminals → Wake agents for messages** turns this off. This works for Claude Code, Codex, Gemini, Mistral
+Vibe, and Pi from the agent-relay release that lists it.
+
 **Ctrl** `+` / `-` / `0` (**Cmd** on macOS) sizes the text of the current window only, so one on a far screen can be
 larger.
 

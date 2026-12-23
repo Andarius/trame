@@ -60,11 +60,13 @@ export function TerminalCards({ data, saver, local, onSection }: { data: Config 
   const [step, setStep] = useLocalStorage("trame:termFontStep", 0, FONT_STEP_CODEC);
   const [limit, setLimit] = useState<number | null>(null);
   const [autoSuspend, setAutoSuspend] = useState<number | null>(null);
+  const [relayWake, setRelayWake] = useState<boolean | null>(null);
   const [baseSize, setBaseSize] = useState(13);
   useEffect(() => {
     if (!data) return;
     setLimit(data.terminalLimit);
     setAutoSuspend(data.autoSuspendMinutes ?? 0);
+    setRelayWake(data.relayWake ?? true);
   }, [data]);
   useEffect(() => { void termTheme().then((theme) => setBaseSize(theme?.fontSize ?? 13)); }, []);
   const fontSize = termFontSize(baseSize + step);
@@ -91,6 +93,11 @@ export function TerminalCards({ data, saver, local, onSection }: { data: Config 
                   onClick={() => { setAutoSuspend(value); void saver.save("autoSuspend", { autoSuspendMinutes: value }); }}>{name}</button>
               ))}
             </div>
+          )}
+        </Row>
+        <Row id="relayWake" label="Wake agents for messages" help="An idle agent gets a line in its prompt when another agent messages it through agent-relay, 12 times an hour at most. Off, it reads the message at its next prompt." scope="machine" status={saver.status("relayWake")}>
+          {relayWake !== null && (
+            <Toggle id="settings-terminal-relay-wake" on={relayWake} onChange={(v) => { setRelayWake(v); void saver.save("relayWake", { relayWake: v }); }} />
           )}
         </Row>
         <Row id="preview" label="Image preview" help="Hover an image path in a shell; click for full size." scope="browser" status={local.status("preview")}>
