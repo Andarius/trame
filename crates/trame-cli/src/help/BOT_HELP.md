@@ -47,7 +47,8 @@ app when its scopes grew. The bot's tokens stay the same.
 stored). The sandbox holds a placeholder in the `--env` variables; Trame sends
 the real token to the `--host` names only, each an exact name (no `*`). `--set`
 adds a plain variable, and `--program` lets the sandbox run a program of this
-machine.
+machine. Without `--host`, the tool is kept and its token goes nowhere: `tools`
+lists the hosts the sandbox blocked in the bot's runs, to add with `--host`.
 
 `gh`, `sentry` and `gcx` have presets for the options left out:
 

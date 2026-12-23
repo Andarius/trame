@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf, process::Stdio, time::Duration};
+use tokio::io::AsyncWriteExt as _;
 
 const WINDOW: &str = "24h";
 const WINDOW_MS: i64 = 24 * 3_600_000;
@@ -94,17 +95,18 @@ pub(crate) async fn graph(root: &std::path::Path, shells: &[Shell<'_>]) -> Value
         .unwrap_or_else(|e| json!({"agents": [], "messages": [], "error": e}))
 }
 
-async fn read(root: &std::path::Path, shells: &[Shell<'_>]) -> Result<Value, String> {
+/// The relay to run, refused to a demo or isolated instance whose relay home is the user's.
+fn relay(root: &std::path::Path) -> Result<PathBuf, String> {
     let demo = std::env::var("TRAME_DEMO").as_deref() == Ok("1");
     if demo || crate::managed_relay::isolated(root) {
         let home = crate::managed_relay::env_path("AGENT_RELAY_HOME");
-        if let Err(e) = crate::managed_relay::require_scratch_home(home.as_deref()) {
-            return Err(e.to_string());
-        }
+        crate::managed_relay::require_scratch_home(home.as_deref())?;
     }
-    let Some(bin) = binary() else {
-        return Err("agent-relay is not installed".into());
-    };
+    binary().ok_or_else(|| "agent-relay is not installed".into())
+}
+
+async fn read(root: &std::path::Path, shells: &[Shell<'_>]) -> Result<Value, String> {
+    let bin = relay(root)?;
     // `--unread` (relay 0.3+) adds older unread mail; an older relay refuses the flag
     let mut out = None;
     for extra in [&["--unread"][..], &[]] {
@@ -135,17 +137,89 @@ async fn read(root: &std::path::Path, shells: &[Shell<'_>]) -> Result<Value, Str
     Ok(shape(log, shells, chrono::Utc::now().timestamp_millis()))
 }
 
+/// When the relay's local store last changed; `None` without one.
+pub(crate) fn changed_at() -> Option<std::time::SystemTime> {
+    let home = crate::managed_relay::env_path("AGENT_RELAY_HOME").or_else(|| {
+        Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share/agent-relay"))
+    })?;
+    ["local.db", "local.db-wal"]
+        .iter()
+        .filter_map(|f| home.join("local").join(f).metadata().ok()?.modified().ok())
+        .max()
+}
+
+/// The unread messages of the agent running in terminal `term`.
+pub(crate) fn unread<'a>(graph: &'a Value, term: &str) -> impl Iterator<Item = &'a Value> {
+    let of = |key: &str| graph[key].as_array().into_iter().flatten();
+    let me = of("agents")
+        .find(|a| a["term"] == term)
+        .and_then(|a| a["name"].as_str());
+    of("messages").filter(move |m| me.is_some() && m["to"].as_str() == me && m["read"] == false)
+}
+
+/// Send message `id` on to agent `to`, under its sender's name so the answer goes back to the one who asked.
+pub(crate) async fn forward(
+    root: &std::path::Path,
+    graph: &Value,
+    id: &str,
+    to: &str,
+) -> Result<(), String> {
+    let (from, body) = forwarded(graph, id, to)?;
+    let mut run = tokio::process::Command::new(relay(root)?)
+        .args(["local", "send", &format!("--as={from}"), "--", to])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("agent-relay: {e}"))?;
+    let mut stdin = run.stdin.take().ok_or("agent-relay: no input")?;
+    let sent = async {
+        // a relay that refuses the names exits before it reads
+        let _ = stdin.write_all(body.as_bytes()).await;
+        drop(stdin);
+        run.wait_with_output().await
+    };
+    match tokio::time::timeout(TIMEOUT, sent).await {
+        Ok(Ok(o)) if o.status.success() => Ok(()),
+        Ok(Ok(o)) => Err(String::from_utf8_lossy(&o.stderr).trim().to_owned()),
+        Ok(Err(e)) => Err(format!("agent-relay: {e}")),
+        Err(_) => Err("agent-relay took too long".into()),
+    }
+}
+
+/// Who sends message `id` on to `to`, and what it says; both agents have to be running.
+fn forwarded<'a>(graph: &'a Value, id: &str, to: &str) -> Result<(&'a str, String), String> {
+    let message = graph["messages"]
+        .as_array()
+        .and_then(|all| all.iter().find(|m| m["id"] == id))
+        .ok_or("this message is gone")?;
+    let text = |key: &str| message[key].as_str().unwrap_or_default();
+    let (from, first) = (text("from"), text("to"));
+    let running = |name: &str| {
+        graph["agents"].as_array().is_some_and(|all| {
+            all.iter()
+                .any(|a| a["name"] == name && (a["online"] == true || a["term"].is_string()))
+        })
+    };
+    if !running(from) {
+        return Err(format!("{from} is not running anymore"));
+    }
+    if to == from || to == first || !running(to) {
+        return Err(format!("can't send it to {to}"));
+    }
+    Ok((
+        from,
+        format!(
+            "Forwarded by the user: {from} first asked {first}, who hasn't answered.\n\n{}",
+            text("body")
+        ),
+    ))
+}
+
 /// The line to type into terminal `term` for the unread mail of the agent running there, and how many.
 pub(crate) fn notice(graph: &Value, term: &str) -> Option<(String, usize)> {
-    let me = graph["agents"]
-        .as_array()?
-        .iter()
-        .find(|a| a["term"] == term)?["name"]
-        .as_str()?;
-    let mut senders: Vec<&str> = graph["messages"]
-        .as_array()?
-        .iter()
-        .filter(|m| m["to"] == me && m["read"] == false)
+    let mut senders: Vec<&str> = unread(graph, term)
         .filter_map(|m| m["from"].as_str())
         .collect();
     let count = senders.len();
@@ -337,5 +411,32 @@ mod tests {
             notice(&v, "t9").is_none(),
             "no relay agent in that terminal"
         );
+    }
+
+    #[test]
+    fn a_question_goes_on_to_another_running_agent_under_its_senders_name() {
+        let agent = |name: &str, online: bool, term: Option<&str>| json!({"name": name, "online": online, "term": term});
+        let message = |id: &str, from: &str| json!({"id": id, "from": from, "to": "docs", "body": "which port?"});
+        let graph = json!({
+            "agents": [agent("api", true, None), agent("docs", true, None), agent("web", false, Some("t1")),
+                       agent("gone", false, None)],
+            "messages": [message("1", "api"), message("2", "gone")],
+        });
+        let (from, body) = forwarded(&graph, "1", "web").unwrap();
+        assert_eq!(from, "api");
+        assert_eq!(
+            body,
+            "Forwarded by the user: api first asked docs, who hasn't answered.\n\nwhich port?"
+        );
+        for (id, to) in [
+            ("1", "api"),
+            ("1", "docs"),
+            ("1", "gone"),
+            ("1", "--dir=/x"),
+            ("2", "web"),
+            ("3", "web"),
+        ] {
+            assert!(forwarded(&graph, id, to).is_err(), "{id} to {to}");
+        }
     }
 }

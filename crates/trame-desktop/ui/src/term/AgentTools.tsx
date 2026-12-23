@@ -16,13 +16,13 @@ import { Button, CountBadge, fmtMem, IconButton, Pill } from "../ui/ui";
 import { AdviceCard, clock, FIELD_LABEL, ForkCard, SubagentCard, WorkerCard } from "./ChildCard";
 import { AgentIcon } from "./controls";
 import { ownWorkers } from "./attention";
-import { liveRuns, runsBySession, usePolledRuns } from "./children";
+import { advicesBySubagent, liveRuns, runsBySession, subagentName, usePolledRuns } from "./children";
 import { type FollowUp, followUpsOf, openCount, startFollowUp, useFollowStarted } from "./follow-ups";
 import { FollowBar } from "./FollowBar";
 import { BOOL_CODEC, enumCodec, useLocalStorage } from "./preferences";
 import { UUID } from "./trame-links";
 import { forkCommand } from "./shell-quote";
-import { liveCwd, revealTerminal, sessionLabel, type TermSession, useTermDock, useTermSessions } from "./term-api";
+import { type Advice, liveCwd, revealTerminal, sessionLabel, type Subagent, type TermSession, useTermDock, useTermSessions } from "./term-api";
 import { ADVISOR_HARNESS, ForkState } from "./TermCards";
 import { ForgeMark, isGitLab, PR_STATE_COLOR } from "./LinkPreview";
 import { partitionPrs, type PrEntry, type PrStack } from "./pr-stacks";
@@ -529,12 +529,20 @@ const ago = (ms: number | null) => {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h`;
 };
-type Run = { key: string; state: string; agent: string; name: string; kind: string; at: number | null; live: boolean; card: () => ReactNode };
+type Run = { nested?: boolean; key: string; state: string; agent: string; name: string; kind: string; at: number | null; live: boolean; card: () => ReactNode };
 
 function useRunsData(x: ToolSession) {
   const session = claudeSession(x);
   const r = runsBySession(usePolledRuns(session ? [session] : []), [x]).get(x.id);
   const parent = sessionLabel(x);
+  const { of, rest } = advicesBySubagent(r ?? { forks: [], advices: [], subs: [] });
+  // indented under the subagent that asked while both are running, or both finished
+  const adviceRun = (a: Advice, by?: Subagent): Run => {
+    const state = !a.done ? "running" : a.advisors.some((v) => v.status === "failed") ? "failed" : "done";
+    const harness = (n: string) => ADVISOR_HARNESS[n] ?? n;
+    return { nested: by?.done === a.done, key: `advice:${a.run}`, state, agent: harness(a.advisors[0]?.name ?? "claude"), name: a.question.split("\n")[0], kind: "advices", at: a.asked_at, live: !a.done,
+      card: () => <AdviceCard a={a} parent={by ? subagentName(by) : parent} state={<ForkState state={state} />} pinned={false} harness={harness} inline /> };
+  };
   const runs: Run[] = [
     ...(r?.forks ?? []).map((f): Run => {
       const state = f.state === "blocked" ? "waiting" : f.state === "done" ? "done" : "running";
@@ -545,16 +553,11 @@ function useRunsData(x: ToolSession) {
       key: `worker:${w.pid}`, state: "running", agent: w.agent, name: w.prompt ?? `${w.agent} exec`, kind: "worker", at: w.started_at, live: true,
       card: () => <WorkerCard w={w} parent={parent} state={<ForkState state="running" />} pinned={false} inline />,
     })),
-    ...(r?.subs ?? []).map((a): Run => ({
-      key: `sub:${a.id}`, state: a.done ? "done" : "running", agent: "claude", name: a.description ?? a.kind ?? "subagent", kind: a.kind === "fork" ? "fork" : "subagent", at: a.started_at, live: !a.done,
+    ...(r?.subs ?? []).flatMap((a): Run[] => [{
+      key: `sub:${a.id}`, state: a.done ? "done" : "running", agent: "claude", name: subagentName(a), kind: a.kind === "fork" ? "fork" : "subagent", at: a.started_at, live: !a.done,
       card: () => <SubagentCard a={a} parent={parent} state={<ForkState state={a.done ? "done" : "running"} />} pinned={false} inline />,
-    })),
-    ...(r?.advices ?? []).map((a): Run => {
-      const state = !a.done ? "running" : a.advisors.some((v) => v.status === "failed") ? "failed" : "done";
-      const harness = (n: string) => ADVISOR_HARNESS[n] ?? n;
-      return { key: `advice:${a.run}`, state, agent: harness(a.advisors[0]?.name ?? "claude"), name: a.question.split("\n")[0], kind: "advices", at: a.asked_at, live: !a.done,
-        card: () => <AdviceCard a={a} parent={parent} state={<ForkState state={state} />} pinned={false} harness={harness} inline /> };
-    }),
+    }, ...of.get(a.id)!.map((v) => adviceRun(v, a))]),
+    ...rest.map((a) => adviceRun(a)),
   ];
   return { runs, live: runs.filter((u) => u.live), ended: runs.filter((u) => !u.live) };
 }
@@ -562,7 +565,7 @@ function useRunsData(x: ToolSession) {
 function RunsBody({ runs, live, ended }: { runs: Run[]; live: Run[]; ended: Run[] }) {
   const [shown, setShown] = useState<string | null>(null);
   const row = (u: Run) => (
-    <div key={u.key} className={`flex flex-col rounded-md ${shown === u.key ? "border border-line bg-panel" : ""}`}>
+    <div key={u.key} className={`flex flex-col rounded-md ${u.nested ? "ml-5 " : ""}${shown === u.key ? "border border-line bg-panel" : ""}`}>
       <button
         type="button"
         aria-expanded={shown === u.key}

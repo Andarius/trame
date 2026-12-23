@@ -83,6 +83,15 @@ export function runsBySession({ forks, advices, subs }: Polled, sessions: TermSe
   return out;
 }
 
+export const subagentName = (a: Subagent) => a.description ?? a.kind ?? "subagent";
+
+// the /advices runs a listed subagent asked, by its id, and the others
+export function advicesBySubagent({ advices, subs }: Runs): { of: Map<string, Advice[]>; rest: Advice[] } {
+  const of = new Map(subs.map((s) => [s.id, [] as Advice[]]));
+  const rest = advices.filter((a) => !of.get(a.subagent ?? "")?.push(a));
+  return { of, rest };
+}
+
 // the agent's runs that are still going: the Runs button's count
 export const liveRuns = (r: Runs | undefined, x: TermSession) =>
   !r ? (x.workers?.length ?? 0) : r.forks.filter((f) => f.state !== "done").length + r.advices.filter((a) => !a.done).length +

@@ -116,7 +116,7 @@ fn iso(ms: i64) -> String {
         .unwrap_or_else(Utc::now)
         .to_rfc3339_opts(SecondsFormat::Millis, true)
 }
-fn cut(text: &str, n: usize) -> String {
+pub(crate) fn cut(text: &str, n: usize) -> String {
     if text.encode_utf16().count() <= n {
         return text.to_owned();
     }

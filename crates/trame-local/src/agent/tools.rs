@@ -53,6 +53,53 @@ pub(crate) fn of_bot(bot: &str) -> Vec<Tool> {
     tools
 }
 
+const MAX_BLOCKED: usize = 32;
+/// hosts with how often each was refused, oldest first
+type Refusals = Vec<(String, u32)>;
+/// What each bot's sandbox refused: kept until Trame stops.
+static BLOCKED: LazyLock<Mutex<HashMap<String, Refusals>>> = LazyLock::new(Mutex::default);
+
+/// Note that the sandbox of bot `bot` refused `target` (`host:port`).
+pub(crate) fn blocked(bot: &str, target: &str) {
+    let host = target
+        .rsplit_once(':')
+        .map_or(target, |(h, _)| h)
+        .to_ascii_lowercase();
+    if !valid_host(&host) {
+        return;
+    }
+    let mut all = BLOCKED.lock().unwrap();
+    let list = all.entry(bot.to_owned()).or_default();
+    if let Some((_, n)) = list.iter_mut().find(|(h, _)| *h == host) {
+        *n = n.saturating_add(1);
+        return;
+    }
+    if list.len() >= MAX_BLOCKED {
+        list.remove(0);
+    }
+    list.push((host, 1));
+}
+
+/// The hosts bot `bot`'s sandbox refused, as `[{host, count}]`, without those a tool now has.
+pub(crate) fn blocked_view(bot: &str) -> Value {
+    let taken: Vec<String> = TOOLS
+        .lock()
+        .unwrap()
+        .get(bot)
+        .map(|tools| tools.iter().flat_map(|t| t.hosts.clone()).collect())
+        .unwrap_or_default();
+    let list = BLOCKED
+        .lock()
+        .unwrap()
+        .get(bot)
+        .cloned()
+        .unwrap_or_default();
+    list.iter()
+        .filter(|(h, _)| !taken.contains(h))
+        .map(|(host, count)| json!({"host":host,"count":count}))
+        .collect()
+}
+
 /// Replace what is known of bot `bot`'s tools.
 pub(crate) fn remember(bot: &str, tools: Vec<Tool>) {
     TOOLS.lock().unwrap().insert(bot.to_owned(), tools);
@@ -96,6 +143,21 @@ struct Preset {
     /// variable set to `https://<first host>`
     server: Option<&'static str>,
     program: Option<&'static str>,
+}
+
+const PRESETS: &[&str] = &["gh", "sentry", "gcx"];
+
+/// The known tools, as `[{name, hosts, env, server, program, installed}]`.
+pub(crate) fn presets() -> Value {
+    PRESETS
+        .iter()
+        .filter_map(|name| Some((name, preset(name)?)))
+        .map(|(name, p)| {
+            let program = super::sandbox::which(p.program.unwrap_or(name));
+            json!({"name":name,"hosts":p.hosts,"env":p.env,"server":p.server,
+                   "program":program,"installed":program.is_some()})
+        })
+        .collect()
 }
 
 fn preset(name: &str) -> Option<Preset> {
@@ -236,8 +298,11 @@ fn build(
             |t| t.hosts.clone(),
         ),
     };
-    if !(1..=MAX_HOSTS).contains(&hosts.len()) {
-        return Err("give 1 to 8 hosts".into());
+    if hosts.len() > MAX_HOSTS {
+        return Err("at most 8 hosts".into());
+    }
+    if hosts.is_empty() && preset.as_ref().is_some_and(|p| p.server.is_some()) {
+        return Err(format!("{name} needs its host"));
     }
     if hosts.iter().any(|h| h.contains('*')) {
         return Err("a tool's host is an exact name, without *".into());
@@ -478,7 +543,7 @@ mod tests {
             ("t", json!({"vars":{"REGION":"eu"},"program":program}), true),
             ("-t", json!({}), false),
             ("T", json!({}), false),
-            ("t", json!({"hosts":[]}), false),
+            ("t", json!({"hosts":[]}), true),
             ("t", json!({"hosts":["localhost"]}), false),
             ("t", json!({"hosts":["*.example.com"]}), false),
             ("t", json!({"hosts":["10.0.0.1"]}), false),
@@ -531,6 +596,30 @@ mod tests {
         // an update keeps the stored token and fields
         assert_eq!(build("gcx", &json!({}), Some(&gcx), missing), Ok(gcx));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn blocked_hosts_are_counted_until_a_tool_has_them() {
+        let bot = "blocked-hosts-test";
+        for target in [
+            "API.example.com:443",
+            "api.example.com:443",
+            "cdn.example.com:443",
+            "10.0.0.1:80",
+            "localhost:1",
+        ] {
+            blocked(bot, target);
+        }
+        assert_eq!(
+            blocked_view(bot),
+            json!([{"host":"api.example.com","count":2},{"host":"cdn.example.com","count":1}])
+        );
+        let body = json!({"hosts":["api.example.com"],"secret":"s3cret"});
+        remember(bot, vec![build("t", &body, None, |_| None).unwrap()]);
+        assert_eq!(
+            blocked_view(bot),
+            json!([{"host":"cdn.example.com","count":1}])
+        );
     }
 
     #[test]

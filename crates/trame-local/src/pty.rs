@@ -6,9 +6,11 @@
 mod brief;
 mod forks;
 mod idle;
+mod mail;
 mod osc7577;
 mod resume;
 mod screens;
+mod topic;
 
 pub use resume::helper_args;
 
@@ -23,6 +25,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
+pub(crate) use mail::wake_agents;
 use osc7577::Record;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use resume::ResumeRecord;
@@ -113,6 +116,7 @@ pub struct Term {
     task: AtomicBool,
     /// Epoch seconds of its last output or keystroke.
     active: AtomicU64,
+    typed: Mutex<mail::Typed>,
     /// The output offset its saved screen goes to, and when it was saved (epoch seconds).
     screen_saved: Mutex<(u64, u64)>,
     /// Temp marker created while Trame stops an agent, so a clean-exit SIGTERM handler keeps the shell open.
@@ -592,6 +596,7 @@ pub fn spawn(
         resume: Mutex::new(ResumeState::default()),
         task: AtomicBool::new(command.is_some()),
         active: AtomicU64::new(idle::now()),
+        typed: Mutex::default(),
         screen_saved: Mutex::new((0, 0)),
         keep_shell,
     });
@@ -814,6 +819,21 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
         }
         // who talks to whom over the local agent relay, matched to these shells' agents
         (Method::GET, ["", "api", "term", "relay"]) => json_response(200, relay_graph(root).await),
+        // send a message still waiting for its answer on to another agent: `{message, to}`
+        (Method::POST, ["", "api", "term", "relay", "forward"]) => {
+            let bytes = axum::body::to_bytes(req.into_body(), 4096)
+                .await
+                .unwrap_or_default();
+            let body = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+            let (Some(id), Some(to)) = (body["message"].as_str(), body["to"].as_str()) else {
+                return json_response(400, json!({"error":"expected {message, to}"}));
+            };
+            let graph = relay_graph(root).await;
+            match crate::relay_graph::forward(root, &graph, id, to).await {
+                Ok(()) => json_response(200, json!({"ok":true})),
+                Err(e) => json_response(409, json!({"error":e})),
+            }
+        }
         // the background sessions `/fork` started, by the session they were forked from
         (Method::GET, ["", "api", "term", "forks"]) => {
             let root = root.to_owned();
@@ -868,7 +888,13 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
         // the recent `/advices` runs, by the session that asked them
         (Method::GET, ["", "api", "term", "advices"]) => {
             let runs = crate::blocking::spawn(|| {
-                advices_dir().map(|d| advice_runs(&d)).unwrap_or_default()
+                let mut runs = advices_dir().map(|d| advice_runs(&d)).unwrap_or_default();
+                let projects: Vec<_> = crate::claude_accounts::dirs()
+                    .iter()
+                    .map(|d| d.join("projects"))
+                    .collect();
+                link_subagents(&mut runs, &projects);
+                runs
             })
             .await
             .unwrap_or_default();
@@ -1128,10 +1154,7 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
                     json!({"error":"no unread relay message for this agent"}),
                 );
             };
-            term.write(line.as_bytes());
-            // a separate Enter, so the agent doesn't take it as part of a paste
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            term.write(b"\r");
+            mail::type_notice(&term, &line).await;
             json_response(200, json!({"delivered": count}))
         }
         (Method::POST, ["", "api", "term", id, "interrupt"]) => {
@@ -1628,6 +1651,8 @@ fn advices_dir() -> Option<PathBuf> {
 struct Advice {
     run: String,
     session: String,
+    /// the subagent of `session` that asked, when one did
+    subagent: Option<String>,
     question: String, // without the standard no-tools preamble
     advisors: Vec<Advisor>,
     done: bool,
@@ -1767,6 +1792,84 @@ fn synced_hosts(root: &Path) -> Vec<String> {
 const ADVICE_RECENT: std::time::Duration = std::time::Duration::from_hours(12);
 
 /// The runs of the last 12h that recorded their asking session (`session.txt`); the manifest only lands once they finish.
+/// Fills in the subagent behind each run, kept once found or once the run is old enough to have none.
+fn link_subagents(runs: &mut [Advice], projects: &[PathBuf]) {
+    static LINKS: std::sync::LazyLock<Mutex<HashMap<String, Option<String>>>> =
+        std::sync::LazyLock::new(Default::default);
+    let mut links = LINKS.lock().unwrap();
+    links.retain(|run, _| runs.iter().any(|a| a.run == *run));
+    for a in runs {
+        if let Some(known) = links.get(&a.run) {
+            a.subagent.clone_from(known);
+            continue;
+        }
+        a.subagent = projects.iter().find_map(|p| asking_subagent(p, a));
+        let settled = a
+            .asked_at
+            .is_some_and(|at| at + LAUNCH_WINDOW_MS < idle::now() * 1000);
+        if a.subagent.is_some() || settled {
+            links.insert(a.run.clone(), a.subagent.clone());
+        }
+    }
+}
+
+/// How long before its run starts the runner may have been launched, in ms.
+const LAUNCH_WINDOW_MS: u64 = 60_000;
+
+/// The subagent whose transcript launches the runner with this run's question right before the run starts. The
+/// runner itself only knows the main session.
+fn asking_subagent(projects: &Path, a: &Advice) -> Option<String> {
+    use std::io::BufRead;
+    let asked = a.asked_at?;
+    // the question may be put together from pieces: one full line of it is enough
+    let lines: Vec<&str> = a.question.lines().map(str::trim).collect();
+    let full = lines.iter().filter(|l| l.len() >= 30).copied();
+    let wanted: Vec<&str> = match full.collect::<Vec<_>>() {
+        full if full.is_empty() => vec![a.question.trim()],
+        full => full,
+    };
+    let launched = |line: &str| {
+        let entry = serde_json::from_str::<Value>(line).ok()?;
+        let at = chrono::DateTime::parse_from_rfc3339(entry["timestamp"].as_str()?).ok()?;
+        let at = u64::try_from(at.timestamp_millis()).ok()?;
+        // the run's own time has whole seconds on some file systems
+        let near = at <= asked + 1_000 && asked <= at + LAUNCH_WINDOW_MS;
+        let asks = entry["message"]["content"].as_array()?.iter().any(|c| {
+            let command = c["input"]["command"].as_str().unwrap_or("");
+            command.contains("advices.sh")
+                && wanted.iter().any(|l| !l.is_empty() && command.contains(l))
+        });
+        (near && asks).then_some(())
+    };
+    let dir = std::fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .map(|p| p.path().join(&a.session).join("subagents"))
+        .find(|d| d.is_dir())?;
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|f| {
+        let name = f.file_name();
+        let id = name
+            .to_str()?
+            .strip_prefix("agent-")?
+            .strip_suffix(".jsonl")?;
+        let written = f.metadata().ok()?.modified().ok()?;
+        let written = written
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_millis();
+        // its last line may be the launch: it writes nothing while it waits for the answers
+        if written + u128::from(LAUNCH_WINDOW_MS) < u128::from(asked) {
+            return None;
+        }
+        std::io::BufReader::new(std::fs::File::open(f.path()).ok()?)
+            .lines()
+            .map_while(Result::ok)
+            .filter(|l| l.contains("advices.sh") && l.contains("\"tool_use\""))
+            .find_map(|l| launched(&l))
+            .map(|()| id.to_owned())
+    })
+}
+
 fn advice_runs(runs: &Path) -> Vec<Advice> {
     let Ok(dirs) = std::fs::read_dir(runs) else {
         return Vec::new();
@@ -1830,6 +1933,7 @@ fn advice_runs(runs: &Path) -> Vec<Advice> {
             Some(Advice {
                 run: d.file_name().into_string().ok()?,
                 session,
+                subagent: None,
                 question: strip_preamble(&question)
                     .chars()
                     .take(QUESTION_MAX)
@@ -1857,7 +1961,7 @@ fn advice_runs(runs: &Path) -> Vec<Advice> {
 struct AgentSession {
     id: String,
     name: Option<String>,
-    named: bool, // the name was set by the user, not derived from the folder
+    named: bool, // the name is the user's or the conversation's, not derived from the folder
     busy: bool,
     waiting: Option<String>, // what it waits on you for ("input needed", a permission), when it does
     started_at: Option<u64>, // epoch ms, Claude only
@@ -1889,6 +1993,9 @@ struct Running {
     agent: &'static str,
     #[serde(flatten)]
     session: AgentSession,
+    /// The start of its first prompt, when it has no title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    topic: Option<String>,
     /// Restored but not resumed yet: it starts when its shell is first shown.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     asleep: bool,
@@ -2450,7 +2557,7 @@ fn parse_claude_session(file: &Value) -> Option<AgentSession> {
     Some(AgentSession {
         id: file["sessionId"].as_str()?.to_owned(),
         name: file["name"].as_str().map(str::to_owned),
-        named: file["nameSource"] == "user",
+        named: matches!(file["nameSource"].as_str(), Some("user" | "auto")),
         busy: file["status"] == "busy",
         waiting,
         started_at: file["startedAt"].as_u64(),
@@ -2602,7 +2709,10 @@ impl Term {
 
 /// The agent relay's graph, matched to the agents in these shells.
 async fn relay_graph(root: &Path) -> Value {
-    let running = running_in_shells().await;
+    relay_graph_of(root, &running_in_shells().await).await
+}
+
+async fn relay_graph_of(root: &Path, running: &[Running]) -> Value {
     let shells: Vec<_> = running
         .iter()
         .map(|r| crate::relay_graph::Shell {
@@ -2617,7 +2727,12 @@ async fn relay_graph(root: &Path) -> Value {
 
 /// Type `data` into shell `term`, as its keyboard would.
 pub(crate) fn type_into(term: &str, data: &[u8]) -> bool {
-    get(term).map(|t| t.write(data)).is_some()
+    get(term)
+        .map(|t| {
+            t.typed.lock().unwrap().feed(data);
+            t.write(data);
+        })
+        .is_some()
 }
 
 /// This device's running agents with their shell's title, card and project, for the other devices.
@@ -2628,6 +2743,8 @@ pub(crate) async fn fleet_snapshot() -> Vec<Value> {
         .filter_map(|r| {
             let t = get(&r.term)?;
             let mut v = serde_json::to_value(&r).ok()?;
+            // what was typed stays on this device
+            v.as_object_mut()?.remove("topic");
             v["title"] = json!(t.title);
             v["card"] = json!(*t.card.lock().unwrap());
             v["project"] = json!(*t.project.lock().unwrap());
@@ -2667,7 +2784,7 @@ async fn running_in_shells() -> Vec<Running> {
             |p, all| pi_live_session(pi.as_deref(), p, all),
         );
         keep_activity(&mut running, &terms);
-        for term in terms {
+        for term in &terms {
             let state = term.resume.lock().unwrap();
             let item = if let Some(agent) = &state.asleep {
                 let Some(mut item) = asleep_agent(&term.id, agent) else {
@@ -2678,7 +2795,7 @@ async fn running_in_shells() -> Vec<Running> {
                 }
                 item
             } else if let Some(osc) = term.foreground_record(&state) {
-                let Some((pid, agent, known)) = active_agent(&term, Some(osc), state.agy, &running)
+                let Some((pid, agent, known)) = active_agent(term, Some(osc), state.agy, &running)
                 else {
                     continue;
                 };
@@ -2707,6 +2824,12 @@ async fn running_in_shells() -> Vec<Running> {
             running.push(item);
         }
         codex_turns(&mut running, codex.as_deref());
+        topic::name_untitled(&mut running);
+        for term in terms {
+            if running.iter().any(|r| r.term == term.id && r.session.busy) {
+                term.typed.lock().unwrap().turn();
+            }
+        }
         // the shells come from a hash map: agents with no activity time would change places at each launch
         running.sort_by(|a, b| a.term.cmp(&b.term));
         running
@@ -2828,6 +2951,7 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
             context: None,
             job: agent.job.clone(),
         },
+        topic: None,
         asleep: true,
         suspended: agent.suspended,
         rss: None,
@@ -2840,6 +2964,12 @@ fn agy_dir() -> Option<PathBuf> {
     std::env::var_os("TRACKER_AGY_DIR")
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".gemini/antigravity-cli")))
+}
+
+fn agy_transcript(dir: &Path, id: &str) -> PathBuf {
+    dir.join("brain")
+        .join(id)
+        .join(".system_generated/logs/transcript.jsonl")
 }
 
 fn is_agy_process(p: &crate::diagnostics::Process) -> bool {
@@ -2933,11 +3063,7 @@ fn agy_live_session(dir: Option<&Path>, pid: u32, arg_id: Option<&str>) -> Agent
     };
     let name = dir.and_then(|d| crate::imports::agy_annotation_title(d, &id));
     let named = name.is_some();
-    let tr_path = dir.map(|d| {
-        d.join("brain")
-            .join(&id)
-            .join(".system_generated/logs/transcript.jsonl")
-    });
+    let tr_path = dir.map(|d| agy_transcript(d, &id));
     let updated_at = tr_path
         .as_deref()
         .and_then(|p| p.metadata().ok()?.modified().ok())
@@ -3795,6 +3921,7 @@ fn running_agents(
                     pid: p.pid,
                     agent,
                     session,
+                    topic: None,
                     asleep: false,
                     suspended: false,
                     rss: Some(p.rss),
@@ -4495,6 +4622,7 @@ async fn session(mut ws: WebSocket, id: String) {
             message = ws.recv() => match message {
                 Some(Ok(Message::Binary(data))) => {
                     if let Some(data) = asleep_input(&term, &data).await {
+                        term.typed.lock().unwrap().feed(data);
                         term.write(data);
                     }
                 }
@@ -4975,6 +5103,51 @@ mod tests {
                 json!(["vibe", "running", null, null, null]),
             ]
         );
+    }
+
+    #[test]
+    fn an_advice_run_belongs_to_the_subagent_that_launched_it() {
+        let root =
+            std::env::temp_dir().join(format!("trame-asking-{}", uuid::Uuid::new_v4().simple()));
+        let run = root.join("runs/run1");
+        let subagents = root.join("projects/-repo/s1/subagents");
+        for d in [&run, &subagents] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let question = "Review the sidebar's grouping code for regressions.\nBe brief.";
+        fs::write(run.join("question.md"), question).unwrap();
+        fs::write(run.join("session.txt"), "s1").unwrap();
+        let launch = |command: &str, ago: i64| {
+            let at = chrono::Utc::now() - chrono::Duration::seconds(ago);
+            json!({"type":"assistant","timestamp":at.to_rfc3339(),"message":{"content":[
+                {"type":"tool_use","name":"Bash","input":{"command":command}}]}})
+            .to_string()
+        };
+        let ask = format!(
+            "Q=\"$(cat <<'Q'\n{question}\nQ\n)\"\n~/skills/advices/scripts/advices.sh \"$Q\""
+        );
+        let write = |id: &str, line: String| {
+            fs::write(subagents.join(format!("agent-{id}.jsonl")), line).unwrap();
+        };
+        write(
+            "other",
+            launch("advices.sh 'Another question asked at that very time'", 2),
+        );
+        write("before", launch(&ask, 600));
+        write("reader", launch("cat runs/run1/question.md", 1));
+        let asker =
+            || super::asking_subagent(&root.join("projects"), &advice_runs(&root.join("runs"))[0]);
+        assert_eq!(asker(), None, "the main agent asked");
+        write("asker", launch(&ask, 3));
+        let waiting = fs::File::options()
+            .write(true)
+            .open(subagents.join("agent-asker.jsonl"))
+            .unwrap();
+        waiting
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(asker().as_deref(), Some("asker"));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -5878,6 +6051,19 @@ mod tests {
         ] {
             let items = items.map(|v| v.into_iter().map(str::to_owned).collect::<Vec<_>>());
             assert_eq!(follow_ups(text), items, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_claude_session_is_named_unless_its_name_comes_from_the_folder() {
+        for (source, named) in [
+            (json!("user"), true),
+            (json!("auto"), true),
+            (json!("derived"), false),
+            (json!(null), false),
+        ] {
+            let file = json!({"sessionId":"s","status":"idle","name":"api-9d","nameSource":source});
+            assert_eq!(parse_claude_session(&file).unwrap().named, named, "{file}");
         }
     }
 

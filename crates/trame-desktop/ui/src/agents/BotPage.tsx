@@ -60,6 +60,7 @@ import { useBotsBoard } from "./Bots.tsx";
 import { BotIncoming } from "./BotIncoming.tsx";
 import { BotInstructions, approxTokens } from "./BotInstructions.tsx";
 import { BotSlackSetup } from "./BotSlack.tsx";
+import { type BotTools, ToolSetup, ToolsChip, ToolsReach, useBotTools } from "./BotTools.tsx";
 import { BotWiring } from "./BotWiring.tsx";
 
 type Tab = "overview" | "incoming" | "instructions" | "wiring" | "settings";
@@ -110,7 +111,7 @@ export function BotPage(
 }
 
 const ALL_FACES = FACE_STYLES.flatMap((s) => s.faces);
-type Draft = "look" | "agent" | "mode" | "folder" | "trust";
+type Draft = "look" | "agent" | "mode" | "folder" | "trust" | "tools";
 // what a sandboxed run reaches, as agent/sandbox.rs sets it
 const SANDBOX_NET: Partial<Record<Agent, string>> = { claude: "Anthropic only", codex: "OpenAI only" };
 const SANDBOX_CAPS = "4 GB · 512 processes · 2 CPUs";
@@ -443,7 +444,7 @@ function InlineText(
 }
 
 // The hero's name, role and defaults: each changes in place and saves at once.
-function HeroIdentity({ bot, reload, children }: { bot: Bot; reload: () => void; children?: ReactNode }) {
+function HeroIdentity({ bot, tools, reload, children }: { bot: Bot; tools: BotTools; reload: () => void; children?: ReactNode }) {
   const [open, setOpen] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
   // a switch keeps its popover open to show what it changed
@@ -495,6 +496,7 @@ function HeroIdentity({ bot, reload, children }: { bot: Bot; reload: () => void;
           <Chevron />
         </Dropdown>
         <TrustChip bot={bot} open={open === "trust"} onToggle={() => toggle("trust")} onClose={() => setOpen(null)} save={save} />
+        <ToolsChip bot={bot} tools={tools} open={open === "tools"} onToggle={() => toggle("tools")} onClose={() => setOpen(null)} className={CHIP_SHAPE} />
         <Dropdown
           id="bot-folder"
           open={open === "folder"}
@@ -666,13 +668,14 @@ function BotView(
   const [composing, setComposing] = useState(false);
   const [width, setWidth] = useState(Infinity);
   const state = botState(bot, runs.data);
+  const tools = useBotTools(bot);
   return (
     <div id="bot-page" className="flex min-h-full w-full shrink-0 flex-col bg-canvas" onLayout={(box) => setWidth(box.width)}>
       <div className="border-b border-line px-7 pb-[18px] pt-[26px]" style={hueWash(bot.hue)}>
         <div className="flex flex-row items-center gap-[18px]">
           <AvatarMenu bot={bot} state={state} reload={reload} />
           <div className="min-w-0 flex-1">
-            <HeroIdentity bot={bot} reload={reload}>
+            <HeroIdentity bot={bot} tools={tools} reload={reload}>
               {bot.instructions && (
                 <button
                   id="bot-prompt-chip"
@@ -756,6 +759,8 @@ function BotView(
           width={width}
         />
       )}
+      {tab === "wiring" && <ToolsReach bot={bot} tools={tools} reach={SANDBOX_NET[bot.provider]?.replace(" only", "") ?? "its agent's API"} width={width} />}
+      {tools.setup && <ToolSetup key={tools.setup.name ?? ""} bot={bot} tools={tools} />}
       {tab === "settings" && <Settings key={[bot.name, bot.role, bot.provider, bot.mode, bot.cwd, bot.project].join("|")} bot={bot} onSaved={reload} onDeleted={onDeleted} reload={reload} width={width} />}
     </div>
   );

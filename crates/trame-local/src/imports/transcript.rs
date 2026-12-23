@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -50,6 +50,15 @@ pub fn read_tail(path: &Path, max: u64) -> std::io::Result<String> {
 fn lines(text: &str) -> impl Iterator<Item = Value> + '_ {
     text.split('\n')
         .filter_map(|line| serde_json::from_str(line).ok())
+}
+
+/// What `user` first finds in a transcript's start.
+pub(crate) fn first_prompt(path: &Path, user: fn(&Value) -> Option<String>) -> Option<String> {
+    BufReader::new(File::open(path).ok()?.take(HEAD as u64))
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_slice(&line).ok())
+        .find_map(|event| user(&event))
 }
 
 fn first_line(text: &str, codex: bool) -> Option<String> {
@@ -123,8 +132,28 @@ pub(crate) fn claude_user(event: &Value) -> Option<String> {
     if event["type"] != "user" {
         return None;
     }
-    let content = &event["message"]["content"];
-    let text = if let Some(s) = content.as_str() {
+    first_line(&message_text(&event["message"]), false)
+}
+
+pub(crate) fn pi_user(event: &Value) -> Option<String> {
+    if event["type"] != "message" || event["message"]["role"] != "user" {
+        return None;
+    }
+    let text = message_text(&event["message"]);
+    // the files given with a prompt come before it
+    first_line(text.rsplit_once("</file>").map_or(&text, |(_, t)| t), false)
+}
+
+pub(crate) fn vibe_user(event: &Value) -> Option<String> {
+    event["payload"]["delta"]
+        .as_array()?
+        .iter()
+        .find_map(|d| first_line(d["state"]["session"]["preview"].as_str()?, false))
+}
+
+fn message_text(message: &Value) -> String {
+    let content = &message["content"];
+    if let Some(s) = content.as_str() {
         s.to_owned()
     } else if let Some(parts) = content.as_array() {
         parts
@@ -135,8 +164,7 @@ pub(crate) fn claude_user(event: &Value) -> Option<String> {
             .join(" ")
     } else {
         String::new()
-    };
-    first_line(&text, false)
+    }
 }
 
 pub(crate) fn codex_user(event: &Value) -> Option<String> {
@@ -419,22 +447,27 @@ pub fn ending(tail: &str, source: Source) -> Value {
 
 /// Live `(busy, waiting)` state of a running Antigravity session from its transcript tail.
 pub fn agy_live_state(tail: &str) -> (bool, Option<String>) {
-    let mut state = (false, None);
+    agy_turn(tail).unwrap_or_default()
+}
+
+/// The same, `None` when the tail shows no turn.
+pub fn agy_turn(tail: &str) -> Option<(bool, Option<String>)> {
+    let mut state = None;
     let mut compacting = false;
     for event in lines(tail) {
         if event["status"] == "CANCELED" {
-            state = (false, None);
+            state = Some((false, None));
             continue;
         }
         match event["type"].as_str() {
             Some("USER_INPUT") => {
                 if let Some(text) = agy_user_raw(&event) {
                     compacting = text.split_whitespace().next() == Some("/compact");
-                    state = (true, None);
+                    state = Some((true, None));
                 }
             }
             // a typed `/compact` ends there, with no reply; a compaction mid-turn goes on
-            Some("CHECKPOINT") if compacting => state = (false, None),
+            Some("CHECKPOINT") if compacting => state = Some((false, None)),
             Some("PLANNER_RESPONSE") => {
                 let calls = event["tool_calls"].as_array().filter(|c| !c.is_empty());
                 if let Some(calls) = calls {
@@ -442,16 +475,16 @@ pub fn agy_live_state(tail: &str) -> (bool, Option<String>) {
                         let q = agy_question(&ask["args"])
                             .map(|s| s.chars().take(ENDING_TEXT).collect::<String>())
                             .unwrap_or_else(|| "input needed".to_owned());
-                        state = (false, Some(q));
+                        state = Some((false, Some(q)));
                     } else {
-                        state = (true, None);
+                        state = Some((true, None));
                     }
                 } else {
-                    state = (event["status"] == "RUNNING", None);
+                    state = Some((event["status"] == "RUNNING", None));
                 }
             }
             Some("GENERIC" | "RUN_COMMAND" | "VIEW_FILE" | "LIST_DIRECTORY") => {
-                state = (true, None);
+                state = Some((true, None));
             }
             _ => {}
         }

@@ -564,6 +564,7 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
                 .map(|channel| json!({"connected":true,"channel":channel}));
             json_response(200, json!({"shared":shared}))
         }
+        (Method::GET, ["", "api", "agent", "tool-presets"]) => json_response(200, tools::presets()),
         // the workspaces whose configuration token lets Trame create bot apps
         (Method::GET, ["", "api", "agent", "slack", "config"]) => {
             slack::config::route(&native, &Method::GET, None, &body).await
@@ -1310,6 +1311,7 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
             slack::own::route(native, method, id, &body).await
         }
         (&Method::POST, [id, "slack", "app"]) => slack::config::app(native, id, &body).await,
+        (&Method::GET, [id, "blocked"]) => json_response(200, tools::blocked_view(id)),
         (&Method::GET, [id, "tools"]) => {
             let owned = (*id).to_owned();
             match with_db(native, move |db| Ok(tools::list(db, &owned))).await {

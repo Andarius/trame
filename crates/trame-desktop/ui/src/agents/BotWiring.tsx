@@ -36,7 +36,7 @@ type Node = {
 };
 
 // a horizontal S-curve between two points, as a polyline
-const curve = (x1: number, y1: number, x2: number, y2: number): Point[] => {
+export const curve = (x1: number, y1: number, x2: number, y2: number): Point[] => {
   const mx = (x1 + x2) / 2;
   return Array.from({ length: 33 }, (_, i) => {
     const t = i / 32, u = 1 - t;
@@ -46,7 +46,7 @@ const curve = (x1: number, y1: number, x2: number, y2: number): Point[] => {
 };
 
 // a polyline cut into dashes
-function dashes(points: Point[], on = 4, off = 4): Point[][] {
+export function dashes(points: Point[], on = 4, off = 4): Point[][] {
   const out: Point[][] = [];
   let run: Point[] = [points[0]];
   let drawing = true, left = on;

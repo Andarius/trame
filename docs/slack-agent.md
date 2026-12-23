@@ -39,6 +39,10 @@ A tag in a Slack message, such as `[model=gpt-6.2 effort=high]`, replaces the pa
 
 The bot now appears in the **Bots** column. Its page shows its recent runs and figures, what reached it, how it is wired, and **Run now**; a run opened there stays in the Bots view. While a run works or waits on you, a chip under the bot's name says so: click it to open that run, or to choose one when several are open. Choose **All bots** for every bot's last four weeks. The **Bots** rail icon shows an amber count when a bot's run waits on you, and a green dot while one works.
 
+**New section**, under the bots, adds a section of your own: drag bots onto it, or right-click a bot to move it. Bots outside your sections stay under their project. Sections are kept on this machine.
+
+![Bots in sections of your own](bots-sections.png)
+
 ![The bots overview, then a bot's page, wiring and settings](bot-page.gif)
 
 ![Preview of a Slack thread: the card shows the command running, then the answer](slack-agent.gif)
@@ -73,14 +77,31 @@ A bot with its own Slack app is a Slack user of its own: `@ada fix the flaky tes
 
 In a thread, a reply that mentions nobody reaches the bot when it answers it: the last message before it from someone else is the bot's. After `@ada look at the errors above`, `and the second one?` in the thread starts a second run. A reply that mentions someone else, or that follows another person's message, is left alone.
 
-1. On the bot's page, under **Started by → Slack**, choose **Create in Slack**. Slack opens with an app named after the bot. Pick the workspace, then **Create**.
-2. Optionally choose **Download icon** and upload the PNG in the app's **Basic Information → Display Information**.
-3. In the app's **Basic Information → App-Level Tokens**, generate a token with the `connections:write` scope.
-4. Choose **Install to Workspace**, then copy the **Bot User OAuth Token** from **OAuth & Permissions**.
-5. Back in Trame, paste both tokens. Under **Who may ask**, enter your Slack member ID (**Profile → ⋯ → Copy member ID**), several separated by commas, or choose **anyone in the workspace**. Choose **Connect**.
-6. Invite the bot to a channel with `/invite @ada`.
+On the bot's page, under **Started by → Slack**, choose **New Slack app**, or **I have a Slack app** for one kept from a deleted bot or made by hand.
 
-![Connecting a bot to its own Slack app](bot-slack.gif)
+**New Slack app**
+
+1. Choose **Create in Slack**. Slack opens with an app named after the bot. Pick the workspace, then **Create**. If Slack asks how to create the app instead, choose **Copy manifest** in Trame, then **Paste a manifest** in Slack.
+2. Optionally choose **Download icon** and upload the PNG in the app's **Basic Information → Display Information**.
+3. In the app's **Basic Information → App-Level Tokens**, generate a token with the `connections:write` scope, and paste it in Trame.
+4. Choose **Open the install page**, then **Install to Workspace** in Slack, and paste the **Bot User OAuth Token**.
+
+When Trame holds the workspace's app configuration token (see [From the terminal](#from-the-terminal)), step 1 is **Create @ada in Slack**: Trame creates the app itself, and **Open Basic Information** leads to its tokens.
+
+**I have a Slack app**
+
+1. Choose **Your Slack apps** and pick the app.
+2. Copy its token from **Basic Information → App-Level Tokens**, or generate one with the `connections:write` scope, and paste it in Trame.
+3. Choose **Open OAuth & Permissions**, and paste the **Bot User OAuth Token**.
+
+An app made by hand needs Socket Mode and the `app_mention` event. Choose **Copy manifest** and paste it in the app's **App Manifest** page; this also names the app after the bot.
+
+Either way, finish in Trame:
+
+1. Under **Who may ask**, enter your Slack member ID (**Profile → ⋯ → Copy member ID**), several separated by commas, or choose **anyone in the workspace**. Choose **Connect**.
+2. Invite the bot to a channel with `/invite @ada`.
+
+![Connecting a bot to a new Slack app, then to one that exists](bot-slack.gif)
 
 ### From the terminal
 
@@ -111,13 +132,13 @@ A bot with **Sandboxed** on runs without your files, your logins, or any program
 You need a sandboxed bot and a token made for it.
 
 1. Create a token for the bot in the service. The bot can do everything the token allows: make it read-only and limit it to the repositories or projects the bot needs. Do not reuse your own.
-2. Add the tool, and paste the token when asked. The terminal hides it.
+2. On the bot's page, open the **Tools** chip in the header and choose **Add tool**.
+3. Choose the program, check the hosts its token goes to, paste the token, and add it. The field hides the token, and Trame never shows it again.
+4. Check it: the chip lists the tool as `token set`, and the **Wiring** tab draws the tool, Trame and the hosts that get its token. The bot's next run has it: `@ada run gh api user and tell me the login`.
 
-   ```bash
-   tramecli bot tool ada gh
-   ```
+![The Tools chip lists a bot's tools; adding one takes a program, its hosts and a token](bot-tools.gif)
 
-3. Check it: `tramecli bot tools ada` lists the tool, its hosts and its variable. The bot's next run has it: `@ada run gh api user and tell me the login`.
+From the terminal, `tramecli bot tool ada gh` does the same and asks for the token with the echo off; `tramecli bot tools ada` lists the tools.
 
 `gh`, `sentry` and `gcx` need nothing more than their name, and `gcx` its Grafana host:
 
@@ -127,7 +148,17 @@ You need a sandboxed bot and a token made for it.
 | Sentry CLI | `tramecli bot tool ada sentry` | `SENTRY_AUTH_TOKEN` | `sentry.io`, `us.sentry.io`, `de.sentry.io` |
 | Grafana CLI | `tramecli bot tool ada gcx --host acme.grafana.net` | `GRAFANA_TOKEN`, with `GRAFANA_SERVER` set to the host | the host you give |
 
-Any other program works the same way when it reads its token from a variable and sends it in the `Authorization` header: `tramecli bot tool ada acme --program acme-cli --env ACME_TOKEN --host api.acme.example`. `tramecli bot --help` lists the options. `tramecli bot tool ada gh --remove` takes a tool away.
+Any other program works the same way when it reads its token from a variable and sends it in the `Authorization` header: choose **Custom program**, or run `tramecli bot tool ada acme --program acme-cli --env ACME_TOKEN --host api.acme.example`. `tramecli bot --help` lists the options. **Remove** on a tool, or `tramecli bot tool ada gh --remove`, takes it away.
+
+### Find a tool's hosts
+
+A tool can be added without a host. Its token then goes nowhere, and the tool shows `needs its hosts`.
+
+1. Add the tool with its program, its variable and its token, and leave the hosts empty.
+2. Ask the bot to use the program once. The sandbox blocks its requests and Trame keeps the host of each.
+3. Open the **Tools** chip. Under the tool, tick the hosts that must get the token, then choose the button under the list (**Give acme's token to 1 host**). Leave out the hosts that only take telemetry or downloads: they stay blocked.
+
+The list holds the hosts blocked since Trame started, for all of the bot's runs. `tramecli bot tools ada` prints it too. **Edit** on a tool changes its hosts later.
 
 ### How the token stays out
 
@@ -136,7 +167,7 @@ Trame keeps the token in its secrets file on this machine, readable by you only;
 ### Limitations
 
 - The token goes in the `Authorization` header only, plain or as `Basic`. A service that takes its key in another header or in the URL does not get it.
-- A host is an exact name: no `*`.
+- A host is an exact name: no `*`. A tool has at most 8, and a bot at most 8 tools.
 - A request to a tool's host carries at most 32 MiB, over HTTP/1.1; WebSockets do not pass.
 - The program is one file that runs with what `/usr` provides. A script whose interpreter lives in your home does not start.
 - A program that ignores the five variables refuses the certificate, and its request fails.

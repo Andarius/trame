@@ -124,5 +124,9 @@ export type BotSlack = {
   error: string | null; // why Slack stopped it
   manifestUrl: string; // creates the app in Slack, named after the bot
 };
+// the Slack app Trame made for a bot, and the pages its tokens come from
+export type BotSlackMade = { appId: string; team: string; created: boolean; installUrl: string; tokensUrl: string };
+// a workspace whose app configuration token Trame holds: it can create apps there
+export type SlackWorkspace = { team: string; user: string };
 // the shared @Trame app this machine holds, if any
 export type SharedSlack = { shared: { connected: boolean; channel: string } | null };

@@ -899,7 +899,17 @@ impl Run {
         const NOTES: usize = 20;
         let run = Arc::downgrade(self);
         let shown = std::sync::atomic::AtomicUsize::new(0);
+        let bot = self
+            .inner
+            .lock()
+            .unwrap()
+            .sandbox
+            .as_ref()
+            .map(|s| s.bot.clone());
         Arc::new(move |target: &str, reason: &str| {
+            if let Some(bot) = &bot {
+                super::tools::blocked(bot, target);
+            }
             let n = shown.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if let Some(run) = run.upgrade().filter(|_| n <= NOTES) {
                 let target: String = target.chars().take(200).collect();

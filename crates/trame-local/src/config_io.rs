@@ -41,6 +41,7 @@ const PORTABLE_SETTINGS: &[&str] = &[
     "agentPresence",
     "terminalLimit",
     "autoSuspendMinutes",
+    "relayWake",
     "agySandboxSkipPermissions",
     "remoteControl",
     "boardViews",
@@ -675,6 +676,7 @@ fn import_bundle(
                 | "agentPresence"
                 | "terminalLimit"
                 | "autoSuspendMinutes"
+                | "relayWake"
                 | "agySandboxSkipPermissions"
                 | "remoteControl"
                 | "boardViews"
