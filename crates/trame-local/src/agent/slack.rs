@@ -27,6 +27,10 @@ const EVENT_AGE: u64 = 24 * 60 * 60;
 const STOP: &str = "trame_stop_turn";
 /// How much earlier conversation goes with a mention, its most recent part kept.
 const CONTEXT_BYTES: usize = 16 * 1024;
+/// What the agent is told when Slack refuses the conversation a mention follows.
+pub(super) const UNREAD: &str = "Slack refused the earlier messages of this conversation: the Slack app lacks its \
+     history scopes. If the request needs them, say that the app must gain them and be reinstalled \
+     (`tramecli bot slack <bot> --update` for a bot's own app).";
 
 pub(super) struct Config {
     pub(super) app_token: String,
@@ -168,6 +172,8 @@ pub(super) struct Mention {
     /// the mention's own message
     pub(super) ts: String,
     pub(super) text: String,
+    /// for a thread reply that names nobody: the bot user it reached
+    pub(super) reply_to: Option<String>,
 }
 
 impl Mention {
@@ -192,9 +198,14 @@ fn parse_event(config: &Config, bot: &Bot, frame: &Value) -> Option<Input> {
     match frame["type"].as_str()? {
         "events_api" => {
             let event = &payload["event"];
+            let named = match event["type"].as_str()? {
+                "app_mention" => true,
+                // a bot's own app also hears the replies in its threads
+                "message" if matches!(config.access, Access::Anywhere { .. }) => false,
+                _ => return None,
+            };
             if payload["type"] != "event_callback"
                 || payload["team_id"] != config.team
-                || event["type"] != "app_mention"
                 || !config.access.admits(&event["channel"], &event["user"])
                 || !event["bot_id"].is_null()
                 || !event["subtype"].is_null()
@@ -230,11 +241,22 @@ fn parse_event(config: &Config, bot: &Bot, frame: &Value) -> Option<Input> {
                 return None;
             }
             let text = event["text"].as_str()?;
-            let mention = format!("<@{}>", bot.user);
-            if text.len() > 64 * 1024 || !text.contains(&mention) {
+            if text.len() > 64 * 1024 {
                 return None;
             }
-            let text = text.replacen(&mention, "", 1);
+            let mention = format!("<@{}>", bot.user);
+            let text = if named {
+                if !text.contains(&mention) {
+                    return None;
+                }
+                text.replacen(&mention, "", 1)
+            } else {
+                // a mention has its own event; a reply that names someone is theirs
+                if thread == ts || text.contains("<@") || text.contains("<!") {
+                    return None;
+                }
+                text.to_owned()
+            };
             let text = text.trim();
             let (channel, user) = (event["channel"].as_str()?, event["user"].as_str()?);
             (!text.is_empty()).then(|| {
@@ -246,6 +268,7 @@ fn parse_event(config: &Config, bot: &Bot, frame: &Value) -> Option<Input> {
                     thread: thread.to_owned(),
                     ts: ts.to_owned(),
                     text: unescape(text),
+                    reply_to: (!named).then(|| bot.user.clone()),
                 })
             })
         }
@@ -475,6 +498,21 @@ pub(super) fn context(
     ))
 }
 
+/// Whether a thread reply that names nobody is for `bot`: the last message before it from
+/// someone other than its author is the bot's.
+pub(super) fn answers(mention: &Mention, messages: &[Value], bot: &str) -> bool {
+    let Some(at) = order(&mention.ts) else {
+        return false;
+    };
+    messages
+        .iter()
+        .filter(|m| m["user"] != mention.user)
+        .filter_map(|m| Some((order(m["ts"].as_str()?)?, m)))
+        .filter(|(sent, _)| *sent < at)
+        .max_by_key(|(sent, _)| *sent)
+        .is_some_and(|(_, m)| m["user"] == bot)
+}
+
 /// `author: text` for one message; a bot's card gives its reply, a Stop button nothing.
 fn context_line(message: &Value, names: &HashMap<String, String>) -> Option<String> {
     let blocks = message["blocks"].as_array();
@@ -483,13 +521,16 @@ fn context_line(message: &Value, names: &HashMap<String, String>) -> Option<Stri
         .flatten()
         .find(|b| b["type"] == "markdown")
         .and_then(|b| b["text"].as_str());
-    let text = match reply.or_else(|| message["text"].as_str()) {
-        Some(text) if !text.trim().is_empty() => text.trim(),
-        _ => return None,
+    let text = match reply {
+        Some(reply) => reply.trim().to_owned(),
+        None if blocks
+            .is_some_and(|b| !b.is_empty() && b.iter().all(|b| b["type"] == "actions")) =>
+        {
+            return None;
+        }
+        None => said(message),
     };
-    if reply.is_none()
-        && blocks.is_some_and(|b| !b.is_empty() && b.iter().all(|b| b["type"] == "actions"))
-    {
+    if text.is_empty() {
         return None;
     }
     let user = message["user"].as_str().unwrap_or_default();
@@ -500,7 +541,64 @@ fn context_line(message: &Value, names: &HashMap<String, String>) -> Option<Stri
         .or_else(|| message["username"].as_str())
         .unwrap_or(user);
     let author = if author.is_empty() { "someone" } else { author };
-    Some(format!("{author}: {}", unescape(text)))
+    Some(format!("{author}: {}", unescape(&text)))
+}
+
+/// A message's text, then what its attachments carry: an alert's body is there.
+fn said(message: &Value) -> String {
+    let mut parts = Vec::new();
+    let text = message["text"].as_str().unwrap_or_default().trim();
+    if text.is_empty() {
+        sections(&message["blocks"], &mut parts);
+    } else {
+        parts.push(text.to_owned());
+    }
+    for attachment in message["attachments"].as_array().into_iter().flatten() {
+        let before = parts.len();
+        let field = |key: &str| {
+            attachment[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+        };
+        parts.extend(field("pretext").map(str::to_owned));
+        match (field("title"), field("title_link")) {
+            (Some(title), Some(link)) => parts.push(format!("{title} ({link})")),
+            (title, _) => parts.extend(title.map(str::to_owned)),
+        }
+        parts.extend(field("text").map(str::to_owned));
+        for field in attachment["fields"].as_array().into_iter().flatten() {
+            if let (Some(title), Some(value)) = (field["title"].as_str(), field["value"].as_str()) {
+                parts.push(format!("{title}: {value}"));
+            }
+        }
+        sections(&attachment["blocks"], &mut parts);
+        if parts.len() == before {
+            parts.extend(field("fallback").map(str::to_owned));
+        }
+    }
+    parts.join("\n")
+}
+
+/// The text of `blocks`' headers and sections, added to `parts`.
+fn sections(blocks: &Value, parts: &mut Vec<String>) {
+    for block in blocks.as_array().into_iter().flatten() {
+        if !matches!(block["type"].as_str(), Some("header" | "section")) {
+            continue;
+        }
+        let texts = std::iter::once(&block["text"]["text"]).chain(
+            block["fields"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|f| &f["text"]),
+        );
+        parts.extend(
+            texts
+                .filter_map(|t| t.as_str().map(str::trim).filter(|t| !t.is_empty()))
+                .map(str::to_owned),
+        );
+    }
 }
 
 /// A message timestamp as a sortable pair.
@@ -637,6 +735,110 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_reply_reaches_a_bots_own_app_when_it_names_nobody() {
+        let bot = bot();
+        let own = Config {
+            access: Access::Anywhere {
+                app: None,
+                allowed: vec!["U1".into()],
+                anyone: false,
+            },
+            ..config()
+        };
+        let frame = |text: &str, thread: Option<&str>| {
+            json!({"type":"events_api","payload":{
+                "type":"event_callback","team_id":"T1","api_app_id":"A1","event_id":"Ev1","event_time":1,
+                "event":{"type":"message","channel":"C9","user":"U1","text":text,"ts":MESSAGE,"thread_ts":thread},
+            }})
+        };
+        for (name, config, frame, heard) in [
+            (
+                "a reply",
+                &own,
+                frame("et les erreurs ?", Some(THREAD)),
+                true,
+            ),
+            (
+                "a channel message",
+                &own,
+                frame("et les erreurs ?", None),
+                false,
+            ),
+            // its app_mention event starts the run
+            (
+                "a reply that mentions it",
+                &own,
+                frame("<@U2> et ?", Some(THREAD)),
+                false,
+            ),
+            (
+                "a reply to someone else",
+                &own,
+                frame("<@U3> et ?", Some(THREAD)),
+                false,
+            ),
+            (
+                "a reply to everyone",
+                &own,
+                frame("<!here> et ?", Some(THREAD)),
+                false,
+            ),
+            (
+                "the shared app",
+                &config(),
+                frame("et les erreurs ?", Some(THREAD)),
+                false,
+            ),
+        ] {
+            let reply_to = match parse_event(config, &bot, &frame) {
+                Some(Input::Mention(m)) => Some((m.text, m.reply_to)),
+                _ => None,
+            };
+            let want = heard.then(|| ("et les erreurs ?".to_owned(), Some("U2".to_owned())));
+            assert_eq!(reply_to, want, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_reply_is_the_bots_when_it_spoke_last_before_its_author() {
+        let reply = Mention {
+            event_id: "Ev1".into(),
+            channel: "C1".into(),
+            user: "U1".into(),
+            event_time: 0,
+            thread: THREAD.into(),
+            ts: MESSAGE.into(),
+            text: "et les erreurs ?".into(),
+            reply_to: Some("U2".into()),
+        };
+        let said = |ts: &str, user: &str| json!({"ts":ts,"user":user,"text":"…"});
+        let (asked, card, again, other, later) = (
+            said(THREAD, "U1"),
+            said("1750000000.500000", "U2"),
+            said("1750000000.600000", "U1"),
+            said("1750000000.700000", "U3"),
+            said("1750000002.000000", "U2"),
+        );
+        for (name, thread, hers) in [
+            (
+                "the bot answered, its asker goes on",
+                vec![&asked, &card, &again],
+                true,
+            ),
+            (
+                "someone else spoke since",
+                vec![&asked, &card, &other],
+                false,
+            ),
+            ("the bot never spoke", vec![&asked, &again], false),
+            ("the bot spoke only after it", vec![&asked, &later], false),
+        ] {
+            let thread: Vec<Value> = thread.into_iter().cloned().collect();
+            assert_eq!(answers(&reply, &thread, "U2"), hers, "{name}");
+        }
+    }
+
+    #[test]
     fn stop_requires_the_posting_bot_and_the_configured_origin() {
         let config = config();
         let bot = bot();
@@ -682,6 +884,7 @@ mod tests {
             thread: THREAD.into(),
             ts: ts.into(),
             text: "tu conseilles ?".into(),
+            reply_to: None,
         };
         let names = HashMap::from([("U3".to_owned(), "Carlo".to_owned())]);
         let thread = [
@@ -690,6 +893,14 @@ mod tests {
                 "blocks":[{"type":"markdown","text":"Prends le modèle B."}]}),
             json!({"ts":"1750000000.600000","text":"Stop spatchette","blocks":[{"type":"actions","elements":[]}]}),
             json!({"ts":"1750000000.700000","user":"U9","text":"  "}),
+            json!({"ts":"1750000000.800000","username":"Alerts","text":"","attachments":[
+                {"title":"[FIRING:1] ApiStatusBurst","title_link":"https://grafana.example.com/d/1",
+                    "text":"api returns an unusual share of 422s","fallback":"unused"},
+                {"fallback":"B2B Bookings Stuck","blocks":[{"type":"actions","elements":[]}]},
+            ]}),
+            json!({"ts":"1750000000.900000","username":"Deploys","text":"",
+                "blocks":[{"type":"header","text":{"text":"Deploy failed"}},
+                    {"type":"section","fields":[{"text":"env: prod"}]}]}),
             json!({"ts":MESSAGE,"user":"U1","text":"<@U2> tu conseilles ?"}),
             json!({"ts":"1750000002.000000","user":"U3","text":"after the mention"}),
         ];
@@ -700,13 +911,15 @@ mod tests {
         ];
         for (name, mention, messages, lines) in [
             (
-                "thread: authors named, bot replies kept, buttons and later messages left out",
+                "thread: authors named, bot replies and alert bodies kept, buttons and later messages left out",
                 mention(MESSAGE),
                 &thread[..],
                 Some(
                     &[
                         "Carlo: Je commande 3 <GPU> ?",
                         "spatchette: Prends le modèle B.",
+                        "Alerts: [FIRING:1] ApiStatusBurst (https://grafana.example.com/d/1)\napi returns an unusual share of 422s\nB2B Bookings Stuck",
+                        "Deploys: Deploy failed\nenv: prod",
                     ][..],
                 ),
             ),
@@ -756,6 +969,7 @@ mod tests {
             thread: THREAD.into(),
             ts: THREAD.into(),
             text: "synthetic".into(),
+            reply_to: None,
         };
         assert!(ledger.claim(&mention).await?);
         assert!(!ledger.claim(&mention).await?);
@@ -775,6 +989,7 @@ mod tests {
             thread: THREAD.into(),
             ts: THREAD.into(),
             text: "synthetic".into(),
+            reply_to: None,
         };
         let progress = |waiting, status, activity: Option<&str>, answer: Option<&str>| Progress {
             machine: "m1".into(),

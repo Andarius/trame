@@ -96,7 +96,7 @@ fn all(db: &mut Db) -> Result<Vec<Stored>> {
         .collect())
 }
 
-fn get(db: &mut Db, bot: &str) -> Result<Option<Stored>> {
+pub(super) fn get(db: &mut Db, bot: &str) -> Result<Option<Stored>> {
     if !bots::valid_id(bot) {
         return Ok(None);
     }
@@ -239,6 +239,40 @@ const SCOPES: [&str; 8] = [
     "users:read",
 ];
 
+/// What a bot app hears: its mentions, and the messages of the conversations it is in, whose
+/// thread replies may answer it.
+const EVENTS: [&str; 5] = [
+    "app_mention",
+    "message.channels",
+    "message.groups",
+    "message.im",
+    "message.mpim",
+];
+
+/// Give an older app's `manifest` the scopes and events a bot app has today; whether its
+/// scopes, then its events, grew.
+pub(in crate::agent) fn upgrade(manifest: &mut Value) -> (bool, bool) {
+    let grow = |list: &mut Value, wanted: &[&str]| {
+        let mut held = list.as_array().cloned().unwrap_or_default();
+        let before = held.len();
+        for want in wanted {
+            if !held.iter().any(|h| h == want) {
+                held.push(json!(want));
+            }
+        }
+        let grew = held.len() > before;
+        *list = Value::Array(held);
+        grew
+    };
+    (
+        grow(&mut manifest["oauth_config"]["scopes"]["bot"], &SCOPES),
+        grow(
+            &mut manifest["settings"]["event_subscriptions"]["bot_events"],
+            &EVENTS,
+        ),
+    )
+}
+
 /// The manifest as JSON, for `apps.manifest.create`; the same app as [`manifest`].
 pub(in crate::agent) fn manifest_value(bot: &Bot) -> Value {
     let hue = bot.hue.unwrap_or_else(|| bots::name_hue(&bot.name));
@@ -250,7 +284,7 @@ pub(in crate::agent) fn manifest_value(bot: &Bot) -> Value {
         "settings": {
             "socket_mode_enabled": true,
             "interactivity": {"is_enabled": true},
-            "event_subscriptions": {"bot_events": ["app_mention"]},
+            "event_subscriptions": {"bot_events": EVENTS},
         },
     })
 }
@@ -261,6 +295,12 @@ pub(in crate::agent) fn manifest(bot: &Bot) -> String {
     let role = bot.role.as_deref().unwrap_or("A Trame bot");
     // a JSON string is a valid YAML double-quoted scalar
     let quote = |s: &str| Value::from(s).to_string();
+    let list = |items: &[&str]| {
+        items.iter().fold(String::new(), |mut lines, item| {
+            let _ = writeln!(lines, "      - {item}");
+            lines
+        })
+    };
     format!(
         "display_information:
   name: {name}
@@ -279,15 +319,12 @@ oauth_config:
     is_enabled: true
   event_subscriptions:
     bot_events:
-      - app_mention
-",
+{events}",
         name = quote(&bot.name),
         role = quote(role),
         color = color(hue),
-        scopes = SCOPES.iter().fold(String::new(), |mut lines, scope| {
-            let _ = writeln!(lines, "      - {scope}");
-            lines
-        }),
+        scopes = list(&SCOPES),
+        events = list(&EVENTS),
     )
 }
 
@@ -654,7 +691,7 @@ mod tests {
             "    display_name: \"ada\"\n",
             "      - app_mentions:read\n      - assistant:write\n      - channels:history\n      - chat:write\n      - groups:history\n      - im:history\n      - mpim:history\n      - users:read\nsettings:",
             "  socket_mode_enabled: true\n",
-            "    bot_events:\n      - app_mention\n",
+            "    bot_events:\n      - app_mention\n      - message.channels\n      - message.groups\n      - message.im\n      - message.mpim\n",
         ] {
             assert!(yaml.contains(line), "{line} in {yaml}");
         }
@@ -664,6 +701,31 @@ mod tests {
         assert_eq!(
             url,
             "https://api.slack.com/apps?new_app=1&manifest_yaml=a%3A%20%22b%22%0A%23c"
+        );
+    }
+
+    #[test]
+    fn an_older_manifest_gains_todays_scopes_and_events_only() {
+        let mut manifest = json!({
+            "display_information": {"name": "Spatchette"},
+            "oauth_config": {"scopes": {"bot": ["app_mentions:read", "chat:write", "files:read"]}},
+            "settings": {"socket_mode_enabled": true},
+        });
+        assert_eq!(upgrade(&mut manifest), (true, true));
+        assert_eq!(manifest["display_information"]["name"], "Spatchette");
+        let scopes = manifest["oauth_config"]["scopes"]["bot"]
+            .as_array()
+            .unwrap();
+        assert_eq!(scopes.len(), SCOPES.len() + 1, "{scopes:?}");
+        assert_eq!(scopes[2], "files:read");
+        assert_eq!(
+            manifest["settings"]["event_subscriptions"]["bot_events"],
+            json!(EVENTS)
+        );
+        assert_eq!(upgrade(&mut manifest), (false, false));
+        assert_eq!(
+            upgrade(&mut manifest_value(&bot(None, None))),
+            (false, false)
         );
     }
 

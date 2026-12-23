@@ -32,6 +32,18 @@ enum Failure {
     RateLimited(Duration),
     Temporary,
     Rejected,
+    /// the app's install lacks a scope the method needs
+    MissingScope,
+}
+
+/// What Slack gave of the conversation a mention follows.
+pub(in crate::agent) enum Earlier {
+    /// quoted for the agent; none when nothing precedes the mention
+    Read(Option<String>),
+    /// the app may not read conversations: it lacks its history scopes
+    Refused,
+    /// a thread reply that names nobody, and does not answer the bot
+    NotAsked,
 }
 
 impl Api {
@@ -87,6 +99,7 @@ impl Api {
                 _,
                 Some("internal_error" | "fatal_error" | "service_unavailable" | "request_timeout"),
             ) => Err(Failure::Temporary),
+            (_, Some("missing_scope")) => Err(Failure::MissingScope),
             _ => Err(Failure::Rejected),
         }
     }
@@ -153,8 +166,8 @@ impl Api {
             .map(str::to_owned)
     }
 
-    /// The conversation `mention` follows, quoted for its agent; none without the history scopes.
-    pub(in crate::agent) async fn context(&self, mention: &Mention) -> Option<String> {
+    /// The conversation `mention` follows, quoted for its agent.
+    pub(in crate::agent) async fn context(&self, mention: &Mention) -> Earlier {
         let (method, query) = if mention.threaded() {
             let query = format!(
                 "channel={}&ts={}&limit=200",
@@ -165,11 +178,25 @@ impl Api {
             let query = format!("channel={}&latest={}&limit=15", mention.channel, mention.ts);
             ("conversations.history", query)
         };
-        let Ok(body) = self.read(method, &query).await else {
-            eprintln!("Slack {method} failed; the app may lack its history scopes");
-            return None;
+        let body = match self.read(method, &query).await {
+            Ok(body) => body,
+            // a reply that names nobody starts nothing unless its thread says it is the bot's
+            Err(_) if mention.reply_to.is_some() => return Earlier::NotAsked,
+            Err(Failure::MissingScope) => {
+                eprintln!("Slack {method} refused: the app lacks its history scopes");
+                return Earlier::Refused;
+            }
+            Err(_) => {
+                eprintln!("Slack {method} failed");
+                return Earlier::Read(None);
+            }
         };
-        let messages = body["messages"].as_array()?;
+        let messages = body["messages"].as_array().map_or(&[][..], Vec::as_slice);
+        if let Some(bot) = &mention.reply_to
+            && !super::answers(mention, messages, bot)
+        {
+            return Earlier::NotAsked;
+        }
         let mut ids: Vec<&str> = messages
             .iter()
             .filter_map(|m| m["user"].as_str())
@@ -195,7 +222,7 @@ impl Api {
                 Some(((*id).to_owned(), name.trim().to_owned()))
             })
             .collect();
-        super::context(mention, messages, &names)
+        Earlier::Read(super::context(mention, messages, &names))
     }
 
     /// Post `body` to `method` one message at a time; `retry` also retries a temporary failure.
@@ -229,7 +256,7 @@ impl Api {
         let bot = loop {
             let wait = match self.authenticate().await {
                 Ok(bot) => break bot,
-                Err(Failure::Rejected) => {
+                Err(Failure::Rejected | Failure::MissingScope) => {
                     eprintln!("Slack auth.test failed");
                     return "Slack refused the bot token";
                 }
@@ -245,7 +272,7 @@ impl Api {
             let wait = match self.socket(input, &bot).await {
                 Ok(()) | Err(Failure::Temporary) => backoff(attempt),
                 Err(Failure::RateLimited(wait)) => wait,
-                Err(Failure::Rejected) => {
+                Err(Failure::Rejected | Failure::MissingScope) => {
                     eprintln!("Slack apps.connections.open failed");
                     return "Slack refused the app token";
                 }

@@ -7,6 +7,7 @@ tramecli bot — the bots of the running Trame app
                                       import bot(s) from a JSON bundle (or stdin)
   tramecli bot slack <bot> [--team <T…> | --app <A…>] [--allow <U…,U…> | --anyone]
                                       give the bot its own Slack app, from the terminal
+  tramecli bot slack <bot> --update    give its Slack app today's scopes and events
 
 `slack` walks the whole setup:
 
@@ -29,3 +30,10 @@ workspace ask. Running it again reuses the app it created.
 `--app` connects an app that already exists, such as one created on the bot's
 page or kept from a bot that was deleted, and skips step 1. Its App ID is under
 Basic Information → App Credentials, and in the app's URL.
+
+`--update` is for a bot connected before Trame's bot apps gained a scope or an
+event: an app without the history scopes gives its agent the mention alone,
+and one without the message events misses a thread reply that does not mention
+it. It adds what is missing to the app's manifest with the workspace's
+configuration token, keeps the rest, and opens the OAuth page to reinstall the
+app when its scopes grew. The bot's tokens stay the same.
