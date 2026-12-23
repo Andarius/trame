@@ -237,11 +237,12 @@ printf 'resumed:%s:%s\n' "$1" "$2"
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let osc_term = "6f0a2c1e-0000-4000-8000-000000000002";
     let codex_term = "6f0a2c1e-0000-4000-8000-000000000003";
+    let osc_session = "6f0a2c1e-0000-4000-8000-0000000000ab";
     let saved = json!([
         {"id":term,"title":"api","cwd":dir,"card":null,"project":null,
          "agent":{"kind":"claude","session":session,"name":"billing-docs","named":true}},
         {"id":osc_term,"title":"osc","cwd":bin.join("gone"),"card":null,"project":null,
-         "agent":{"kind":"claude","session":session,"osc":{
+         "agent":{"kind":"claude","session":osc_session,"osc":{
              "pid":111,"argv":["claude","from-osc","two words"],"cwd":bin}}},
         {"id":codex_term,"title":"codex","cwd":dir,"card":CARD,"project":null,
          "agent":{"kind":"codex","session":session,"osc":{
