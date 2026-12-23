@@ -868,7 +868,13 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
         // the recent `/advices` runs, by the session that asked them
         (Method::GET, ["", "api", "term", "advices"]) => {
             let runs = crate::blocking::spawn(|| {
-                advices_dir().map(|d| advice_runs(&d)).unwrap_or_default()
+                let mut runs = advices_dir().map(|d| advice_runs(&d)).unwrap_or_default();
+                let projects: Vec<_> = crate::claude_accounts::dirs()
+                    .iter()
+                    .map(|d| d.join("projects"))
+                    .collect();
+                link_subagents(&mut runs, &projects);
+                runs
             })
             .await
             .unwrap_or_default();
@@ -1628,6 +1634,8 @@ fn advices_dir() -> Option<PathBuf> {
 struct Advice {
     run: String,
     session: String,
+    /// the subagent of `session` that asked, when one did
+    subagent: Option<String>,
     question: String, // without the standard no-tools preamble
     advisors: Vec<Advisor>,
     done: bool,
@@ -1767,6 +1775,84 @@ fn synced_hosts(root: &Path) -> Vec<String> {
 const ADVICE_RECENT: std::time::Duration = std::time::Duration::from_hours(12);
 
 /// The runs of the last 12h that recorded their asking session (`session.txt`); the manifest only lands once they finish.
+/// Fills in the subagent behind each run, kept once found or once the run is old enough to have none.
+fn link_subagents(runs: &mut [Advice], projects: &[PathBuf]) {
+    static LINKS: std::sync::LazyLock<Mutex<HashMap<String, Option<String>>>> =
+        std::sync::LazyLock::new(Default::default);
+    let mut links = LINKS.lock().unwrap();
+    links.retain(|run, _| runs.iter().any(|a| a.run == *run));
+    for a in runs {
+        if let Some(known) = links.get(&a.run) {
+            a.subagent.clone_from(known);
+            continue;
+        }
+        a.subagent = projects.iter().find_map(|p| asking_subagent(p, a));
+        let settled = a
+            .asked_at
+            .is_some_and(|at| at + LAUNCH_WINDOW_MS < idle::now() * 1000);
+        if a.subagent.is_some() || settled {
+            links.insert(a.run.clone(), a.subagent.clone());
+        }
+    }
+}
+
+/// How long before its run starts the runner may have been launched, in ms.
+const LAUNCH_WINDOW_MS: u64 = 60_000;
+
+/// The subagent whose transcript launches the runner with this run's question right before the run starts. The
+/// runner itself only knows the main session.
+fn asking_subagent(projects: &Path, a: &Advice) -> Option<String> {
+    use std::io::BufRead;
+    let asked = a.asked_at?;
+    // the question may be put together from pieces: one full line of it is enough
+    let lines: Vec<&str> = a.question.lines().map(str::trim).collect();
+    let full = lines.iter().filter(|l| l.len() >= 30).copied();
+    let wanted: Vec<&str> = match full.collect::<Vec<_>>() {
+        full if full.is_empty() => vec![a.question.trim()],
+        full => full,
+    };
+    let launched = |line: &str| {
+        let entry = serde_json::from_str::<Value>(line).ok()?;
+        let at = chrono::DateTime::parse_from_rfc3339(entry["timestamp"].as_str()?).ok()?;
+        let at = u64::try_from(at.timestamp_millis()).ok()?;
+        // the run's own time has whole seconds on some file systems
+        let near = at <= asked + 1_000 && asked <= at + LAUNCH_WINDOW_MS;
+        let asks = entry["message"]["content"].as_array()?.iter().any(|c| {
+            let command = c["input"]["command"].as_str().unwrap_or("");
+            command.contains("advices.sh")
+                && wanted.iter().any(|l| !l.is_empty() && command.contains(l))
+        });
+        (near && asks).then_some(())
+    };
+    let dir = std::fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .map(|p| p.path().join(&a.session).join("subagents"))
+        .find(|d| d.is_dir())?;
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|f| {
+        let name = f.file_name();
+        let id = name
+            .to_str()?
+            .strip_prefix("agent-")?
+            .strip_suffix(".jsonl")?;
+        let written = f.metadata().ok()?.modified().ok()?;
+        let written = written
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_millis();
+        // its last line may be the launch: it writes nothing while it waits for the answers
+        if written + u128::from(LAUNCH_WINDOW_MS) < u128::from(asked) {
+            return None;
+        }
+        std::io::BufReader::new(std::fs::File::open(f.path()).ok()?)
+            .lines()
+            .map_while(Result::ok)
+            .filter(|l| l.contains("advices.sh") && l.contains("\"tool_use\""))
+            .find_map(|l| launched(&l))
+            .map(|()| id.to_owned())
+    })
+}
+
 fn advice_runs(runs: &Path) -> Vec<Advice> {
     let Ok(dirs) = std::fs::read_dir(runs) else {
         return Vec::new();
@@ -1830,6 +1916,7 @@ fn advice_runs(runs: &Path) -> Vec<Advice> {
             Some(Advice {
                 run: d.file_name().into_string().ok()?,
                 session,
+                subagent: None,
                 question: strip_preamble(&question)
                     .chars()
                     .take(QUESTION_MAX)
@@ -4975,6 +5062,51 @@ mod tests {
                 json!(["vibe", "running", null, null, null]),
             ]
         );
+    }
+
+    #[test]
+    fn an_advice_run_belongs_to_the_subagent_that_launched_it() {
+        let root =
+            std::env::temp_dir().join(format!("trame-asking-{}", uuid::Uuid::new_v4().simple()));
+        let run = root.join("runs/run1");
+        let subagents = root.join("projects/-repo/s1/subagents");
+        for d in [&run, &subagents] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let question = "Review the sidebar's grouping code for regressions.\nBe brief.";
+        fs::write(run.join("question.md"), question).unwrap();
+        fs::write(run.join("session.txt"), "s1").unwrap();
+        let launch = |command: &str, ago: i64| {
+            let at = chrono::Utc::now() - chrono::Duration::seconds(ago);
+            json!({"type":"assistant","timestamp":at.to_rfc3339(),"message":{"content":[
+                {"type":"tool_use","name":"Bash","input":{"command":command}}]}})
+            .to_string()
+        };
+        let ask = format!(
+            "Q=\"$(cat <<'Q'\n{question}\nQ\n)\"\n~/skills/advices/scripts/advices.sh \"$Q\""
+        );
+        let write = |id: &str, line: String| {
+            fs::write(subagents.join(format!("agent-{id}.jsonl")), line).unwrap();
+        };
+        write(
+            "other",
+            launch("advices.sh 'Another question asked at that very time'", 2),
+        );
+        write("before", launch(&ask, 600));
+        write("reader", launch("cat runs/run1/question.md", 1));
+        let asker =
+            || super::asking_subagent(&root.join("projects"), &advice_runs(&root.join("runs"))[0]);
+        assert_eq!(asker(), None, "the main agent asked");
+        write("asker", launch(&ask, 3));
+        let waiting = fs::File::options()
+            .write(true)
+            .open(subagents.join("agent-asker.jsonl"))
+            .unwrap();
+        waiting
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(asker().as_deref(), Some("asker"));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
