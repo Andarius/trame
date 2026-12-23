@@ -16,6 +16,10 @@ A bot without a folder works in a workspace of its own, which Trame creates in i
 
 The bot now appears in the **Bots** column. Its page shows its recent runs and figures, what reached it, how it is wired, and **Run now**; a run opened there stays in the Bots view. While a run works or waits on you, a chip under the bot's name says so: click it to open that run, or to choose one when several are open. Choose **All bots** for every bot's last four weeks. The **Bots** rail icon shows an amber count when a bot's run waits on you, and a green dot while one works.
 
+**New section**, under the bots, adds a section of your own: drag bots onto it, or right-click a bot to move it. Bots outside your sections stay under their project. Sections are kept on this machine.
+
+![Bots in sections of your own](bots-sections.png)
+
 ![The bots overview, then a bot's page, wiring and settings](bot-page.gif)
 
 ![Preview of a Slack thread: the card shows the command running, then the answer](slack-agent.gif)
