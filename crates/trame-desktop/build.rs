@@ -134,6 +134,7 @@ fn main() {
         .warnings(false)
         .compile("trame_bridge");
     for (dir, name) in [
+        ("API/hermes", "compileJS"),
         ("lib", "hermesvm_a"),
         ("jsi", "jsi"),
         ("external/boost/boost_1_86_0/libs/context", "boost_context"),

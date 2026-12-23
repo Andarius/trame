@@ -16,6 +16,7 @@ mod io;
 mod perf;
 mod remote;
 mod renderer;
+mod script_cache;
 mod terminal;
 mod webview;
 

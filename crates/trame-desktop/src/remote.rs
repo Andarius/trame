@@ -63,12 +63,13 @@ fn remember(url: &Url, entry: Entry) {
     memory.insert(url.as_str().to_owned(), entry);
 }
 
-fn cache_dir() -> Option<PathBuf> {
+/// The app's folder for `what` it can fetch or compute again.
+pub(crate) fn cache_dir(what: &str) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-    Some(base.join("trame-desktop").join("remote"))
+    Some(base.join("trame-desktop").join(what))
 }
 
 /// FNV-1a: a stable file name for a URL (the URL is stored beside it and checked).
@@ -80,7 +81,7 @@ pub(crate) fn cache_key(url: &str) -> String {
 }
 
 fn read_disk(url: &Url, fresh_only: bool) -> Option<Vec<u8>> {
-    let dir = cache_dir()?;
+    let dir = cache_dir("remote")?;
     let key = cache_key(url.as_str());
     if fs::read_to_string(dir.join(format!("{key}.url"))).ok()? != url.as_str() {
         return None;
@@ -99,7 +100,7 @@ fn read_disk(url: &Url, fresh_only: bool) -> Option<Vec<u8>> {
 }
 
 fn write_disk(url: &Url, bytes: &[u8]) -> Result<()> {
-    let dir = cache_dir().context("no cache directory")?;
+    let dir = cache_dir("remote").context("no cache directory")?;
     fs::create_dir_all(&dir)?;
     let key = cache_key(url.as_str());
     let temp = dir.join(format!(".{key}.{}", std::process::id()));
