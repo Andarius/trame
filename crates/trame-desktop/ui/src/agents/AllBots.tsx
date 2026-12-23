@@ -21,7 +21,7 @@ import { groupBots } from "./bot-groups.ts";
 import { heatLevel, mondayMark, pct, sumSources } from "./bot-stats.ts";
 import { Button, EmptyState, ErrorNote, timeAgo } from "./bot-ui.tsx";
 import { CARD, SOURCE } from "./BotPage.tsx";
-import { ProjectHeading, useBotsBoard } from "./Bots.tsx";
+import { GroupHeading, useBotsBoard, useBotSections } from "./Bots.tsx";
 
 const DAYS = 28;
 const LEVEL = ["", "0.35", "0.6", "0.95"];
@@ -59,7 +59,9 @@ export function AllBots({ onOpenBot, onOpenRun, onNew }: {
       onChange={(e) => (void onImport(e.target.files?.[0]), (e.target.value = ""))}
     />
   );
-  const groups = groupBots(useBotsBoard(), bots);
+  const [sections] = useBotSections();
+  // an empty section has nothing to show here
+  const groups = groupBots(useBotsBoard(), bots, sections).filter((g) => g.bots.length > 0);
   const [width, setWidth] = useState(0);
   const activity = usePoll(() => botsActivity(DAYS), 30_000, "activity");
   // only the bots with a run asking you something: which runs, for the Needs you list
@@ -114,11 +116,12 @@ export function AllBots({ onOpenBot, onOpenRun, onNew }: {
           ))}
           <div className="text-right text-[10px] text-ink-faint" style={{ width: OK_W }}>ok</div>
         </div>
-        {groups.map(({ project, bots: grouped }) => [
-          (groups.length > 1 || project !== null) && (
-            <ProjectHeading key={`project-${project?.id ?? "none"}`} project={project} className="pt-2 text-[11px] font-medium text-ink-muted" />
+        {groups.map((group) => [
+          (groups.length > 1 || group.project !== null || group.section !== null) && (
+            <GroupHeading key={group.section ?? `project-${group.project?.id ?? "none"}`} group={group} sections={sections.length > 0}
+              className="pt-2 text-[11px] font-medium text-ink-muted" />
           ),
-          ...grouped.map((b) => {
+          ...group.bots.map((b) => {
           const a = byBot.get(b.id);
           const ok = a ? pct(a.success, a.runs) : null;
           return (
