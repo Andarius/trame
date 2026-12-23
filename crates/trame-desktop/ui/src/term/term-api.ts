@@ -625,8 +625,9 @@ export const useTermSessions = (enabled = true) =>
   useSyncExternalStore(enabled ? subscribeSessions : inactiveSubscription, () => sessions);
 export const useUnseenTerms = (enabled = true) =>
   useSyncExternalStore(enabled ? subscribeSessions : inactiveSubscription, () => unseen);
-// what a session is called: its /rename name, else the agent's own
-export const sessionLabel = (s: TermSession) => s.name ?? s.agent;
+// a conversation's title, else the start of its first prompt; null before one
+export const sessionName = (s?: TermSession) => (s?.named && s.name) || s?.topic || null;
+export const sessionLabel = (s: TermSession) => sessionName(s) ?? s.name ?? s.agent;
 
 // opens the dock on the tab holding `term`, focused on it, and raises the window of its own holding it;
 // a shell no tab holds yet (opened elsewhere) gets one in `win`'s dock

@@ -24,6 +24,7 @@ export type TermSession = {
   id: string;
   name: string | null;
   named: boolean;
+  topic?: string; // the start of its first prompt, when it has no title
   busy: boolean;
   waiting: string | null;
   started_at: number | null; // epoch ms, Claude only

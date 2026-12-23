@@ -10,6 +10,7 @@ mod mail;
 mod osc7577;
 mod resume;
 mod screens;
+mod topic;
 
 pub use resume::helper_args;
 
@@ -1992,6 +1993,9 @@ struct Running {
     agent: &'static str,
     #[serde(flatten)]
     session: AgentSession,
+    /// The start of its first prompt, when it has no title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    topic: Option<String>,
     /// Restored but not resumed yet: it starts when its shell is first shown.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     asleep: bool,
@@ -2739,6 +2743,8 @@ pub(crate) async fn fleet_snapshot() -> Vec<Value> {
         .filter_map(|r| {
             let t = get(&r.term)?;
             let mut v = serde_json::to_value(&r).ok()?;
+            // what was typed stays on this device
+            v.as_object_mut()?.remove("topic");
             v["title"] = json!(t.title);
             v["card"] = json!(*t.card.lock().unwrap());
             v["project"] = json!(*t.project.lock().unwrap());
@@ -2818,6 +2824,7 @@ async fn running_in_shells() -> Vec<Running> {
             running.push(item);
         }
         codex_turns(&mut running, codex.as_deref());
+        topic::name_untitled(&mut running);
         for term in terms {
             if running.iter().any(|r| r.term == term.id && r.session.busy) {
                 term.typed.lock().unwrap().turn();
@@ -2944,6 +2951,7 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
             context: None,
             job: agent.job.clone(),
         },
+        topic: None,
         asleep: true,
         suspended: agent.suspended,
         rss: None,
@@ -3913,6 +3921,7 @@ fn running_agents(
                     pid: p.pid,
                     agent,
                     session,
+                    topic: None,
                     asleep: false,
                     suspended: false,
                     rss: Some(p.rss),
