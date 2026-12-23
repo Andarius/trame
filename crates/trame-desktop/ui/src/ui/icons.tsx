@@ -52,6 +52,7 @@ export function DeviceIcon({ kind, size = 13 }: { kind?: string; size?: number }
 
 // agent menu actions
 export const LinkIcon = dock([p("M6.5 9.5l3-3M7 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M9 11.5l-1 1A2.5 2.5 0 0 1 4.5 9l1-1")]);
+export const TagIcon = dock([p("M2.5 3v4.6l6 6 5-5-6-6H3a.5.5 0 0 0-.5.5z"), circle(5.3, 5.4, 0.9)]);
 export const ForkIcon = dock([circle(4.5, 3.5, 1.5), circle(11.5, 3.5, 1.5), circle(8, 12.5, 1.5), p("M4.5 5v1.5c0 1.5 3.5 2 3.5 4.5M11.5 5v1.5c0 1.5-3.5 2-3.5 4.5")]);
 // a fork leaves its agent's branch for the top of the list, and goes back under it
 export const DetachIcon = dock([p("M12.5 13H8a3.5 3.5 0 0 1-3.5-3.5V3"), p("M2 5.5 4.5 3 7 5.5")]);
