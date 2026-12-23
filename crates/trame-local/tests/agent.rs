@@ -2325,6 +2325,19 @@ fn a_bots_tool_is_kept_without_ever_showing_its_token() {
         }
         let listed: Value = app(http.get(&tools)).await.unwrap().json().await.unwrap();
         assert_eq!(listed, json!([]));
+
+        // a tool may wait for its hosts, which the bot's blocked requests then suggest
+        let waiting = app(http.put(format!("{tools}/acme")).json(&json!({"secret":"s3cret","env":["ACME_TOKEN"]})));
+        let waiting: Value = waiting.await.unwrap().json().await.unwrap();
+        assert_eq!(waiting["hosts"], json!([]));
+        let blocked = format!("{bots}/{}/blocked", bot["id"].as_str().unwrap());
+        let blocked: Value = app(http.get(&blocked)).await.unwrap().json().await.unwrap();
+        assert_eq!(blocked, json!([]));
+        let presets = format!("{base}/api/agent/tool-presets");
+        let presets: Value = app(http.get(&presets)).await.unwrap().json().await.unwrap();
+        assert_eq!(presets[2]["name"], "gcx");
+        assert_eq!(presets[2]["server"], "GRAFANA_SERVER");
+        assert!(presets[0]["installed"].is_boolean());
     });
 }
 

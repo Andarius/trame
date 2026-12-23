@@ -105,13 +105,13 @@ A bot with **Sandboxed** on runs without your files, your logins, or any program
 You need a sandboxed bot and a token made for it.
 
 1. Create a token for the bot in the service. The bot can do everything the token allows: make it read-only and limit it to the repositories or projects the bot needs. Do not reuse your own.
-2. Add the tool, and paste the token when asked. The terminal hides it.
+2. On the bot's page, open the **Tools** chip in the header and choose **Add tool**.
+3. Choose the program, check the hosts its token goes to, paste the token, and add it. The field hides the token, and Trame never shows it again.
+4. Check it: the chip lists the tool as `token set`, and the **Wiring** tab draws the tool, Trame and the hosts that get its token. The bot's next run has it: `@ada run gh api user and tell me the login`.
 
-   ```bash
-   tramecli bot tool ada gh
-   ```
+![The Tools chip lists a bot's tools; adding one takes a program, its hosts and a token](bot-tools.gif)
 
-3. Check it: `tramecli bot tools ada` lists the tool, its hosts and its variable. The bot's next run has it: `@ada run gh api user and tell me the login`.
+From the terminal, `tramecli bot tool ada gh` does the same and asks for the token with the echo off; `tramecli bot tools ada` lists the tools.
 
 `gh`, `sentry` and `gcx` need nothing more than their name, and `gcx` its Grafana host:
 
@@ -121,7 +121,17 @@ You need a sandboxed bot and a token made for it.
 | Sentry CLI | `tramecli bot tool ada sentry` | `SENTRY_AUTH_TOKEN` | `sentry.io`, `us.sentry.io`, `de.sentry.io` |
 | Grafana CLI | `tramecli bot tool ada gcx --host acme.grafana.net` | `GRAFANA_TOKEN`, with `GRAFANA_SERVER` set to the host | the host you give |
 
-Any other program works the same way when it reads its token from a variable and sends it in the `Authorization` header: `tramecli bot tool ada acme --program acme-cli --env ACME_TOKEN --host api.acme.example`. `tramecli bot --help` lists the options. `tramecli bot tool ada gh --remove` takes a tool away.
+Any other program works the same way when it reads its token from a variable and sends it in the `Authorization` header: choose **Custom program**, or run `tramecli bot tool ada acme --program acme-cli --env ACME_TOKEN --host api.acme.example`. `tramecli bot --help` lists the options. **Remove** on a tool, or `tramecli bot tool ada gh --remove`, takes it away.
+
+### Find a tool's hosts
+
+A tool can be added without a host. Its token then goes nowhere, and the tool shows `needs its hosts`.
+
+1. Add the tool with its program, its variable and its token, and leave the hosts empty.
+2. Ask the bot to use the program once. The sandbox blocks its requests and Trame keeps the host of each.
+3. Open the **Tools** chip. Under the tool, tick the hosts that must get the token, then choose the button under the list (**Give acme's token to 1 host**). Leave out the hosts that only take telemetry or downloads: they stay blocked.
+
+The list holds the hosts blocked since Trame started, for all of the bot's runs. `tramecli bot tools ada` prints it too. **Edit** on a tool changes its hosts later.
 
 ### How the token stays out
 
@@ -130,7 +140,7 @@ Trame keeps the token in its secrets file on this machine, readable by you only;
 ### Limitations
 
 - The token goes in the `Authorization` header only, plain or as `Basic`. A service that takes its key in another header or in the URL does not get it.
-- A host is an exact name: no `*`.
+- A host is an exact name: no `*`. A tool has at most 8, and a bot at most 8 tools.
 - A request to a tool's host carries at most 32 MiB, over HTTP/1.1; WebSockets do not pass.
 - The program is one file that runs with what `/usr` provides. A script whose interpreter lives in your home does not start.
 - A program that ignores the five variables refuses the certificate, and its request fails.

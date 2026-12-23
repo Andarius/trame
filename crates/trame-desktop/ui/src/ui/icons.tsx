@@ -126,3 +126,20 @@ export const KeyboardIcon = dock([rect(1.5, 4, 13, 8, 1.5), p("M4 7h1M7 7h1M10 7
 export const SyncIcon = dock([p("M3 6.5a5 5 0 0 1 9-1.5M13 9.5a5 5 0 0 1-9 1.5M12.5 2.5V5H10M3.5 13.5V11H6")]);
 export const EmbedIcon = dock([rect(2, 3, 12, 10, 1.5), p("M2 6h12M6.5 8.5L5 10l1.5 1.5M9.5 8.5L11 10l-1.5 1.5")]);
 export const InfoIcon = dock([circle(8, 8, 6), p("M8 7.25v4M8 5v.25")]);
+
+// a bot's sandbox tools: the GitHub mark (16px grid), Sentry and Grafana (24px)
+export const GITHUB = "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z";
+const mark = (node: Node, size: number, className: string) => (
+  <Icon iconNode={[node]} size={size} strokeWidth={2} className={`shrink-0 ${className}`} />
+);
+export function ToolIcon({ name, size = 14 }: { name: string; size?: number }) {
+  if (name === "gh") return mark(["path", { d: GITHUB, fill: "currentColor", stroke: "none", transform: "scale(1.5)" }], size, "text-ink-soft");
+  if (name === "sentry") {
+    return mark(p("M2 20h5a5 5 0 0 0-3-5l2-3.5a9 9 0 0 1 5 8.5h4A13 13 0 0 0 8 8l3-5h2l9 16-1 1h-3"), size, "text-[#ad97ff]");
+  }
+  if (name === "gcx") {
+    const d = "M20 7l-4-2-2-3-4 3-5 1v4l-3 3 3 4 2 3 5 2c5 0 9-4 9-9S17 5 13 6c-5 0-8 5-6 9 2 5 10 4 10-1 0-4-5-5-6-2-.5 2 1 3 2 2";
+    return mark(p(d), size, "text-[#ed9747]");
+  }
+  return <span className="flex text-ink-soft"><TerminalIcon size={size} /></span>;
+}

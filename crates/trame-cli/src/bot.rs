@@ -342,9 +342,16 @@ async fn tool(app: &App, bot: &str, name: &str, flags: &ToolFlags, json_out: boo
     } else {
         env
     };
-    println!(
-        "In {bot}'s sandbox, {held} holds a placeholder; Trame sends the real token to {hosts} only."
-    );
+    if hosts.is_empty() {
+        println!(
+            "In {bot}'s sandbox, {held} holds a placeholder. {name} has no host yet, so its token goes nowhere: \
+             let {bot} use it once, see what was blocked with `tramecli bot tools {bot}`, then add --host."
+        );
+    } else {
+        println!(
+            "In {bot}'s sandbox, {held} holds a placeholder; Trame sends the real token to {hosts} only."
+        );
+    }
     Ok(0)
 }
 
@@ -378,6 +385,19 @@ async fn tools(app: &App, bot: &str, json_out: bool) -> Result<i32> {
             joined(&t["hosts"]),
             t["program"].as_str().unwrap_or_default(),
         );
+    }
+    let blocked = app
+        .call(Method::GET, &format!("/api/agent/bots/{id}/blocked"), None)
+        .await
+        .map_err(|e| anyhow::anyhow!(reason(&e)))?;
+    let blocked: Vec<&str> = blocked
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b["host"].as_str())
+        .collect();
+    if !blocked.is_empty() {
+        println!("blocked in its runs: {}", blocked.join(", "));
     }
     Ok(0)
 }

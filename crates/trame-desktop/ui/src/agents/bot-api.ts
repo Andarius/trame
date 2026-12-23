@@ -7,6 +7,7 @@ import { resizeImage, saveTextFile } from "../reconciler/services";
 import { appConfirm } from "../term/controls";
 import { termToken } from "../term/term-api";
 import type { RunSummary } from "./agent-run-state";
+import type { BlockedHost, BotTool, ToolInput, ToolPreset } from "./bot-tools.ts";
 
 // A bot: a named agent setup that Slack, a hook or the app starts fresh runs from.
 export type Bot = {
@@ -180,6 +181,13 @@ export const slackWorkspaces = () => call<SlackWorkspace[]>("/api/agent/slack/co
 // creates the bot's Slack app in `team`, or finds the one Trame made for it before
 export const createBotSlackApp = (id: string, team: string) =>
   call<BotSlackMade>(`/api/agent/bots/${id}/slack/app`, { method: "POST", body: JSON.stringify({ team }) });
+export const botTools = (id: string) => call<BotTool[]>(`/api/agent/bots/${id}/tools`);
+export const saveBotTool = (id: string, name: string, b: ToolInput) =>
+  call<BotTool>(`/api/agent/bots/${id}/tools/${name}`, { method: "PUT", body: JSON.stringify(b) });
+export const deleteBotTool = (id: string, name: string) =>
+  call<{ ok: boolean }>(`/api/agent/bots/${id}/tools/${name}`, { method: "DELETE" });
+export const toolPresets = () => call<ToolPreset[]>("/api/agent/tool-presets");
+export const botBlocked = (id: string) => call<BlockedHost[]>(`/api/agent/bots/${id}/blocked`);
 export const BOT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
 export const BOT_IMAGE_MAX = 256 * 1024;
 // No canvas here: the host downscales and re-encodes, as the web does with one.
