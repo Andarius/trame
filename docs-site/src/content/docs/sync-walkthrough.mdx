@@ -1,5 +1,5 @@
 ---
-title: 'Hub API & sync'
+title: 'Sync'
 description: 'The hub API server (Rust) and the changeset sync protocol, with a guided walkthrough.'
 ---
 
@@ -78,6 +78,8 @@ Properties:
   checks authz, and applies the same `on conflict … where excluded.updated_at > …` rule the client
   uses, sourced from the shared package. An offline client with a genuinely newer `updated_at`
   still wins on value, but no client clock ever decides delivery order.
+- **One project per title** — a node that hasn't pulled a project yet can create it again. The server merges
+  live projects of the same title into the first it saw: references move, the other is deleted.
 - **Rejected mutations are UI state** — the app shows "couldn't sync (forbidden/stale)", it does
   not discard the edit silently.
 
@@ -114,7 +116,8 @@ create table change_log (
 ## Realtime (WSS)
 
 WSS rather than SSE: a general duplex foundation for later presence/typing/cursors, so the
-transport won't need swapping when those land. It carries **invalidation nudges only**.
+transport won't need swapping when those land. For sync it carries **invalidation nudges only**;
+[run streams](../hub-api/#run-streams) share the socket.
 
 ```text
 S→C  { type: "changed", minRevision }     // "pull to catch up"

@@ -1,0 +1,148 @@
+---
+title: Agents on other machines
+description: Watch, drive, start and move agents on your other machines, through your hub.
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import Flow from '../../components/Flow.astro';
+
+From one machine you can follow, answer and start the agents of another. Each machine decides what the others may do.
+
+<Flow
+	caption="Machines never connect to each other. The hub links only those of the same user."
+	nodes={[
+		{ icon: 'laptop', label: 'This machine', sub: 'you watch, prompt and approve' },
+		{ icon: 'trame', label: 'Your hub', sub: 'passes it on', href: '../hub-api/' },
+		{ icon: 'server', label: 'The other machine', sub: 'checks its own setting' },
+		{ icon: ['claude', 'codex', 'antigravity', 'vibe', 'pi'], label: 'Its agents', sub: 'work in its folders' },
+	]}
+/>
+
+## Allow it
+
+<Steps>
+
+1. Connect both machines to the same hub in **Settings › Sync hub**.
+2. On the other machine, open **Settings › Agents** and set **Your other machines** to **Watch** or **Control**.
+3. To start agents outside your projects' repos, add their parent folder to **Folders they may start agents in**.
+
+</Steps>
+
+| From here you can | Nothing (default) | Watch | Control |
+|---|---|---|---|
+| see its agents in the sidebar | ✓ | ✓ | ✓ |
+| read a conversation and its waiting approvals | – | ✓ | ✓ |
+| prompt, approve, stop and resume | – | – | ✓ |
+| start an agent there, or move one there | – | – | ✓ |
+
+An agent in a shell is listed too, but only agent view runs open from here.
+
+## Drive a run
+
+Open it from the sidebar, under **ON** and the machine's name.
+
+<Flow
+	caption="One window drives a run at a time. The others watch it live."
+	nodes={[
+		{ icon: 'monitor', label: 'You open a run' },
+		[
+			{ tone: 'ok', label: 'Nobody drives it', sub: 'you do' },
+			{ tone: 'off', label: 'Another window does', sub: 'you watch, or choose Take over' },
+		],
+	]}
+/>
+
+- You see the last 100 items of a long conversation.
+- A mode that approves everything can only be chosen on the machine that runs the agent.
+
+## Start an agent
+
+In **New terminal**, pick the machine under **On**, then one of its folders.
+
+<Flow
+	caption="The other machine checks every start, and says why it refuses."
+	nodes={[
+		{ icon: 'server', label: 'Is it on?', exit: { tone: 'bad', text: 'machine offline' } },
+		{ icon: 'eye', label: 'Control allowed?', exit: { tone: 'bad', text: 'its setting says no' } },
+		{ icon: 'folder', label: 'Folder allowed?', exit: { tone: 'bad', text: 'not a folder it offers' } },
+		{ icon: 'shield-check', label: 'Asks before acting?', exit: { tone: 'bad', text: 'the mode approves all' } },
+		{ icon: 'users', label: 'Under 30 agents?', exit: { tone: 'bad', text: 'stop some first' } },
+		{ icon: 'play', label: 'It starts', exit: { tone: 'ok', text: 'and opens here' } },
+	]}
+/>
+
+- **Folder:** a checkout or worktree of a project's repo, or anything inside an allowed folder. Never the home itself, a
+  hidden folder in it, or a folder outside it.
+- **Sandbox the agents they start:** they can read the folder but not change it. Linux, Claude Code and Codex only.
+
+An agent or a script does the same with `tramecli`. Each agent it starts gets a worktree of its own:
+
+```bash
+# what each machine allows
+tramecli agent machines
+tramecli agent start --on <machine> --in <repo> --count 3 "Fix one failing test each"
+# its answer, once it is done
+tramecli agent read <run> --on <machine> --wait
+```
+
+## Continue a run on another machine
+
+In a run's **⋯** menu, choose **Continue on another machine**. It moves a Claude Code or Codex conversation with the work
+in its folder.
+
+<Flow
+	caption="A move that fails at any step leaves the agent running here."
+	nodes={[
+		{ icon: 'clock', label: 'Waiting', sub: 'until this turn ends' },
+		{ icon: 'package', label: 'Sending', sub: 'the agent stops here', exit: { status: 'failed', tone: 'bad', text: 'it goes on here' } },
+		{ icon: 'server', label: 'Starting', sub: 'the other machine takes over', exit: { status: 'unsure', text: 'no answer for 3 minutes: choose Ask again' } },
+		{ icon: 'play', label: 'Moved', sub: 'it goes on there', exit: { status: 'moved', tone: 'ok', text: 'the run here stays stopped' } },
+	]}
+/>
+
+The other machine needs **Control**, a checkout of the same repo, and the agent installed and signed in.
+
+| In the folder | Travels |
+|---|---|
+| commits the other machine doesn't have | ✓ |
+| uncommitted changes and new files | ✓ |
+| ignored files, such as `.env` and installed packages | – |
+| Git LFS files never pushed, changes in a submodule, repos nested in the folder | – |
+
+- **It lands** in a new worktree beside the checkout, on a branch of the same name.
+- **Your folder here** stays as it is, and nothing is pushed.
+- **Resume here too** starts a second agent: the two conversations then part ways.
+
+## A machine without a window
+
+`hub/deploy-node.sh` installs Trame as a service on a Linux x86_64 server, so agents can run there while your laptop
+sleeps:
+
+```bash
+hub/deploy-node.sh <ssh-host> --allow-control --root '~/Projects'
+```
+
+- Install the agents there and sign them in.
+- Claude Code's sign-in expires. Run `claude setup-token` there, then set the result as `CLAUDE_CODE_OAUTH_TOKEN` with
+  `systemctl --user edit trame-node`.
+
+## When it doesn't work
+
+| The message | Cause | Fix |
+|---|---|---|
+| `machine offline` | Trame isn't running there, has lost the hub, or uses another user's token | open Trame there and check **Settings › Sync hub** |
+| `remote control is off on that machine` | its setting is **Nothing** | set **Your other machines** to **Watch** or **Control** there |
+| `that machine only lets others watch its agents` | its setting is **Watch** | set it to **Control** there |
+| `agents can't be started in that folder from another machine` | the folder is no checkout of a project's repo | add its parent to **Folders they may start agents in** there |
+| `bypassing permissions is chosen on that machine only` | the mode approves everything | pick a mode that asks |
+| `30 agents started from other machines already run on that machine` | the limit is reached | stop some of them |
+| `no answer from that machine: try again, it won't start a second agent` | it took more than 20 s | try again |
+| `no checkout of … there` | the repo isn't on that machine | clone it there, in a folder it allows |
+| `agents run in the sandbox there, which can't go on with a conversation` | the machine sandboxes the agents others start | turn **Sandbox the agents they start** off there |
+| `the work that machine doesn't have yet is … MB, over the 50 MB a move carries` | too many commits are only here | push the branch here and fetch it there |
+| `that machine's Trame doesn't know this request: update it` | its Trame is older | update it |
+
+## Limitations
+
+- A move carries 50 MB of git work and 120 MB in all.
+- A bot's run can't move, nor can one whose folder is in the middle of a merge or a rebase.
