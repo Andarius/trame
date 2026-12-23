@@ -434,7 +434,7 @@ fn one_connector_drives_two_machines() {
         assert!(reply["text"].as_str().unwrap().contains("alpha, beta"));
         slack.mention("Ev0", "alpha: help").await;
         let reply = slack.posted.recv().await.unwrap();
-        assert!(reply["text"].as_str().unwrap().contains("[effort=level]"));
+        assert!(reply["text"].as_str().unwrap().contains("effort=level]"));
         assert_eq!(started(&root), 0, "help starts nothing");
 
         // alpha runs on m1 once, though its first ack was lost and the start came back

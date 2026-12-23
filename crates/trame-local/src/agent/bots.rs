@@ -453,14 +453,37 @@ pub(crate) struct Asked {
 }
 
 impl Asked {
-    /// Take the inside of a `[key=value]` tag, unless it is unknown, invalid or already given.
+    /// Take the inside of a `[key=value …]` tag, unless a pair is unknown, invalid or already given.
     fn take(&mut self, tag: &str) -> bool {
-        let Some((key, value)) = tag.split_once('=') else {
+        let mut parts = tag.split('=');
+        let (Some(mut key), mut asked) = (parts.next(), self.clone()) else {
             return false;
         };
-        let value = value.trim();
+        let mut pairs = 0;
+        while let Some(part) = parts.next() {
+            // between two `=` stand a value, then the next key
+            let (value, next) = if parts.clone().next().is_some() {
+                let Some(split) = part.trim().rsplit_once(char::is_whitespace) else {
+                    return false;
+                };
+                split
+            } else {
+                (part, "")
+            };
+            if !asked.set(key.trim(), value.trim()) {
+                return false;
+            }
+            (key, pairs) = (next, pairs + 1);
+        }
+        if pairs > 0 {
+            *self = asked;
+        }
+        pairs > 0
+    }
+
+    fn set(&mut self, key: &str, value: &str) -> bool {
         let choice = || Some(value.to_owned()).filter(|v| valid_choice(v));
-        match key.trim().to_ascii_lowercase().as_str() {
+        match key.to_ascii_lowercase().as_str() {
             "agent" | "provider" if self.agent.is_none() => {
                 self.agent = provider(&value.to_ascii_lowercase());
                 self.agent.is_some()
@@ -493,8 +516,8 @@ pub(crate) fn usage() -> String {
     format!(
         "Mention me with a task.\n\
          In my thread, a reply without a mention reaches me when it answers me (bots with their own app).\n\
-         `[agent=name]` picks the agent: {}.\n\
-         `[model=name]` and `[effort=level]` set what it runs with.\n\
+         `[agent=name model=name effort=level]` picks the agent ({}), its model and its effort; \
+         any of the three, anywhere in the message.\n\
          `with codex: your task` works too.",
         agents.join(", ")
     )
@@ -506,7 +529,7 @@ pub(crate) fn provider(name: &str) -> Option<Provider> {
 
 /// The Slack bot name a mention is for and its task: `name: task` or `name with codex: task` names
 /// one, else the only one offered. A prefix that is no offered bot's name stays part of the task.
-/// `[agent=…]`, `[model=…]` and `[effort=…]` tags count wherever they stand.
+/// An `[agent=… model=… effort=…]` tag counts wherever it stands.
 pub(crate) fn route(offered: &[String], text: &str) -> Result<Routed, String> {
     let (text, mut asked) = tagged(text);
     let (name, agent, task) = addressed(&text);
@@ -549,8 +572,8 @@ pub(crate) fn own_task(name: &str, text: &str) -> (String, Asked) {
     (text.trim().to_owned(), asked)
 }
 
-/// `text` without its `[agent=…]` (or `[provider=…]`), `[model=…]` and `[effort=…]` tags, and what
-/// they ask; a tag that asks nothing known stays in the text.
+/// `text` without its `[agent=… model=… effort=…]` tags (any of the three, `provider` for `agent`),
+/// and what they ask; a tag with anything else in it stays in the text.
 pub(crate) fn tagged(text: &str) -> (String, Asked) {
     let mut asked = Asked::default();
     let mut text = text.to_owned();
@@ -1064,6 +1087,27 @@ mod tests {
             assert_eq!((task.as_str(), asked.agent), want, "{text}");
         }
         for (text, task, agent, model, effort) in [
+            (
+                "[agent=codex model=gpt-6.2 effort=high] fix",
+                "fix",
+                codex,
+                Some("gpt-6.2"),
+                Some("high"),
+            ),
+            (
+                "fix [Model = opus[1m]  EFFORT=low]",
+                "fix",
+                None,
+                Some("opus[1m]"),
+                Some("low"),
+            ),
+            (
+                "[agent=codex mode=plan] [model=a=b] [effort=low high] fix",
+                "[agent=codex mode=plan] [model=a=b] [effort=low high] fix",
+                None,
+                None,
+                None,
+            ),
             ("[model=gpt-6.2] fix", "fix", None, Some("gpt-6.2"), None),
             ("fix [ Effort = high ]", "fix", None, None, Some("high")),
             (
