@@ -1,0 +1,544 @@
+//! A sandboxed bot's tools (`gh`, `sentry`, `gcx`): the sandbox holds a placeholder, and the
+//! proxy puts the real token in on requests to the tool's hosts only.
+
+use anyhow::Result;
+use serde_json::{Map, Value, json};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
+};
+
+use super::bots::{self, Refused};
+use crate::db::Db;
+
+/// One tool of a bot; its token never enters the sandbox.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Tool {
+    pub name: String,
+    /// Exact names the token is sent to, port 443.
+    pub hosts: Vec<String>,
+    /// Variables set to the placeholder in the sandbox.
+    pub env: Vec<String>,
+    /// Plain variables set in the sandbox.
+    pub set: Vec<(String, String)>,
+    /// A program of this machine the sandbox may run.
+    pub program: Option<PathBuf>,
+    pub secret: String,
+}
+
+impl Tool {
+    /// What the sandbox holds in place of the token.
+    pub(crate) fn placeholder(&self) -> String {
+        // no tool's placeholder is part of another's: names hold no `_`
+        format!("trame_secret_{}_", self.name)
+    }
+}
+
+impl std::fmt::Debug for Tool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tool")
+            .field("name", &self.name)
+            .field("hosts", &self.hosts)
+            .finish_non_exhaustive()
+    }
+}
+
+static TOOLS: LazyLock<Mutex<HashMap<String, Vec<Tool>>>> = LazyLock::new(Mutex::default);
+
+/// The tools of bot `bot` that have their token, as last loaded or saved.
+pub(crate) fn of_bot(bot: &str) -> Vec<Tool> {
+    let mut tools = TOOLS.lock().unwrap().get(bot).cloned().unwrap_or_default();
+    tools.retain(|t| !t.secret.is_empty());
+    tools
+}
+
+/// Replace what is known of bot `bot`'s tools.
+pub(crate) fn remember(bot: &str, tools: Vec<Tool>) {
+    TOOLS.lock().unwrap().insert(bot.to_owned(), tools);
+}
+
+const MAX_TOOLS: usize = 8;
+const MAX_HOSTS: usize = 8;
+const MAX_ENV: usize = 8;
+const MAX_VARS: usize = 16;
+const MAX_VALUE: usize = 512;
+const MAX_SECRET: usize = 4096;
+/// Variables the sandbox relies on; `LD_`, `TRAME_` and `PYTHON` prefixes are refused too.
+const RESERVED: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "TERM",
+    "TMPDIR",
+    "NODE_OPTIONS",
+    "NODE_USE_ENV_PROXY",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "GIT_SSL_CAINFO",
+    "BASH_ENV",
+    "ENV",
+];
+const PROXY_VARS: &[&str] = &["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"];
+/// one write at a time, so the cache follows the table
+static WRITING: Mutex<()> = Mutex::new(());
+
+/// What a known tool gets for the fields a new one leaves out.
+struct Preset {
+    hosts: &'static [&'static str],
+    env: &'static [&'static str],
+    /// variable set to `https://<first host>`
+    server: Option<&'static str>,
+    program: Option<&'static str>,
+}
+
+fn preset(name: &str) -> Option<Preset> {
+    let (hosts, env, server, program): (&[&str], &[&str], _, _) = match name {
+        "gh" => (&["api.github.com", "github.com"], &["GH_TOKEN"], None, None),
+        "sentry" => (
+            &["sentry.io", "us.sentry.io", "de.sentry.io"],
+            &["SENTRY_AUTH_TOKEN"],
+            None,
+            Some("sentry"),
+        ),
+        "gcx" => (&[], &["GRAFANA_TOKEN"], Some("GRAFANA_SERVER"), Some("gcx")),
+        _ => return None,
+    };
+    Some(Preset {
+        hosts,
+        env,
+        server,
+        program,
+    })
+}
+
+/// `[a-z0-9-]`, not starting or ending with a dash: a tool's name, or a host's label.
+fn valid_label(label: &str, max: usize) -> bool {
+    (1..=max).contains(&label.len())
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// A DNS name of two labels or more; never an address.
+fn valid_host(name: &str) -> bool {
+    let labels: Vec<&str> = name.split('.').collect();
+    name.len() <= 253
+        && labels.len() >= 2
+        && labels.iter().all(|l| valid_label(l, 63))
+        && labels
+            .last()
+            .is_some_and(|l| !l.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn check_variable(name: &str) -> Result<(), String> {
+    let reserved = RESERVED.contains(&name)
+        || PROXY_VARS.iter().any(|p| p.eq_ignore_ascii_case(name))
+        || ["LD_", "TRAME_", "PYTHON"]
+            .iter()
+            .any(|p| name.starts_with(p));
+    if reserved {
+        return Err(format!("{name} is reserved by the sandbox"));
+    }
+    let mut bytes = name.bytes();
+    let first = |c: u8| c.is_ascii_uppercase() || c == b'_';
+    if name.len() > 64
+        || !bytes.next().is_some_and(first)
+        || !bytes.all(|c| first(c) || c.is_ascii_digit())
+    {
+        return Err("a variable is A-Z, 0-9 and _, up to 64 characters".into());
+    }
+    Ok(())
+}
+
+/// A list of strings, without repeats.
+fn strings(value: &Value, what: &str) -> Result<Vec<String>, String> {
+    let refusal = || format!("{what} is a list of text");
+    let mut list: Vec<String> = Vec::new();
+    for item in value.as_array().ok_or_else(refusal)? {
+        let item = item.as_str().ok_or_else(refusal)?.to_owned();
+        if !list.contains(&item) {
+            list.push(item);
+        }
+    }
+    Ok(list)
+}
+
+fn variables(value: &Value) -> Result<Vec<(String, String)>, String> {
+    let object = value
+        .as_object()
+        .ok_or("vars is an object of names and values")?;
+    object
+        .iter()
+        .map(|(k, v)| {
+            v.as_str()
+                .filter(|v| v.chars().count() <= MAX_VALUE && !v.chars().any(char::is_control))
+                .map(|v| (k.clone(), v.to_owned()))
+                .ok_or_else(|| {
+                    "a value is text up to 512 characters, without control characters".to_owned()
+                })
+        })
+        .collect()
+}
+
+/// The absolute path of `asked`, a path or a name `lookup` finds.
+fn resolve(asked: &str, lookup: impl Fn(&str) -> Option<PathBuf>) -> Result<PathBuf, String> {
+    if asked.contains('/') && !Path::new(asked).is_absolute() {
+        return Err("a program is an absolute path or a bare name".into());
+    }
+    let found = lookup(asked)
+        .filter(|p| p.is_absolute() && p.is_file())
+        .ok_or("no such program on this machine")?;
+    let named = found.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        n.len() <= 64
+            && n.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    });
+    if !named || found.to_str().is_none() {
+        return Err("a program's file name is letters, digits, . _ and -, up to 64".into());
+    }
+    Ok(found)
+}
+
+/// Tool `name` as `body` asks, over `current` or else its preset.
+fn build(
+    name: &str,
+    body: &Value,
+    current: Option<&Tool>,
+    lookup: impl Fn(&str) -> Option<PathBuf>,
+) -> Result<Tool, String> {
+    if !valid_label(name, 32) {
+        return Err("a tool name is a-z, 0-9 and inner dashes, up to 32 characters".into());
+    }
+    let field = |k: &str| body.get(k).filter(|v| !v.is_null());
+    let preset = current.is_none().then(|| preset(name)).flatten();
+    let owned = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+    let hosts = match field("hosts") {
+        Some(v) => {
+            let mut hosts: Vec<String> = strings(v, "hosts")?
+                .iter()
+                .map(|h| h.trim().to_ascii_lowercase())
+                .collect();
+            hosts.dedup();
+            hosts
+        }
+        None => current.map_or_else(
+            || preset.as_ref().map_or_else(Vec::new, |p| owned(p.hosts)),
+            |t| t.hosts.clone(),
+        ),
+    };
+    if !(1..=MAX_HOSTS).contains(&hosts.len()) {
+        return Err("give 1 to 8 hosts".into());
+    }
+    if hosts.iter().any(|h| h.contains('*')) {
+        return Err("a tool's host is an exact name, without *".into());
+    }
+    if let Some(bad) = hosts.iter().find(|h| !valid_host(h)) {
+        return Err(format!("{bad:?} is not a host name"));
+    }
+
+    let env = match field("env") {
+        Some(v) => strings(v, "env")?,
+        None => current.map_or_else(
+            || preset.as_ref().map_or_else(Vec::new, |p| owned(p.env)),
+            |t| t.env.clone(),
+        ),
+    };
+    if env.len() > MAX_ENV {
+        return Err("at most 8 token variables".into());
+    }
+    let mut set = match field("vars") {
+        Some(v) => variables(v)?,
+        None => current.map_or_else(Vec::new, |t| t.set.clone()),
+    };
+    if let Some(var) = preset.as_ref().and_then(|p| p.server)
+        && !set.iter().any(|(k, _)| k == var)
+        && let Some(host) = hosts.first()
+    {
+        set.push((var.to_owned(), format!("https://{host}")));
+    }
+    if set.len() > MAX_VARS {
+        return Err("at most 16 plain variables".into());
+    }
+    for var in env.iter().chain(set.iter().map(|(k, _)| k)) {
+        check_variable(var)?;
+    }
+    if set.iter().any(|(k, _)| env.contains(k)) {
+        return Err("a variable holds the token or a plain value, not both".into());
+    }
+
+    let program = match field("program") {
+        Some(v) => Some(resolve(v.as_str().ok_or("a program is text")?, &lookup)?),
+        None => match current {
+            Some(t) => t.program.clone(),
+            None => preset
+                .and_then(|p| p.program)
+                .map(|p| {
+                    resolve(p, &lookup).map_err(|_| format!("{p} is not installed on this machine"))
+                })
+                .transpose()?,
+        },
+    };
+
+    let secret = match field("secret") {
+        Some(v) => v
+            .as_str()
+            .filter(|s| {
+                (1..=MAX_SECRET).contains(&s.chars().count())
+                    && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+            })
+            .ok_or("a token is 1 to 4096 characters, without spaces")?
+            .to_owned(),
+        None => current
+            .map(|t| t.secret.clone())
+            .filter(|s| !s.is_empty())
+            .ok_or("this tool needs its token")?,
+    };
+    Ok(Tool {
+        name: name.to_owned(),
+        hosts,
+        env,
+        set,
+        program,
+        secret,
+    })
+}
+
+/// What the app and the CLI see of a tool: never its token.
+fn view(tool: &Tool) -> Value {
+    json!({
+        "name": tool.name,
+        "hosts": tool.hosts,
+        "env": tool.env,
+        "vars": vars_object(tool),
+        "program": tool.program,
+        "placeholder": tool.placeholder(),
+        "token": !tool.secret.is_empty(),
+    })
+}
+
+fn vars_object(tool: &Tool) -> Value {
+    Value::Object(
+        tool.set
+            .iter()
+            .map(|(k, v)| (k.clone(), json!(v)))
+            .collect::<Map<_, _>>(),
+    )
+}
+
+/// A stored tool, with its token from `tokens` (its bot's, by tool).
+fn from_row(r: &Value, tokens: &Value) -> Option<Tool> {
+    let name = r["name"].as_str()?;
+    Some(Tool {
+        name: name.to_owned(),
+        hosts: strings(&r["hosts"], "hosts").ok()?,
+        env: strings(&r["env"], "env").ok()?,
+        set: variables(&r["vars"]).ok()?,
+        program: r["program"].as_str().map(PathBuf::from),
+        secret: tokens[name].as_str().unwrap_or_default().to_owned(),
+    })
+}
+
+const ROWS: &str = "select t.bot_id::text as bot_id, b.name as bot, t.name, t.hosts, t.env, t.vars,
+            t.program
+       from agent_bot_tools t join agent_bots b on b.id = t.bot_id";
+
+fn stored(db: &mut Db, bot: &str) -> Result<Vec<Tool>> {
+    let root = db.root_path()?.to_path_buf();
+    let rows = db.query(
+        &format!("{ROWS} where t.bot_id = $1::uuid order by t.name"),
+        &[json!(bot)],
+    )?;
+    let name = rows.first().and_then(|r| r["bot"].as_str());
+    let tokens = name.map_or(Value::Null, |n| crate::secrets::bot_tool_tokens(&root, n));
+    Ok(rows.iter().filter_map(|r| from_row(r, &tokens)).collect())
+}
+
+/// The id and name of bot `id` as the database writes them, when there is such a bot.
+fn known(db: &mut Db, id: &str) -> Result<Option<(String, String)>> {
+    if !bots::valid_id(id) {
+        return Ok(None);
+    }
+    let rows = db.query(
+        "select id::text as id, name from agent_bots where id = $1::uuid",
+        &[json!(id)],
+    )?;
+    let text = |key: &str| {
+        rows.first()
+            .and_then(|r| r[key].as_str().map(str::to_owned))
+    };
+    Ok(text("id").zip(text("name")))
+}
+
+/// Read every bot's tools into the cache.
+pub(crate) fn load(db: &mut Db) -> Result<()> {
+    let root = db.root_path()?.to_path_buf();
+    let secrets = crate::secrets::read(&crate::secrets::file(&root));
+    let rows = db.query(&format!("{ROWS} order by t.bot_id, t.name"), &[])?;
+    let mut all: HashMap<&str, Vec<Tool>> = HashMap::new();
+    for row in &rows {
+        let tokens = &secrets["bots"][row["bot"].as_str().unwrap_or_default()]["tools"];
+        if let (Some(bot), Some(tool)) = (row["bot_id"].as_str(), from_row(row, tokens)) {
+            all.entry(bot).or_default().push(tool);
+        }
+    }
+    for (bot, tools) in all {
+        remember(bot, tools);
+    }
+    Ok(())
+}
+
+/// The views of bot `bot_id`'s tools.
+pub(crate) fn list(db: &mut Db, bot_id: &str) -> Result<Vec<Value>, Refused> {
+    let (bot, _) = known(db, bot_id)?.ok_or(Refused::Missing)?;
+    Ok(stored(db, &bot)?.iter().map(view).collect())
+}
+
+/// Create or update tool `name` of bot `bot_id` from `{hosts?, env?, vars?, program?, secret?}`.
+pub(crate) fn save(db: &mut Db, bot_id: &str, name: &str, body: &Value) -> Result<Value, Refused> {
+    let _writing = WRITING.lock().unwrap();
+    let (bot, bot_name) = known(db, bot_id)?.ok_or(Refused::Missing)?;
+    let root = db.root_path()?.to_path_buf();
+    let tools = stored(db, &bot)?;
+    let current = tools.iter().find(|t| t.name == name);
+    if current.is_none() && tools.len() >= MAX_TOOLS {
+        return Err(Refused::Invalid("a bot has at most 8 tools".into()));
+    }
+    let tool = build(name, body, current, super::sandbox::which).map_err(Refused::Invalid)?;
+    db.query(
+        "insert into agent_bot_tools (bot_id, name, hosts, env, vars, program)
+         values ($1::uuid, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6)
+         on conflict (bot_id, name) do update set hosts = excluded.hosts, env = excluded.env,
+           vars = excluded.vars, program = excluded.program",
+        &[
+            json!(bot),
+            json!(tool.name),
+            json!(json!(tool.hosts).to_string()),
+            json!(json!(tool.env).to_string()),
+            json!(vars_object(&tool).to_string()),
+            json!(tool.program),
+        ],
+    )?;
+    crate::secrets::set_bot_tool_token(&root, &bot_name, &tool.name, Some(&tool.secret))?;
+    remember(&bot, stored(db, &bot)?);
+    Ok(view(&tool))
+}
+
+/// Remove tool `name` of bot `bot_id`; false when it has none of that name.
+pub(crate) fn remove(db: &mut Db, bot_id: &str, name: &str) -> Result<bool, Refused> {
+    let _writing = WRITING.lock().unwrap();
+    let (bot, bot_name) = known(db, bot_id)?.ok_or(Refused::Missing)?;
+    let root = db.root_path()?.to_path_buf();
+    let rows = db.query(
+        "delete from agent_bot_tools where bot_id = $1::uuid and name = $2 returning name",
+        &[json!(bot), json!(name)],
+    )?;
+    crate::secrets::set_bot_tool_token(&root, &bot_name, name, None)?;
+    remember(&bot, stored(db, &bot)?);
+    Ok(!rows.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn installed() -> (PathBuf, PathBuf) {
+        let dir = crate::workspace()
+            .join(".scratch")
+            .join(format!("tools-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("gcx");
+        std::fs::write(&program, "").unwrap();
+        (dir, program)
+    }
+
+    #[test]
+    fn a_tool_is_checked_before_it_is_kept() {
+        let (dir, program) = installed();
+        let lookup = |name: &str| Some(PathBuf::from(name)).filter(|p| p.is_file());
+        let ok = |name: &str, patch: Value| {
+            let mut body = json!({"hosts":["a.example.com"],"env":["TOKEN"],"secret":"s3cret"});
+            body.as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            build(name, &body, None, lookup).is_ok()
+        };
+        let cases = [
+            ("my-tool", json!({}), true),
+            ("t", json!({"hosts":[" API.Example.COM "],"env":[]}), true),
+            ("t", json!({"vars":{"REGION":"eu"},"program":program}), true),
+            ("-t", json!({}), false),
+            ("T", json!({}), false),
+            ("t", json!({"hosts":[]}), false),
+            ("t", json!({"hosts":["localhost"]}), false),
+            ("t", json!({"hosts":["*.example.com"]}), false),
+            ("t", json!({"hosts":["10.0.0.1"]}), false),
+            ("t", json!({"hosts":["a.com:443"]}), false),
+            ("t", json!({"hosts":["https://a.com"]}), false),
+            ("t", json!({"hosts":["a-.com"]}), false),
+            ("t", json!({"env":["lower"]}), false),
+            ("t", json!({"env":["PATH"]}), false),
+            ("t", json!({"env":["LD_PRELOAD"]}), false),
+            ("t", json!({"vars":{"https_proxy":"x"}}), false),
+            ("t", json!({"vars":{"A":"line\nbreak"}}), false),
+            ("t", json!({"vars":{"TOKEN":"x"}}), false),
+            ("t", json!({"program":"bin/gcx"}), false),
+            ("t", json!({"program":dir}), false),
+            ("t", json!({"secret":"two words"}), false),
+            ("t", json!({"secret":null}), false),
+        ];
+        for (name, patch, want) in cases {
+            assert_eq!(ok(name, patch.clone()), want, "{name} {patch}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_preset_fills_what_a_new_tool_leaves_out() {
+        let (dir, program) = installed();
+        let found = |name: &str| (name == "gcx").then(|| program.clone());
+        let missing = |_: &str| None;
+        let secret = json!({"secret":"s3cret"});
+
+        let gh = build("gh", &secret, None, missing).unwrap();
+        assert_eq!(gh.hosts, ["api.github.com", "github.com"]);
+        assert_eq!((gh.env, gh.program), (vec!["GH_TOKEN".to_owned()], None));
+
+        assert!(build("gcx", &secret, None, found).is_err(), "no host");
+        let body = json!({"hosts":["acme.grafana.net"],"secret":"s3cret"});
+        let gcx = build("gcx", &body, None, found).unwrap();
+        assert_eq!(
+            gcx.set,
+            [(
+                "GRAFANA_SERVER".to_owned(),
+                "https://acme.grafana.net".to_owned()
+            )]
+        );
+        assert_eq!(gcx.program.as_deref(), Some(program.as_path()));
+        assert_eq!(
+            build("gcx", &body, None, missing).unwrap_err(),
+            "gcx is not installed on this machine"
+        );
+        // an update keeps the stored token and fields
+        assert_eq!(build("gcx", &json!({}), Some(&gcx), missing), Ok(gcx));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_token_is_never_shown() {
+        let body = json!({"secret":"s3cret-value"});
+        let tool = build("gh", &body, None, |_| None).unwrap();
+        for shown in [view(&tool).to_string(), format!("{tool:?}")] {
+            assert!(!shown.contains("s3cret"), "{shown}");
+        }
+    }
+}

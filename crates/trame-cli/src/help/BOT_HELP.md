@@ -8,6 +8,11 @@ tramecli bot — the bots of the running Trame app
   tramecli bot slack <bot> [--team <T…> | --app <A…>] [--allow <U…,U…> | --anyone]
                                       give the bot its own Slack app, from the terminal
   tramecli bot slack <bot> --update    give its Slack app today's scopes and events
+  tramecli bot tool <bot> <name> [--host <h>]... [--env <VAR>]... [--set <K=V>]... [--program <path>]
+                                      give the bot's sandbox a tool and its token
+  tramecli bot tool <bot> <name> --remove
+                                      take it away
+  tramecli bot tools <bot> [--json]    its tools: hosts, variables, program
 
 `slack` walks the whole setup:
 
@@ -37,3 +42,15 @@ and one without the message events misses a thread reply that does not mention
 it. It adds what is missing to the app's manifest with the workspace's
 configuration token, keeps the rest, and opens the OAuth page to reinstall the
 app when its scopes grew. The bot's tokens stay the same.
+
+`tool` asks for the token with the terminal's echo off (Enter keeps the one
+stored). The sandbox holds a placeholder in the `--env` variables; Trame sends
+the real token to the `--host` names only, each an exact name (no `*`). `--set`
+adds a plain variable, and `--program` lets the sandbox run a program of this
+machine.
+
+`gh`, `sentry` and `gcx` have presets for the options left out:
+
+  tramecli bot tool ada gh
+  tramecli bot tool ada sentry
+  tramecli bot tool ada gcx --host acme.grafana.net

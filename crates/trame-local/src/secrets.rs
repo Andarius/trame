@@ -240,6 +240,44 @@ pub fn remove_bot(root: &Path, name: &str, bot_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// The tokens of bot `bot_name`'s tools, by tool.
+pub fn bot_tool_tokens(root: &Path, bot_name: &str) -> Value {
+    read(&file(root))["bots"][bot_name]["tools"].take()
+}
+
+/// Keep `token` for tool `tool` of bot `bot_name`, or forget it when None.
+pub fn set_bot_tool_token(
+    root: &Path,
+    bot_name: &str,
+    tool: &str,
+    token: Option<&str>,
+) -> Result<()> {
+    let path = file(root);
+    if token.is_none() && !path.exists() {
+        return Ok(());
+    }
+    update(&path, |s| {
+        for key in ["bots", bot_name, "tools"] {
+            let at = match key {
+                "bots" => &mut *s,
+                "tools" => &mut s["bots"][bot_name],
+                _ => &mut s["bots"],
+            };
+            if !at[key].is_object() {
+                at[key] = json!({});
+            }
+        }
+        let tools = &mut s["bots"][bot_name]["tools"];
+        match (token, tools.as_object_mut()) {
+            (Some(token), _) => tools[tool] = json!(token),
+            (None, Some(tools)) => drop(tools.remove(tool)),
+            (None, None) => {}
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
 pub fn bot_webhook_secret(root: &Path, bot_name: &str, webhook_name: &str) -> Option<String> {
     non_empty(&read(&file(root))["bots"][bot_name]["webhooks"][webhook_name])
 }

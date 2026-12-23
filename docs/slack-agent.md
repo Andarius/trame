@@ -81,6 +81,53 @@ An app created before Trame's bot apps had the history scopes or the message eve
 
 You should see `ada's app A0123ABCD gained scopes: reinstall it, its tokens stay the same`, or `already has today's scopes and events` when nothing was missing.
 
+## Give a sandboxed bot a tool
+
+A bot with **Sandboxed** on runs without your files, your logins, or any program outside `/usr`, and reaches its agent's hosts only. A tool adds one program and one service to that sandbox without the service's token: the sandbox holds a placeholder, and Trame puts the real token in as each request leaves, for that tool's hosts only. The bot can use the service; it cannot read the token, so it cannot repeat it in Slack.
+
+You need a sandboxed bot and a token made for it.
+
+1. Create a token for the bot in the service. The bot can do everything the token allows: make it read-only and limit it to the repositories or projects the bot needs. Do not reuse your own.
+2. Add the tool, and paste the token when asked. The terminal hides it.
+
+   ```bash
+   tramecli bot tool ada gh
+   ```
+
+3. Check it: `tramecli bot tools ada` lists the tool, its hosts and its variable. The bot's next run has it: `@ada run gh api user and tell me the login`.
+
+`gh`, `sentry` and `gcx` need nothing more than their name, and `gcx` its Grafana host:
+
+| Tool | Command | Variable in the sandbox | Hosts that get the token |
+| --- | --- | --- | --- |
+| GitHub CLI | `tramecli bot tool ada gh` | `GH_TOKEN` | `api.github.com`, `github.com` |
+| Sentry CLI | `tramecli bot tool ada sentry` | `SENTRY_AUTH_TOKEN` | `sentry.io`, `us.sentry.io`, `de.sentry.io` |
+| Grafana CLI | `tramecli bot tool ada gcx --host acme.grafana.net` | `GRAFANA_TOKEN`, with `GRAFANA_SERVER` set to the host | the host you give |
+
+Any other program works the same way when it reads its token from a variable and sends it in the `Authorization` header: `tramecli bot tool ada acme --program acme-cli --env ACME_TOKEN --host api.acme.example`. `tramecli bot --help` lists the options. `tramecli bot tool ada gh --remove` takes a tool away.
+
+### How the token stays out
+
+Trame keeps the token in its secrets file on this machine, readable by you only; it is never synced. In the sandbox, the variable holds a placeholder such as `trame_secret_gh_`. The sandbox's only way out is Trame's proxy. For a tool's host, the proxy answers with a certificate made for that run, reads the request, replaces the placeholder in its `Authorization` header with the token, and sends it to the real host over verified TLS. The sandbox trusts that certificate through `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `GIT_SSL_CAINFO`.
+
+### Limitations
+
+- The token goes in the `Authorization` header only, plain or as `Basic`. A service that takes its key in another header or in the URL does not get it.
+- A host is an exact name: no `*`.
+- A request to a tool's host carries at most 32 MiB, over HTTP/1.1; WebSockets do not pass.
+- The program is one file that runs with what `/usr` provides. A script whose interpreter lives in your home does not start.
+- A program that ignores the five variables refuses the certificate, and its request fails.
+- A host that answers with the headers it received shows the token to the bot. List a service's API hosts only.
+- An unsandboxed bot has no tools: it runs your own programs with your own logins.
+
+### When a tool does not work
+
+| Symptom | Cause | Remedy |
+| --- | --- | --- |
+| The tool answers `401` or "invalid token" | The token is wrong, expired, or lacks a right | Run `tramecli bot tool ada <tool>` again and paste a new token |
+| `<tool> is not installed on this machine` | Trame did not find the program on your `PATH` | Install it, or pass `--program /path/to/it` |
+| `this tool needs its token` | The tool was saved without a token | Run the command again and paste the token |
+
 ## Configure the shared Slack app
 
 Create a Slack app using [the manifest](slack-agent-manifest.yaml). Install it in your workspace and invite its bot to the channel. In **Basic Information → App-Level Tokens**, generate an app token with the `connections:write` scope. In **OAuth & Permissions**, retrieve the installed bot token. [Slack Socket Mode setup](https://docs.slack.dev/apis/events-api/using-socket-mode/)
