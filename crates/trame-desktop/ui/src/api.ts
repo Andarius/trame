@@ -256,7 +256,10 @@ export const getPageEvents = (id: string) =>
   );
 
 export type FileHit = { path: string; name: string; mtime: string };
-export type Group = "none" | "story" | "project";
+export const BOARD_GROUPS = ["none", "story", "project", "tag"] as const;
+export type Group = typeof BOARD_GROUPS[number];
+// a group named in a link or a saved view; anything else is no grouping
+export const boardGroup = (value: string | null | undefined): Group => BOARD_GROUPS.find((group) => group === value) ?? "none";
 export type BoardView = { name: string; q: string; group: Group };
 export type ProjectShell = "mission";
 export type ProjectRange = "7" | "30" | "90" | "365";
@@ -479,6 +482,11 @@ export const saveSession = (s: Record<string, unknown>) =>
 // moves a card to another project (only that field: a stale snapshot never clobbers an agent's edit)
 export const moveCardToProject = (card: { id: string; branch: string | null }, project: string) =>
   saveSession({ card: card.id, no_event: true, branch: card.branch, client_id: project }).then(jsonOrThrow).then(() =>
+    notifyApiChange(PAGES_CHANGED)
+  );
+// sets a card's own tags (only that field), then reloads the board
+export const setCardTags = (card: { id: string; branch: string | null }, tags: string[]) =>
+  saveSession({ card: card.id, no_event: true, branch: card.branch, tags }).then(jsonOrThrow).then(() =>
     notifyApiChange(PAGES_CHANGED)
   );
 // find-or-create the session's spec page (deterministic id server-side)

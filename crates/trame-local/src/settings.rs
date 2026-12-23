@@ -59,7 +59,7 @@ pub fn normalize_board_views(raw: &Value) -> Value {
         }
         let group = v["group"]
             .as_str()
-            .filter(|g| matches!(*g, "story" | "project"))
+            .filter(|g| matches!(*g, "story" | "project" | "tag"))
             .unwrap_or("none");
         out.retain(|o| !o["name"].as_str().unwrap_or("").eq_ignore_ascii_case(name));
         out.push(json!({"name": name, "q": q, "group": group}));

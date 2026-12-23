@@ -165,6 +165,11 @@ fn board_views_round_trip_through_settings() {
             json!([{"name":"Parked","q":"tag:parked","group":"project"}]),
         ),
         (
+            "grouped by tag",
+            json!([{"name":"Release","q":"tag:release-2-4","group":"tag"}]),
+            json!([{"name":"Release","q":"tag:release-2-4","group":"tag"}]),
+        ),
+        (
             "unknown group falls back to none",
             json!([{"name":"Blocked","q":"status:blocked","group":"repo"}]),
             json!([{"name":"Blocked","q":"status:blocked","group":"none"}]),

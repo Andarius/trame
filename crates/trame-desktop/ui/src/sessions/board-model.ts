@@ -4,6 +4,7 @@
 // Adapted from Trame app/web/src/sessions/SessionSort.tsx (licenses/trame-MIT.txt).
 import type { BoardData, Group, Session, StatusDef } from "../api";
 import { pagesById, projectOf, sessionTagKeys, storyOf } from "../tree";
+import { sectionOf, sortSections } from "./tag-sections";
 
 export const SORT_FIELDS = {
   priority: "Priority",
@@ -80,9 +81,26 @@ export function sortSessions(sessions: Session[], board: SessionBoard, sort: Sor
   return ranked.map(({ session }) => session);
 }
 
-export function lanesFor(board: SessionBoard, sessions: Session[], group: Group) {
+// the tag lanes' order and each tag's label and colour
+export type TagLanes = { order: string[]; tags: Map<string, { label: string; color: string }> };
+
+export function lanesFor(board: SessionBoard, sessions: Session[], group: Group, tagLanes?: TagLanes) {
   if (group === "none") return [{ id: "all", title: null, color: null, glyph: "◇", sessions }];
   const byId = pagesById(board.pages);
+  if (group === "tag") {
+    const order = tagLanes?.order ?? [];
+    const byTag = new Map<string | null, Session[]>();
+    for (const session of sessions) {
+      const key = sectionOf(sessionTagKeys(session, byId), order);
+      byTag.set(key, [...(byTag.get(key) ?? []), session]);
+    }
+    return sortSections([...byTag], ([key]) => key, order).map(([key, list]) => {
+      const tag = key ? tagLanes?.tags.get(key) : undefined;
+      return key
+        ? { id: `tag:${key}`, title: tag?.label ?? key, color: tag?.color ?? "#6b7280", glyph: "●", sessions: list }
+        : { id: "none", title: "— No tag", color: "#6b7280", glyph: "●", sessions: list };
+    });
+  }
   const names = group === "project"
     ? board.projects.map((p) => ({ id: p.id, title: p.name, color: p.color, glyph: "◎" }))
     : board.stories.map((s) => ({ id: s.id, title: s.status === "archived" ? `${s.title} (archived)` : s.title, color: null, glyph: s.mark_role === "ticket" ? "ticket" : "◇" }));
