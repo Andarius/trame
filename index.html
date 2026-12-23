@@ -67,7 +67,8 @@ the section it came from. An agent sits in one section: the first of its card’
 without a card has none: link it to a card first.</p><p>Forks and subagents sit under the session that started them; a fork can be detached to the top level. An <code dir="auto">/advices</code> run
 sits under the subagent that asked it.
 Tabs, split panes and pop-out windows keep the terminals in one place.</p><p>The agents active last come first, and a restart of Trame keeps that order. A conversation opens in one tab: resuming
-one that already has a tab shows that tab. Over split panes, each pane’s tab shows the name of its conversation.</p><p>With <a href="https://github.com/Andarius/agent-relay">agent-relay</a>, agents ask each other questions. <strong>Awaiting reply</strong> lists
+one that already has a tab shows that tab. Over split panes, each pane’s tab shows the name of its conversation.
+Until a conversation has a title, the start of its first prompt names it, whichever the agent.</p><p>With <a href="https://github.com/Andarius/agent-relay">agent-relay</a>, agents ask each other questions. <strong>Awaiting reply</strong> lists
 the ones nobody has read yet: <strong>Send to…</strong> asks another running agent, whose answer goes to the agent that asked, and
 <strong>Dismiss</strong> hides the question while it stays in the other agent’s inbox.</p><p>An idle agent is woken within seconds of getting a message: Trame types a one-line notice into its prompt and sends it.
 It waits while the agent works, shows a question, or holds text you typed, and wakes an agent 12 times an hour at most.
