@@ -1,6 +1,6 @@
 //! Calls between one user's machines, through the hub: what to ask another one, and what this one answers.
 
-use super::{folders::Places, handoff, hub_send, work};
+use super::{folders::Places, grant, handoff, hub_send, work};
 use crate::{agent, sync::Sync};
 use serde_json::{Value, json};
 use std::{
@@ -15,8 +15,11 @@ use tokio::sync::{OnceCell, oneshot};
 pub(super) type Answer = Result<Value, String>;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// For a request whose target asks this machine something back before it answers.
+pub(super) const NESTED: Duration = Duration::from_mins(1);
 pub(super) const NO_HUB: &str = "not connected to the hub";
-const NO_ANSWER: &str = "no answer from that machine: try again, it won't start a second agent";
+pub(super) const NO_ANSWER: &str =
+    "no answer from that machine: try again, it won't start a second agent";
 // how long a repeated request gets its first result back, and how many are remembered
 const REMEMBER: Duration = Duration::from_mins(5);
 const REMEMBERED: usize = 256;
@@ -42,6 +45,16 @@ pub(super) fn disconnected() {
 
 /// Asks `node` to do `op`; a retry with the same `cmd` never does it twice.
 pub(super) async fn call(node: &str, op: &str, cmd: &str, params: Value) -> Answer {
+    call_within(TIMEOUT, node, op, cmd, params).await
+}
+
+pub(super) async fn call_within(
+    limit: Duration,
+    node: &str,
+    op: &str,
+    cmd: &str,
+    params: Value,
+) -> Answer {
     let req = uuid::Uuid::new_v4().to_string();
     let (tx, rx) = oneshot::channel();
     CALLS.lock().unwrap().insert(req.clone(), tx);
@@ -49,7 +62,7 @@ pub(super) async fn call(node: &str, op: &str, cmd: &str, params: Value) -> Answ
         &json!({"type":"rpc.req","reqId":req,"to":node,"cmdId":cmd,"op":op,"params":params}),
     );
     let answer = if sent {
-        match tokio::time::timeout(TIMEOUT, rx).await {
+        match tokio::time::timeout(limit, rx).await {
             Ok(Ok(answer)) => answer,
             _ => Err(NO_ANSWER.to_owned()),
         }
@@ -114,10 +127,37 @@ async fn answer(sync: &Sync, message: &Value) -> Answer {
         Some("run.read") => read(sync, params),
         Some("run.say") => once(from, cmd()?, async { say(sync, from, params) }).await,
         Some("move.offer") => {
-            permitted(sync)?;
-            handoff::offer(sync, params).await
+            let there = handoff::offer(sync, from, params).await;
+            if there.is_err() {
+                grant::answered(from, params, false);
+            }
+            there
         }
-        Some("run.adopt") => once(from, cmd()?, handoff::adopt(sync, from, params)).await,
+        Some("run.adopt") => {
+            let there = once(from, cmd()?, handoff::adopt(sync, from, params)).await;
+            grant::answered(from, params, there.is_ok());
+            there
+        }
+        // the machine that asks is the one the run goes to
+        Some("move.preview") => {
+            permitted(sync)?;
+            handoff::preview(from, &run(params)?.id, params["grant"].as_str()).await
+        }
+        Some("run.send") => {
+            let work = async {
+                permitted(sync)?;
+                prompt(params)?;
+                let name = params["label"].as_str().unwrap_or(from);
+                handoff::begin(sync, from, &run(params)?.id, params)
+                    .await
+                    .map_err(|e| handoff::told(name, &e))
+            };
+            once(from, cmd()?, work).await
+        }
+        Some("move.cancel") => {
+            permitted(sync)?;
+            handoff::call_off(&run(params)?.id)
+        }
         _ => Err("that machine's Trame doesn't know this request: update it".to_owned()),
     }
 }
