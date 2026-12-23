@@ -10,15 +10,17 @@ import {
   botSlack,
   type BotSlack,
   connectBotSlack,
+  createBotSlackApp,
   disconnectBotSlack,
   refreshBotSlack,
   sharedSlack,
+  slackWorkspaces,
   updateBotSlack,
   usePoll,
 } from "./bot-api.ts";
 import { downloadBotIcon, Glyph, Switch } from "./bot-faces.tsx";
-import { memberIds } from "./bot-stats.ts";
-import { Button, ErrorNote, Field, TextInput } from "./bot-ui.tsx";
+import { manifestOf, memberIds, tokenApp } from "./bot-stats.ts";
+import { Button, ErrorNote, Field, SegToggle, TextInput } from "./bot-ui.tsx";
 
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 
@@ -77,7 +79,7 @@ function Connected({ bot, slack, onChange }: { bot: Bot; slack: BotSlack; onChan
       "app switched",
     );
   const refresh = () => run(refreshBotSlack(bot.id), "tokens", "name read from Slack");
-  const appPage = `https://api.slack.com/apps/${slack.appId ?? ""}`;
+  const appPage = appPages(slack.appId ?? "");
   const renamed = name.toLowerCase() !== bot.name.toLowerCase();
   const disconnect = async () => {
     if (!await appConfirm(`Disconnect @${name}? Trame forgets its tokens; the app stays in Slack.`, "Disconnect")) return;
@@ -166,106 +168,202 @@ function Connected({ bot, slack, onChange }: { bot: Bot; slack: BotSlack; onChan
   );
 }
 
+// a new Slack app for the bot, or one that exists already
+type Way = "new" | "existing";
+const WAYS: { value: Way; label: string; id: string }[] = [
+  { value: "new", label: "New Slack app", id: "bot-slack-new" },
+  { value: "existing", label: "I have a Slack app", id: "bot-slack-existing" },
+];
+const APPS_PAGE = "https://api.slack.com/apps";
+const appPages = (id: string) => `${APPS_PAGE}/${id}`;
+
 // what an agent needs to walk the user through connecting the bot's own Slack app; the tokens stay with the user
-const claudeSteps = (name: string, manifestUrl: string) =>
+const claudeSteps = (name: string, manifestUrl: string, way: Way) =>
   `Help me connect my Trame bot "${name}" to Slack as its own app, so people can write @${name} in a channel. Go one step at a time and wait for me after each.
 
-1. Have me open ${manifestUrl} , pick the workspace and click Create.
+${
+    way === "new"
+      ? `1. Have me open ${manifestUrl} , pick the workspace and click Create. If Slack asks how to create the app instead, have me choose Paste a manifest and paste the one Trame copies: bot ${name}, Slack, Copy manifest.
 2. In the app's Basic Information, under App-Level Tokens, have me generate a token with the connections:write scope (it starts with xapp-).
 3. Have me click Install to Workspace, then open OAuth & Permissions and find the Bot User OAuth Token (it starts with xoxb-).
-4. Have me paste both tokens in Trame: bot ${name}, Slack, Connect. I choose who may ask there, then click Connect.
+4. Have me paste both tokens in Trame: bot ${name}, Slack. I choose who may ask there, then click Connect.`
+      : `1. Have me open ${APPS_PAGE} and pick the app I already have.
+2. In its Basic Information, under App-Level Tokens, have me copy its token, or generate one with the connections:write scope (it starts with xapp-).
+3. Have me open OAuth & Permissions and find the Bot User OAuth Token (it starts with xoxb-); if there is none, Install to Workspace first.
+4. Have me paste both tokens in Trame: bot ${name}, Slack, I have a Slack app. I choose who may ask there, then click Connect. If Trame says Slack refused the app token, or the bot never answers, the app lacks Socket Mode or the mention event: have me paste Trame's manifest (Copy manifest) in the app's App Manifest page.`
+  }
 5. Have me invite @${name} to a channel and mention it, to check it answers.
 
 Never ask me to send you the tokens: I paste them into Trame myself.`;
 
 const B = ({ children }: { children: ReactNode }) => <span className="font-semibold text-ink-soft">{children}</span>;
+const Words = ({ children }: { children: ReactNode }) => <div className="flex flex-row flex-wrap items-baseline gap-x-1">{children}</div>;
+const Row = ({ children }: { children: ReactNode }) => <div className="mt-1 flex flex-row flex-wrap items-center gap-1.5">{children}</div>;
 
-function Step({ n, children }: { n: number; children: ReactNode }) {
+function Step({ n, title, children }: { n: number; title?: string; children: ReactNode }) {
   return (
     <div className="flex flex-row gap-2">
       <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-chart-5/15 text-[10px] font-semibold text-chart-5">
         {n}
       </span>
-      <div className="min-w-0 flex-1">{children}</div>
+      <div className="min-w-0 flex-1">
+        {title && <div className="font-semibold text-ink">{title}</div>}
+        {children}
+      </div>
     </div>
   );
 }
 
 function Connect({ bot, slack, onChange }: { bot: Bot; slack: BotSlack; onChange: () => void }) {
+  const [way, setWay] = useState<Way>("new");
   const [appToken, setAppToken] = useState("");
   const [botToken, setBotToken] = useState("");
+  const [made, setMade] = useState<{ appId: string; created: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const copySteps = () =>
-    navigator.clipboard.writeText(claudeSteps(bot.name, slack.manifestUrl)).then(() => setCopied(true), (e) => setError(message(e)));
+  const [copied, setCopied] = useState<"steps" | "manifest" | null>(null);
+  // where Trame can create the app itself; none in most setups
+  const { data: workspaces } = usePoll(slackWorkspaces, 60000, "slack-workspaces");
+  const failed = (e: unknown) => setError(message(e));
+  const copy = (what: "steps" | "manifest", text: string) =>
+    navigator.clipboard.writeText(text).then(() => (setError(null), setCopied(what)), failed);
+  const create = (team: string) => {
+    setBusy(true);
+    createBotSlackApp(bot.id, team).then((m) => (setError(null), setMade(m)), failed).finally(() => setBusy(false));
+  };
+  // the pasted token names its app; before that, the app Trame just made
+  const app = tokenApp(appToken) ?? (way === "new" ? made?.appId ?? null : null);
+  const copyManifest = (
+    <Button id="bot-slack-manifest" size="sm" variant="ghost" onClick={() => void copy("manifest", manifestOf(slack.manifestUrl))}>
+      {copied === "manifest" ? "Copied" : "Copy manifest"}
+    </Button>
+  );
+  const byHand = (
+    <>
+      <Row>
+        <Button size="sm" className="flex flex-row items-center gap-1" onClick={() => void openInBrowser(slack.manifestUrl)}>
+          <Glyph name="slack" /> Create in Slack
+        </Button>
+        <span>pick the workspace, then Create</span>
+      </Row>
+      <Row>
+        {copyManifest}
+        <span className="min-w-0 flex-1">if Slack asks how to create it: Paste a manifest</span>
+      </Row>
+    </>
+  );
   return (
     <>
       <SharedApp bot={bot} />
       <div className="mt-2.5 text-[12px] font-semibold text-ink">Connect @{bot.name} to Slack</div>
       <div className="mb-1.5">its own app: mention it in any channel, no name prefix</div>
-      <div className="mb-2 flex flex-wrap items-center gap-1.5">
-        <Button size="sm" className="flex flex-row items-center gap-1" onClick={() => void copySteps()}>
+      <div className="mb-2.5 flex flex-row flex-wrap items-center gap-1.5">
+        <SegToggle options={WAYS} value={way} onChange={setWay} />
+        <Button
+          size="sm"
+          className="flex flex-row items-center gap-1"
+          title="paste them to Claude: it walks you through the steps"
+          onClick={() => void copy("steps", claudeSteps(bot.name, slack.manifestUrl, way))}
+        >
           <AgentIcon a={{ harness: "claude", icon: null }} size={12} />
-          {copied ? "Copied" : "Copy Claude instructions"}
+          {copied === "steps" ? "Copied" : "Copy Claude instructions"}
         </Button>
-        <span>paste them to Claude: it walks you through the steps</span>
       </div>
-      <div className="flex flex-col gap-2">
-        <Step n={1}>
-          <div className="flex flex-row flex-wrap items-center gap-1.5">
-            <Button size="sm" className="flex flex-row items-center gap-1" onClick={() => void openInBrowser(slack.manifestUrl)}>
-              <Glyph name="slack" /> Create in Slack
-            </Button>
-            <span>pick the workspace, then Create</span>
-          </div>
-          <div className="mt-1 flex flex-row items-center gap-1.5">
-            <Button
-              id="bot-slack-icon"
-              size="sm"
-              variant="ghost"
-              className="flex flex-row items-center gap-1"
-              onClick={() => void downloadBotIcon(bot).catch((e) => setError(message(e)))}
-            >
-              <Glyph name="download" /> Download icon
-            </Button>
-            <span className="min-w-0 flex-1">upload it in the app's Basic Information → Display Information</span>
-          </div>
+      <div className="flex flex-col gap-2.5">
+        {way === "new"
+          ? (
+            <Step n={1} title="Create the app">
+              {made
+                ? <div className="mt-1 text-live">app {made.appId} {made.created ? "created" : "found"} in Slack</div>
+                : workspaces?.map((w) => (
+                  <Row key={w.team}>
+                    <Button id={`bot-slack-create-${w.team}`} size="sm" className="flex flex-row items-center gap-1" disabled={busy} onClick={() => create(w.team)}>
+                      <Glyph name="slack" /> {busy ? "Creating…" : `Create @${bot.name} in Slack`}
+                    </Button>
+                    <span>Trame creates it in {w.team}</span>
+                  </Row>
+                ))}
+              {!made && (!workspaces?.length || error) && byHand}
+              <Row>
+                <Button
+                  id="bot-slack-icon"
+                  size="sm"
+                  variant="ghost"
+                  className="flex flex-row items-center gap-1"
+                  onClick={() => void downloadBotIcon(bot).catch(failed)}
+                >
+                  <Glyph name="download" /> Download icon
+                </Button>
+                <span className="min-w-0 flex-1">upload it in Basic Information → Display Information</span>
+              </Row>
+            </Step>
+          )
+          : (
+            <Step n={1} title="Open your app">
+              <Row>
+                <Button size="sm" onClick={() => void openInBrowser(APPS_PAGE)}>Your Slack apps ↗</Button>
+                <span>pick the app</span>
+              </Row>
+              <Row>
+                {copyManifest}
+                <span className="min-w-0 flex-1">made by hand? paste it in its App Manifest</span>
+              </Row>
+            </Step>
+          )}
+        <Step n={2} title="App-level token">
+          {way === "new"
+            ? (
+              <Words>
+                <span>In</span><B>Basic Information</B><span>, generate an</span><B>App-Level Token</B><span>with the</span>
+                <span className="font-mono">connections:write</span><span>scope</span>
+              </Words>
+            )
+            : (
+              <>
+                <Words><span>Copy its</span><B>App-Level Token</B><span>from</span><B>Basic Information</B></Words>
+                <Words><span>none yet: generate one with the</span><span className="font-mono">connections:write</span><span>scope</span></Words>
+              </>
+            )}
+          {way === "new" && made && (
+            <Row>
+              <Button size="sm" onClick={() => void openInBrowser(`${appPages(made.appId)}/general`)}>Open Basic Information ↗</Button>
+            </Row>
+          )}
+          <TextInput
+            id="bot-slack-app-token"
+            mono
+            className="mt-1.5"
+            type="password"
+            autoComplete="off"
+            placeholder="xapp-… app-level token"
+            aria-label="app-level token"
+            value={appToken}
+            onChange={(e) => setAppToken(e.target.value)}
+          />
         </Step>
-        <Step n={2}>
-          <div className="flex flex-row flex-wrap items-baseline gap-x-1">
-            <span>In</span><B>Basic Information</B><span>, generate an</span><B>App-Level Token</B><span>with the</span>
-            <span className="font-mono">connections:write</span><span>scope</span>
-          </div>
-        </Step>
-        <Step n={3}>
-          <div className="flex flex-row flex-wrap items-baseline gap-x-1">
-            <B>Install to Workspace</B><span>, then copy the</span><B>Bot User OAuth Token</B><span>from OAuth &amp; Permissions</span>
-          </div>
+        <Step n={3} title="Bot token">
+          {way === "new"
+            ? <Words><B>Install to Workspace</B><span>, then copy the</span><B>Bot User OAuth Token</B></Words>
+            : <Words><span>Copy the</span><B>Bot User OAuth Token</B><span>from OAuth &amp; Permissions</span></Words>}
+          <Row>
+            <Button id="bot-slack-install" size="sm" disabled={!app} onClick={() => void openInBrowser(`${appPages(app ?? "")}/oauth`)}>
+              {way === "new" ? "Open the install page ↗" : "Open OAuth & Permissions ↗"}
+            </Button>
+            {!app && <span>once the app-level token is pasted</span>}
+          </Row>
+          <TextInput
+            id="bot-slack-bot-token"
+            mono
+            className="mt-1.5"
+            type="password"
+            autoComplete="off"
+            placeholder="xoxb-… bot token"
+            aria-label="bot token"
+            value={botToken}
+            onChange={(e) => setBotToken(e.target.value)}
+          />
         </Step>
         <Step n={4}>
-          Paste both here
-          <div className="mt-1.5 flex flex-col gap-1.5">
-            <TextInput
-              id="bot-slack-app-token"
-              mono
-              type="password"
-              autoComplete="off"
-              placeholder="xapp-… app-level token"
-              aria-label="app-level token"
-              value={appToken}
-              onChange={(e) => setAppToken(e.target.value)}
-            />
-            <TextInput
-              id="bot-slack-bot-token"
-              mono
-              type="password"
-              autoComplete="off"
-              placeholder="xoxb-… bot token"
-              aria-label="bot token"
-              value={botToken}
-              onChange={(e) => setBotToken(e.target.value)}
-            />
-          </div>
           <WhoMayAsk
             action="Connect"
             onSubmit={(who) => connectBotSlack(bot.id, { appToken, botToken, ...who }).then(onChange)}
