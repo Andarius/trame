@@ -419,22 +419,27 @@ pub fn ending(tail: &str, source: Source) -> Value {
 
 /// Live `(busy, waiting)` state of a running Antigravity session from its transcript tail.
 pub fn agy_live_state(tail: &str) -> (bool, Option<String>) {
-    let mut state = (false, None);
+    agy_turn(tail).unwrap_or_default()
+}
+
+/// The same, `None` when the tail shows no turn.
+pub fn agy_turn(tail: &str) -> Option<(bool, Option<String>)> {
+    let mut state = None;
     let mut compacting = false;
     for event in lines(tail) {
         if event["status"] == "CANCELED" {
-            state = (false, None);
+            state = Some((false, None));
             continue;
         }
         match event["type"].as_str() {
             Some("USER_INPUT") => {
                 if let Some(text) = agy_user_raw(&event) {
                     compacting = text.split_whitespace().next() == Some("/compact");
-                    state = (true, None);
+                    state = Some((true, None));
                 }
             }
             // a typed `/compact` ends there, with no reply; a compaction mid-turn goes on
-            Some("CHECKPOINT") if compacting => state = (false, None),
+            Some("CHECKPOINT") if compacting => state = Some((false, None)),
             Some("PLANNER_RESPONSE") => {
                 let calls = event["tool_calls"].as_array().filter(|c| !c.is_empty());
                 if let Some(calls) = calls {
@@ -442,16 +447,16 @@ pub fn agy_live_state(tail: &str) -> (bool, Option<String>) {
                         let q = agy_question(&ask["args"])
                             .map(|s| s.chars().take(ENDING_TEXT).collect::<String>())
                             .unwrap_or_else(|| "input needed".to_owned());
-                        state = (false, Some(q));
+                        state = Some((false, Some(q)));
                     } else {
-                        state = (true, None);
+                        state = Some((true, None));
                     }
                 } else {
-                    state = (event["status"] == "RUNNING", None);
+                    state = Some((event["status"] == "RUNNING", None));
                 }
             }
             Some("GENERIC" | "RUN_COMMAND" | "VIEW_FILE" | "LIST_DIRECTORY") => {
-                state = (true, None);
+                state = Some((true, None));
             }
             _ => {}
         }

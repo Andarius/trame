@@ -45,6 +45,13 @@ Tabs, split panes and pop-out windows keep the terminals in one place.
 The agents active last come first, and a restart of Trame keeps that order. A conversation opens in one tab: resuming
 one that already has a tab shows that tab.
 
+With [agent-relay](https://github.com/Andarius/agent-relay), agents message each other. An agent that got a message
+while idle is woken within seconds: Trame types a one-line notice into its prompt and sends it. It waits while the agent
+works, shows a question, or holds text you typed, and wakes an agent 12 times an hour at most. An agent reopened after a
+restart is woken once you pressed a key in it or it ran a turn; Claude Code right away. **Settings → Terminals → Wake
+agents for messages** turns this off. This works for Claude Code, Codex, Gemini, Mistral Vibe, and Pi from the
+agent-relay release that lists it.
+
 **Ctrl** `+` / `-` / `0` (**Cmd** on macOS) sizes the text of the current window only, so one on a far screen can be
 larger.
 

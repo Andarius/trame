@@ -6,6 +6,7 @@
 mod brief;
 mod forks;
 mod idle;
+mod mail;
 mod osc7577;
 mod resume;
 mod screens;
@@ -23,6 +24,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
+pub(crate) use mail::wake_agents;
 use osc7577::Record;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use resume::ResumeRecord;
@@ -113,6 +115,7 @@ pub struct Term {
     task: AtomicBool,
     /// Epoch seconds of its last output or keystroke.
     active: AtomicU64,
+    typed: Mutex<mail::Typed>,
     /// The output offset its saved screen goes to, and when it was saved (epoch seconds).
     screen_saved: Mutex<(u64, u64)>,
     /// Temp marker created while Trame stops an agent, so a clean-exit SIGTERM handler keeps the shell open.
@@ -592,6 +595,7 @@ pub fn spawn(
         resume: Mutex::new(ResumeState::default()),
         task: AtomicBool::new(command.is_some()),
         active: AtomicU64::new(idle::now()),
+        typed: Mutex::default(),
         screen_saved: Mutex::new((0, 0)),
         keep_shell,
     });
@@ -1128,10 +1132,7 @@ pub async fn serve(root: &Path, req: Request<Body>) -> Response {
                     json!({"error":"no unread relay message for this agent"}),
                 );
             };
-            term.write(line.as_bytes());
-            // a separate Enter, so the agent doesn't take it as part of a paste
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            term.write(b"\r");
+            mail::type_notice(&term, &line).await;
             json_response(200, json!({"delivered": count}))
         }
         (Method::POST, ["", "api", "term", id, "interrupt"]) => {
@@ -2602,7 +2603,10 @@ impl Term {
 
 /// The agent relay's graph, matched to the agents in these shells.
 async fn relay_graph(root: &Path) -> Value {
-    let running = running_in_shells().await;
+    relay_graph_of(root, &running_in_shells().await).await
+}
+
+async fn relay_graph_of(root: &Path, running: &[Running]) -> Value {
     let shells: Vec<_> = running
         .iter()
         .map(|r| crate::relay_graph::Shell {
@@ -2617,7 +2621,12 @@ async fn relay_graph(root: &Path) -> Value {
 
 /// Type `data` into shell `term`, as its keyboard would.
 pub(crate) fn type_into(term: &str, data: &[u8]) -> bool {
-    get(term).map(|t| t.write(data)).is_some()
+    get(term)
+        .map(|t| {
+            t.typed.lock().unwrap().feed(data);
+            t.write(data);
+        })
+        .is_some()
 }
 
 /// This device's running agents with their shell's title, card and project, for the other devices.
@@ -2667,7 +2676,7 @@ async fn running_in_shells() -> Vec<Running> {
             |p, all| pi_live_session(pi.as_deref(), p, all),
         );
         keep_activity(&mut running, &terms);
-        for term in terms {
+        for term in &terms {
             let state = term.resume.lock().unwrap();
             let item = if let Some(agent) = &state.asleep {
                 let Some(mut item) = asleep_agent(&term.id, agent) else {
@@ -2678,7 +2687,7 @@ async fn running_in_shells() -> Vec<Running> {
                 }
                 item
             } else if let Some(osc) = term.foreground_record(&state) {
-                let Some((pid, agent, known)) = active_agent(&term, Some(osc), state.agy, &running)
+                let Some((pid, agent, known)) = active_agent(term, Some(osc), state.agy, &running)
                 else {
                     continue;
                 };
@@ -2707,6 +2716,11 @@ async fn running_in_shells() -> Vec<Running> {
             running.push(item);
         }
         codex_turns(&mut running, codex.as_deref());
+        for term in terms {
+            if running.iter().any(|r| r.term == term.id && r.session.busy) {
+                term.typed.lock().unwrap().turn();
+            }
+        }
         // the shells come from a hash map: agents with no activity time would change places at each launch
         running.sort_by(|a, b| a.term.cmp(&b.term));
         running
@@ -2842,6 +2856,12 @@ fn agy_dir() -> Option<PathBuf> {
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".gemini/antigravity-cli")))
 }
 
+fn agy_transcript(dir: &Path, id: &str) -> PathBuf {
+    dir.join("brain")
+        .join(id)
+        .join(".system_generated/logs/transcript.jsonl")
+}
+
 fn is_agy_process(p: &crate::diagnostics::Process) -> bool {
     let exe = p.name.rsplit('/').next().unwrap_or(&p.name);
     let argv0 = p.args.first().and_then(|a| a.rsplit('/').next());
@@ -2933,11 +2953,7 @@ fn agy_live_session(dir: Option<&Path>, pid: u32, arg_id: Option<&str>) -> Agent
     };
     let name = dir.and_then(|d| crate::imports::agy_annotation_title(d, &id));
     let named = name.is_some();
-    let tr_path = dir.map(|d| {
-        d.join("brain")
-            .join(&id)
-            .join(".system_generated/logs/transcript.jsonl")
-    });
+    let tr_path = dir.map(|d| agy_transcript(d, &id));
     let updated_at = tr_path
         .as_deref()
         .and_then(|p| p.metadata().ok()?.modified().ok())
@@ -4495,6 +4511,7 @@ async fn session(mut ws: WebSocket, id: String) {
             message = ws.recv() => match message {
                 Some(Ok(Message::Binary(data))) => {
                     if let Some(data) = asleep_input(&term, &data).await {
+                        term.typed.lock().unwrap().feed(data);
                         term.write(data);
                     }
                 }

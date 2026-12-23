@@ -135,17 +135,29 @@ async fn read(root: &std::path::Path, shells: &[Shell<'_>]) -> Result<Value, Str
     Ok(shape(log, shells, chrono::Utc::now().timestamp_millis()))
 }
 
+/// When the relay's local store last changed; `None` without one.
+pub(crate) fn changed_at() -> Option<std::time::SystemTime> {
+    let home = crate::managed_relay::env_path("AGENT_RELAY_HOME").or_else(|| {
+        Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share/agent-relay"))
+    })?;
+    ["local.db", "local.db-wal"]
+        .iter()
+        .filter_map(|f| home.join("local").join(f).metadata().ok()?.modified().ok())
+        .max()
+}
+
+/// The unread messages of the agent running in terminal `term`.
+pub(crate) fn unread<'a>(graph: &'a Value, term: &str) -> impl Iterator<Item = &'a Value> {
+    let of = |key: &str| graph[key].as_array().into_iter().flatten();
+    let me = of("agents")
+        .find(|a| a["term"] == term)
+        .and_then(|a| a["name"].as_str());
+    of("messages").filter(move |m| me.is_some() && m["to"].as_str() == me && m["read"] == false)
+}
+
 /// The line to type into terminal `term` for the unread mail of the agent running there, and how many.
 pub(crate) fn notice(graph: &Value, term: &str) -> Option<(String, usize)> {
-    let me = graph["agents"]
-        .as_array()?
-        .iter()
-        .find(|a| a["term"] == term)?["name"]
-        .as_str()?;
-    let mut senders: Vec<&str> = graph["messages"]
-        .as_array()?
-        .iter()
-        .filter(|m| m["to"] == me && m["read"] == false)
+    let mut senders: Vec<&str> = unread(graph, term)
         .filter_map(|m| m["from"].as_str())
         .collect();
     let count = senders.len();

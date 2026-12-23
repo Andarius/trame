@@ -377,7 +377,7 @@ pub fn explore(path: &Path) -> Result<Value> {
     };
     let agy_mode = AgyLaunchMode::from_settings(&s);
     Ok(
-        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"autoSuspendMinutes":auto_suspend_minutes(&s["autoSuspendMinutes"]),"agyMode":agy_mode.as_str(),"agySandboxSkipPermissions":agy_mode == AgyLaunchMode::Skip,"remoteControl":crate::remote::mode(&s["remoteControl"]),"remoteAllowedRoots":strings(&s["remoteAllowedRoots"])?,"remoteSandbox":s["remoteSandbox"] == true,"boardViews":normalize_board_views(&s["boardViews"]),"projectViews":normalize_project_views(&s["projectViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>(),"artifactHosts":strings(&s["artifactHosts"])?.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
+        json!({"paths":paths.iter().map(|s|expand(s).to_string_lossy().into_owned()).collect::<Vec<_>>(),"ignore":strings(&s["ignorePaths"])?,"starred":strings(&s["starredPaths"])?,"htmlFilter":if s["htmlFilter"]=="all"{"all"}else{"smart"},"source":if has_paths{"settings"}else{"env"},"hubApi":hub,"hubSource":source,"hubHasToken":token,"authorName":trim(s["authorName"].as_str().unwrap_or("")),"authorAvatar":trim(s["authorAvatar"].as_str().unwrap_or("")),"agentPresence":normalize_agent_presence(&s["agentPresence"]),"terminalLimit":terminal_limit(&s["terminalLimit"]),"autoSuspendMinutes":auto_suspend_minutes(&s["autoSuspendMinutes"]),"relayWake":s["relayWake"] != false,"agyMode":agy_mode.as_str(),"agySandboxSkipPermissions":agy_mode == AgyLaunchMode::Skip,"remoteControl":crate::remote::mode(&s["remoteControl"]),"remoteAllowedRoots":strings(&s["remoteAllowedRoots"])?,"remoteSandbox":s["remoteSandbox"] == true,"boardViews":normalize_board_views(&s["boardViews"]),"projectViews":normalize_project_views(&s["projectViews"]),"embedHosts":embed_hosts.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>(),"artifactHosts":strings(&s["artifactHosts"])?.iter().map(|h| h.to_lowercase()).collect::<Vec<_>>()}),
     )
 }
 
@@ -430,6 +430,9 @@ pub fn save_explore(path: &Path, patch: &Value) -> Result<()> {
         }
         if patch["autoSuspendMinutes"].is_number() {
             s["autoSuspendMinutes"] = json!(auto_suspend_minutes(&patch["autoSuspendMinutes"]));
+        }
+        if let Some(on) = patch["relayWake"].as_bool() {
+            s["relayWake"] = json!(on);
         }
         if let Some(mode) = patch["agyMode"].as_str().and_then(AgyLaunchMode::parse) {
             s["agyMode"] = json!(mode.as_str());
