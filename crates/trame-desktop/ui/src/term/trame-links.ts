@@ -7,7 +7,7 @@
 export type TrameTarget =
   | { kind: "card" | "page" | "db"; id: string }
   | { kind: "agent"; run: string }
-  | { kind: "board"; q: string; group?: "project" | "story" }
+  | { kind: "board"; q: string; group?: "project" | "story" | "tag" }
   | { kind: "view"; name: string }
   | { kind: "window"; name: AppWindow };
 
@@ -21,7 +21,7 @@ export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 // a saved view opened through POST /api/open keeps its grouping
 function boardTarget(params: URLSearchParams): TrameTarget {
   const group = params.get("group");
-  return group === "project" || group === "story"
+  return group === "project" || group === "story" || group === "tag"
     ? { kind: "board", q: params.get("q") ?? "", group }
     : { kind: "board", q: params.get("q") ?? "" };
 }

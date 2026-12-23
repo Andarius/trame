@@ -17,10 +17,11 @@ import { useTrackSubView } from "../app/view-usage";
 const menuPanel = `absolute flex flex-col gap-1 border-chipline p-2 ${POPOVER_FRAME}`;
 const menuRow = "flex min-w-0 flex-row items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-ink-soft hover:bg-hover focus-visible:bg-well";
 
-const GROUPS: { value: Group; label: string }[] = [
-  { value: "none", label: "None" },
-  { value: "story", label: "User story" },
-  { value: "project", label: "Project" },
+const GROUPS: { value: Group; label: string; id: string }[] = [
+  { value: "none", label: "None", id: "session-group-none" },
+  { value: "story", label: "User story", id: "session-group-story" },
+  { value: "project", label: "Project", id: "session-group-project" },
+  { value: "tag", label: "Tag", id: "session-group-tag" },
 ];
 
 function ToolbarMenu({ id, label, title, className, panelClassName = "", alignRight, width, children }: {

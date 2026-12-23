@@ -47,7 +47,7 @@ Screens use demo data. An older full walkthrough: [GIF](docs/demo.gif) · [MP4](
 | Agents — every running agent, the one waiting on you on top | Split panes, tabs and pop-out windows |
 | :--- | :--- |
 | [![agents sidebar](docs/agents-sidebar.png)](docs/agents-sidebar.png) | [![split panes](docs/terminals-split.gif)](docs/terminals-split.gif) |
-| **Kanban board — status columns** | **Swimlanes — group by project or story** |
+| **Kanban board — status columns** | **Swimlanes — group by project, story or tag** |
 | [![board](docs/board.png)](docs/board.png) | [![grouped board](docs/board-grouped.png)](docs/board-grouped.png) |
 | **Session drawer — resume in Claude Code / Codex** | **Sortable list view** |
 | [![drawer](docs/drawer.png)](docs/drawer.png) | [![list](docs/list.png)](docs/list.png) |

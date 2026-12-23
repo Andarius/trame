@@ -19,7 +19,9 @@ import { useConfirmation } from "../screens/controls";
 import { List } from "./List";
 import { WindowedRows } from "../ui/WindowedRows";
 import { Checkbox, SelectionBar, shiftRange, useSelection, type Selection } from "./selection";
-import { ObjectiveChip, PageIcon, pageGlyph, ShellMarker, StaleChip, TagChips } from "./session-chips";
+import { ObjectiveChip, PageIcon, pageGlyph, ShellMarker, StaleChip, TagChips, useTagVocab } from "./session-chips";
+import { sectionOrder, TAG_SECTIONS_CODEC, TAG_SECTIONS_KEY } from "./tag-sections";
+import { useLocalStorage } from "../term/preferences";
 import { SessionBar } from "./SessionBar";
 
 const SESSION_DRAG = "application/x-trame-session";
@@ -357,7 +359,11 @@ function BoardView({ onOpenTerminals, sessions, projects, statuses, pages = EMPT
       return { sessions: [], error: "The date filter is out of range." };
     }
   }, [sessions, query, board, sort, faces]);
-  const lanes = useMemo(() => lanesFor(board, filtered.sessions, group), [board, filtered.sessions, group]);
+  // tag lanes follow the agents list's sections
+  const vocab = useTagVocab();
+  const [keptSections] = useLocalStorage(TAG_SECTIONS_KEY, [] as string[], TAG_SECTIONS_CODEC);
+  const tagLanes = useMemo(() => ({ order: sectionOrder(keptSections, vocab?.values() ?? []), tags: vocab ?? new Map() }), [vocab, keptSections]);
+  const lanes = useMemo(() => lanesFor(board, filtered.sessions, group, tagLanes), [board, filtered.sessions, group, tagLanes]);
   const shownStatuses = useMemo(() => {
     if (!hideEmpty) return board.statuses;
     const present = new Set(filtered.sessions.map((session) => session.status));

@@ -29,7 +29,8 @@ const tagSlug = (s: string) =>
 
 let vocabulary: Promise<Tag[]> | null = null;
 
-function useTagVocab() {
+// the tags by key, in the vocabulary's order; null until loaded
+export function useTagVocab() {
   const [vocab, setVocab] = useState<Map<string, Tag> | null>(null);
   useEffect(() => {
     let active = true;

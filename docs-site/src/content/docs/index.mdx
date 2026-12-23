@@ -34,6 +34,11 @@ package from the [releases page](https://github.com/Andarius/trame/releases). Th
 Start Claude Code, Codex, Antigravity, Mistral Vibe or Pi from **New terminal**. The sidebar groups running agents by
 project and shows what each is doing. The one waiting for an answer moves to **Needs you**.
 
+Grouped by **Tag**, the sidebar has one section per tag, for a release for example. **New section** adds a tag and
+keeps its section listed while empty. Dropping an agent on a section puts that tag on its card, in place of the tag of
+the section it came from. An agent sits in one section: the first of its card's tags, sections made with
+**New section** first.
+
 Forks and subagents sit under the session that started them; a fork can be detached to the top level.
 Tabs, split panes and pop-out windows keep the terminals in one place.
 
@@ -45,7 +50,7 @@ larger.
 <Feature n="02" title="Every session is a card" shot="board.png" alt="The board: sessions as cards in Active, Paused, Blocked and Done columns">
 
 `/trame-track` from any agent session files it on the board with its repo, branch and a one-line note, or updates its
-status: `paused`, `blocked`, `done`. Columns are yours to define; swimlanes group cards by project or story.
+status: `paused`, `blocked`, `done`. Columns are yours to define; swimlanes group cards by project, story or tag.
 
 </Feature>
 

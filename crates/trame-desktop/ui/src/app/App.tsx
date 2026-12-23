@@ -12,7 +12,7 @@ import { AgentSessions, type AgentSessionsFilter } from "../agents/AgentSessions
 import type { RunSidebar } from "../agents/agent-sidebar";
 import { AgentView } from "../agents/AgentView";
 import { RecentSession } from "../agents/RecentSession";
-import { openInBrowser, resolveBoardView, type ClaudeSession, type Group } from "../api";
+import { boardGroup, openInBrowser, resolveBoardView, type ClaudeSession, type Group } from "../api";
 import { TerminalConfirmation } from "../term/controls";
 import { projectFolders } from "../term/NewTerminalDialog";
 import { TermCards } from "../term/TermCards";
@@ -151,7 +151,7 @@ function Workspace() {
   const closeDrawer = useCallback(() => setOpen(null), []);
   const boardQuery = boardLink?.get("q") ?? "";
   const boardView = useMemo(
-    () => (boardLink ? { query: boardQuery, group: group === "project" || group === "story" ? (group as Group) : ("none" as const) } : undefined),
+    () => (boardLink ? { query: boardQuery, group: boardGroup(group) } : undefined),
     [!!boardLink, boardQuery, group],
   );
   // The board stays mounted (hidden) once shown, so coming back to it costs no remount.
@@ -281,8 +281,7 @@ function Workspace() {
     } else if (target?.kind === "view") {
       void resolveBoardView(target.name).then(({ query }) => {
         const params = new URLSearchParams(query);
-        const group = params.get("group");
-        boardView(params.get("q") ?? "", group === "project" || group === "story" ? group : "none");
+        boardView(params.get("q") ?? "", boardGroup(params.get("group")));
       }, showError);
     } else if (/^(https?|file):\/\//i.test(url)) {
       void openInBrowser(url).then((response) => {

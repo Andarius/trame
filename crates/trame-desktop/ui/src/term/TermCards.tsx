@@ -4,8 +4,10 @@
 // Adapted from Trame app/web/src/term/TermCards.tsx (licenses/trame-MIT.txt).
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { type BoardData, type BoardPage, type ClaudeSession, moveCardToProject, type SessionSource } from "../api";
-import { PageIcon, pageGlyph } from "../sessions/session-chips";
+import { type BoardData, type BoardPage, type ClaudeSession, ensureTag, moveCardToProject, setCardTags, type SessionSource } from "../api";
+import { PageIcon, pageGlyph, useTagVocab } from "../sessions/session-chips";
+import { moveSection, sectionOf, sectionOrder, sortSections, TAG_SECTIONS_CODEC, TAG_SECTIONS_KEY } from "../sessions/tag-sections";
+import { sessionTagKeys } from "../tree";
 import { type HostRef, useView } from "../reconciler";
 import { useRefreshAt } from "../app/clock";
 import { RecentList } from "../agents/RecentList";
@@ -43,8 +45,8 @@ import { claudeEnv, forkCommand } from "./shell-quote";
 import { type Advice, ALL_AGENTS, closeFork, closeTerminal, liveCwd, droppedOutside, handOff, popOutGroup, repoName, setTermDrag, setTermProject, showGroupPopout, interruptTerminal, leaves, listTerms, openTerminal, restartTerminal, resumeTerminal, revealTerminal, type Subagent, suspendTerminal, sessionLabel, type TermInfo, type TermSession, useRelayGraph, useRepoNames, useTermDock, useTermSessions, useUnseenTerms } from "./term-api";
 
 // by project with a folder per repo, by project and repo, by project (the repo on each agent's line), by story, by
-// project with a folder per story, or not at all
-const GROUPINGS = ["tree", "paths", "project", "story", "storytree", "none"] as const;
+// project with a folder per story, by tag, or not at all
+const GROUPINGS = ["tree", "paths", "project", "story", "storytree", "tag", "none"] as const;
 type Grouping = typeof GROUPINGS[number];
 const GROUPING_LABEL: Record<Grouping, string> = {
   tree: "Project › repo",
@@ -52,6 +54,7 @@ const GROUPING_LABEL: Record<Grouping, string> = {
   project: "Project",
   story: "Story",
   storytree: "Project › story",
+  tag: "Tag",
   none: "No grouping",
 };
 const SPACINGS = ["comfortable", "compact"] as const;
@@ -68,9 +71,9 @@ const TINT_LABEL: Record<Tint, string> = { live: "Green", copper: "Copper", off:
 const TINT_BG: Record<Tint, string> = { live: "rounded-md bg-live/[0.10]", copper: "rounded-md bg-copper/[0.12]", off: "" };
 
 const SAMPLE = [
-  { name: "invoice-export", project: "Acme", repo: "api", story: "Invoice export", what: "sonnet · working", working: true },
-  { name: "landing-copy", project: "Acme", repo: "web", story: "Spring launch", what: "idle", working: false },
-  { name: "cluster-upgrade", project: "Atlas", repo: "infra", story: "Cluster upgrade", what: "opus · working", working: true },
+  { name: "invoice-export", project: "Acme", repo: "api", story: "Invoice export", tag: "release:2.4", what: "sonnet · working", working: true },
+  { name: "landing-copy", project: "Acme", repo: "web", story: "Spring launch", tag: "release:2.5", what: "idle", working: false },
+  { name: "cluster-upgrade", project: "Atlas", repo: "infra", story: "Cluster upgrade", tag: "release:2.4", what: "opus · working", working: true },
 ];
 
 // The Terminals view's sidebar column: the agents running in Trame's shells (and outside it, from their card's
@@ -133,6 +136,8 @@ export function TermCards(
   const [shellsOpen, setShellsOpen] = useLocalStorage("trame:termShellsOpen", false, BOOL_CODEC);
   const gap = spacing === "compact" ? "gap-0" : "gap-1";
   const byProject = grouping !== "none";
+  const vocab = useTagVocab();
+  const [keptSections, setKeptSections] = useLocalStorage(TAG_SECTIONS_KEY, [] as string[], TAG_SECTIONS_CODEC);
   // group headers folded (keyed by grouping:key)
   const [folded, setFolded] = useLocalStorage("trame:termFolded", new Set<string>(), SET_CODEC);
   const flip = (set: Set<string>, save: (v: Set<string>) => void, k: string) => {
@@ -261,25 +266,38 @@ export function TermCards(
     return (id && pageOf.get(id)) || null;
   };
   const byStoryGroup = grouping === "story";
-  // one section per project, per project and repo with "Project / repo", or per story with "Story"
-  type Group = { key: string; project: string | null; repo: string | null; story: BoardPage | null; xs: TermSession[] };
+  const byTagGroup = grouping === "tag";
+  // tags as sections: an agent sits in one, by its card's tags (its story's too); the kept ones stay listed while empty
+  const tagOrder = sectionOrder(keptSections, vocab?.values() ?? []);
+  const cardOfTerm = (term: string) => (terms[term]?.card ? cardOf.get(terms[term].card!) : undefined);
+  const tagOfCard = (card: ReturnType<typeof cardOfTerm>) => (card ? sectionOf(sessionTagKeys(card, pageOf), tagOrder) : null);
+  const tagLabel = (tag: string) => vocab?.get(tag)?.label ?? tag;
+  // one section per project, per project and repo with "Project / repo", per story with "Story", or per tag with "Tag"
+  type Group = { key: string; project: string | null; repo: string | null; story: BoardPage | null; tag: string | null; xs: TermSession[] };
   const groups = new Map<string, Group>();
   for (const x of running) {
     if (pinned.has(x.id)) continue;
     const story = byStoryGroup ? storyOf(x) : null;
+    const tag = byTagGroup ? tagOfCard(cardOfTerm(x.term)) : null;
     // a story's section names its project; NO STORY gathers every project's
-    const project = byStoryGroup ? (story ? (story.client_id ?? projectOf(x)) : null) : byProject ? projectOf(x) : null;
+    const project = byStoryGroup ? (story ? (story.client_id ?? projectOf(x)) : null) : byProject && !byTagGroup ? projectOf(x) : null;
     const repo = grouping === "paths" ? repoOf(x) : null;
-    const key = byStoryGroup ? `story:${story?.id ?? ""}` : byProject ? `${project ?? ""}/${repo ?? ""}` : "all";
-    const g = groups.get(key) ?? { key, project, repo, story, xs: [] };
+    const key = byStoryGroup ? `story:${story?.id ?? ""}` : byTagGroup ? `tag:${tag ?? ""}` : byProject ? `${project ?? ""}/${repo ?? ""}` : "all";
+    const g = groups.get(key) ?? { key, project, repo, story, tag, xs: [] };
     g.xs.push(x);
     groups.set(key, g);
   }
+  if (byTagGroup && !popout) {
+    for (const tag of keptSections) {
+      const key = `tag:${tag}`;
+      if (!groups.has(key)) groups.set(key, { key, project: null, repo: null, story: null, tag, xs: [] });
+    }
+  }
   // a project whose agents are in their own window keeps its header, pointing there
-  if (byProject && grouping !== "paths" && !byStoryGroup) {
+  if (byProject && grouping !== "paths" && !byStoryGroup && !byTagGroup) {
     for (const project of popped) {
       const key = `${project}/`;
-      if (!groups.has(key) && knownProjects.has(project)) groups.set(key, { key, project, repo: null, story: null, xs: [] });
+      if (!groups.has(key) && knownProjects.has(project)) groups.set(key, { key, project, repo: null, story: null, tag: null, xs: [] });
     }
   }
   const windowed = (project: string) => popout ? 0 : termSessions.filter((x) => inWindow(x) && out[x.term]?.group === project).length;
@@ -287,7 +305,7 @@ export function TermCards(
     a === b ? 0 : a === null ? 1 : b === null ? -1 : cmp(a, b);
   const latestOf = (xs: TermSession[]) => Math.max(0, ...xs.map(seen));
   // stories: the ones that need you first, then the most recent; NO STORY last
-  const sections = [...groups.values()].sort((a, b) =>
+  const sections = byTagGroup ? sortSections([...groups.values()], (g) => g.tag, tagOrder) : [...groups.values()].sort((a, b) =>
     byStoryGroup
       ? last(a.story?.id ?? null, b.story?.id ?? null, () => 0) ||
         Number(b.xs.some(isWaiting)) - Number(a.xs.some(isWaiting)) || latestOf(b.xs) - latestOf(a.xs)
@@ -316,7 +334,39 @@ export function TermCards(
   const [dropOn, setDropOn] = useState<string | null>(null);
   const moving = drag?.kind === "term" && !isRun(drag.id) && terms[drag.id] ? drag.id : null;
   const canDrop = (project: string | null): project is string =>
-    !!moving && !!project && byProject && !byStoryGroup && shellProject(board, terms[moving]) !== project;
+    !!moving && !!project && byProject && !byStoryGroup && !byTagGroup && shellProject(board, terms[moving]) !== project;
+  // onto a tag's section: its card gets that tag in place of its section's; NO TAG only takes that one off
+  const movingCard = moving ? cardOfTerm(moving) : undefined;
+  const movingTag = tagOfCard(movingCard);
+  const canDropTag = (tag: string | null) =>
+    byTagGroup && !!movingCard && movingTag !== tag && (tag !== null || movingCard.tags.includes(movingTag!));
+  const droppable = (project: string | null, tag: string | null) => (byTagGroup ? canDropTag(tag) : canDrop(project));
+  const tagTo = (tag: string | null) => {
+    if (!movingCard) return;
+    void setCardTags(movingCard, moveSection(movingCard.tags, movingTag, tag))
+      .catch((e: Error) => setLaunchError(`tagging ${movingCard.title}: ${e.message}`));
+  };
+  // "New section": a tag (found or made) kept listed while empty
+  const [sectionName, setSectionName] = useState<string | null>(null);
+  const addSection = async () => {
+    const label = sectionName?.trim();
+    setSectionName(null);
+    if (!label) return;
+    try {
+      const { key } = await ensureTag(label);
+      setKeptSections((kept) => (kept.includes(key) ? kept : [...kept, key]));
+    } catch (e) {
+      setLaunchError(`adding the section: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+  const newSection: ActionItem = {
+    id: "new-section",
+    label: "New section…",
+    icon: <PlusIcon />,
+    run: () => (setGrouping("tag"), setSectionName("")),
+    group: -1,
+    title: "a section is a tag: an agent dropped on it gets the tag on its card",
+  };
   const moveTo = (id: string, project: string) => {
     const card = terms[id]?.card ? cardOf.get(terms[id].card!) : undefined;
     void Promise.all([setTermProject(id, project), card && card.client_id !== project ? moveCardToProject(card, project) : null])
@@ -403,13 +453,14 @@ export function TermCards(
     const failed = (await Promise.allSettled(terms.map(suspendTerminal))).find((r) => r.status === "rejected");
     if (failed) setLaunchError(String((failed as PromiseRejectedResult).reason?.message ?? failed));
   };
-  const closeAgentsMenu = (xs: TermSession[], where = "") => {
+  const closeAgentsMenu = (xs: TermSession[], where = "", first: ActionItem[] = []) => {
     const sleeping = xs.filter((x) => x.asleep).map((x) => x.term);
     const engaged = xs.filter((x) => x.busy || x.waiting).length;
     // awake agents not working nor waiting on you: stopped to free memory, each resumes on Enter in its tab
     const idle = xs.filter((x) => !isRun(x.term) && !x.asleep && !x.busy && !isWaiting(x) && liveOf(x)?.state !== "working");
     const rss = idle.reduce((sum, x) => sum + (x.rss ?? 0), 0);
     const items: ActionItem[] = [
+      ...first,
       {
         id: "suspend-idle",
         label: `Suspend idle agents${idle.length ? ` (${idle.length})` : ""}`,
@@ -573,7 +624,7 @@ export function TermCards(
           if (droppedOutside(e)) handOff(x.term, win);
         }}
         className={`group/row relative ${waiting ? "rounded-md bg-wait/[0.14]" : working ? TINT_BG[tint] : ""}`}
-        title={`drag onto another project to move it · right-click: pin,${fork ? " fork," : ""} hand off, stop, link to a card, close`}
+        title={`drag onto another ${byTagGroup ? "section to tag its card" : "project to move it"} · right-click: pin,${fork ? " fork," : ""} hand off, stop, link to a card, close`}
         onContextMenu={(e) => {
           e.preventDefault();
           setMenuAt({ x: e.clientX, y: e.clientY });
@@ -1033,6 +1084,7 @@ export function TermCards(
         project: projectOf(x) ? projectName(board, projectOf(x)!) : "No project",
         repo: repoOf(x) ?? "",
         story: storyOf(x)?.title ?? "No story",
+        tag: ((tag) => (tag ? tagLabel(tag) : "No tag"))(tagOfCard(cardOfTerm(x.term))),
         what: [shortModel(liveOf(x)?.a.model ?? x.model), working ? "working" : x.done ? "done" : "idle"].filter(Boolean).join(" · "),
         working,
       };
@@ -1054,6 +1106,12 @@ export function TermCards(
         {sub && <span className="tracking-normal text-ink-muted">{` / ${sub}`}</span>}
       </div>
     );
+    const tagHead = (t: string) => (
+      <div className={`flex flex-row items-center gap-1 truncate pt-1 text-[10.5px] text-ink-muted ${roomy ? "pb-0.5" : ""}`}>
+        <span className="h-[6px] w-[6px] shrink-0 rounded-full bg-ink-faint" />
+        {t}
+      </div>
+    );
     const shellsHead = more.shells === "show" && (
       <div className="mt-1.5 flex flex-row items-center gap-1 border-t border-line pt-1.5 text-[9.5px] tracking-[0.08em] text-ink-faint">
         SHELLS · {plain.length || 2} <span className="ml-auto">▸</span>
@@ -1062,7 +1120,7 @@ export function TermCards(
     if (g === "none") return <div className="flex flex-col">{xs.map((x) => item(x, true))}{shellsHead}</div>;
     const by = new Map<string, typeof xs>();
     for (const x of xs) {
-      const k = g === "paths" ? `${x.project}\u0000${x.repo}` : g === "story" ? x.story : x.project;
+      const k = g === "paths" ? `${x.project}\u0000${x.repo}` : g === "story" ? x.story : g === "tag" ? x.tag : x.project;
       by.set(k, [...(by.get(k) ?? []), x]);
     }
     // the folder each agent sits in under its project: its repo, or its story
@@ -1071,7 +1129,7 @@ export function TermCards(
       <div className="flex flex-col">
         {[...by].map(([k, ys]) => (
           <div key={k} className="flex flex-col">
-            {g === "story" ? head(ys[0].story, undefined, true) : head(ys[0].project, g === "paths" ? ys[0].repo : undefined)}
+            {g === "story" ? head(ys[0].story, undefined, true) : g === "tag" ? tagHead(ys[0].tag) : head(ys[0].project, g === "paths" ? ys[0].repo : undefined)}
             {g === "tree" || g === "storytree"
               ? [...new Set(ys.map(folder))].map((r) => (
                 <div key={r} className="flex flex-col">
@@ -1082,7 +1140,7 @@ export function TermCards(
                   <div className="ml-[5px] flex flex-col border-l border-line pl-1.5">{ys.filter((y) => folder(y) === r).map((y) => item(y, g === "storytree"))}</div>
                 </div>
               ))
-              : ys.map((y) => item(y, g === "project" || g === "story"))}
+              : ys.map((y) => item(y, g === "project" || g === "story" || g === "tag"))}
           </div>
         ))}
         {shellsHead}
@@ -1178,7 +1236,7 @@ export function TermCards(
         </button>
         {menu === "agents-header" && (
           <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
-            {closeAgentsMenu(popout ? running : termSessions)}
+            {closeAgentsMenu(popout ? running : termSessions, "", popout ? [] : [newSection])}
           </Popover>
         )}
         {leftOver.length > 0 && (
@@ -1267,18 +1325,19 @@ export function TermCards(
           {pins.map((x) => agentRow(x, true))}
         </div>
       )}
-      {sections.map(({ key, project, repo, story, xs }) => (
+      {sections.map(({ key, project, repo, story, tag, xs }) => (
         <div
           key={key}
-          className={`flex flex-col ${gap} rounded-md${canDrop(project) && dropOn === key ? " bg-copper/10 ring-1 ring-copper/40" : ""}`}
-          onDragEnter={canDrop(project) ? () => setDropOn(key) : undefined}
-          onDragLeave={canDrop(project) ? () => setDropOn(null) : undefined}
-          onDragOver={canDrop(project) ? (e) => (e.preventDefault(), dropOn !== key && setDropOn(key)) : undefined}
-          onDrop={canDrop(project) ? (e) => {
+          className={`flex flex-col ${gap} rounded-md${droppable(project, tag) && dropOn === key ? " bg-copper/10 ring-1 ring-copper/40" : ""}`}
+          onDragEnter={droppable(project, tag) ? () => setDropOn(key) : undefined}
+          onDragLeave={droppable(project, tag) ? () => setDropOn(null) : undefined}
+          onDragOver={droppable(project, tag) ? (e) => (e.preventDefault(), dropOn !== key && setDropOn(key)) : undefined}
+          onDrop={droppable(project, tag) ? (e) => {
             e.preventDefault();
             setDropOn(null);
             setTermDrag(null);
-            moveTo(moving!, project);
+            if (byTagGroup) tagTo(tag);
+            else moveTo(moving!, project!);
           } : undefined}
         >
           {grouping !== "none" && (
@@ -1289,7 +1348,19 @@ export function TermCards(
                     xs,
                     byStoryGroup
                       ? ` in ${story ? story.title : "no story"}`
+                      : byTagGroup
+                      ? ` in ${tag ? tagLabel(tag) : "no tag"}`
                       : ` in ${project ? projectName(board, project) : "no project"}${repo ? ` / ${repo}` : ""}`,
+                    tag && keptSections.includes(tag)
+                      ? [{
+                        id: "remove-section",
+                        label: "Remove section",
+                        icon: <CloseIcon />,
+                        run: () => setKeptSections((kept) => kept.filter((k) => k !== tag)),
+                        group: -1,
+                        title: "stop listing it while empty: the tag stays, and so do the cards that have it",
+                      }]
+                      : [],
                   )}
                 </Popover>
               )}
@@ -1303,10 +1374,14 @@ export function TermCards(
               >
                 {byStoryGroup
                   ? story && storyMark(story, 12)
+                  : byTagGroup
+                  ? tag && <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: vocab?.get(tag)?.color ?? "#6b7280" }} />
                   : project && <EntityIcon icon={board?.projects.find((p) => p.id === project)?.icon} size={14} />}
                 <span className={`truncate ${byStoryGroup ? "min-w-[64px]" : ""}`}>
                   {byStoryGroup
                     ? story ? <span className="normal-case tracking-normal text-ink-soft">{story.title}</span> : "NO STORY"
+                    : byTagGroup
+                    ? tag ? <span className="normal-case tracking-normal text-ink-soft">{tagLabel(tag)}</span> : "NO TAG"
                     : label(project)}
                   {repo && <span className="normal-case tracking-normal text-ink-soft">{` / ${repo}`}</span>}
                 </span>
@@ -1412,8 +1487,42 @@ export function TermCards(
             })
             : xs.filter(inPlace).map((x) => agentRow(x)))}
           {!folded.has(gkey(key)) && !poppedHere(project) && sectionEnd(key, xs)}
+          {byTagGroup && xs.length === 0 && !folded.has(gkey(key)) && (
+            <span className="pb-1 pl-[22px] pr-2 text-[11px] text-ink-faint">Drop an agent here</span>
+          )}
         </div>
       ))}
+      {byTagGroup && !popout && (sectionName === null
+        ? (
+          <button
+            type="button"
+            id="agents-new-section"
+            onClick={() => setSectionName("")}
+            title="a section is a tag: an agent dropped on it gets the tag on its card"
+            className="flex shrink-0 flex-row items-center gap-1.5 px-2 py-0.5 text-left text-[11.5px] text-ink-faint hover:text-ink-soft"
+          >
+            <PlusIcon size={11} />
+            New section
+          </button>
+        )
+        : (
+          <input
+            id="agents-section-name"
+            autoFocus
+            aria-label="New section"
+            placeholder="Section name: a tag, new or existing"
+            value={sectionName}
+            onChange={(e) => setSectionName(e.target.value)}
+            onBlur={() => setSectionName(null)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void addSection();
+              else if (e.key === "Escape") setSectionName(null);
+              else return;
+              e.preventDefault();
+            }}
+            className="mx-1 shrink-0 rounded-md border border-line bg-transparent px-2 py-1 text-[12px] text-ink focus:border-copper"
+          />
+        ))}
       {outside.length > 0 && (
         <div className={`flex flex-col ${gap}`}>
           <div className="mx-2 mb-1 border-t border-dashed border-line" />
