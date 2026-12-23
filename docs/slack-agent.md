@@ -14,7 +14,7 @@ A bot without a folder works in a workspace of its own, which Trame creates in i
 
 ![Starting a bot run with another agent and mode](bot-start.gif)
 
-The bot now appears in the **Bots** column. Its page shows its recent runs and figures, what reached it, how it is wired, and **Run now**; a run opened there stays in the Bots view. Choose **All bots** for every bot's last four weeks. The **Bots** rail icon shows an amber count when a bot's run waits on you, and a green dot while one works.
+The bot now appears in the **Bots** column. Its page shows its recent runs and figures, what reached it, how it is wired, and **Run now**; a run opened there stays in the Bots view. While a run works or waits on you, a chip under the bot's name says so: click it to open that run, or to choose one when several are open. Choose **All bots** for every bot's last four weeks. The **Bots** rail icon shows an amber count when a bot's run waits on you, and a green dot while one works.
 
 ![The bots overview, then a bot's page, wiring and settings](bot-page.gif)
 

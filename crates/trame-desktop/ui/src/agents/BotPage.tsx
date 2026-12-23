@@ -604,6 +604,54 @@ function TrustChip(
   );
 }
 
+// The bot's live runs in its header: a click opens the only one, or lists several to pick from.
+function LiveChip(
+  { bot, runs, state, onOpenRun }: { bot: Bot; runs: BotRun[] | null; state: BotState; onOpenRun: (run: string) => void },
+) {
+  const [open, setOpen] = useState(false);
+  const live = useMemo(() => {
+    const live = (runs ?? []).filter((r) => r.live && ["working", "needs you"].includes(runLabel(r)));
+    // the runs waiting on the user come first
+    return [...live.filter((r) => r.needsYou), ...live.filter((r) => !r.needsYou)];
+  }, [runs]);
+  const body = (
+    <>
+      <Dot label={state === "working" ? "working" : "needs you"} />
+      {state === "working" ? `${Math.max(bot.working, 1)} running` : "needs you"}
+    </>
+  );
+  const chip = `${CHIP} hover:border-copper hover:text-copper`;
+  if (live.length === 0) return <span id="bot-live-chip" className={CHIP}>{body}</span>;
+  if (live.length === 1) {
+    return (
+      <button id="bot-live-chip" type="button" title="open this run" className={chip} onClick={() => onOpenRun(live[0].id)}>
+        {body}
+      </button>
+    );
+  }
+  return (
+    <Dropdown
+      id="bot-live-chip"
+      title="open a run"
+      className={chip}
+      width={340}
+      open={open}
+      onToggle={() => setOpen(!open)}
+      onClose={() => setOpen(false)}
+      menu={live.map((r) => (
+        <MenuRow key={r.id} onClick={() => (setOpen(false), onOpenRun(r.id))}>
+          <Dot label={runLabel(r)} />
+          <span className="min-w-0 flex-1 truncate">{r.summary || "no task"}</span>
+          <span className="ml-auto shrink-0 pl-3 text-[10.5px] text-ink-faint">{timeAgo(r.startedAt)}</span>
+        </MenuRow>
+      ))}
+    >
+      {body}
+      <Chevron />
+    </Dropdown>
+  );
+}
+
 function BotView(
   { bot, reload, onOpenRun, onDeleted }: { bot: Bot; reload: () => void; onOpenRun: (run: string) => void; onDeleted: () => void },
 ) {
@@ -632,12 +680,7 @@ function BotView(
                   ~{approxTokens(bot.instructions)} tok prompt
                 </button>
               )}
-              {state !== "idle" && (
-                <span className={CHIP}>
-                  <Dot label={state === "working" ? "working" : "needs you"} />
-                  {state === "working" ? `${Math.max(bot.working, 1)} running` : "needs you"}
-                </span>
-              )}
+              {state !== "idle" && <LiveChip bot={bot} runs={runs.data} state={state} onOpenRun={onOpenRun} />}
             </HeroIdentity>
           </div>
           <div className="flex flex-row gap-2 self-start">
