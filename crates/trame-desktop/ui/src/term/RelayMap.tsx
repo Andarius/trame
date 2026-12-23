@@ -8,6 +8,7 @@ import type { CanvasShape, Point } from "../reconciler/canvas";
 import { AgentIcon, EntityIcon } from "./controls";
 import { shellProject } from "./project-for";
 import { agentLabel, type RelayAgent, type RelayGraph, type RelayLink, relayLinks } from "./relay-model";
+import { QuestionActions, useDismissed } from "./RelayLines";
 import { useRelayGraph, useTermDock, useTermSessions } from "./term-api";
 import { TermAge, age } from "./TermCards";
 
@@ -86,7 +87,8 @@ export function RelayMap(
   const { terms } = useTermDock();
   const [activeOnly, setActiveOnly] = useState(false);
   const now = Date.now();
-  const all = useMemo(() => relayLinks(graph), [graph]);
+  const [dismissed, dismiss] = useDismissed();
+  const all = useMemo(() => relayLinks(graph, dismissed), [graph, dismissed]);
   const links = activeOnly ? all.filter((l) => l.waiting || now - l.last.at <= ACTIVE_MS) : all;
 
   const { columns, byName, width, height } = useMemo(() => layout(graph, links, board, sessions, terms), [graph, links, board, sessions, terms]);
@@ -187,7 +189,7 @@ export function RelayMap(
           </div>
         )}
       </div>
-      <Thread graph={graph} links={links} link={link} byName={byName} onSelect={onSelect} onOpenTerm={onOpenTerm} />
+      <Thread graph={graph} links={links} link={link} byName={byName} onSelect={onSelect} onOpenTerm={onOpenTerm} onDismiss={dismiss} />
     </div>
   );
 }
@@ -236,13 +238,14 @@ function layout(
 
 // the selected link's messages, or every link to pick one
 function Thread(
-  { graph, links, link, byName, onSelect, onOpenTerm }: {
+  { graph, links, link, byName, onSelect, onOpenTerm, onDismiss }: {
     graph: RelayGraph;
     links: RelayLink[];
     link: RelayLink | null;
     byName: Map<string, Card>;
     onSelect: (link: string | null) => void;
     onOpenTerm: (term: string) => void;
+    onDismiss: (message: string) => void;
   },
 ) {
   const client = (name: string) => graph.agents.find((a) => a.name === name)?.client ?? "";
@@ -270,10 +273,13 @@ function Thread(
             </div>
           )}
           {link.unread && (
-            <div className="mx-3 mt-3 rounded-lg border border-wait/40 bg-wait/10 px-2.5 py-2 text-[12px] text-wait">
-              {link.waiting
-                ? `${label(link.last.from)} waits on ${label(link.last.to)}, who hasn't read the question yet`
-                : `${label(link.last.to)} hasn't read ${label(link.last.from)}'s answer yet`}
+            <div className="mx-3 mt-3 flex flex-col gap-1.5 rounded-lg border border-wait/40 bg-wait/10 px-2.5 py-2 text-[12px] text-wait">
+              <span>
+                {link.waiting
+                  ? `${label(link.last.from)} waits on ${label(link.last.to)}, who hasn't read the question yet`
+                  : `${label(link.last.to)} hasn't read ${label(link.last.from)}'s answer yet`}
+              </span>
+              {link.waiting && <QuestionActions key={link.last.id} graph={graph} link={link} onDismiss={onDismiss} />}
             </div>
           )}
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto py-1">

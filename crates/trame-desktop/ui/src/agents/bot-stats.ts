@@ -85,3 +85,7 @@ export function nameHue(name: string) {
 
 // Slack member IDs from what the user typed: comma or space separated, deduplicated
 export const memberIds = (text: string) => [...new Set(text.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean))];
+// the Slack app an app-level token names (`xapp-1-A0123…-…`)
+export const tokenApp = (token: string) => /^A[A-Z0-9]+$/.exec(token.trim().split("-")[2] ?? "")?.[0] ?? null;
+// the manifest a "create in Slack" link carries, to paste where Slack asks for one
+export const manifestOf = (url: string) => decodeURIComponent(url.split("manifest_yaml=")[1] ?? "");

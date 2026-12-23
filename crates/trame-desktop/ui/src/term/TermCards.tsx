@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type BoardData, type BoardPage, type ClaudeSession, ensureTag, moveCardToProject, setCardTags, type SessionSource } from "../api";
-import { PageIcon, pageGlyph, useTagVocab } from "../sessions/session-chips";
+import { PageIcon, pageGlyph, TagChips, useTagVocab } from "../sessions/session-chips";
 import { moveSection, sectionOf, sectionOrder, sortSections, TAG_SECTIONS_CODEC, TAG_SECTIONS_KEY } from "../sessions/tag-sections";
 import { sessionTagKeys } from "../tree";
 import { type HostRef, useView } from "../reconciler";
@@ -22,7 +22,8 @@ import { activity, type AgentChoice, isRun, type ListedSession, RUN, runSession,
 import { GroupMenu } from "./GroupMenu";
 import { Elapsed } from "../app/WorkingNow";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
-import { AgentViewIcon, ArchiveIcon, CloseIcon, DetachIcon, DeviceIcon, FolderIcon, FoldMark, ForkIcon, HandoffIcon, LinkIcon, MoonIcon, NestIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TerminalIcon } from "../ui/icons";
+import { AgentViewIcon, ArchiveIcon, CloseIcon, DetachIcon, DeviceIcon, FolderIcon, FoldMark, ForkIcon, HandoffIcon, LinkIcon, MoonIcon, NestIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TagIcon, TerminalIcon } from "../ui/icons";
+import { TagEditor } from "../ui/TagEditor";
 import { fmtMem } from "../ui/ui";
 import Icon from "../components/lucide";
 import { AgentIcon, appConfirm, EntityIcon, MenuRow, Popover, PresenceDot, SECTION_LABEL } from "./controls";
@@ -32,7 +33,7 @@ import { LinkCardDialog } from "./LinkCardDialog";
 import { FLEET_POLL_MS, type RemoteAgent, useFleet, usePolledItems } from "./fleet";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { RestartAgy } from "./RestartAgy";
-import { RelayAwaiting, RelayPeers } from "./RelayLines";
+import { RelayAwaiting, RelayPeers, useDismissed } from "./RelayLines";
 import { relayLinks } from "./relay-model";
 import { ownWorkers } from "./attention";
 import { advicesBySubagent, type ForkRun, loadForks, runsBySession, subagentName, usePolledRuns } from "./children";
@@ -124,7 +125,8 @@ export function TermCards(
 ) {
   const { terms: dockTerms, tabs, out, drag } = useTermDock();
   const relay = useRelayGraph();
-  const links = useMemo(() => relayLinks(relay), [relay]);
+  const [dismissed, dismiss] = useDismissed();
+  const links = useMemo(() => relayLinks(relay, dismissed), [relay, dismissed]);
   // the window this list is in: rows reveal and open shells there
   const win = useView();
   // projects whose agents are in a window of their own (TermGroupPopout)
@@ -165,6 +167,7 @@ export function TermCards(
   const [menu, setMenu] = useState<string | null>(null); // the agent row right-clicked
   const [restartFor, setRestartFor] = useState<string | null>(null); // the Gemini row whose menu shows Restart with…
   const [handoffFor, setHandoffFor] = useState<string | null>(null); // the row whose menu shows Hand off to…
+  const [tagsFor, setTagsFor] = useState<string | null>(null); // the agent row whose tags are being edited
   const handoffs = useHandoffs();
   const handoffFrom = useHandoffFrom();
   const shownTerm = useRef(selectedTerm);
@@ -272,6 +275,11 @@ export function TermCards(
   const cardOfTerm = (term: string) => (terms[term]?.card ? cardOf.get(terms[term].card!) : undefined);
   const tagOfCard = (card: ReturnType<typeof cardOfTerm>) => (card ? sectionOf(sessionTagKeys(card, pageOf), tagOrder) : null);
   const tagLabel = (tag: string) => vocab?.get(tag)?.label ?? tag;
+  // the tags on an agent's row; its section already names the one it sits under
+  const rowTags = (card: ReturnType<typeof cardOfTerm>) => {
+    const section = byTagGroup ? tagOfCard(card) : null;
+    return card ? sessionTagKeys(card, pageOf).filter((tag) => tag !== section) : [];
+  };
   // one section per project, per project and repo with "Project / repo", per story with "Story", or per tag with "Tag"
   type Group = { key: string; project: string | null; repo: string | null; story: BoardPage | null; tag: string | null; xs: TermSession[] };
   const groups = new Map<string, Group>();
@@ -611,6 +619,7 @@ export function TermCards(
     const fu = followUps(x);
     const fork = forkCommand(x);
     const from = forkShells.get(x.term);
+    const card = cardOfTerm(x.term);
     const waiting = isWaiting(x);
     const working = !waiting && (l?.state === "working" || x.busy);
     return (
@@ -644,7 +653,13 @@ export function TermCards(
             />
           </Popover>
         )}
-        {menu === key && restartFor !== key && handoffFor !== key && (
+        {menu === key && tagsFor === key && card && (
+          <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => (setMenu(null), setTagsFor(null))} className="w-64 p-2.5">
+            <AgentTags own={card.tags} all={sessionTagKeys(card, pageOf)}
+              onChange={(tags) => void setCardTags(card, tags).catch((e: Error) => setLaunchError(e.message))} />
+          </Popover>
+        )}
+        {menu === key && restartFor !== key && handoffFor !== key && tagsFor !== key && (
           <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
             <AgentMenu
               x={x}
@@ -654,6 +669,7 @@ export function TermCards(
               done={() => setMenu(null)}
               onPin={(kind) => pin(x, kind)}
               onLink={() => setLinkFor(x.term)}
+              onTags={card && (() => (setMenu(key), setTagsFor(key)))}
               onFork={fork
                 ? () => {
                   const t = terms[x.term];
@@ -683,7 +699,7 @@ export function TermCards(
           </Popover>
         )}
         {row(key, selectedTerm === x.term, () => showSession(x), (
-          <AgentLine l={l} x={x} title={labelOf(x)} fu={fu} repo={lineRepo(x, flat)} unseen={unseen.has(x.term)}
+          <AgentLine l={l} x={x} title={labelOf(x)} fu={fu} repo={lineRepo(x, flat)} unseen={unseen.has(x.term)} tags={rowTags(card)}
             tail={
               <>
                 {from && <span className="shrink-0 text-[10.5px] text-ink-faint" title={`forked from ${sessionLabel(from.parent)}`}>fork</span>}
@@ -697,7 +713,7 @@ export function TermCards(
               </>
             } />
         ))}
-        {onSelectRelay && <RelayPeers graph={relay} links={links} term={x.term} session={x.id} onOpen={onSelectRelay} />}
+        {onSelectRelay && <RelayPeers graph={relay} links={links} dismissed={dismissed} term={x.term} session={x.id} onOpen={onSelectRelay} />}
         {handoffs[x.term] && handoffRow(x, handoffs[x.term], waiting)}
         {(runs.get(x.id)?.forks ?? []).filter((f) => !topLevel(f)).map((f) => forkRow(f, x))}
         {ownWorkers(x, runs.get(x.id)?.advices).map((w) => workerRow(w, x))}
@@ -957,7 +973,7 @@ export function TermCards(
         kind: "card", id: l.a.session_id, tab: tab?.id ?? null, cwd: card?.repo_path ?? null,
       })} onDragEnd={() => setTermDrag(null)} key={`out:${l.a.session_id}`} className={waiting ? "rounded-md bg-wait/[0.14]" : "opacity-60 hover:opacity-100"}>
         {row(`out:${l.a.session_id}`, selected === l.a.session_id, () => onSelect(l.a.session_id), (
-          <AgentLine l={l} name={card?.title}
+          <AgentLine l={l} name={card?.title} tags={rowTags(card)}
             tail={<span className="shrink-0 text-ink-faint" title="it runs in a terminal outside Trame">↗</span>} />
         ))}
       </div>
@@ -1320,7 +1336,7 @@ export function TermCards(
           No agent running. Start one with + above (Ctrl+T), or resume one below.
         </span>
       )}
-      {onSelectRelay && <RelayAwaiting graph={relay} links={links} active={!!relayShown} onOpen={onSelectRelay} />}
+      {onSelectRelay && <RelayAwaiting graph={relay} links={links} active={!!relayShown} onOpen={onSelectRelay} onDismiss={dismiss} />}
       {pins.length > 0 && (
         <div className={`flex flex-col ${gap}`} aria-label="Pinned">
           <div className={`flex flex-row items-center gap-1.5 px-2 pb-1 ${SECTION_LABEL}`}>
@@ -1686,7 +1702,7 @@ const STATE_LABEL: Record<MenuState, string> = { idle: "Idle", working: "Working
 const STATE_DOT: Record<MenuState, string> = { idle: "bg-ink-faint", working: "bg-live", waiting: "bg-wait", suspended: "border border-dashed border-ink-faint", asleep: "border border-dashed border-ink-faint" };
 
 // an agent row's right-click menu: its state and memory, then workspace, conversation and process actions
-export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork, nest, onHandoff, onAgentView, onStop, onSuspend, onResume, onRestart, onRestartWith, onArchive, onClose, keys }: {
+export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onTags, onFork, nest, onHandoff, onAgentView, onStop, onSuspend, onResume, onRestart, onRestartWith, onArchive, onClose, keys }: {
   x: Pick<TermSession, "rss">;
   state: MenuState;
   since: string | null;
@@ -1694,6 +1710,7 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
   done: () => void;
   onPin: (kind: "top" | "section") => void;
   onLink: () => void;
+  onTags?: () => void; // none: it has no card to put tags on
   onFork?: () => void;
   nest?: { under: string; run: () => void }; // a detached fork: back under the agent it was forked from
   onHandoff?: () => void; // pick the agent that takes this work over
@@ -1715,6 +1732,10 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onFork
       combo: { key: "p", shift: true, label: "⇧P" }, run: () => onPin("section"), group: 0, title: "first in its own section, never folded with the idle ones",
     },
     { id: "link", label: "Link to card…", icon: <LinkIcon />, combo: { key: "l", label: "L" }, run: onLink, group: 0 },
+    {
+      id: "tags", label: "Tags…", icon: <TagIcon />, combo: { key: "t", label: "T" }, run: onTags, group: 0,
+      pill: onTags ? undefined : { text: "No card", tone: "wait" }, title: onTags ? "the tags of its card" : "tags sit on the agent's card: link it to one first",
+    },
     ...(onFork
       ? [{ id: "fork", label: "Fork", icon: <ForkIcon />, combo: { key: "f", shift: true, label: "⇧F" }, run: onFork, group: 1, title: "a new agent in a new shell that starts from this conversation" }]
       : []),
@@ -1890,8 +1911,27 @@ const LEFT_OVER_MS = 24 * 3600_000;
 // open follow-ups, untouched for over a day
 const isLeftOver = (x: TermSession, open: number) => open > 0 && seen(x) > 0 && Date.now() - seen(x) > LEFT_OVER_MS;
 
-function AgentLine({ l, x, title, name, fu = [], repo, unseen = false, tail }: {
-  l?: Live; x?: TermSession; title?: string; name?: string; fu?: FollowUp[]; repo?: string | null; unseen?: boolean; tail: React.ReactNode;
+// the tags of an agent's card: its own to edit, and those its story or project gives it
+function AgentTags({ own, all, onChange }: { own: string[]; all: string[]; onChange: (next: string[]) => void }) {
+  const inherited = all.filter((tag) => !own.includes(tag));
+  return (
+    <div id="term-tags" className="flex flex-col gap-2">
+      <span className={SECTION_LABEL}>TAGS</span>
+      <TagEditor tags={own} onChange={onChange} />
+      {inherited.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <span className="text-[11px] text-ink-faint">From its story or project</span>
+          <TagChips keys={inherited} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+const ROW_TAGS = 3;
+
+function AgentLine({ l, x, title, name, fu = [], repo, unseen = false, tags = [], tail }: {
+  l?: Live; x?: TermSession; title?: string; name?: string; fu?: FollowUp[]; repo?: string | null; unseen?: boolean; tags?: string[]; tail: React.ReactNode;
 }) {
   if (!l && !x) return null;
   const { state, detail } = activity(x, l, unseen);
@@ -1941,6 +1981,12 @@ function AgentLine({ l, x, title, name, fu = [], repo, unseen = false, tail }: {
           {l ? <Elapsed since={l.a.since} state={l.state} /> : x && seen(x) > 0 && <TermAge since={seen(x)} />}
         </span>
       </span>
+      {tags.length > 0 && (
+        <span id={x && `term-tags-${x.term}`} className="flex w-full flex-row items-center gap-1 overflow-hidden pl-5 pt-1">
+          <TagChips keys={tags.slice(0, ROW_TAGS)} />
+          {tags.length > ROW_TAGS && <span className="shrink-0 text-[10px] text-ink-faint">+{tags.length - ROW_TAGS}</span>}
+        </span>
+      )}
     </>
   );
 }

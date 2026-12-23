@@ -16,6 +16,10 @@ A bot without a folder works in a workspace of its own, which Trame creates in i
 
 The bot now appears in the **Bots** column. Its page shows its recent runs and figures, what reached it, how it is wired, and **Run now**; a run opened there stays in the Bots view. While a run works or waits on you, a chip under the bot's name says so: click it to open that run, or to choose one when several are open. Choose **All bots** for every bot's last four weeks. The **Bots** rail icon shows an amber count when a bot's run waits on you, and a green dot while one works.
 
+**New section**, under the bots, adds a section of your own: drag bots onto it, or right-click a bot to move it. Bots outside your sections stay under their project. Sections are kept on this machine.
+
+![Bots in sections of your own](bots-sections.png)
+
 ![The bots overview, then a bot's page, wiring and settings](bot-page.gif)
 
 ![Preview of a Slack thread: the card shows the command running, then the answer](slack-agent.gif)
@@ -50,14 +54,31 @@ A bot with its own Slack app is a Slack user of its own: `@ada fix the flaky tes
 
 In a thread, a reply that mentions nobody reaches the bot when it answers it: the last message before it from someone else is the bot's. After `@ada look at the errors above`, `and the second one?` in the thread starts a second run. A reply that mentions someone else, or that follows another person's message, is left alone.
 
-1. On the bot's page, under **Started by → Slack**, choose **Create in Slack**. Slack opens with an app named after the bot. Pick the workspace, then **Create**.
-2. Optionally choose **Download icon** and upload the PNG in the app's **Basic Information → Display Information**.
-3. In the app's **Basic Information → App-Level Tokens**, generate a token with the `connections:write` scope.
-4. Choose **Install to Workspace**, then copy the **Bot User OAuth Token** from **OAuth & Permissions**.
-5. Back in Trame, paste both tokens. Under **Who may ask**, enter your Slack member ID (**Profile → ⋯ → Copy member ID**), several separated by commas, or choose **anyone in the workspace**. Choose **Connect**.
-6. Invite the bot to a channel with `/invite @ada`.
+On the bot's page, under **Started by → Slack**, choose **New Slack app**, or **I have a Slack app** for one kept from a deleted bot or made by hand.
 
-![Connecting a bot to its own Slack app](bot-slack.gif)
+**New Slack app**
+
+1. Choose **Create in Slack**. Slack opens with an app named after the bot. Pick the workspace, then **Create**. If Slack asks how to create the app instead, choose **Copy manifest** in Trame, then **Paste a manifest** in Slack.
+2. Optionally choose **Download icon** and upload the PNG in the app's **Basic Information → Display Information**.
+3. In the app's **Basic Information → App-Level Tokens**, generate a token with the `connections:write` scope, and paste it in Trame.
+4. Choose **Open the install page**, then **Install to Workspace** in Slack, and paste the **Bot User OAuth Token**.
+
+When Trame holds the workspace's app configuration token (see [From the terminal](#from-the-terminal)), step 1 is **Create @ada in Slack**: Trame creates the app itself, and **Open Basic Information** leads to its tokens.
+
+**I have a Slack app**
+
+1. Choose **Your Slack apps** and pick the app.
+2. Copy its token from **Basic Information → App-Level Tokens**, or generate one with the `connections:write` scope, and paste it in Trame.
+3. Choose **Open OAuth & Permissions**, and paste the **Bot User OAuth Token**.
+
+An app made by hand needs Socket Mode and the `app_mention` event. Choose **Copy manifest** and paste it in the app's **App Manifest** page; this also names the app after the bot.
+
+Either way, finish in Trame:
+
+1. Under **Who may ask**, enter your Slack member ID (**Profile → ⋯ → Copy member ID**), several separated by commas, or choose **anyone in the workspace**. Choose **Connect**.
+2. Invite the bot to a channel with `/invite @ada`.
+
+![Connecting a bot to a new Slack app, then to one that exists](bot-slack.gif)
 
 ### From the terminal
 

@@ -2,15 +2,32 @@
 // SPDX-License-Identifier: MIT
 
 // The agent relay in the agents list: who waits on whom, and each agent's recent peers.
-import { AgentIcon, SECTION_LABEL } from "./controls";
+import { AgentIcon, MenuRow, Popover, SECTION_LABEL } from "./controls";
 import { TermAge } from "./TermCards";
 import { useEffect, useState } from "react";
-import { type PeerLine, type RelayGraph, type RelayLink, agentLabel, peerLines, relayAgentOf, unreadFor } from "./relay-model";
-import { deliverRelay } from "./term-api";
+import {
+  agentLabel, DISMISSED_KEY, dismissMessage, otherAgents, type PeerLine, peerLines, relayAgentOf, type RelayAgent, type RelayGraph, type RelayLink,
+  unreadFor,
+} from "./relay-model";
+import { useLocalStorage } from "./preferences";
+import { deliverRelay, forwardRelay, useTermSessions } from "./term-api";
 
 const RECENT_MS = 30 * 60_000;
 const RESEND_MS = 60_000;
-const STATE_TONE = { waiting: "text-wait", unread: "text-wait", sent: "text-ink-faint", read: "text-ink-faint", lost: "text-ink-faint" } as const;
+const STATE_TONE = { waiting: "text-wait", unread: "text-wait", sent: "text-ink-faint", read: "text-ink-faint", lost: "text-ink-faint", dismissed: "text-ink-faint" } as const;
+const IDS_CODEC = {
+  parse: (raw: string): string[] => {
+    const ids: unknown = JSON.parse(raw);
+    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+  },
+  stringify: (ids: string[]) => JSON.stringify(ids),
+};
+
+// the messages the user dismissed, and how to dismiss one more
+export function useDismissed() {
+  const [ids, setIds] = useLocalStorage<string[]>(DISMISSED_KEY, [], IDS_CODEC);
+  return [ids, (id: string) => setIds((all) => dismissMessage(all, id))] as const;
+}
 
 const clientOf = (graph: RelayGraph, name: string) => graph.agents.find((a) => a.name === name)?.client ?? "";
 
@@ -37,9 +54,10 @@ function PeerRow({ graph, line, onOpen }: { graph: RelayGraph; line: PeerLine; o
 
 // under an agent's row: its links that need attention or moved in the last half hour
 export function RelayPeers(
-  { graph, links, term, session, onOpen }: {
+  { graph, links, dismissed, term, session, onOpen }: {
     graph: RelayGraph;
     links: RelayLink[];
+    dismissed: readonly string[];
     term: string;
     session: string;
     onOpen: (link: string) => void;
@@ -48,7 +66,7 @@ export function RelayPeers(
   const me = relayAgentOf(graph, term, session);
   if (!me) return null;
   const lines = peerLines(links, me.name, Date.now(), RECENT_MS);
-  const mail = unreadFor(graph, me.name);
+  const mail = unreadFor(graph, me.name, dismissed);
   if (!lines.length && !mail.count) return null;
   return (
     <div className="flex flex-col pb-0.5" aria-label={`relay links of ${me.name}`}>
@@ -96,11 +114,57 @@ function MailRow({ term, count, senders, since }: { term: string; count: number;
   );
 }
 
+// on a question nobody answers: drop the alert, or ask another running agent instead
+export function QuestionActions({ graph, link, onDismiss }: { graph: RelayGraph; link: RelayLink; onDismiss: (message: string) => void }) {
+  const sessions = useTermSessions();
+  const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
+  const [state, setState] = useState<{ busy?: boolean; error?: string }>({});
+  const message = link.last;
+  const others = otherAgents(graph, message);
+  const label = (a: RelayAgent) => agentLabel(a.name, sessions.find((s) => s.term === a.term && s.id === a.session));
+  const send = (to: RelayAgent) => {
+    setPoint(null);
+    setState({ busy: true });
+    forwardRelay(message.id, to.name).then(() => onDismiss(message.id), (e: Error) => setState({ error: e.message }));
+  };
+  const button = "shrink-0 rounded border border-wait/40 px-1.5 text-[11px] text-wait hover:bg-wait/10 disabled:opacity-60";
+  return (
+    <div className="flex flex-col gap-0.5">
+      <div className="flex flex-row items-center gap-1.5">
+        <button type="button" id={`relay-dismiss-${message.id}`} className={button} disabled={state.busy}
+          title="stop showing this question; it stays in the agent's inbox" onClick={() => onDismiss(message.id)}>
+          Dismiss
+        </button>
+        {others.length > 0 && (
+          <button type="button" id={`relay-send-to-${message.id}`} className={button} disabled={state.busy}
+            title={`ask another running agent; ${agentLabel(message.from)} gets its answer`}
+            onClick={(e) => setPoint({ x: e.clientX, y: e.clientY })}>
+            {state.busy ? "Sending…" : "Send to…"}
+          </button>
+        )}
+      </div>
+      {state.error && <span className="text-[11px] text-blocked">{state.error}</span>}
+      {point && (
+        <Popover point={point} onClose={() => setPoint(null)} className="w-60">
+          {others.map((a) => (
+            <MenuRow key={a.name} id={`relay-target-${a.name}`} title={a.cwd ?? a.name} onClick={() => send(a)}>
+              <AgentIcon a={{ harness: a.client ?? "", icon: null }} size={13} />
+              <span className="min-w-0 flex-1 truncate">{label(a)}</span>
+              {a.cwd && <span className="max-w-[90px] shrink-0 truncate text-[11px] text-ink-faint">{a.cwd.split("/").pop()}</span>}
+            </MenuRow>
+          ))}
+        </Popover>
+      )}
+    </div>
+  );
+}
+
 // above the agents: every agent waiting on another's answer, and the way to the relay map
 export function RelayAwaiting(
-  { graph, links, active, onOpen }: {
+  { graph, links, active, onOpen, onDismiss }: {
     graph: RelayGraph;
     links: RelayLink[];
+    onDismiss: (message: string) => void;
     active: boolean; // the relay map is shown
     onOpen: (link: string | null) => void;
   },
@@ -122,24 +186,26 @@ export function RelayAwaiting(
         <span className="ml-auto pr-1 tracking-normal text-ink-faint">{recent ? `${recent} active · map` : "map"}</span>
       </button>
       {waiting.slice(0, 4).map((l) => (
-        <button
-          key={l.key}
-          type="button"
-          id={`relay-waiting-${l.key}`}
-          className="flex flex-col gap-0.5 rounded-md bg-wait/[0.10] px-2 py-1.5 text-left hover:bg-wait/[0.16]"
-          title={l.last.body.slice(0, 300)}
-          onClick={() => onOpen(l.key)}
-        >
-          <span className="flex w-full flex-row items-center gap-1.5 text-[12px]">
-            <AgentIcon a={{ harness: clientOf(graph, l.last.from), icon: null }} size={12} />
-            <span className="min-w-0 truncate">{agentLabel(l.last.from)}</span>
-            <span className="shrink-0 text-ink-faint">→</span>
-            <AgentIcon a={{ harness: clientOf(graph, l.last.to), icon: null }} size={12} />
-            <span className="min-w-0 flex-1 truncate">{agentLabel(l.last.to)}</span>
-            <span className="shrink-0 text-[11px] tabular-nums text-wait"><TermAge since={l.last.at} /></span>
-          </span>
-          <span className="w-full truncate pl-[18px] text-[11px] text-ink-muted">{l.last.body.split("\n")[0]}</span>
-        </button>
+        <div key={l.key} className="flex flex-col gap-1 rounded-md bg-wait/[0.10] px-2 py-1.5 hover:bg-wait/[0.16]">
+          <button
+            type="button"
+            id={`relay-waiting-${l.key}`}
+            className="flex w-full flex-col gap-0.5 text-left"
+            title={l.last.body.slice(0, 300)}
+            onClick={() => onOpen(l.key)}
+          >
+            <span className="flex w-full flex-row items-center gap-1.5 text-[12px]">
+              <AgentIcon a={{ harness: clientOf(graph, l.last.from), icon: null }} size={12} />
+              <span className="min-w-0 truncate">{agentLabel(l.last.from)}</span>
+              <span className="shrink-0 text-ink-faint">→</span>
+              <AgentIcon a={{ harness: clientOf(graph, l.last.to), icon: null }} size={12} />
+              <span className="min-w-0 flex-1 truncate">{agentLabel(l.last.to)}</span>
+              <span className="shrink-0 text-[11px] tabular-nums text-wait"><TermAge since={l.last.at} /></span>
+            </span>
+            <span className="w-full truncate pl-[18px] text-[11px] text-ink-muted">{l.last.body.split("\n")[0]}</span>
+          </button>
+          <div className="pl-[18px]"><QuestionActions graph={graph} link={l} onDismiss={onDismiss} /></div>
+        </div>
       ))}
     </div>
   );

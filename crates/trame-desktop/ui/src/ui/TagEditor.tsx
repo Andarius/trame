@@ -91,7 +91,7 @@ export function TagEditor({ tags, onChange }: { tags: string[]; onChange: (next:
                 {ns}
               </button>
             )}
-            <button type="button" title={t ? "Colour or remove this tag" : `Unknown tag: ${key}`}
+            <button type="button" id={`tag-chip-${key}`} title={t ? "Colour or remove this tag" : `Unknown tag: ${key}`}
               className={`py-px pr-[9px] font-medium ${ns ? "pl-[5px]" : "pl-[9px]"}`}
               onClick={() => setPicking(picked && !picking.ns ? null : { key, ns: false })}>
               {value}
@@ -110,7 +110,7 @@ export function TagEditor({ tags, onChange }: { tags: string[]; onChange: (next:
                   })}
                 </div>
                 {!picking.ns && (
-                  <MenuRow dense className="mt-1 gap-1.5 text-[11.5px] text-ink-muted hover:text-blocked"
+                  <MenuRow id="tag-remove" dense className="mt-1 gap-1.5 text-[11.5px] text-ink-muted hover:text-blocked"
                     onClick={() => { setPicking(null); onChange(tags.filter((k) => k !== key)); }}>
                     ✕ Remove tag
                   </MenuRow>
@@ -121,7 +121,7 @@ export function TagEditor({ tags, onChange }: { tags: string[]; onChange: (next:
         );
       })}
       <div className="flex flex-col">
-        <button type="button" title="add a tag"
+        <button type="button" id="tag-add" title="add a tag"
           className="rounded-full border border-dashed border-chipline px-[7px] text-[11px] leading-[1.45] text-ink-muted hover:border-solid hover:text-ink-soft"
           onClick={() => setOpen((o) => !o)}>
           +
