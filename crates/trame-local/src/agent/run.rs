@@ -61,6 +61,15 @@ impl Provider {
         }
     }
 
+    /// Every name `parse` takes.
+    pub(crate) fn names() -> impl Iterator<Item = &'static str> {
+        let presets = ACP_PRESETS.iter().map(Self::Acp);
+        [Self::Claude, Self::Codex, Self::Pi]
+            .into_iter()
+            .chain(presets)
+            .map(Self::name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Claude => "claude",
