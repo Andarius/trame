@@ -1,0 +1,210 @@
+---
+import Default from '@astrojs/starlight/components/Sidebar.astro';
+---
+
+<page-filter>
+	<label for="page-filter">Find on this page</label>
+	<input id="page-filter" type="search" placeholder="Paste an error message  /" autocomplete="off" />
+	<ul></ul>
+	<p role="status" hidden>Nothing on this page. Press Ctrl K to search every page.</p>
+</page-filter>
+<Default />
+
+<script>
+	type Fact = { el: Element; label: string };
+	type Section = { el: Element; label: string; facts: Fact[]; blocks: Element[] };
+
+	const text = (el: Element | null) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+	const plain = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+	// a pasted message can carry another port or count than the documented one
+	const shape = (s: string) => plain(s).replace(/^…\s*/, '').replace(/\d+/g, '0');
+
+	/** The page's sections, with their table rows (src/markdown/facts.mjs) and their text. */
+	function readPage() {
+		const title = document.getElementById('_top')!;
+		const sections: Section[] = [{ el: title, label: text(title), facts: [], blocks: [] }];
+		for (const el of document.querySelectorAll('.sl-markdown-content :is(h2, h3, p, li, pre, figcaption, .box, [id^="fact-"])')) {
+			const section = sections.at(-1)!;
+			if (/^H[23]$/.test(el.tagName)) sections.push({ el, label: text(el), facts: [], blocks: [] });
+			else if (el.id.startsWith('fact-')) section.facts.push({ el, label: (el as HTMLElement).dataset.fact ?? text(el.querySelector('.error-message, td')) });
+			else if (!el.closest('[id^="fact-"]') && !el.querySelector('.box')) section.blocks.push(el);
+		}
+		return sections;
+	}
+
+	class PageFilter extends HTMLElement {
+		connectedCallback() {
+			const input = this.querySelector('input')!;
+			const results = this.querySelector('ul')!;
+			const none = this.querySelector('p')!;
+			const pane = this.closest<HTMLElement>('sl-sidebar-pane')!;
+			const sections = readPage();
+
+			const clear = () => document.querySelector('.fact-hit')?.classList.remove('fact-hit');
+			const add = (className: string, target: Element, label: string, isHit: boolean, block?: Element) => {
+				const li = document.createElement('li');
+				const link = document.createElement('a');
+				li.className = className;
+				link.href = `#${target.id}`;
+				link.toggleAttribute('data-hit', isHit);
+				const mark = target.querySelector('.dot');
+				if (mark) link.append(mark.cloneNode(true));
+				link.append(Object.assign(document.createElement('span'), { textContent: label }));
+				link.addEventListener('click', (e) => {
+					clear();
+					if (!block) return;
+					// text has no anchor of its own
+					e.preventDefault();
+					block.scrollIntoView({ block: 'center' });
+					block.classList.add('fact-hit');
+				});
+				li.append(link);
+				results.append(li);
+				return li;
+			};
+
+			const filter = () => {
+				const query = plain(input.value);
+				results.replaceChildren();
+				this.classList.toggle('filtering', !!query);
+				for (const { el, label, facts, blocks } of query ? sections : []) {
+					const rows = facts.filter(
+						(fact) =>
+							plain(fact.label + ' ' + text(fact.el)).includes(query) ||
+							(shape(fact.label).length > 8 && shape(query).includes(shape(fact.label)))
+					);
+					const named = plain(label).includes(query);
+					const block = named ? undefined : blocks.find((b) => plain(text(b)).includes(query));
+					if (!named && !block && !rows.length) continue;
+					const li = add('section', el, label, named || !!block, block);
+					if (block) {
+						const words = text(block);
+						const from = words.lastIndexOf(' ', Math.max(0, words.toLowerCase().indexOf(query) - 30)) + 1;
+						const excerpt = (from ? '…' : '') + words.slice(from, from + 90) + (words.length > from + 90 ? '…' : '');
+						li.append(Object.assign(document.createElement('small'), { textContent: excerpt }));
+					}
+					for (const fact of rows) add('fact', fact.el, fact.label, true);
+				}
+				none.hidden = !query || results.childElementCount > 0;
+			};
+			input.addEventListener('input', filter);
+			input.addEventListener('keydown', (e) => {
+				if (e.key === 'Enter') results.querySelector<HTMLElement>('[data-hit]')?.click();
+				if (e.key === 'Escape' && input.value) {
+					e.preventDefault();
+					input.value = '';
+					filter();
+				}
+			});
+			document.addEventListener('keydown', (e) => {
+				if (e.key !== '/' || e.ctrlKey || e.metaKey || !input.checkVisibility()) return;
+				if ((e.target as Element).closest('input, textarea, select, dialog')) return;
+				e.preventDefault();
+				input.focus();
+			});
+			// on a phone the sidebar covers the page
+			pane.addEventListener('click', (e) => {
+				if ((e.target as Element).closest('a[href^="#"]') && pane.matches(':popover-open')) pane.hidePopover();
+			});
+
+			const links = [...pane.querySelectorAll<HTMLAnchorElement>('sl-sidebar-state-persist a[href^="#"]')];
+			const heading = (link: HTMLAnchorElement) => document.getElementById(decodeURIComponent(link.hash.slice(1)));
+			let here: HTMLAnchorElement | undefined;
+			const mark = () => {
+				const top = (link: HTMLAnchorElement) => heading(link)?.getBoundingClientRect().top ?? Infinity;
+				// the last sections can't scroll up to the line
+				const atEnd = scrollY > 0 && innerHeight + scrollY >= document.documentElement.scrollHeight - 2;
+				const now = atEnd
+					? (links.find((link) => link.hash === location.hash && top(link) > 0) ?? links.at(-1))
+					: links.findLast((link) => top(link) < innerHeight / 4);
+				if (now === here) return;
+				here?.removeAttribute('aria-current');
+				now?.setAttribute('aria-current', 'location');
+				now?.scrollIntoView({ block: 'nearest' });
+				here = now;
+			};
+			document.addEventListener('scroll', mark, { passive: true });
+			addEventListener('hashchange', () => (clear(), mark()));
+			pane.querySelector('[aria-current="page"], .top-level details details')?.scrollIntoView({ block: 'nearest' });
+			mark();
+		}
+	}
+	customElements.define('page-filter', PageFilter);
+</script>
+
+<style>
+	page-filter {
+		position: sticky;
+		top: 0;
+		z-index: 1;
+		margin: -1rem calc(-1 * var(--sl-sidebar-pad-x)) 0;
+		padding: 1rem var(--sl-sidebar-pad-x) 0.5rem;
+		background: inherit;
+	}
+	page-filter:not(:defined),
+	.filtering ~ :global(sl-sidebar-state-persist) {
+		display: none;
+	}
+	label {
+		display: block;
+		margin-bottom: 0.375rem;
+		font-size: var(--sl-text-xs);
+		color: var(--sl-color-gray-3);
+	}
+	input {
+		width: 100%;
+		padding: 0.5rem 0.75rem;
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 0.5rem;
+		background: var(--trame-panel);
+		color: var(--sl-color-white);
+		font: inherit;
+		font-size: var(--sl-text-sm);
+	}
+	input::placeholder {
+		color: var(--sl-color-gray-3);
+		opacity: 1;
+	}
+	ul {
+		margin-top: 0.75rem;
+		padding: 0;
+		list-style: none;
+		font-size: var(--sl-text-sm);
+		line-height: 1.4;
+	}
+	ul:empty {
+		display: none;
+	}
+	ul :global(a) {
+		display: flex;
+		align-items: baseline;
+		padding: 0.3125rem 0.5rem;
+		overflow-wrap: anywhere;
+		text-decoration: none;
+		color: var(--sl-color-gray-2);
+	}
+	ul :global(a:hover) {
+		color: var(--sl-color-white);
+	}
+	ul :global(.section a) {
+		font-weight: 600;
+		color: var(--sl-color-white);
+	}
+	ul :global(.section:not(:first-child)) {
+		margin-top: 0.5rem;
+	}
+	ul :global(.fact a) {
+		padding-inline-start: 1.25rem;
+	}
+	ul :global(small) {
+		display: block;
+		padding: 0 0.5rem 0.25rem;
+		font-size: var(--sl-text-xs);
+		color: var(--sl-color-gray-3);
+	}
+	p {
+		margin-top: 0.75rem;
+		padding-inline: 0.5rem;
+		font-size: var(--sl-text-sm);
+	}
+</style>

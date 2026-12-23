@@ -1,0 +1,230 @@
+---
+// Boxes joined by arrows, left to right, top to bottom when narrow. An array of nodes is a choice between them;
+// an `exit` is where the flow leaves a box, and the sidebar's filter finds it by its status.
+import TrameIcon from './TrameIcon.astro';
+
+type Tone = 'ok' | 'bad' | 'off';
+interface Node {
+	icon?: string | string[];
+	label: string;
+	sub?: string;
+	href?: string;
+	tone?: Tone;
+	exit?: { status: string; tone?: Tone; text?: string };
+}
+interface Props {
+	caption: string;
+	nodes: (Node | Node[])[];
+}
+
+const { caption, nodes } = Astro.props;
+const columns = nodes.map((node) => [node].flat());
+// the side with more boxes draws the arrows
+const arrows = (i: number) => [
+	...(i > 0 && columns[i].length >= columns[i - 1].length ? ['in'] : []),
+	...(i < columns.length - 1 && columns[i].length > columns[i + 1].length ? ['out'] : []),
+];
+---
+
+<figure class="flow not-content">
+	<ol style={`--n:${columns.length}`} class:list={{ exits: columns.flat().some((node) => node.exit) }}>
+		{columns.map((column, i) => (
+			<li id={column[0].exit && `fact-${column[0].exit.status}`} data-fact={column[0].exit?.status}>
+				<div class="boxes">
+					{column.map(({ icon, label, sub, href, tone }) => {
+						const Box = href ? 'a' : 'div';
+						return (
+							<Box href={href} class="box">
+								{arrows(i).map((side) => <i class={`arrow ${side}`} />)}
+								{icon && <span class="icons">{[icon].flat().map((name) => <TrameIcon name={name} />)}</span>}
+								<b>{tone && <i class={`dot ${tone}`} />}{label}</b>{' '}
+								{sub && <small>{sub}</small>}
+							</Box>
+						);
+					})}
+				</div>
+				{column.map(({ exit }) => exit && (
+					<p class="exit">
+						<span><i class={`dot ${exit.tone ?? 'off'}`} /><code>{exit.status}</code></span>
+						{exit.text}
+					</p>
+				))}
+			</li>
+		))}
+	</ol>
+	<figcaption>{caption}</figcaption>
+</figure>
+
+<style>
+	.flow {
+		--gap: 1.625rem;
+		container-type: inline-size;
+		margin-block: 1.5rem;
+		font-size: var(--sl-text-xs);
+		line-height: 1.4;
+	}
+	ol {
+		display: grid;
+		grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+		column-gap: var(--gap);
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	li {
+		display: grid;
+		grid-row: span 2;
+		grid-template-rows: subgrid;
+	}
+	.boxes {
+		display: flex;
+		flex-direction: column;
+		gap: 0.625rem;
+	}
+	.box {
+		position: relative;
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		justify-content: center;
+		gap: 0.25rem;
+		padding: 0.75rem;
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 0.5rem;
+		background: var(--trame-panel);
+		text-decoration: none;
+		color: var(--sl-color-gray-2);
+	}
+	li:target {
+		outline: none;
+	}
+	li:target .box {
+		border-color: var(--sl-color-accent);
+	}
+	a.box:hover {
+		border-color: var(--sl-color-gray-3);
+	}
+	.box b {
+		font-size: var(--sl-text-sm);
+		font-weight: 600;
+		color: var(--sl-color-white);
+	}
+	small {
+		font-size: inherit;
+	}
+	.icons {
+		display: flex;
+		gap: 0.5rem;
+		margin-bottom: 0.25rem;
+		font-size: 1.25rem;
+		color: var(--sl-color-white);
+	}
+	.icons :global(.logo) {
+		margin: 0;
+	}
+	.icons :global(.line) {
+		color: var(--sl-color-accent);
+	}
+	/* a line in the gap beside its box, with a head */
+	.arrow {
+		position: absolute;
+		top: 50%;
+		width: calc(var(--gap) - 8px);
+		border-top: 1.5px solid var(--sl-color-gray-3);
+	}
+	.arrow::after {
+		content: '';
+		position: absolute;
+		top: -4px;
+		inset-inline-end: 0;
+		width: 6px;
+		height: 6px;
+		border: solid var(--sl-color-gray-3);
+		border-width: 1.5px 1.5px 0 0;
+		transform: rotate(45deg);
+	}
+	.in {
+		inset-inline-start: calc(-1 * var(--gap) + 3px);
+	}
+	.out {
+		inset-inline-end: calc(-1 * var(--gap) + 3px);
+	}
+	.exit {
+		position: relative;
+		margin: 0;
+		padding: 1.5rem 0.25rem 0;
+		color: var(--sl-color-gray-3);
+	}
+	.exit::before {
+		content: '';
+		position: absolute;
+		top: 0;
+		inset-inline-start: 0.5rem;
+		height: 1.25rem;
+		border-inline-start: 1.5px dashed var(--sl-color-gray-4);
+	}
+	.exit span {
+		display: flex;
+		align-items: center;
+	}
+	.exit .dot {
+		margin-inline-end: 0.375rem;
+	}
+	.exit code {
+		font-size: var(--sl-text-xs);
+		color: var(--sl-color-white);
+	}
+	figcaption {
+		margin-top: 0.875rem;
+		color: var(--sl-color-gray-3);
+	}
+	@container (max-width: 40rem) {
+		ol {
+			grid-template-columns: 1fr;
+			row-gap: var(--gap);
+		}
+		li {
+			grid-row: auto;
+			grid-template-rows: none;
+		}
+		.exits li {
+			grid-template-columns: 1fr 1fr;
+			column-gap: 1.75rem;
+			align-items: center;
+		}
+		.boxes {
+			flex-direction: row;
+		}
+		.arrow {
+			top: auto;
+			inset-inline: 50% auto;
+			width: 0;
+			height: calc(var(--gap) - 8px);
+			border: 0;
+			border-inline-start: 1.5px solid var(--sl-color-gray-3);
+		}
+		.arrow::after {
+			top: auto;
+			bottom: 0;
+			inset-inline: -4px auto;
+			transform: rotate(135deg);
+		}
+		.in {
+			top: calc(-1 * var(--gap) + 3px);
+		}
+		.out {
+			bottom: calc(-1 * var(--gap) + 3px);
+		}
+		.exit {
+			padding: 0;
+		}
+		.exit::before {
+			top: 0.6em;
+			inset-inline-start: -1.5rem;
+			width: 1.25rem;
+			height: 0;
+			border-inline-start: 0;
+			border-top: 1.5px dashed var(--sl-color-gray-4);
+		}
+	}
+</style>

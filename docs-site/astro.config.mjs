@@ -2,6 +2,7 @@
 import { defineConfig } from 'astro/config';
 import { unified } from '@astrojs/markdown-remark';
 import starlight from '@astrojs/starlight';
+import { rehypeFacts } from './src/markdown/facts.mjs';
 
 // ```mermaid fences → <pre class="mermaid"> so expressive-code skips them; rendered client-side (see head script).
 function remarkMermaid() {
@@ -53,14 +54,17 @@ export default defineConfig({
 	// On Pages PAGES_BASE='/trame'; unset locally → served at root.
 	site: 'https://andarius.github.io',
 	base: process.env.PAGES_BASE || '/',
-	markdown: { processor: unified({ remarkPlugins: [remarkMermaid] }) },
+	markdown: { processor: unified({ remarkPlugins: [remarkMermaid], rehypePlugins: [rehypeFacts] }) },
 	integrations: [
 		starlight({
 			title: 'Trame',
 			description: 'Documentation for Trame, the local-first session tracker.',
+			logo: { src: './public/favicon.svg', alt: '' },
 			customCss: ['./src/styles/custom.css'],
+			components: { Sidebar: './src/components/Sidebar.astro' },
+			routeMiddleware: './src/routeData.ts',
 			editLink: { baseUrl: 'https://github.com/Andarius/trame/edit/master/docs-site/' },
-			tableOfContents: { minHeadingLevel: 2, maxHeadingLevel: 3 },
+			tableOfContents: false, // the headings are in the sidebar, see src/routeData.ts
 			head: [{ tag: 'script', attrs: { type: 'module' }, content: mermaidScript }],
 			social: [
 				{ icon: 'github', label: 'GitHub', href: 'https://github.com/Andarius/trame' },
