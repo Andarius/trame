@@ -33,7 +33,7 @@ The list on the left then shows each agent's model and effort.
 | **List seen** | When this agent last ran on this machine. The models offered are the ones it listed then. |
 | **never** | The agent has not run on this machine: type a model ID, or leave it unset until its first run. |
 | **Saved · no longer listed** | The agent's latest list lacks the saved model. Claude Code, Codex and Pi are still asked for it; Antigravity and Mistral Vibe start on their own choice. |
-| No effort levels | The chosen model takes none. |
+| **No effort setting** | The agent, or the chosen model, takes no effort level. |
 
 A tag in a Slack message, such as `[model=gpt-6.2 effort=high]`, replaces the pair for that run only.
 
