@@ -10,7 +10,7 @@ import { useTermSessions } from "../term/term-api";
 import { GroupMenu } from "../term/GroupMenu";
 import { BOOL_CODEC, enumCodec, useLocalStorage } from "../term/preferences";
 import { AgentIcon, MenuRow, Popover, SECTION_LABEL, StatusDot } from "../term/controls";
-import { ArchiveIcon } from "../ui/icons";
+import { ArchiveIcon, FoldMark } from "../ui/icons";
 import { AccountDot } from "./claude-accounts";
 import { archiveSession, useScan } from "./scan";
 
@@ -137,9 +137,7 @@ export function RecentList(
         >
           <History size={12} />
           RECENT
-          <span aria-hidden="true" className={`text-[10px] leading-none ${folded ? "" : "opacity-0 group-hover/fold:opacity-100"}`}>
-            {folded ? "▸" : "▾"}
-          </span>
+          <FoldMark folded={folded} />
         </button>
         {!folded && <GroupMenu value={layout} options={LAYOUT_LABEL} onChange={setLayout} />}
       </div>

@@ -22,7 +22,7 @@ import { activity, type AgentChoice, isRun, type ListedSession, RUN, runSession,
 import { GroupMenu } from "./GroupMenu";
 import { Elapsed } from "../app/WorkingNow";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
-import { AgentViewIcon, ArchiveIcon, CloseIcon, DetachIcon, DeviceIcon, FolderIcon, ForkIcon, HandoffIcon, LinkIcon, MoonIcon, NestIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TerminalIcon } from "../ui/icons";
+import { AgentViewIcon, ArchiveIcon, CloseIcon, DetachIcon, DeviceIcon, FolderIcon, FoldMark, ForkIcon, HandoffIcon, LinkIcon, MoonIcon, NestIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TerminalIcon } from "../ui/icons";
 import { fmtMem } from "../ui/ui";
 import Icon from "../components/lucide";
 import { AgentIcon, appConfirm, EntityIcon, MenuRow, Popover, PresenceDot, SECTION_LABEL } from "./controls";
@@ -1883,13 +1883,6 @@ const seen = (x: TermSession) => x.updated_at ?? x.started_at ?? 0;
 const LEFT_OVER_MS = 24 * 3600_000;
 // open follow-ups, untouched for over a day
 const isLeftOver = (x: TermSession, open: number) => open > 0 && seen(x) > 0 && Date.now() - seen(x) > LEFT_OVER_MS;
-
-// a section header's fold arrow: ▸ while folded, ▾ on hover while open
-const FoldMark = ({ folded }: { folded: boolean }) => (
-  <span aria-hidden="true" className={`text-[10px] leading-none ${folded ? "" : "opacity-0 group-hover/fold:opacity-100"}`}>
-    {folded ? "▸" : "▾"}
-  </span>
-);
 
 function AgentLine({ l, x, title, name, fu = [], repo, unseen = false, tail }: {
   l?: Live; x?: TermSession; title?: string; name?: string; fu?: FollowUp[]; repo?: string | null; unseen?: boolean; tail: React.ReactNode;
