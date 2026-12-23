@@ -34,7 +34,7 @@ The **Incoming** tab of a bot's page lists what reached the bot, newest first, a
 
 A started Slack event carries a warning when its app lacks the history scopes: the agent got the mention without the conversation before it. See [Update an app created earlier](#update-an-app-created-earlier).
 
-![A bot's Incoming tab: an ignored thread reply, a started mention with its warning, then a rejected call](bot-incoming.gif)
+![A bot's Incoming tab: a started mention with its warning, an ignored thread reply, a rejected mention, the filters, then a refused call arriving](bot-incoming.gif)
 
 Trame keeps each bot's last 500 events on the machine that runs it, with the first 200 characters of each message. It keeps nothing of what a caller without the hook secret sent. Slack events show the sender and the channel by name when the app has the `users:read`, `channels:read` and `groups:read` scopes. Ignored replies and rejected mentions are listed for a bot's own Slack app only, and a reply only in a thread the bot took part in.
 

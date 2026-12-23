@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { type ReactNode, useMemo, useRef, useState } from "react";
+import { useEased, useEnter } from "../page/wave-motion";
 import { useAgentRuns } from "./agent-run";
 import { type Bot, type BotEvent, botIncoming, type Decision, type EventSource, usePoll } from "./bot-api.ts";
 import { Glyph, type Glyph as GlyphName } from "./bot-faces.tsx";
+import { usePresenceSettings } from "./live.tsx";
 import { DECISIONS, type EventFilter, EVENT_SOURCES, eventState, eventTime, facetCounts, keepEvent } from "./bot-incoming.ts";
 import { Button, ErrorNote, SECTION_LABEL } from "./bot-ui.tsx";
 import { ProviderIcon } from "./BotTriggers.tsx";
@@ -27,6 +29,38 @@ const CARD = "rounded-xl border border-line bg-panel";
 const TILE = "flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-md bg-active-row text-ink-soft";
 // under this the filters sit above the stream, and an event's trace opens under its row
 const WIDE = 1000;
+
+// A block fading in as it settles into place, after `delay`; keyed, it replays.
+function Enter({ from, delay = 0, ms, className = "", children }: {
+  from: "below" | "side";
+  delay?: number;
+  ms?: number;
+  className?: string;
+  children: ReactNode;
+}) {
+  const p = useEnter(ms, delay);
+  const shift = from === "below" ? { top: 10 * (1 - p) } : { left: 14 * (1 - p) };
+  return <div className={`relative ${className}`} style={{ opacity: p, ...shift }}>{children}</div>;
+}
+
+// A count that runs to its new value.
+function Count({ value, className }: { value: number; className: string }) {
+  return <span className={className}>{Math.round(useEased(value, true, 260))}</span>;
+}
+
+// the tallest a stream row gets, for the one opening up
+const ROW_HEIGHT = 60;
+// A row that arrived while the tab was open: it opens up under a copper wash that fades.
+function Arrival({ children }: { children: ReactNode }) {
+  const open = useEnter(340);
+  const wash = useEnter(2400, 340);
+  return (
+    <div className="relative flex flex-col overflow-hidden" style={open < 1 ? { maxHeight: ROW_HEIGHT * open, opacity: open } : undefined}>
+      {children}
+      {wash < 1 && <span className="pointer-events-none absolute inset-0 bg-copper/20" style={{ opacity: 1 - wash }} />}
+    </div>
+  );
+}
 
 function SourceIcon({ event }: { event: Pick<BotEvent, "source" | "provider"> }) {
   if (event.source === "webhook" && event.provider && event.provider !== "generic") {
@@ -64,7 +98,7 @@ function RailRow({ id, on, icon, label, count, onPick }: {
     >
       <span className="flex w-3.5 shrink-0 justify-center">{icon}</span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className={`shrink-0 font-mono text-[10.5px] ${count ? "text-ink-muted" : "text-ink-faint"}`}>{count}</span>
+      <Count value={count} className={`shrink-0 font-mono text-[10.5px] ${count ? "text-ink-muted" : "text-ink-faint"}`} />
     </button>
   );
 }
@@ -153,6 +187,66 @@ function Trace({ event, onOpenRun }: { event: BotEvent; onOpenRun: (run: string)
   );
 }
 
+// One event of the stream; under `WIDE` its trace opens under it.
+function Row({ event: e, on, first, fresh, arrived, wide, motion, onPick, onOpenRun }: {
+  event: BotEvent;
+  on: boolean;
+  first: boolean;
+  fresh: boolean;
+  arrived: Set<string>; // the arrivals already shown opening up
+  wide: boolean;
+  motion: boolean; // a working run's dot pulses, as the presence settings say
+  onPick: (id: string | null) => void;
+  onOpenRun: (run: string) => void;
+}) {
+  // once: a row a filter brings back does not open up again
+  const [arriving] = useState(() => fresh && !arrived.has(e.id) && !!arrived.add(e.id));
+  const state = eventState(e);
+  const body = (
+    <>
+      <button
+        id={`bot-event-${e.id}`}
+        type="button"
+        aria-pressed={on}
+        className={`flex w-full flex-row items-center gap-2.5 px-3.5 py-[9px] text-left ${first ? "" : "border-t border-line-soft"} ${
+          on ? "bg-active-row" : "hover:bg-hover"
+        }`}
+        onClick={() => onPick(on && !wide ? null : e.id)}
+      >
+        <span className={TILE} title={EVENT_SOURCE[e.source].label}><SourceIcon event={e} /></span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex flex-row items-center gap-2">
+            <span className={`min-w-0 flex-1 truncate text-[12.5px] ${e.said ? "text-ink" : "italic text-ink-faint"}`}>
+              {e.said || "not kept"}
+            </span>
+            {fresh && <span className="shrink-0 rounded border border-copper/55 bg-copper/10 px-1 text-[9.5px] font-semibold text-copper">NEW</span>}
+            {e.warning && (
+              <span className="flex shrink-0 flex-row items-center gap-1 rounded-full border border-wait/40 bg-wait/10 px-1.5 py-px text-[10px] text-wait" title={e.warning}>
+                <Glyph name="warn" className="h-2.5 w-2.5" />
+                warning
+              </span>
+            )}
+            <Pill decision={e.decision} />
+          </span>
+          <span className="flex flex-row items-center gap-2 text-[11px] text-ink-faint">
+            <span className="min-w-0 flex-1 truncate">
+              {[eventTime(e.receivedAt), e.sender, e.origin].filter(Boolean).join(" · ")}
+            </span>
+            {state === "working" && <span className={`h-1.5 w-1.5 shrink-0 rounded-full bg-live ${motion ? "animate-pulse" : ""}`} />}
+            <span className="max-w-[55%] shrink-0 truncate text-ink-muted">{state}</span>
+          </span>
+        </span>
+      </button>
+      {on && !wide && (
+        <Enter from="below" className="border-t border-line-soft bg-canvas p-3">
+          <Trace event={e} onOpenRun={onOpenRun} />
+        </Enter>
+      )}
+    </>
+  );
+  return arriving ? <Arrival>{body}</Arrival> : <div className="flex flex-col">{body}</div>;
+}
+
 // A bot's incoming log: every event that reached it, narrowed by decision and source, one traced at a time.
 export function BotIncoming({ bot, onOpenRun, width }: { bot: Bot; onOpenRun: (run: string) => void; width: number }) {
   const log = usePoll(() => botIncoming(bot.id, 200), 5000, bot.id);
@@ -160,6 +254,10 @@ export function BotIncoming({ bot, onOpenRun, width }: { bot: Bot; onOpenRun: (r
   const [picked, setPicked] = useState<string | null>(null);
   // what was already there when the tab opened; later arrivals are marked new
   const before = useRef<Set<string> | null>(null);
+  const arrived = useRef(new Set<string>());
+  const motion = usePresenceSettings()?.motion ?? false;
+  // the first trace waits for the columns before it
+  const entered = useRef(false);
   const events = log.data;
   if (events && !before.current) before.current = new Set(events.map((e) => e.id));
   const counts = useMemo(() => facetCounts(events ?? [], filter), [events, filter]);
@@ -214,7 +312,7 @@ export function BotIncoming({ bot, onOpenRun, width }: { bot: Bot; onOpenRun: (r
     </div>
   );
   const stream = (
-    <div id="bot-incoming-stream" className={`${CARD} flex min-w-0 flex-1 flex-col self-start ${wide ? "" : "w-full"}`}>
+    <div id="bot-incoming-stream" className={`${CARD} flex w-full min-w-0 flex-col`}>
       <div className="flex flex-row items-center justify-between gap-2 border-b border-line px-3.5 py-[11px]">
         <span className="flex flex-row items-center gap-2 text-[12px] font-semibold text-ink">
           <span className="h-[7px] w-[7px] shrink-0 rounded-full bg-live" />
@@ -230,58 +328,35 @@ export function BotIncoming({ bot, onOpenRun, width }: { bot: Bot; onOpenRun: (r
             : "Nothing has reached this bot yet. A Slack mention, a webhook delivery, a schedule, its hook URL and Run now all show here."}
         </span>
       )}
-      {shown.map((e, i) => {
-        const on = e.id === event?.id;
-        const fresh = before.current ? !before.current.has(e.id) : false;
-        return (
-          <div key={e.id} className="flex flex-col">
-            <button
-              id={`bot-event-${e.id}`}
-              type="button"
-              aria-pressed={on}
-              className={`flex w-full flex-row items-center gap-2.5 px-3.5 py-[9px] text-left ${i ? "border-t border-line-soft" : ""} ${
-                on ? "bg-active-row" : "hover:bg-hover"
-              }`}
-              onClick={() => setPicked(on && !wide ? null : e.id)}
-            >
-              <span className={TILE} title={EVENT_SOURCE[e.source].label}><SourceIcon event={e} /></span>
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="flex flex-row items-center gap-2">
-                  <span className={`min-w-0 flex-1 truncate text-[12.5px] ${e.said ? "text-ink" : "italic text-ink-faint"}`}>
-                    {e.said || "not kept"}
-                  </span>
-                  {fresh && <span className="shrink-0 rounded border border-copper/55 bg-copper/10 px-1 text-[9.5px] font-semibold text-copper">NEW</span>}
-                  {e.warning && (
-                    <span className="flex shrink-0 flex-row items-center gap-1 rounded-full border border-wait/40 bg-wait/10 px-1.5 py-px text-[10px] text-wait" title={e.warning}>
-                      <Glyph name="warn" className="h-2.5 w-2.5" />
-                      warning
-                    </span>
-                  )}
-                  <Pill decision={e.decision} />
-                </span>
-                <span className="flex flex-row items-center gap-2 text-[11px] text-ink-faint">
-                  <span className="min-w-0 flex-1 truncate">
-                    {[eventTime(e.receivedAt), e.sender, e.origin].filter(Boolean).join(" · ")}
-                  </span>
-                  <span className="max-w-[55%] shrink-0 truncate text-ink-muted">{eventState(e)}</span>
-                </span>
-              </span>
-            </button>
-            {on && !wide && <div className="border-t border-line-soft bg-canvas p-3"><Trace event={e} onOpenRun={onOpenRun} /></div>}
-          </div>
-        );
-      })}
+      <Enter key={`${events ? "loaded" : "loading"}:${filter.decision}:${filter.source}`} from="below" ms={220} className="flex flex-col">
+        {shown.map((e, i) => (
+          <Row
+            key={e.id}
+            event={e}
+            on={e.id === event?.id}
+            first={!i}
+            fresh={before.current ? !before.current.has(e.id) : false}
+            arrived={arrived.current}
+            wide={wide}
+            motion={motion}
+            onPick={setPicked}
+            onOpenRun={onOpenRun}
+          />
+        ))}
+      </Enter>
     </div>
   );
+  // keyed by its event, so picking another slides its trace in
   const trace = wide && event && (
-    <div className="w-[330px] shrink-0">
+    <Enter key={event.id} from="side" delay={entered.current ? 0 : 140} className="w-[330px] shrink-0">
       <Trace event={event} onOpenRun={onOpenRun} />
-    </div>
+    </Enter>
   );
+  if (event) entered.current = true;
   return (
     <div id="bot-incoming" className={`flex gap-4 px-7 py-5 ${wide ? "flex-row items-start" : "flex-col"}`}>
-      {rail}
-      {stream}
+      <Enter from="below" className={wide ? "shrink-0" : "flex w-full flex-col"}>{rail}</Enter>
+      <Enter from="below" delay={70} className={`flex flex-col ${wide ? "min-w-0 flex-1" : "w-full"}`}>{stream}</Enter>
       {trace}
     </div>
   );
