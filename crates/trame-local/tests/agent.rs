@@ -1728,6 +1728,40 @@ fn a_bot_start_picks_its_folder_and_agent() {
             .unwrap();
             assert_eq!(patched["provider"], json!(provider));
         }
+        // each agent keeps its own model and effort; the bot's own are its agent's, whichever that is
+        let kept = json!({
+            "claude": {"model": "sonnet", "effort": null},
+            "codex": {"model": "gpt-asked", "effort": "low"},
+        });
+        for (body, own) in [
+            (
+                json!({"model":"sonnet","agentDefaults":{"codex":{"model":"gpt-asked","effort":"low"}}}),
+                json!(["claude", "sonnet", null]),
+            ),
+            (json!({"provider":"codex"}), json!(["codex", "gpt-asked", "low"])),
+            (json!({"provider":"claude"}), json!(["claude", "sonnet", null])),
+        ] {
+            let patched: Value = app(http.patch(format!("{bots}/{id}")).json(&body))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(
+                json!([patched["provider"], patched["model"], patched["effort"]]),
+                own,
+                "{body}"
+            );
+            assert_eq!(patched["agentDefaults"], kept, "{body}");
+        }
+        for body in [
+            json!({"agentDefaults":{"gpt":{"model":"x"}}}),
+            json!({"agentDefaults":{"codex":{"model":"no spaces"}}}),
+            json!({"agentDefaults":["codex"]}),
+        ] {
+            let res = app(http.patch(format!("{bots}/{id}")).json(&body)).await;
+            assert_eq!(res.unwrap().status(), 400, "{body}");
+        }
         let hook: Value = app(http.get(format!("{bots}/{id}/hook")))
             .await
             .unwrap()
@@ -1838,6 +1872,39 @@ fn a_bot_start_picks_its_folder_and_agent() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
         assert_eq!(cwds, [json!(workspace), json!(elsewhere)]);
+
+        // each agent started on the model and effort the bot keeps for it, and its list is remembered
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let (claude_args, codex_turn, known) = loop {
+            let lines: Vec<Value> = std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            let claude_args = lines.iter().find(|l| l["run"] == started[0]).map(|l| l["args"].to_string());
+            let codex_turn = lines.iter().find(|l| l["method"] == "turn/start").map(|l| l["params"].clone());
+            let known: Value = app(http.get(format!("{base}/api/agent/models")))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let listed = ["claude", "codex"].iter().all(|a| known[a]["models"].is_array());
+            if (claude_args.is_some() && codex_turn.is_some() && listed)
+                || tokio::time::Instant::now() > deadline
+            {
+                break (claude_args.unwrap_or_default(), codex_turn.unwrap_or_default(), known);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert!(claude_args.contains(r#""--model","sonnet""#), "{claude_args}");
+        assert_eq!(
+            (&codex_turn["model"], &codex_turn["effort"]),
+            (&json!("gpt-asked"), &json!("low"))
+        );
+        assert_eq!(known["claude"]["models"][1]["value"], "sonnet");
+        assert!(known["codex"]["seenAt"].is_string(), "{known}");
+        assert!(known.get("pi").is_none(), "{known}");
     });
     let _ = std::fs::remove_file(&log);
 }

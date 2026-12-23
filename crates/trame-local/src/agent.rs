@@ -157,6 +157,31 @@ fn record(sql: &'static str, params: Vec<Value>) {
     }
 }
 
+/// Keep the models `provider` just advertised: the bot form offers each agent's last list.
+fn remember_models(provider: Provider, models: &[Value]) {
+    record(
+        "insert into agent_models (provider, models) values ($1, $2::jsonb)
+         on conflict (provider) do update set models = excluded.models, seen_at = now()",
+        vec![json!(provider.name()), json!(json!(models).to_string())],
+    );
+}
+
+/// `{agent: {models, seenAt}}`: each agent's last advertised models and when a run reported them.
+fn known_models(db: &mut Db) -> anyhow::Result<Value> {
+    let rows = db.query(
+        r#"select provider, models, seen_at as "seenAt" from agent_models"#,
+        &[],
+    )?;
+    Ok(Value::Object(
+        rows.into_iter()
+            .filter_map(|r| {
+                let agent = r["provider"].as_str()?.to_owned();
+                Some((agent, json!({"models":r["models"],"seenAt":r["seenAt"]})))
+            })
+            .collect(),
+    ))
+}
+
 /// Wait, up to `limit`, until what `save` sent is written.
 fn flush(limit: Duration) {
     let (ack, done) = std::sync::mpsc::sync_channel(1);
@@ -548,6 +573,12 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
         }
         (Method::DELETE, ["", "api", "agent", "slack", "config", team]) => {
             slack::config::route(&native, &Method::DELETE, Some(team), &body).await
+        }
+        (Method::GET, ["", "api", "agent", "models"]) => {
+            match with_db(&native, known_models).await {
+                Ok(known) => json_response(200, known),
+                Err(_) => db_failed(),
+            }
         }
         (Method::GET, ["", "api", "agent", "runs"]) => {
             let list: Vec<Value> = runs()

@@ -440,6 +440,13 @@ alter table agent_bots add column if not exists hue integer; -- 0-359; null = de
 alter table agent_bots add column if not exists sandbox boolean not null default false; -- runs start sandboxed or not at all
 alter table agent_bots add column if not exists project_id uuid; -- a project page; no FK, pages sync and may vanish
 alter table agent_bots add column if not exists instructions text; -- system prompt appended at run start, up to 32 KiB
+alter table agent_bots add column if not exists agent_defaults jsonb; -- {agent: {model, effort}} for the agents other than `provider`, whose own are `model` and `effort`
+-- the models each agent last advertised on this machine (NOT synced): what the bot form offers
+create table if not exists agent_models (
+  provider text primary key,
+  models jsonb not null,                  -- [{value, label, description, efforts}], as a run reports them
+  seen_at timestamptz not null default now()
+);
 -- a bot's uploaded avatar (NOT synced)
 create table if not exists agent_bot_images (
   bot_id uuid primary key references agent_bots (id) on delete cascade,

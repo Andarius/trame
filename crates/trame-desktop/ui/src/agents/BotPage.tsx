@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Adapted from Trame app/web/src/agents/BotPage.tsx (licenses/trame-MIT.txt).
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { clientColor } from "../components/client-color";
 import { Select } from "../plugins/web-api-overlays";
 import { projectFor } from "../term/project-for";
@@ -11,9 +11,13 @@ import type { HostRef } from "../reconciler";
 import { pickTermFolder } from "../term/term-api";
 import { AgentIcon } from "../term/controls";
 import { MODES, modeOf, PROVIDER_LABEL, useAgentRuns } from "./agent-run";
+import { BotAgentDefaults, MODE_OPTIONS } from "./BotAgentDefaults.tsx";
+import { formDefaults, type KnownModels, sameDefaults, storedDefaults } from "./bot-agent-defaults.ts";
 import {
   type Agent,
+  agentModels,
   type Bot,
+  knownAgentModels,
   BOT_IMAGE_TYPES,
   BOT_NAME,
   botName,
@@ -1145,16 +1149,6 @@ const PROVIDERS: { value: Agent; label: ReactNode }[] = AGENTS.map((p) => ({
     </span>
   ),
 }));
-const MODE_OPTIONS = MODES.map((m) => ({
-  value: m.mode as string,
-  label: (
-    <span className="flex flex-row items-center gap-1.5">
-      <Glyph name={m.mode} />
-      {m.label}
-    </span>
-  ),
-}));
-
 function Settings(
   { bot, onSaved, onDeleted, reload, width }: { bot: Bot; onSaved: (b: Bot) => void; onDeleted: () => void; reload: () => void; width: number },
 ) {
@@ -1166,6 +1160,10 @@ function Settings(
   const [face, setFace] = useState<Face>(bot.face ?? "f1");
   const [hue, setHue] = useState(bot.hue);
   const [project, setProject] = useState(bot.project ?? "");
+  const savedDefaults = useMemo(() => formDefaults(bot.agentDefaults), [bot.agentDefaults]);
+  const [defaults, setDefaults] = useState(savedDefaults);
+  const [known, setKnown] = useState<KnownModels | null>(knownAgentModels);
+  useEffect(() => void agentModels().then(setKnown, () => setKnown((k) => k ?? {})), []);
   const board = useBotsBoard();
   const folderProject = projectFor(board, cwd || null);
   const projectOptions = [
@@ -1180,7 +1178,7 @@ function Settings(
   const onError = fail((e) => (setNotice(null), setError(e)));
   const dirty = name !== bot.name || cwd !== (bot.cwd ?? "") || provider !== bot.provider
     || role.trim() !== (bot.role ?? "") || project !== (bot.project ?? "") || face !== (bot.face ?? "f1") || hue !== bot.hue
-    || (provider === "claude" && mode !== (modeOf(bot.mode ?? "auto")?.mode ?? "auto"));
+    || (provider === "claude" && mode !== (modeOf(bot.mode ?? "auto")?.mode ?? "auto")) || !sameDefaults(defaults, savedDefaults);
 
   const choose = async () => {
     const picked = await pickTermFolder(cwd || null).catch((e: Error) => ({ error: e.message }));
@@ -1199,6 +1197,7 @@ function Settings(
       cwd: cwd || null,
       provider,
       mode: provider === "claude" ? mode : null,
+      agentDefaults: storedDefaults(defaults),
       role: role.trim(),
       project: project || null,
       face,
@@ -1206,6 +1205,7 @@ function Settings(
     };
     try {
       const saved = await updateBot(bot.id, body);
+      setDefaults(formDefaults(saved.agentDefaults));
       setNotice("Saved");
       onSaved(saved);
     } catch (e) {
@@ -1256,18 +1256,6 @@ function Settings(
               <Select value={project} options={projectOptions} onChange={setProject} />
             </div>
           </Field>
-          <Field label="DEFAULT AGENT" group>
-            <div className="flex flex-row flex-wrap gap-1">
-              <SegToggle options={PROVIDERS} value={provider} onChange={setProvider} />
-            </div>
-          </Field>
-          {provider === "claude" && (
-            <Field label="DEFAULT MODE" hint={MODES.find((m) => m.mode === mode)?.hint} group>
-              <div className="flex flex-row flex-wrap gap-1">
-                <SegToggle options={MODE_OPTIONS} value={mode} onChange={setMode} />
-              </div>
-            </Field>
-          )}
         </div>
         <div className={`${CARD} flex min-w-0 flex-col gap-3.5 self-start p-4 ${wide ? "flex-1" : ""}`}>
           <div className="flex flex-row items-center gap-3">
@@ -1299,6 +1287,18 @@ function Settings(
             </div>
           </Field>
         </div>
+      </div>
+      <div className={`${CARD} flex min-w-0 flex-col p-4`}>
+        <BotAgentDefaults
+          provider={provider}
+          onProvider={setProvider}
+          defaults={defaults}
+          onDefaults={setDefaults}
+          saved={savedDefaults}
+          mode={mode}
+          onMode={setMode}
+          known={known}
+        />
       </div>
       <div className="flex flex-row items-center gap-2">
         <Button id="bot-delete" variant="danger" className="border border-blocked/40 text-blocked" onClick={() => void remove()}>Delete bot</Button>

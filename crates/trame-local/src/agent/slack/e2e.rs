@@ -281,6 +281,7 @@ fn bot(name: &str, cwd: &Path) -> bots::Bot {
         mode: Some("auto".into()),
         model: None,
         effort: None,
+        others: std::collections::BTreeMap::new(),
         slack: true,
         sandbox: false,
         hook: "0".repeat(32),

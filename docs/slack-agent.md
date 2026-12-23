@@ -14,6 +14,29 @@ A bot without a folder works in a workspace of its own, which Trame creates in i
 
 ![Starting a bot run with another agent and mode](bot-start.gif)
 
+### Set each agent's model and effort
+
+A bot keeps a model and an effort for each agent it can run. A run starts on its agent's pair, whether that agent is the bot's default or the one the run asked for.
+
+1. On the bot's page, open **Settings**. Under **Run defaults**, choose an agent in the list on the left.
+2. Under **Model**, choose a row, or type in the box: it filters the list, and **Use …** takes what you typed as an exact model ID.
+3. Under **Effort**, choose a level. The levels are those of the chosen model.
+4. To change which agent the bot runs by default, choose **Make default**. Then choose **Save**.
+
+The list on the left then shows each agent's model and effort.
+
+![Choosing a model and an effort for two agents of a bot](bot-agent-defaults.gif)
+
+| You see | What it means |
+| --- | --- |
+| **Not set** | The agent chooses, as it does in a terminal. |
+| **List seen** | When this agent last ran on this machine. The models offered are the ones it listed then. |
+| **never** | The agent has not run on this machine: type a model ID, or leave it unset until its first run. |
+| **Saved · no longer listed** | The agent's latest list lacks the saved model. Trame still asks for it until you pick another. |
+| No effort levels | The chosen model takes none. |
+
+A tag in a Slack message, such as `[model=gpt-6.2 effort=high]`, replaces the pair for that run only.
+
 The bot now appears in the **Bots** column. Its page shows its recent runs and figures, what reached it, how it is wired, and **Run now**; a run opened there stays in the Bots view. While a run works or waits on you, a chip under the bot's name says so: click it to open that run, or to choose one when several are open. Choose **All bots** for every bot's last four weeks. The **Bots** rail icon shows an amber count when a bot's run waits on you, and a green dot while one works.
 
 ![The bots overview, then a bot's page, wiring and settings](bot-page.gif)

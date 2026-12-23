@@ -94,6 +94,9 @@ Exports produce a versioned JSON object (`version: 1`) containing zero secrets:
     {
       "name": "bot-creator",
       "provider": "agy",
+      "model": "gemini-4-neon-high",
+      "effort": null,
+      "agentDefaults": { "codex": { "model": "gpt-6.2", "effort": "high" } },
       "cwd": null,
       "role": "Creates other bots in Trame",
       "instructions": "Ask for slug, provider, folder, and concise rules before emitting a bundle.",
@@ -115,7 +118,7 @@ Exports produce a versioned JSON object (`version: 1`) containing zero secrets:
 ```
 
 - **Settings**: only keys on an explicit portable allowlist are exported or applied (`reportPaths`, `ignorePaths`, `starredPaths`, `htmlFilter`, `hubApi`, `linkBase`, `authorName`, `authorAvatar`, `agentPresence`, `terminalLimit`, `autoSuspendMinutes`, `agySandboxSkipPermissions`, `remoteControl`, `boardViews`, `embedHosts`, `artifactHosts`, `claudeAccounts`, `managedRelay`, `usageCommand`, `plugins`). Ephemeral caches and `hubApiToken` are never exported, and importing an empty `hubApi` never clears an existing `hubApiToken`.
-- **Bots**: bots support `claude`, `codex`, `agy`, `vibe`, and `pi`. Each bot's `project_id` exports as `projectName` and resolves case-insensitively to a local project page on import.
+- **Bots**: bots support `claude`, `codex`, `agy`, `vibe`, and `pi`. `model` and `effort` are those of the bot's `provider`; `agentDefaults` holds the other agents', by agent name, and is left out when none is set. `null` leaves the choice to the agent. Each bot's `project_id` exports as `projectName` and resolves case-insensitively to a local project page on import.
 - **Workspaces**: exported only for bots using their own workspace (`cwd: null`). UTF-8 files serialize as `{"text": "…"}` and binary files as `{"base64": "…"}`. Symlinks and `.git`, `node_modules`, `target`, `.venv`, `__pycache__` directories are skipped. Caps: 2 MiB per file, 16 MiB total across the bundle, 500 files per bot.
 
 ## Import behavior & limitations
