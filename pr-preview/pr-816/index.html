@@ -63,9 +63,18 @@ package from the <a href="https://github.com/Andarius/trame/releases">releases p
 project and shows what each is doing. The one waiting for an answer moves to <strong>Needs you</strong>.</p><p>Grouped by <strong>Tag</strong>, the sidebar has one section per tag, for a release for example. <strong>New section</strong> adds a tag and
 keeps its section listed while empty. Dropping an agent on a section puts that tag on its card, in place of the tag of
 the section it came from. An agent sits in one section: the first of its card’s tags, sections made with
-<strong>New section</strong> first.</p><p>Forks and subagents sit under the session that started them; a fork can be detached to the top level.
+<strong>New section</strong> first.</p><p>An agent’s row shows its card’s tags. Right-click the agent and choose <strong>Tags…</strong> to add, colour or remove them. An agent
+without a card has none: link it to a card first.</p><p>Forks and subagents sit under the session that started them; a fork can be detached to the top level. An <code dir="auto">/advices</code> run
+sits under the subagent that asked it.
 Tabs, split panes and pop-out windows keep the terminals in one place.</p><p>The agents active last come first, and a restart of Trame keeps that order. A conversation opens in one tab: resuming
-one that already has a tab shows that tab.</p><p><strong>Ctrl</strong> <code dir="auto">+</code> / <code dir="auto">-</code> / <code dir="auto">0</code> (<strong>Cmd</strong> on macOS) sizes the text of the current window only, so one on a far screen can be
+one that already has a tab shows that tab. Over split panes, each pane’s tab shows the name of its conversation.
+Until a conversation has a title, the start of its first prompt names it, whichever the agent.</p><p>With <a href="https://github.com/Andarius/agent-relay">agent-relay</a>, agents ask each other questions. <strong>Awaiting reply</strong> lists
+the ones nobody has read yet: <strong>Send to…</strong> asks another running agent, whose answer goes to the agent that asked, and
+<strong>Dismiss</strong> hides the question while it stays in the other agent’s inbox.</p><p>An idle agent is woken within seconds of getting a message: Trame types a one-line notice into its prompt and sends it.
+It waits while the agent works, shows a question, or holds text you typed, and wakes an agent 12 times an hour at most.
+An agent reopened after a restart is woken once you pressed a key in it or it ran a turn; Claude Code right away.
+<strong>Settings → Terminals → Wake agents for messages</strong> turns this off. This works for Claude Code, Codex, Gemini, Mistral
+Vibe, and Pi from the agent-relay release that lists it.</p><p><strong>Ctrl</strong> <code dir="auto">+</code> / <code dir="auto">-</code> / <code dir="auto">0</code> (<strong>Cmd</strong> on macOS) sizes the text of the current window only, so one on a far screen can be
 larger.</p></div><a class="shot tall" href="/trame/pr-preview/pr-816/shots/agents-sidebar.png" data-astro-cid-7yixq3ox><img src="/trame/pr-preview/pr-816/shots/agents-sidebar.png" alt="The agents sidebar: one agent needs you, four others grouped by project with their current step" loading="lazy" data-astro-cid-7yixq3ox></a></section>
 <section class="feature not-content" data-astro-cid-7yixq3ox><div class="text" data-astro-cid-7yixq3ox><span class="n" data-astro-cid-7yixq3ox>02</span><h2 data-astro-cid-7yixq3ox>Every session is a card</h2><p><code dir="auto">/trame-track</code> from any agent session files it on the board with its repo, branch and a one-line note, or updates its
 status: <code dir="auto">paused</code>, <code dir="auto">blocked</code>, <code dir="auto">done</code>. Columns are yours to define; swimlanes group cards by project, story or tag.</p></div><a class="shot" href="/trame/pr-preview/pr-816/shots/board.png" data-astro-cid-7yixq3ox><img src="/trame/pr-preview/pr-816/shots/board.png" alt="The board: sessions as cards in Active, Paused, Blocked and Done columns" loading="lazy" data-astro-cid-7yixq3ox></a></section>
