@@ -6,6 +6,7 @@ import { Check, Search } from "lucide-react";
 import { AgentIcon } from "../term/controls";
 import { Pill, Prose } from "../ui/ui";
 import { MODES, PROVIDER_LABEL } from "./agent-run";
+import { isAcp } from "./agent-run-state.ts";
 import {
   type AgentDefault,
   type AgentDefaults,
@@ -159,7 +160,13 @@ export function BotAgentDefaults({ provider, onProvider, defaults, onDefaults, s
                 );
               })}
             </div>
-            {unlisted(shown) && <span className="text-[11px] text-ink-muted">This ID will still be requested. Pick a listed model to replace it.</span>}
+            {unlisted(shown) && (
+              <span className="text-[11px] text-ink-muted">
+                {isAcp(shown)
+                  ? `${PROVIDER_LABEL[shown]} only takes a model it lists: its runs start on its own choice. Pick a listed model to replace it.`
+                  : "This ID is still requested. Pick a listed model to replace it."}
+              </span>
+            )}
             {!loading && !seen && (
               <span className="text-[11px] text-ink-muted">
                 {`No session of ${PROVIDER_LABEL[shown]} on this machine yet. Enter a model ID now, or leave it unset: its list shows here after its first run.`}

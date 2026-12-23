@@ -32,7 +32,7 @@ The list on the left then shows each agent's model and effort.
 | **Not set** | The agent chooses, as it does in a terminal. |
 | **List seen** | When this agent last ran on this machine. The models offered are the ones it listed then. |
 | **never** | The agent has not run on this machine: type a model ID, or leave it unset until its first run. |
-| **Saved · no longer listed** | The agent's latest list lacks the saved model. Trame still asks for it until you pick another. |
+| **Saved · no longer listed** | The agent's latest list lacks the saved model. Claude Code, Codex and Pi are still asked for it; Antigravity and Mistral Vibe start on their own choice. |
 | No effort levels | The chosen model takes none. |
 
 A tag in a Slack message, such as `[model=gpt-6.2 effort=high]`, replaces the pair for that run only.
