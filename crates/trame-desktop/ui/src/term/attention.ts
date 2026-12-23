@@ -3,7 +3,7 @@
 
 // Adapted from Trame app/web/src/term/attention.ts (licenses/trame-MIT.txt).
 
-// an agent session running in a Trame shell; `named` = the user set its name with /rename,
+// an agent session running in a Trame shell; `named` = its name is the user's or the conversation's,
 // `waiting` = what it asks you for (Claude's permission or input prompt), null when it does not
 // a headless agent run (`codex exec`) another agent started, with the options from its command line
 export type Worker = {

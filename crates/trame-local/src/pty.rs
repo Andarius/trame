@@ -1960,7 +1960,7 @@ fn advice_runs(runs: &Path) -> Vec<Advice> {
 struct AgentSession {
     id: String,
     name: Option<String>,
-    named: bool, // the name was set by the user, not derived from the folder
+    named: bool, // the name is the user's or the conversation's, not derived from the folder
     busy: bool,
     waiting: Option<String>, // what it waits on you for ("input needed", a permission), when it does
     started_at: Option<u64>, // epoch ms, Claude only
@@ -2553,7 +2553,7 @@ fn parse_claude_session(file: &Value) -> Option<AgentSession> {
     Some(AgentSession {
         id: file["sessionId"].as_str()?.to_owned(),
         name: file["name"].as_str().map(str::to_owned),
-        named: file["nameSource"] == "user",
+        named: matches!(file["nameSource"].as_str(), Some("user" | "auto")),
         busy: file["status"] == "busy",
         waiting,
         started_at: file["startedAt"].as_u64(),
@@ -6042,6 +6042,19 @@ mod tests {
         ] {
             let items = items.map(|v| v.into_iter().map(str::to_owned).collect::<Vec<_>>());
             assert_eq!(follow_ups(text), items, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_claude_session_is_named_unless_its_name_comes_from_the_folder() {
+        for (source, named) in [
+            (json!("user"), true),
+            (json!("auto"), true),
+            (json!("derived"), false),
+            (json!(null), false),
+        ] {
+            let file = json!({"sessionId":"s","status":"idle","name":"api-9d","nameSource":source});
+            assert_eq!(parse_claude_session(&file).unwrap().named, named, "{file}");
         }
     }
 
