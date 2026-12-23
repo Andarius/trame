@@ -126,7 +126,7 @@ hub/deploy-node.sh <ssh-host> --allow-control --root '~/Projects'
 - Claude Code's sign-in expires. Run `claude setup-token` there, then set the result as `CLAUDE_CODE_OAUTH_TOKEN` with
   `systemctl --user edit trame-node`.
 - Sign in to Gemini (`agy`) over SSH: the service reads the sign-in saved that way, not one saved in a desktop keyring.
-- On a server without a keyring, Vibe's setup must skip it, so that the key goes to `~/.vibe/.env`:
+- Sign in to Vibe with the keyring skipped, so that the sign-in goes to a file in `~/.vibe`, where the service reads it:
 
   ```bash
   PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring vibe --setup

@@ -88,6 +88,8 @@ Environment=TRAME_WEB_DIR=%h/$DIR/web
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 # agy signed in over SSH keeps it in a file, and looks there only when it sees SSH
 Environment=SSH_CONNECTION=trame-node
+# Vibe likewise: its browser sign-in, saved in a file on a server without a keyring
+Environment=VIBE_TOKEN_STORE=file
 WorkingDirectory=%h
 ExecStart=%h/$DIR/bin/trame-local
 Restart=on-failure
