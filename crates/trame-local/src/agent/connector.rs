@@ -18,8 +18,7 @@ use tokio::{
 };
 
 use self::protocol::{Ack, AckState, Came, Delivery, Event, Hello, Kind, Status, VERSION};
-use super::bots;
-use super::run::Provider;
+use super::bots::{self, Asked};
 use super::runner::{self, Local, Offered};
 use super::slack::{
     Access, Config, Input, Ledger, Mention, UNREAD, UNREAD_WARNING,
@@ -318,22 +317,19 @@ impl Connector {
         all
     }
 
-    /// `(machine, bot, task, agent)` for a mention: a bot name unique across machines picks its machine.
-    pub(crate) fn route(
-        &self,
-        text: &str,
-    ) -> Result<(String, String, String, Option<Provider>), String> {
+    /// `(machine, bot, task, asked)` for a mention: a bot name unique across machines picks its machine.
+    pub(crate) fn route(&self, text: &str) -> Result<(String, String, String, Asked), String> {
         let inventory = self.inventory();
         let mut names: Vec<String> = inventory.iter().map(|(_, b)| b.clone()).collect();
         names.dedup();
-        let (bot, task, agent) = super::bots::route(&names, text)?;
+        let (bot, task, asked) = super::bots::route(&names, text)?;
         let machines: Vec<&str> = inventory
             .iter()
             .filter(|(_, b)| *b == bot)
             .map(|(m, _)| m.as_str())
             .collect();
         match machines.as_slice() {
-            [machine] => Ok(((*machine).to_owned(), bot, task, agent)),
+            [machine] => Ok(((*machine).to_owned(), bot, task, asked)),
             _ => Err(format!(
                 "{bot} is offered by several machines ({}); rename one of them.",
                 machines.join(", ")
@@ -348,7 +344,7 @@ impl Connector {
         bot: String,
         text: String,
         from: String,
-        agent: Option<Provider>,
+        asked: Asked,
         came: Option<Came>,
     ) -> (String, watch::Receiver<Progress>) {
         let now = Instant::now();
@@ -361,7 +357,9 @@ impl Connector {
                 bot,
                 text,
                 from,
-                agent: agent.map(|a| a.name().to_owned()),
+                agent: asked.agent.map(|a| a.name().to_owned()),
+                model: asked.model,
+                effort: asked.effort,
                 came,
             },
             now + self.timing.start_ttl,
@@ -626,6 +624,13 @@ async fn refused(api: Arc<Api>, own: Own, mention: Mention) {
     bots::log(&own.id, event);
 }
 
+/// Answer `mention` in its thread with plain `text`.
+async fn reply(api: &Api, mention: &Mention, text: &str) {
+    let reply = json!({"channel":mention.channel,"thread_ts":mention.thread,"text":text,
+        "unfurl_links":false,"unfurl_media":false});
+    let _ = api.message(&reply, false).await;
+}
+
 /// Route a mention, queue its start and keep its thread card current.
 async fn card(
     api: Arc<Api>,
@@ -637,18 +642,21 @@ async fn card(
     let own_id = own.as_ref().map(|own| own.id.clone());
     let routed = match own {
         Some(own) => {
-            let (task, agent) = super::bots::own_task(&own.bot, &mention.text);
-            Ok((own.machine, own.bot, task, agent))
+            let (task, asked) = bots::own_task(&own.bot, &mention.text);
+            Ok((own.machine, own.bot, task, asked))
         }
         None => connector.route(&mention.text),
     };
-    let (machine, bot, task, agent) = match routed {
+    let (machine, bot, task, asked) = match routed {
         Ok(routed) => routed,
         Err(reason) => {
-            let reply = json!({"channel":mention.channel,"thread_ts":mention.thread,"text":reason,
-                "unfurl_links":false,"unfurl_media":false});
-            let _ = api.message(&reply, false).await;
-            return;
+            // several bots and no name: `help` still gets the usage
+            let text = if bots::wants_help(&bots::tagged(&mention.text).0) {
+                format!("{reason}\n{}", bots::usage())
+            } else {
+                reason
+            };
+            return reply(&api, &mention, &text).await;
         }
     };
     let said = task.clone();
@@ -673,6 +681,23 @@ async fn card(
             return;
         }
     };
+    // after the context: a reply that is not for the bot gets no usage
+    if bots::wants_help(&said) {
+        if let Some(id) = own_id {
+            let (sender, origin) = api.whence(&mention).await;
+            let event = bots::Event {
+                source: "slack",
+                origin: &origin,
+                sender: &sender,
+                said: &said,
+                decision: "ignored",
+                reason: Some("Asked for help"),
+                ..Default::default()
+            };
+            bots::log(&id, event);
+        }
+        return reply(&api, &mention, &bots::usage()).await;
+    }
     let from = format!("Slack user {}", mention.user);
     let avatar = api.avatar(&mention.user).await;
     let (sender, origin) = api.whence(&mention).await;
@@ -683,7 +708,7 @@ async fn card(
         warning: warning.map(str::to_owned),
     };
     let (delivery, mut progress) =
-        connector.start(&machine, bot.clone(), task, from, agent, Some(came));
+        connector.start(&machine, bot.clone(), task, from, asked, Some(came));
     let button = uuid::Uuid::new_v4().simple().to_string();
     let initial = progress.borrow_and_update().clone();
     let first = status_card(&mention, &bot, &initial, avatar.as_deref(), None);
@@ -737,6 +762,7 @@ async fn card(
 
 #[cfg(test)]
 mod tests {
+    use super::super::run::Provider;
     use super::*;
 
     fn hello(machine: &str, bots: &[&str], rev: &str) -> Hello {
@@ -780,7 +806,11 @@ mod tests {
             let got = connector.route(text);
             match want {
                 Ok((m, b, t, a)) => {
-                    assert_eq!(got, Ok((m.into(), b.into(), t.into(), a)), "{text}");
+                    let asked = Asked {
+                        agent: a,
+                        ..Asked::default()
+                    };
+                    assert_eq!(got, Ok((m.into(), b.into(), t.into(), asked)), "{text}");
                 }
                 Err(part) => assert!(got.unwrap_err().contains(part), "{text}"),
             }
@@ -808,8 +838,14 @@ mod tests {
     async fn an_unacked_delivery_comes_back_with_its_id_until_received() {
         let connector = connector();
         connector.hello("m1", hello("m1", &["alpha"], "1")).unwrap();
-        let (id, progress) =
-            connector.start("m1", "alpha".into(), "x".into(), "u".into(), None, None);
+        let (id, progress) = connector.start(
+            "m1",
+            "alpha".into(),
+            "x".into(),
+            "u".into(),
+            Asked::default(),
+            None,
+        );
         assert!(progress.borrow().waiting, "m1 never polled");
         let first = connector.poll("m1", "1").await.unwrap();
         assert_eq!(first.iter().map(|d| &d.id).collect::<Vec<_>>(), [&id]);
@@ -831,10 +867,23 @@ mod tests {
     async fn a_start_nobody_picks_up_fails_and_a_finished_one_refuses_stop() {
         let connector = connector();
         connector.hello("m1", hello("m1", &["alpha"], "1")).unwrap();
-        let (_, lost) = connector.start("m1", "alpha".into(), "x".into(), "u".into(), None, None);
+        let (_, lost) = connector.start(
+            "m1",
+            "alpha".into(),
+            "x".into(),
+            "u".into(),
+            Asked::default(),
+            None,
+        );
         tokio::time::sleep(Duration::from_millis(350)).await;
-        let (id, progress) =
-            connector.start("m1", "alpha".into(), "y".into(), "u".into(), None, None);
+        let (id, progress) = connector.start(
+            "m1",
+            "alpha".into(),
+            "y".into(),
+            "u".into(),
+            Asked::default(),
+            None,
+        );
         assert_eq!(lost.borrow().status, Status::Failed);
         let event = |status| Event {
             delivery: id.clone(),

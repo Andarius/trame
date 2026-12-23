@@ -55,6 +55,10 @@ pub(crate) enum Kind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         came: Option<Came>,
     },
     /// Interrupt turn `turn` of incarnation `epoch` of `run`, only while it is that turn.
@@ -158,6 +162,8 @@ mod tests {
                 text: "fix".into(),
                 from: "Slack user U1".into(),
                 agent: None,
+                model: None,
+                effort: None,
                 came: None,
             },
         };

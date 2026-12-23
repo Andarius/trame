@@ -346,6 +346,16 @@ fn slack_mention_and_stop_drive_one_child() {
                 "the Stop message goes"
             );
             assert_eq!(started(&root), 1);
+            // a start that is refused says why on its card
+            slack.mention("Ev2", "[effort=low]").await;
+            let failed = slack.posted("fixture failed").await;
+            assert_eq!(failed["blocks"][0]["text"], "text required, up to 64 KiB");
+            // a bot at its limit stops a finished Slack run for the next mention
+            for n in 3..=7 {
+                slack.mention(&format!("Ev{n}"), "echo").await;
+                slack.posted("fixture finished").await;
+            }
+            assert_eq!(started(&root), 6);
             for task in [holder, runner, slack.server] {
                 task.abort();
             }
@@ -422,6 +432,10 @@ fn one_connector_drives_two_machines() {
         slack.mention("Ev1", "gamma: hi").await;
         let reply = slack.posted.recv().await.unwrap();
         assert!(reply["text"].as_str().unwrap().contains("alpha, beta"));
+        slack.mention("Ev0", "alpha: help").await;
+        let reply = slack.posted.recv().await.unwrap();
+        assert!(reply["text"].as_str().unwrap().contains("effort=level]"));
+        assert_eq!(started(&root), 0, "help starts nothing");
 
         // alpha runs on m1 once, though its first ack was lost and the start came back
         slack.mention("Ev2", "alpha: hang").await;

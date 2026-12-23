@@ -444,8 +444,84 @@ pub(crate) fn offered_to_slack(db: &mut Db) -> Result<Vec<Bot>> {
     Ok(list(db)?.into_iter().filter(|b| b.slack).collect())
 }
 
-/// A mention routed to a bot: its name, the task and the agent it asked for.
-pub(crate) type Routed = (String, String, Option<Provider>);
+/// What a message asked its run to be, beyond the task.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Asked {
+    pub agent: Option<Provider>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl Asked {
+    /// Take the inside of a `[key=value …]` tag, unless a pair is unknown, invalid or already given.
+    fn take(&mut self, tag: &str) -> bool {
+        let mut parts = tag.split('=');
+        let (Some(mut key), mut asked) = (parts.next(), self.clone()) else {
+            return false;
+        };
+        let mut pairs = 0;
+        while let Some(part) = parts.next() {
+            // between two `=` stand a value, then the next key
+            let (value, next) = if parts.clone().next().is_some() {
+                let Some(split) = part.trim().rsplit_once(char::is_whitespace) else {
+                    return false;
+                };
+                split
+            } else {
+                (part, "")
+            };
+            if !asked.set(key.trim(), value.trim()) {
+                return false;
+            }
+            (key, pairs) = (next, pairs + 1);
+        }
+        if pairs > 0 {
+            *self = asked;
+        }
+        pairs > 0
+    }
+
+    fn set(&mut self, key: &str, value: &str) -> bool {
+        let choice = || Some(value.to_owned()).filter(|v| valid_choice(v));
+        match key.to_ascii_lowercase().as_str() {
+            "agent" | "provider" if self.agent.is_none() => {
+                self.agent = provider(&value.to_ascii_lowercase());
+                self.agent.is_some()
+            }
+            "model" if self.model.is_none() => {
+                self.model = choice();
+                self.model.is_some()
+            }
+            "effort" if self.effort.is_none() => {
+                self.effort = choice();
+                self.effort.is_some()
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A mention routed to a bot: its name, the task and what it asked for.
+pub(crate) type Routed = (String, String, Asked);
+
+/// Whether `task` asks how to use the bot.
+pub(crate) fn wants_help(task: &str) -> bool {
+    let task = task.trim();
+    task == "?" || task.eq_ignore_ascii_case("help")
+}
+
+/// The reply to `help`.
+pub(crate) fn usage() -> String {
+    let agents: Vec<_> = Provider::names().collect();
+    format!(
+        "Mention me with a task.\n\
+         In my thread, a reply without a mention reaches me when it answers me (bots with their own app).\n\
+         `[agent=name model=name effort=level]` picks the agent ({}), its model and its effort; \
+         any of the three, anywhere in the message.\n\
+         `with codex: your task` works too.",
+        agents.join(", ")
+    )
+}
 
 pub(crate) fn provider(name: &str) -> Option<Provider> {
     Provider::parse(name)
@@ -453,18 +529,19 @@ pub(crate) fn provider(name: &str) -> Option<Provider> {
 
 /// The Slack bot name a mention is for and its task: `name: task` or `name with codex: task` names
 /// one, else the only one offered. A prefix that is no offered bot's name stays part of the task.
-/// An `[agent=codex]` tag picks the agent wherever it stands.
+/// An `[agent=… model=… effort=…]` tag counts wherever it stands.
 pub(crate) fn route(offered: &[String], text: &str) -> Result<Routed, String> {
-    let (text, tag) = tagged(text);
+    let (text, mut asked) = tagged(text);
     let (name, agent, task) = addressed(&text);
     if let Some(bot) = name.and_then(|n| offered.iter().find(|b| *b == n)) {
-        return Ok((bot.clone(), task.to_owned(), tag.or(agent)));
+        asked.agent = asked.agent.or(agent);
+        return Ok((bot.clone(), task.to_owned(), asked));
     }
     let mut names: Vec<&str> = offered.iter().map(String::as_str).collect();
     names.sort_unstable();
     match offered {
         [] => Err("No bot is offered to Slack.".into()),
-        [bot] => Ok((bot.clone(), text.trim().to_owned(), tag)),
+        [bot] => Ok((bot.clone(), text.trim().to_owned(), asked)),
         _ => Err(format!(
             "Start with a bot's name, as in `{}: your task`. Bots here: {}.",
             names[0],
@@ -473,51 +550,60 @@ pub(crate) fn route(offered: &[String], text: &str) -> Result<Routed, String> {
     }
 }
 
-/// The task and agent of a mention of bot `name`'s own app: an `[agent=<agent>]` tag anywhere, or
-/// `with <agent>: task` (or `name with <agent>: task`), picks the agent; a plain `name: task`
+/// The task and options of a mention of bot `name`'s own app: tags count anywhere,
+/// `with <agent>: task` (or `name with <agent>: task`) picks the agent; a plain `name: task`
 /// drops the name.
-pub(crate) fn own_task(name: &str, text: &str) -> (String, Option<Provider>) {
-    let (text, tag) = tagged(text);
+pub(crate) fn own_task(name: &str, text: &str) -> (String, Asked) {
+    let (text, mut asked) = tagged(text);
     if let (Some(n), agent, task) = addressed(&text)
         && n == name
     {
-        return (task.to_owned(), tag.or(agent));
+        asked.agent = asked.agent.or(agent);
+        return (task.to_owned(), asked);
     }
     if let Some((head, task)) = text.split_once(':')
         && !task.trim().is_empty()
         && let ["with", agent] = head.split_whitespace().collect::<Vec<_>>().as_slice()
         && let Some(agent) = provider(agent)
     {
-        return (task.trim().to_owned(), tag.or(Some(agent)));
+        asked.agent = asked.agent.or(Some(agent));
+        return (task.trim().to_owned(), asked);
     }
-    (text.trim().to_owned(), tag)
+    (text.trim().to_owned(), asked)
 }
 
-/// `text` without its first `[agent=<agent>]` (or `[provider=<agent>]`) tag, and the agent it
-/// names; a tag that names no agent stays in the text.
-fn tagged(text: &str) -> (String, Option<Provider>) {
+/// `text` without its `[agent=… model=… effort=…]` tags (any of the three, `provider` for `agent`),
+/// and what they ask; a tag with anything else in it stays in the text.
+pub(crate) fn tagged(text: &str) -> (String, Asked) {
+    let mut asked = Asked::default();
+    let mut text = text.to_owned();
     let mut from = 0;
     while let Some(open) = text[from..].find('[').map(|at| from + at) {
-        let Some(close) = text[open..].find(']').map(|at| open + at) else {
-            break;
-        };
-        if let Some((key, agent)) = text[open + 1..close].split_once('=')
-            && matches!(
-                key.trim().to_ascii_lowercase().as_str(),
-                "agent" | "provider"
-            )
-            && let Some(agent) = provider(&agent.trim().to_ascii_lowercase())
-        {
-            let rest = format!(
-                "{} {}",
-                text[..open].trim_end(),
-                text[close + 1..].trim_start()
-            );
-            return (rest.trim().to_owned(), Some(agent));
+        match closing(&text[open..]).map(|at| open + at) {
+            Some(close) if asked.take(&text[open + 1..close]) => {
+                let head = text[..open].trim();
+                from = head.len();
+                let joined = format!("{head} {}", text[close + 1..].trim());
+                joined.trim().clone_into(&mut text);
+            }
+            _ => from = open + 1,
         }
-        from = open + 1;
     }
-    (text.to_owned(), None)
+    (text, asked)
+}
+
+/// Where the `]` closing the `[` that starts `text` is; a model may hold its own, as in `opus[1m]`.
+fn closing(text: &str) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' if depth == 1 => return Some(at),
+            ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Split `name: task` or `name with <agent>: task` when `name` could be a bot; otherwise the whole
@@ -545,11 +631,13 @@ fn addressed(text: &str) -> (Option<&str>, Option<Provider>, &str) {
     }
 }
 
-/// What a start asks of a bot beyond its defaults: another folder, agent or mode.
+/// What a start asks of a bot beyond its defaults: another folder, agent, model, effort or mode.
 #[derive(Default)]
 pub(crate) struct Overrides {
     pub cwd: Option<PathBuf>,
     pub provider: Option<Provider>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     pub mode: Option<String>,
 }
 
@@ -597,6 +685,8 @@ pub(crate) fn start(
             ..Launch::default()
         }
     };
+    launch.model = overrides.model.or(launch.model);
+    launch.effort = overrides.effort.or(launch.effort);
     if !provider.modes() {
         launch.mode = None;
     } else if overrides.mode.is_some() {
@@ -645,7 +735,7 @@ pub(crate) fn start(
     );
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         let run = run.clone();
-        let unattended = matches!(sender, "hook" | "schedule");
+        let unattended = matches!(sender, "hook" | "schedule" | "slack");
         runtime.spawn(async move {
             let outcome = super::runner::first_turn(&run).await;
             if unattended {
@@ -935,7 +1025,9 @@ mod tests {
     fn a_mention_reaches_the_named_bot_or_the_only_one() {
         let one = ["trame".to_owned()];
         let two = ["trame".to_owned(), "web".to_owned()];
-        let routed = route;
+        let routed = |offered: &[String], text| {
+            route(offered, text).map(|(bot, task, asked)| (bot, task, asked.agent))
+        };
         assert_eq!(
             routed(&two, "web: deploy"),
             Ok(("web".into(), "deploy".into(), None))
@@ -991,8 +1083,68 @@ mod tests {
             ("[agent=gpt] fix", ("[agent=gpt] fix", None)),
             ("[mode=vibe] fix [agent", ("[mode=vibe] fix [agent", None)),
         ] {
-            let (task, agent) = own_task("ada", text);
-            assert_eq!((task.as_str(), agent), want, "{text}");
+            let (task, asked) = own_task("ada", text);
+            assert_eq!((task.as_str(), asked.agent), want, "{text}");
+        }
+        for (text, task, agent, model, effort) in [
+            (
+                "[agent=codex model=gpt-6.2 effort=high] fix",
+                "fix",
+                codex,
+                Some("gpt-6.2"),
+                Some("high"),
+            ),
+            (
+                "fix [Model = opus[1m]  EFFORT=low]",
+                "fix",
+                None,
+                Some("opus[1m]"),
+                Some("low"),
+            ),
+            (
+                "[agent=codex mode=plan] [model=a=b] [effort=low high] fix",
+                "[agent=codex mode=plan] [model=a=b] [effort=low high] fix",
+                None,
+                None,
+                None,
+            ),
+            ("[model=gpt-6.2] fix", "fix", None, Some("gpt-6.2"), None),
+            ("fix [ Effort = high ]", "fix", None, None, Some("high")),
+            (
+                "[effort=xhigh] fix [agent=codex] it [model=zai/glm-5.3]",
+                "fix it",
+                codex,
+                Some("zai/glm-5.3"),
+                Some("xhigh"),
+            ),
+            (
+                "ada with codex: [model=opus[1m]] fix",
+                "fix",
+                codex,
+                Some("opus[1m]"),
+                None,
+            ),
+            (
+                "[model=a] [model=b] fix",
+                "[model=b] fix",
+                None,
+                Some("a"),
+                None,
+            ),
+            (
+                "[model=no spaces] [effort=] fix",
+                "[model=no spaces] [effort=] fix",
+                None,
+                None,
+                None,
+            ),
+        ] {
+            let want = Asked {
+                agent,
+                model: model.map(str::to_owned),
+                effort: effort.map(str::to_owned),
+            };
+            assert_eq!(own_task("ada", text), (task.to_owned(), want), "{text}");
         }
     }
 

@@ -16,12 +16,12 @@ use tokio::{
     time::sleep,
 };
 
-use super::bots::Bot;
+use super::bots::{Asked, Bot};
 use super::connector::{
     Connector, Refusal,
     protocol::{Ack, AckState, Came, Delivery, Event, Hello, Kind, Status, VERSION},
 };
-use super::run::{Claim, Provider, Run};
+use super::run::{Claim, Run, valid_choice};
 
 pub(crate) const RETRY: Duration = Duration::from_secs(2);
 /// Delivery ids remembered so a redelivery never runs twice.
@@ -221,6 +221,8 @@ pub(crate) async fn serve<T: Transport>(
                     text,
                     from,
                     agent,
+                    model,
+                    effort,
                     came,
                 } => {
                     let job = Start {
@@ -234,8 +236,12 @@ pub(crate) async fn serve<T: Transport>(
                     let finished = finished.clone();
                     starts.spawn(async move {
                         let id = job.delivery.clone();
-                        let agent = agent.as_deref().and_then(super::bots::provider);
-                        job.run(&bot, &text, &from, agent, came).await;
+                        let asked = Asked {
+                            agent: agent.as_deref().and_then(super::bots::provider),
+                            model: model.filter(|m| valid_choice(m)),
+                            effort: effort.filter(|e| valid_choice(e)),
+                        };
+                        job.run(&bot, &text, &from, asked, came).await;
                         let _ = finished.send(id);
                     });
                 }
@@ -263,14 +269,7 @@ struct Start<T> {
 }
 
 impl<T: Transport> Start<T> {
-    async fn run(
-        &self,
-        bot: &str,
-        text: &str,
-        from: &str,
-        agent: Option<Provider>,
-        came: Option<Came>,
-    ) {
+    async fn run(&self, bot: &str, text: &str, from: &str, asked: Asked, came: Option<Came>) {
         let offered = self.offered.clone();
         let found = tokio::task::spawn_blocking(move || offered())
             .await
@@ -282,7 +281,9 @@ impl<T: Transport> Start<T> {
             .ok_or("this machine no longer offers that bot")
             .and_then(|bot| {
                 let overrides = super::bots::Overrides {
-                    provider: agent,
+                    provider: asked.agent,
+                    model: asked.model,
+                    effort: asked.effort,
                     ..Default::default()
                 };
                 super::bots::start(&bot, &self.root, from, text, "slack", overrides)
@@ -311,7 +312,11 @@ impl<T: Transport> Start<T> {
         match run {
             Err(error) => {
                 eprintln!("Slack run for {bot} not started: {error}");
-                let (_, updates) = watch::channel(Report::new(Status::Failed));
+                let failed = Report {
+                    answer: Some(error.to_owned()),
+                    ..Report::new(Status::Failed)
+                };
+                let (_, updates) = watch::channel(failed);
                 self.report(None, None, updates).await;
             }
             Ok((run, epoch)) => {

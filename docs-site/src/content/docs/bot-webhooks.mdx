@@ -76,8 +76,8 @@ curl -X POST "<WEBHOOK_URL>" \
 />
 
 - **Filters:** author and branch match any part of the name. Separate several values with commas.
-- **Room:** a bot has at most 4 open runs. When it is full, a new event stops the longest-idle one that a webhook or a
-  schedule started, never one you wrote to.
+- **Room:** a bot has at most 4 open runs. When it is full, a new event stops the longest-idle one that a webhook, a
+  schedule or Slack started, never one you wrote to.
 
 The bot reads the webhook's prompt prefix, then the event:
 

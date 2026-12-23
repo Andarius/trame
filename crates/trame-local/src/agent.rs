@@ -1671,6 +1671,7 @@ fn start_overrides(
         cwd,
         provider,
         mode,
+        ..Default::default()
     })
 }
 
