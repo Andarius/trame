@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agentLabel, peerLines, relayLinks, unreadFor } from "./relay-model.ts";
+import { agentLabel, dismissMessage, otherAgents, peerLines, relayLinks, unreadFor } from "./relay-model.ts";
 
 const MIN = 60_000;
 const msg = (id, from, to, at, read) => ({ id, from, to, at, read, body: id });
@@ -56,4 +56,25 @@ test("a message to an ended process is lost, not waited on; a Claude session's w
   }
   assert.equal(agentLabel(to), "codex");
   assert.equal(agentLabel("claude:da9c0309-1111"), "claude:da9c0309-1111");
+});
+
+test("a dismissed question raises no alert, until a newer one", () => {
+  const ids = dismissMessage(dismissMessage([], "ask"), "ask");
+  assert.deepEqual(ids, ["ask"]);
+  const link = (g) => relayLinks(g, ids).find((l) => l.key === "auth|tests");
+  assert.deepEqual([link(graph).dismissed, link(graph).unread, link(graph).waiting], [true, false, false]);
+  assert.equal(peerLines([link(graph)], "tests", 103 * MIN, 30 * MIN)[0].state, "dismissed");
+  assert.equal(unreadFor(graph, "auth", ids).count, 0);
+  const again = { ...graph, messages: [...graph.messages, msg("ask2", "tests", "auth", 103 * MIN, false)] };
+  assert.deepEqual([link(again).dismissed, link(again).waiting], [false, true]);
+  assert.equal(unreadFor(again, "auth", ids).count, 1);
+});
+
+test("a question goes to another running agent, only while its sender runs", () => {
+  const peer = (name, online, term = null) => ({ name, client: null, cwd: null, online, term, session: null });
+  const ask = graph.messages.find((m) => m.id === "ask");
+  const names = (agents) => otherAgents({ agents, messages: [] }, ask).map((a) => a.name);
+  const rest = [peer("auth", true), peer("docs", false, "t1"), peer("web", true), peer("old", false)];
+  assert.deepEqual(names([peer("tests", true), ...rest]), ["docs", "web"]);
+  assert.deepEqual(names([peer("tests", false), ...rest]), []);
 });

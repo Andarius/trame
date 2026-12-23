@@ -32,7 +32,7 @@ import { LinkCardDialog } from "./LinkCardDialog";
 import { FLEET_POLL_MS, type RemoteAgent, useFleet, usePolledItems } from "./fleet";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 import { RestartAgy } from "./RestartAgy";
-import { RelayAwaiting, RelayPeers } from "./RelayLines";
+import { RelayAwaiting, RelayPeers, useDismissed } from "./RelayLines";
 import { relayLinks } from "./relay-model";
 import { ownWorkers } from "./attention";
 import { type ForkRun, loadForks, runsBySession, usePolledRuns } from "./children";
@@ -124,7 +124,8 @@ export function TermCards(
 ) {
   const { terms: dockTerms, tabs, out, drag } = useTermDock();
   const relay = useRelayGraph();
-  const links = useMemo(() => relayLinks(relay), [relay]);
+  const [dismissed, dismiss] = useDismissed();
+  const links = useMemo(() => relayLinks(relay, dismissed), [relay, dismissed]);
   // the window this list is in: rows reveal and open shells there
   const win = useView();
   // projects whose agents are in a window of their own (TermGroupPopout)
@@ -697,7 +698,7 @@ export function TermCards(
               </>
             } />
         ))}
-        {onSelectRelay && <RelayPeers graph={relay} links={links} term={x.term} session={x.id} onOpen={onSelectRelay} />}
+        {onSelectRelay && <RelayPeers graph={relay} links={links} dismissed={dismissed} term={x.term} session={x.id} onOpen={onSelectRelay} />}
         {handoffs[x.term] && handoffRow(x, handoffs[x.term], waiting)}
         {(runs.get(x.id)?.forks ?? []).filter((f) => !topLevel(f)).map((f) => forkRow(f, x))}
         {ownWorkers(x, runs.get(x.id)?.advices).map((w) => workerRow(w, x))}
@@ -1314,7 +1315,7 @@ export function TermCards(
           No agent running. Start one with + above (Ctrl+T), or resume one below.
         </span>
       )}
-      {onSelectRelay && <RelayAwaiting graph={relay} links={links} active={!!relayShown} onOpen={onSelectRelay} />}
+      {onSelectRelay && <RelayAwaiting graph={relay} links={links} active={!!relayShown} onOpen={onSelectRelay} onDismiss={dismiss} />}
       {pins.length > 0 && (
         <div className={`flex flex-col ${gap}`} aria-label="Pinned">
           <div className={`flex flex-row items-center gap-1.5 px-2 pb-1 ${SECTION_LABEL}`}>
