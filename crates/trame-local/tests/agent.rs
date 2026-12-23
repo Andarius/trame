@@ -1403,7 +1403,8 @@ fn a_bots_hook_starts_its_runs_up_to_a_cap_and_only_with_its_secret() {
             .json()
             .await
             .unwrap();
-        let busy = live.iter().find(|r| r["status"] == "busy").unwrap();
+        let working = |r: &&Value| matches!(r["status"].as_str(), Some("starting" | "busy"));
+        let busy = live.iter().find(working).unwrap();
         let busy = busy["id"].as_str().unwrap();
         app(http.delete(format!("{base}/api/agent/runs/{busy}")))
             .await
