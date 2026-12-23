@@ -14,11 +14,29 @@ A bot without a folder works in a workspace of its own, which Trame creates in i
 
 ![Starting a bot run with another agent and mode](bot-start.gif)
 
-The bot now appears in the **Bots** column. Its page shows its recent runs and figures, how it is wired, and **Run now**; a run opened there stays in the Bots view. Choose **All bots** for every bot's last four weeks. The **Bots** rail icon shows an amber count when a bot's run waits on you, and a green dot while one works.
+The bot now appears in the **Bots** column. Its page shows its recent runs and figures, what reached it, how it is wired, and **Run now**; a run opened there stays in the Bots view. Choose **All bots** for every bot's last four weeks. The **Bots** rail icon shows an amber count when a bot's run waits on you, and a green dot while one works.
 
 ![The bots overview, then a bot's page, wiring and settings](bot-page.gif)
 
 ![Preview of a Slack thread: the card shows the command running, then the answer](slack-agent.gif)
+
+### See what reached a bot
+
+The **Incoming** tab of a bot's page lists what reached the bot, newest first, and what the bot did with it: a Slack mention or thread reply, a webhook delivery, a schedule, a call to its hook URL, **Run now**. Choose an event to see where it came from, what it said, and its run or the reason there is none. Choose a decision or a source on the left to narrow the list.
+
+| Decision | What happened |
+| --- | --- |
+| started | A run started. The row shows the run's state, and **Open run** opens it. |
+| ignored | Nothing asked the bot: a thread reply that follows someone else's message, a webhook event its filters leave out, a ping. |
+| rejected | The sender may not start the bot: a Slack member who is not under **Who may ask**, a wrong hook secret, a wrong webhook signature. |
+| duplicate | A webhook delivery the bot already took. |
+| skipped | The bot was asked and could not start: it already has four runs, or its webhook is off. |
+
+A started Slack event carries a warning when its app lacks the history scopes: the agent got the mention without the conversation before it. See [Update an app created earlier](#update-an-app-created-earlier).
+
+![A bot's Incoming tab: a started mention with its warning, an ignored thread reply, a rejected mention, the filters, then a refused call arriving](bot-incoming.gif)
+
+Trame keeps each bot's last 500 events on the machine that runs it, with the first 200 characters of each message. It keeps nothing of what a caller without the hook secret sent. Slack events show the sender and the channel by name when the app has the `users:read`, `channels:read` and `groups:read` scopes. Ignored replies and rejected mentions are listed for a bot's own Slack app only, and a reply only in a thread the bot took part in.
 
 ### Move the bots to their own window
 
@@ -56,7 +74,7 @@ Trame checks both tokens with Slack before it keeps them, and keeps them on this
 
 ### Update an app created earlier
 
-An app created before Trame's bot apps had the history scopes or the message events lacks them. Its agent gets the mention alone, without the conversation before it, and a thread reply reaches it only when it mentions it. `tramecli bot slack ada --update` adds what is missing to the app's manifest and keeps the rest:
+An app created before Trame's bot apps had the history scopes or the message events lacks them. Its agent gets the mention alone, without the conversation before it, and a thread reply reaches it only when it mentions it. One created before the `channels:read` and `groups:read` scopes shows `a channel` in the **Incoming** tab where the channel's name would be. `tramecli bot slack ada --update` adds what is missing to the app's manifest and keeps the rest:
 
 1. The first time, it asks for the workspace's app configuration token, as when it creates an app.
 2. When the app's scopes grew, it opens the app's **OAuth & Permissions** page. Choose **Reinstall to Workspace**, then **Allow**. The bot's tokens stay the same.

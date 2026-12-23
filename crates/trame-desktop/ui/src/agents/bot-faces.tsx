@@ -23,7 +23,8 @@ export const FACE_STYLES: { name: string; faces: Face[] }[] = [
 
 export type Glyph =
   | "slack" | "hook" | "relay" | "clock" | "hand" | "play" | "folder" | "branch" | "person" | "people" | "download"
-  | "auto" | "manual" | "acceptEdits" | "plan" | "lock" | "unlock" | "warn";
+  | "auto" | "manual" | "acceptEdits" | "plan" | "lock" | "unlock" | "warn"
+  | "ignored" | "rejected" | "duplicate" | "skipped";
 type Node = [string, Record<string, string | number>];
 const p = (d: string): Node => ["path", { d }];
 const circle = (cx: number, cy: number, r: number): Node => ["circle", { cx, cy, r }];
@@ -58,6 +59,11 @@ const GLYPHS: Record<Glyph, Node[]> = {
   ],
   acceptEdits: [p("M14.5 5.5l4 4L9 19H5v-4z"), p("M12.5 7.5l4 4")],
   plan: [p("M9 6.5h10M9 12h10M9 17.5h10"), p("M4.5 6l1 1 1.8-2M4.5 11.5l1 1 1.8-2M5 17.5h1")],
+  // what a bot did with an incoming event, besides starting a run (play)
+  ignored: [p("M6 12h12")],
+  rejected: [p("M7 7l10 10M17 7L7 17")],
+  duplicate: [rect(8.5, 8.5, 11, 11, 2), p("M5.5 15V6.5a1 1 0 0 1 1-1H15")],
+  skipped: [p("M5 17V9.5a3 3 0 0 1 3-3h10.5M15 3l3.5 3.5L15 10")],
   branch: [circle(7, 6, 2.2), circle(7, 18, 2.2), circle(17, 8, 2.2), p("M7 8.2v7.6M17 10.2c0 4-6 3-9.2 6")],
 };
 

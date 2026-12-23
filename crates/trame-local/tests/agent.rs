@@ -1431,6 +1431,77 @@ fn a_bots_hook_starts_its_runs_up_to_a_cap_and_only_with_its_secret() {
         let listed: Value = app(http.get(&bots)).await.unwrap().json().await.unwrap();
         assert_eq!(listed[0]["live"], 4);
 
+        // the incoming log keeps each of them, newest first, with what the bot did
+        let incoming: Vec<Value> = app(http.get(format!("{bots}/{id}/incoming")))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let seen: Vec<_> = incoming
+            .iter()
+            .map(|e| {
+                (
+                    e["source"].as_str().unwrap(),
+                    e["decision"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        let mut want = vec![
+            ("hook", "skipped"),
+            ("webhook", "duplicate"),
+            ("webhook", "started"),
+            ("webhook", "skipped"),
+            ("hook", "skipped"),
+        ];
+        want.extend([("hook", "started"); 5]);
+        want.push(("hook", "rejected"));
+        assert_eq!(seen, want);
+        let (full, pushed, first, refused) =
+            (&incoming[0], &incoming[2], &incoming[9], &incoming[10]);
+        assert_eq!(
+            full["reason"],
+            "this bot already has as many runs as it may"
+        );
+        assert_eq!(
+            (
+                &pushed["runId"],
+                &pushed["origin"],
+                &pushed["provider"],
+                &pushed["live"]
+            ),
+            (
+                &taken["id"],
+                &json!("pushes · via local"),
+                &json!("gitlab"),
+                &json!(true)
+            )
+        );
+        assert_eq!(
+            (
+                &first["said"],
+                &first["sender"],
+                &first["runId"],
+                &first["live"]
+            ),
+            (
+                &json!("ping"),
+                &json!("a hook (ci)"),
+                &run["id"],
+                // closed since, to make room
+                &json!(false)
+            )
+        );
+        // what a caller without the secret sent is not kept
+        assert_eq!(
+            (&refused["said"], &refused["reason"], &refused["runId"]),
+            (
+                &json!(""),
+                &json!("wrong or missing hook secret"),
+                &Value::Null
+            )
+        );
+
         // a new secret retires the old one at once
         let rotated: Value = app(http.post(format!("{bots}/{id}/hook")))
             .await

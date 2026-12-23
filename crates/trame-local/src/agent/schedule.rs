@@ -367,14 +367,23 @@ pub(crate) fn fire(
     sched: &Schedule,
 ) -> std::result::Result<Value, &'static str> {
     let from = format!("schedule ({})", sched.name);
-    match bots::start(
+    let started = bots::start(
         bot,
         &native.root,
         &from,
         &sched.prompt,
         "schedule",
         Overrides::default(),
-    ) {
+    );
+    let event = bots::Event {
+        source: "schedule",
+        origin: &format!("{} · {}", sched.name, sched.cron),
+        sender: "cron",
+        said: &sched.prompt,
+        ..Default::default()
+    };
+    bots::log(&bot.id, event.outcome(&started));
+    match started {
         Ok(run) => {
             super::record(
                 "update agent_bot_schedules set last_run_at = now(), last_run_id = $2, last_error = null

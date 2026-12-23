@@ -17,11 +17,12 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use self::protocol::{Ack, AckState, Delivery, Event, Hello, Kind, Status, VERSION};
+use self::protocol::{Ack, AckState, Came, Delivery, Event, Hello, Kind, Status, VERSION};
+use super::bots;
 use super::run::Provider;
 use super::runner::{self, Local, Offered};
 use super::slack::{
-    Access, Config, Input, Ledger, Mention, UNREAD,
+    Access, Config, Input, Ledger, Mention, UNREAD, UNREAD_WARNING,
     api::{Api, Earlier},
     own, status_card, stop_card, timestamp,
 };
@@ -348,6 +349,7 @@ impl Connector {
         text: String,
         from: String,
         agent: Option<Provider>,
+        came: Option<Came>,
     ) -> (String, watch::Receiver<Progress>) {
         let now = Instant::now();
         let mut state = self.state.lock().unwrap();
@@ -360,6 +362,7 @@ impl Connector {
                 text,
                 from,
                 agent: agent.map(|a| a.name().to_owned()),
+                came,
             },
             now + self.timing.start_ttl,
             false,
@@ -544,6 +547,8 @@ pub(crate) fn shared_channel() -> Option<&'static str> {
 pub(super) struct Own {
     pub machine: String,
     pub bot: String,
+    /// the bot's id, which keys its incoming log
+    pub id: String,
 }
 
 /// The Stop buttons on live cards: button → (channel, card message, start delivery).
@@ -579,6 +584,13 @@ pub(super) async fn hold_slack(
                             Err(error) => eprintln!("Slack Stop refused: {error}"),
                         }
                     }
+                    Some(Input::Refused(mention)) => {
+                        if let Some(own) = own.clone()
+                            && matches!(ledger.claim(&mention).await, Ok(true))
+                        {
+                            tokio::spawn(refused(api.clone(), own, mention));
+                        }
+                    }
                     Some(Input::Mention(mention)) => match ledger.claim(&mention).await {
                         Ok(true) if cards.len() < MAX_TRACKED_RUNS => {
                             cards.spawn(card(api.clone(), connector.clone(), buttons.clone(), mention, own.clone()));
@@ -598,6 +610,22 @@ pub(super) async fn hold_slack(
     }
 }
 
+/// Keep a mention from someone off `own`'s list in its incoming log.
+async fn refused(api: Arc<Api>, own: Own, mention: Mention) {
+    let (sender, origin) = api.whence(&mention).await;
+    let reason = format!("{sender} is not among the people who may ask {}", own.bot);
+    let event = bots::Event {
+        source: "slack",
+        origin: &origin,
+        sender: &sender,
+        said: &mention.text,
+        decision: "rejected",
+        reason: Some(&reason),
+        ..Default::default()
+    };
+    bots::log(&own.id, event);
+}
+
 /// Route a mention, queue its start and keep its thread card current.
 async fn card(
     api: Arc<Api>,
@@ -606,6 +634,7 @@ async fn card(
     mention: Mention,
     own: Option<Own>,
 ) {
+    let own_id = own.as_ref().map(|own| own.id.clone());
     let routed = match own {
         Some(own) => {
             let (task, agent) = super::bots::own_task(&own.bot, &mention.text);
@@ -622,15 +651,39 @@ async fn card(
             return;
         }
     };
-    let task = match api.context(&mention).await {
-        Earlier::Read(Some(context)) => format!("{context}\n\n{task}"),
-        Earlier::Read(None) => task,
-        Earlier::Refused => format!("{UNREAD}\n\n{task}"),
-        Earlier::NotAsked => return,
+    let said = task.clone();
+    let (task, warning) = match api.context(&mention).await {
+        Earlier::Read(Some(context)) => (format!("{context}\n\n{task}"), None),
+        Earlier::Read(None) => (task, None),
+        Earlier::Refused => (format!("{UNREAD}\n\n{task}"), Some(UNREAD_WARNING)),
+        Earlier::NotAsked { heard } => {
+            if let (true, Some(id)) = (heard, own_id) {
+                let (sender, origin) = api.whence(&mention).await;
+                let event = bots::Event {
+                    source: "slack",
+                    origin: &origin,
+                    sender: &sender,
+                    said: &said,
+                    decision: "ignored",
+                    reason: Some("A reply that follows someone else's message, without a mention"),
+                    ..Default::default()
+                };
+                bots::log(&id, event);
+            }
+            return;
+        }
     };
     let from = format!("Slack user {}", mention.user);
     let avatar = api.avatar(&mention.user).await;
-    let (delivery, mut progress) = connector.start(&machine, bot.clone(), task, from, agent);
+    let (sender, origin) = api.whence(&mention).await;
+    let came = Came {
+        origin,
+        sender,
+        said,
+        warning: warning.map(str::to_owned),
+    };
+    let (delivery, mut progress) =
+        connector.start(&machine, bot.clone(), task, from, agent, Some(came));
     let button = uuid::Uuid::new_v4().simple().to_string();
     let initial = progress.borrow_and_update().clone();
     let first = status_card(&mention, &bot, &initial, avatar.as_deref(), None);
@@ -755,7 +808,8 @@ mod tests {
     async fn an_unacked_delivery_comes_back_with_its_id_until_received() {
         let connector = connector();
         connector.hello("m1", hello("m1", &["alpha"], "1")).unwrap();
-        let (id, progress) = connector.start("m1", "alpha".into(), "x".into(), "u".into(), None);
+        let (id, progress) =
+            connector.start("m1", "alpha".into(), "x".into(), "u".into(), None, None);
         assert!(progress.borrow().waiting, "m1 never polled");
         let first = connector.poll("m1", "1").await.unwrap();
         assert_eq!(first.iter().map(|d| &d.id).collect::<Vec<_>>(), [&id]);
@@ -777,9 +831,10 @@ mod tests {
     async fn a_start_nobody_picks_up_fails_and_a_finished_one_refuses_stop() {
         let connector = connector();
         connector.hello("m1", hello("m1", &["alpha"], "1")).unwrap();
-        let (_, lost) = connector.start("m1", "alpha".into(), "x".into(), "u".into(), None);
+        let (_, lost) = connector.start("m1", "alpha".into(), "x".into(), "u".into(), None, None);
         tokio::time::sleep(Duration::from_millis(350)).await;
-        let (id, progress) = connector.start("m1", "alpha".into(), "y".into(), "u".into(), None);
+        let (id, progress) =
+            connector.start("m1", "alpha".into(), "y".into(), "u".into(), None, None);
         assert_eq!(lost.borrow().status, Status::Failed);
         let event = |status| Event {
             delivery: id.clone(),

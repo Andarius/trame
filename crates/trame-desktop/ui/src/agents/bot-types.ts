@@ -73,6 +73,27 @@ export type BotRun = {
   agent: Agent | null;
 };
 export type Daily = { day: string; runs: number; failed: number };
+// Something that reached a bot, and what the bot did with it.
+export type EventSource = "slack" | "webhook" | "hook" | "schedule" | "app";
+export type Decision = "started" | "ignored" | "rejected" | "duplicate" | "skipped";
+export type BotEvent = {
+  id: string;
+  source: EventSource;
+  provider: WebhookProvider | null; // a webhook's
+  origin: string; // where it came from: a channel, a webhook, a schedule
+  sender: string;
+  said: string; // its first 200 characters
+  decision: Decision;
+  reason: string | null; // why it started nothing
+  warning: string | null; // what its run got less of
+  receivedAt: string;
+  runId: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  outcome: Outcome | null;
+  live: boolean;
+  needsYou: boolean;
+};
 export type Sources = Record<RunSource, number>;
 export type BotStats = {
   runs: number;

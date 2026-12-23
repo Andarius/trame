@@ -62,6 +62,7 @@ export const runBot = (id: string, text: string, options: StartOptions = {}) =>
 export type {
   Agent,
   BotActivity,
+  BotEvent,
   BotRun,
   BotSchedule,
   BotSlack,
@@ -70,6 +71,8 @@ export type {
   BotWebhook,
   BotWebhookDelivery,
   Daily,
+  Decision,
+  EventSource,
   Outcome,
   RunSource,
   SharedSlack,
@@ -81,6 +84,7 @@ export type {
 import type {
   Agent,
   BotActivity,
+  BotEvent,
   BotRun,
   BotSchedule,
   BotSlack,
@@ -156,6 +160,7 @@ export const fetchBotWebhookRelay = (id: string) =>
   call<WebhookRelayStatus>(`/api/agent/bots/${id}/webhooks/fetch`, { method: "POST", body: "{}" });
 
 export const botRuns = (id: string, limit = 50) => call<BotRun[]>(`/api/agent/bots/${id}/runs?limit=${limit}`);
+export const botIncoming = (id: string, limit = 100) => call<BotEvent[]>(`/api/agent/bots/${id}/incoming?limit=${limit}`);
 export const botStats = (id: string, days = 30) => call<BotStats>(`/api/agent/bots/${id}/stats?days=${days}`);
 export const botsActivity = (days = 28) => call<BotActivity[]>(`/api/agent/bots/activity?days=${days}`);
 export const botSlack = (id: string) => call<BotSlack>(`/api/agent/bots/${id}/slack`);

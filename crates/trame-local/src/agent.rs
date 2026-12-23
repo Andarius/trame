@@ -1110,6 +1110,18 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
             .or_else(|| body["hook"].as_str().map(str::to_owned))
             .is_some_and(|h| h == bot.hook);
         if !app && !hooked {
+            // what an unauthenticated caller sent is not kept
+            bots::log(
+                &bot.id,
+                bots::Event {
+                    source: "hook",
+                    origin: "hook URL",
+                    sender: "a hook",
+                    decision: "rejected",
+                    reason: Some("wrong or missing hook secret"),
+                    ..Default::default()
+                },
+            );
             return json_response(
                 401,
                 json!({"error":"terminal token or this bot's hook token required"}),
@@ -1129,7 +1141,16 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
             Ok(overrides) => overrides,
             Err((status, error)) => return json_response(status, json!({"error":error})),
         };
-        return match bots::start(&bot, &native.root, &from, text, sender, overrides) {
+        let started = bots::start(&bot, &native.root, &from, text, sender, overrides);
+        let event = bots::Event {
+            source: sender,
+            origin: if app { "Run now" } else { "hook URL" },
+            sender: &from,
+            said: text,
+            ..Default::default()
+        };
+        bots::log(&bot.id, event.outcome(&started));
+        return match started {
             Ok(run) => json_response(201, run.summary()),
             Err(e @ "text required, up to 64 KiB") => json_response(400, json!({"error":e})),
             Err(e @ "this bot already has as many runs as it may") => {
@@ -1501,6 +1522,30 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
                 Ok(Some(mut list)) => {
                     for row in &mut list {
                         let run = row["id"].as_str().and_then(get).filter(|r| r.running());
+                        let waiting = run.as_ref().is_some_and(|r| r.asking());
+                        row["live"] = json!(run.is_some());
+                        row["needsYou"] = json!(waiting);
+                    }
+                    json_response(200, Value::Array(list))
+                }
+                Ok(None) => no_bot(),
+                Err(_) => db_failed(),
+            }
+        }
+        (&Method::GET, [id, "incoming"]) => {
+            let (owned, limit) = ((*id).to_owned(), query_int(query, "limit", 100, 1..=500));
+            let read = with_db(native, move |db| {
+                flush(Duration::from_secs(2));
+                if bots::get(db, &owned)?.is_none() {
+                    return Ok(None);
+                }
+                bots::incoming(db, &owned, limit).map(Some)
+            })
+            .await;
+            match read {
+                Ok(Some(mut list)) => {
+                    for row in &mut list {
+                        let run = row["runId"].as_str().and_then(get).filter(|r| r.running());
                         let waiting = run.as_ref().is_some_and(|r| r.asking());
                         row["live"] = json!(run.is_some());
                         row["needsYou"] = json!(waiting);

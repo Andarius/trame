@@ -661,6 +661,90 @@ pub(crate) fn start(
     Ok(run)
 }
 
+/// Something that reached a bot, and what the bot did with it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Event<'a> {
+    /// slack | webhook | hook | schedule | app
+    pub source: &'a str,
+    /// a webhook's: github | gitlab | generic
+    pub provider: Option<&'a str>,
+    /// where it came from: a channel, a webhook, a schedule
+    pub origin: &'a str,
+    pub sender: &'a str,
+    pub said: &'a str,
+    /// started | ignored | rejected | duplicate | skipped
+    pub decision: &'a str,
+    /// why it started nothing
+    pub reason: Option<&'a str>,
+    /// what its run got less of
+    pub warning: Option<&'a str>,
+    pub run: Option<&'a str>,
+}
+
+impl<'a> Event<'a> {
+    /// What `start` made of it: its run, or why none started.
+    pub(crate) fn outcome(self, started: &'a Result<Arc<Run>, &'static str>) -> Self {
+        match started {
+            Ok(run) => Self {
+                decision: "started",
+                run: Some(&run.id),
+                ..self
+            },
+            Err(reason) => Self {
+                decision: "skipped",
+                reason: Some(*reason),
+                warning: None,
+                ..self
+            },
+        }
+    }
+}
+
+/// Keep `event` in bot `id`'s incoming log, which holds its latest 500.
+pub(crate) fn log(id: &str, event: Event) {
+    let said: String = event.said.trim().chars().take(200).collect();
+    super::record(
+        "insert into agent_bot_events
+            (bot_id, source, origin, sender, said, decision, reason, warning, run_id, provider)
+         select id, $2, $3, $4, $5, $6, $7, $8, $9, $10 from agent_bots where id::text = $1",
+        vec![
+            json!(id),
+            json!(event.source),
+            json!(event.origin),
+            json!(event.sender),
+            json!(said),
+            json!(event.decision),
+            json!(event.reason),
+            json!(event.warning),
+            json!(event.run),
+            json!(event.provider),
+        ],
+    );
+    super::record(
+        "delete from agent_bot_events
+          where bot_id::text = $1
+            and id not in (
+              select id from agent_bot_events where bot_id::text = $1
+               order by received_at desc, id desc limit 500
+            )",
+        vec![json!(id)],
+    );
+}
+
+/// Bot `id`'s latest `limit` incoming events, newest first, each with the run it started.
+pub(crate) fn incoming(db: &mut Db, id: &str, limit: i64) -> Result<Vec<Value>> {
+    db.query(
+        r#"select e.id::text as id, e.source, e.provider, e.origin, e.sender, e.said, e.decision, e.reason,
+                  e.warning, e.received_at as "receivedAt", e.run_id as "runId",
+                  r.started_at as "startedAt", r.ended_at as "endedAt", r.outcome
+             from agent_bot_events e
+             left join agent_bot_runs r on r.run_id = e.run_id
+            where e.bot_id = $1::uuid
+            order by e.received_at desc, e.id desc limit $2::int"#,
+        &[json!(id), json!(limit)],
+    )
+}
+
 /// Bot `id`'s latest `limit` runs, newest first, as the bot page lists them.
 pub(crate) fn history(db: &mut Db, id: &str, limit: i64) -> Result<Vec<Value>> {
     db.query(

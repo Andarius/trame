@@ -26,12 +26,12 @@ export const EASE = cubicBezier(0.2, 0.8, 0.2, 1);
 export const WIDTH_MS = 320;
 export const ENTER_MS = 300;
 
-// Calls `frame` with the eased progress of each animation frame until `ms` have passed; returns the cancel.
-function run(ms: number, frame: (progress: number) => void): () => void {
-  const start = Date.now();
+// Calls `frame` with the eased progress of each animation frame until `ms` have passed, after `delay`; returns the cancel.
+function run(ms: number, frame: (progress: number) => void, delay = 0): () => void {
+  const start = Date.now() + delay;
   let id = 0;
   const step = () => {
-    const t = Math.min(1, (Date.now() - start) / ms);
+    const t = Math.min(1, Math.max(0, Date.now() - start) / ms);
     frame(EASE(t));
     if (t < 1) id = requestAnimationFrame(step);
   };
@@ -58,9 +58,9 @@ export function useEased(target: number, animate: boolean, ms = WIDTH_MS): numbe
   return shown;
 }
 
-// 0 to 1 once on mount: a keyed child replays it when its key changes.
-export function useEnter(ms = ENTER_MS): number {
+// 0 to 1 once on mount, after `delay`: a keyed child replays it when its key changes.
+export function useEnter(ms = ENTER_MS, delay = 0): number {
   const [progress, setProgress] = useState(0);
-  useEffect(() => run(ms, setProgress), [ms]);
+  useEffect(() => run(ms, setProgress, delay), [ms, delay]);
   return progress;
 }

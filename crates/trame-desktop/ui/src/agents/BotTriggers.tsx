@@ -44,7 +44,7 @@ const PROVIDER_LABEL: Record<WebhookProvider, string> = {
   generic: "Generic",
 };
 
-function ProviderIcon({ provider, size = 12 }: { provider: WebhookProvider; size?: number }) {
+export function ProviderIcon({ provider, size = 12 }: { provider: WebhookProvider; size?: number }) {
   if (provider === "github") return <ForgeMark url="https://github.com" size={size} />;
   if (provider === "gitlab") return <ForgeMark url="https://gitlab.com" size={size} />;
   return <Webhook size={size} className="shrink-0 text-copper" />;

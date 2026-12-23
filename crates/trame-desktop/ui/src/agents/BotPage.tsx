@@ -53,13 +53,15 @@ import {
 } from "./bot-stats.ts";
 import { Button, Chevron, Dropdown, EmptyState, ErrorNote, Field, HueSlider, MenuRow, SegToggle, TextArea, TextInput, timeAgo } from "./bot-ui.tsx";
 import { useBotsBoard } from "./Bots.tsx";
+import { BotIncoming } from "./BotIncoming.tsx";
 import { BotInstructions, approxTokens } from "./BotInstructions.tsx";
 import { BotSlackSetup } from "./BotSlack.tsx";
 import { BotWiring } from "./BotWiring.tsx";
 
-type Tab = "overview" | "instructions" | "wiring" | "settings";
+type Tab = "overview" | "incoming" | "instructions" | "wiring" | "settings";
 const TABS: { value: Tab; label: string }[] = [
   { value: "overview", label: "Overview" },
+  { value: "incoming", label: "Incoming" },
   { value: "instructions", label: "Instructions" },
   { value: "wiring", label: "Wiring" },
   { value: "settings", label: "Settings" },
@@ -685,6 +687,7 @@ function BotView(
           width={width}
         />
       )}
+      {tab === "incoming" && <BotIncoming bot={bot} onOpenRun={onOpenRun} width={width} />}
       {tab === "instructions" && (
         <BotInstructions
           key={`${bot.id}:${bot.instructions ?? ""}`}

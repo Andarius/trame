@@ -227,13 +227,16 @@ fn color(hue: i64) -> String {
     )
 }
 
-/// A bot app's scopes: mentions, posts, profiles, and the history its mentions follow.
-const SCOPES: [&str; 8] = [
+/// A bot app's scopes: mentions, posts, profiles, the history its mentions follow, and the
+/// names of the channels they come from.
+const SCOPES: [&str; 10] = [
     "app_mentions:read",
     "assistant:write",
     "channels:history",
+    "channels:read",
     "chat:write",
     "groups:history",
+    "groups:read",
     "im:history",
     "mpim:history",
     "users:read",
@@ -638,6 +641,7 @@ impl Apps {
             let own = Own {
                 machine: self.machine.clone(),
                 bot: stored.name.clone(),
+                id: stored.bot.clone(),
             };
             tokio::spawn(async move {
                 let why = hold_slack(Arc::new(api), connector, ledger, Some(own)).await;
@@ -689,7 +693,7 @@ mod tests {
             "  description: \"Reviews \\\"PRs\\\": fast\"\n",
             "  background_color: \"#9e2e2e\"\n",
             "    display_name: \"ada\"\n",
-            "      - app_mentions:read\n      - assistant:write\n      - channels:history\n      - chat:write\n      - groups:history\n      - im:history\n      - mpim:history\n      - users:read\nsettings:",
+            "      - app_mentions:read\n      - assistant:write\n      - channels:history\n      - channels:read\n      - chat:write\n      - groups:history\n      - groups:read\n      - im:history\n      - mpim:history\n      - users:read\nsettings:",
             "  socket_mode_enabled: true\n",
             "    bot_events:\n      - app_mention\n      - message.channels\n      - message.groups\n      - message.im\n      - message.mpim\n",
         ] {
