@@ -10,6 +10,8 @@ Use `value` and `onChange={e => setValue(e.target.value)}` on `input` and `texta
 
 An `input` with `type="password"` draws one dot per character over its value and refuses copy and cut. `type="range"` takes `min`, `max`, `step` and a controlled `value`; a press, drag or arrow key sends `onChange` with `target.value`, a release outside the track still sends `onMouseUp`, and `[&::-webkit-slider-thumb]:` classes style the thumb. `type="file"` opens the platform file dialog on click or `ref.click()` and delivers `File` objects in `target.files`; set `TRAME_DESKTOP_PICK_FILES` to a path list to skip the dialog in captures. `resizeImage(blob, { maxSide, type, quality })` from `reconciler/services` downscales and re-encodes an image in Rust, in place of a canvas. The focused element receives `onKeyUp`.
 
+With `onPaste`, an `input` or `textarea` receives a pasted image, or the images among files copied in a file manager, as `File` objects in `event.files`, each typed by its first bytes (64 MiB at most in one paste). When the clipboard also holds text and no image file, the text is pasted and `onPaste` stays silent. They are read off the UI thread, and dropped when the box has lost the focus meanwhile.
+
 Buttons and editors are focusable by default. Set `tabIndex` on another host to make it focusable. Negative values allow imperative focus and skip sequential navigation. Positive values precede zero, with ties in tree order. Tab navigation activates `focus-visible:` styles. `onKeyDown` bubbles through the host tree and then to `window.addEventListener("keydown", fn)`. `preventDefault()` cancels the native key action. `navigator.clipboard.readText()` and `writeText(text)` return promises backed by the GPUI clipboard.
 
 ## Refs, measurement and portals

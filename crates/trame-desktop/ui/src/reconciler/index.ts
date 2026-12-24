@@ -558,6 +558,7 @@ hostEvents.dispatchEvent = (nodeId, name, payloadJSON) => {
     node.scrollTop = payload.scrollTop;
   }
   if (name === "onChange" && payload.target?.files) payload.target.files = pickedFiles(payload.target.files);
+  if (name === "onPaste") payload.files = pickedFiles(payload.files);
   const currentTarget = node && publicInstance(node);
   const event = {
     ...payload, currentTarget, target: payload.target ?? currentTarget, dataTransfer: transfer, view: viewOf(node),

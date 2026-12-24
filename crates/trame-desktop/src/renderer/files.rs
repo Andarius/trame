@@ -11,7 +11,11 @@ use crate::{
 use gpui::{Context, PathPromptOptions};
 
 use serde_json::{Value, json};
-use std::{io::Cursor, path::PathBuf, time::UNIX_EPOCH};
+use std::{
+    io::{Cursor, Read as _},
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 // Tests and headless captures pick these paths instead of opening the dialog.
 const PICK_OVERRIDE: &str = "TRAME_DESKTOP_PICK_FILES";
@@ -232,18 +236,9 @@ fn read_files(paths: &[PathBuf]) -> Value {
                     eprintln!("trame-desktop: could not read {}: {error}", path.display());
                 })
                 .ok()?;
-            let modified = std::fs::metadata(path)
-                .and_then(|meta| meta.modified())
-                .ok()
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |time| time.as_millis() as u64);
-            Some(json!({
-                "name": path.file_name()?.to_string_lossy(),
-                "type": mime_type(path),
-                "size": bytes.len(),
-                "lastModified": modified,
-                "data": encode_base64(&bytes),
-            }))
+            let modified = std::fs::metadata(path).and_then(|meta| meta.modified());
+            let name = path.file_name()?.to_string_lossy();
+            Some(file(&name, mime_type(path), &bytes, modified.ok()))
         })
         .collect();
     let value = files
@@ -251,6 +246,62 @@ fn read_files(paths: &[PathBuf]) -> Value {
         .and_then(|file| file["name"].as_str())
         .map_or_else(String::new, |name| format!("C:\\fakepath\\{name}"));
     json!({ "target": { "value": value, "files": files } })
+}
+
+/// A `PickedFile` of the reconciler.
+fn file(name: &str, mime: &str, bytes: &[u8], modified: Option<SystemTime>) -> Value {
+    let modified = modified
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |time| time.as_millis() as u64);
+    json!({
+        "name": name,
+        "type": mime,
+        "size": bytes.len(),
+        "lastModified": modified,
+        "data": encode_base64(bytes),
+    })
+}
+
+/// The images among copied files, at most `limit` bytes in all; the others are left out.
+pub(super) fn copied_images(paths: &[PathBuf], mut limit: u64) -> Vec<Value> {
+    let mut read = |path: &PathBuf| {
+        // not a pipe or a device, whose open or read may never end
+        let meta = std::fs::metadata(path)
+            .ok()
+            .filter(std::fs::Metadata::is_file)?;
+        let mut source = std::fs::File::open(path).ok()?.take(meta.len());
+        let mut bytes = Vec::new();
+        source.by_ref().take(64).read_to_end(&mut bytes).ok()?;
+        let mime = image_type(&bytes)?;
+        if meta.len() > limit {
+            eprintln!("trame-desktop: {} is too large to paste", path.display());
+            return None;
+        }
+        source.read_to_end(&mut bytes).ok()?;
+        limit -= meta.len();
+        let name = path.file_name()?.to_string_lossy();
+        Some(file(&name, mime, &bytes, meta.modified().ok()))
+    };
+    paths.iter().filter_map(&mut read).collect()
+}
+
+/// An image copied by itself, named as browsers do. TIFF, which some macOS apps copy, and BMP become PNG.
+pub(super) fn copied_image(bytes: Vec<u8>) -> Option<Value> {
+    let (bytes, mime) = match image_type(&bytes) {
+        Some("image/tiff" | "image/bmp") => resize(&bytes, u32::MAX, "image/png", 1.).ok()?,
+        mime => (bytes, mime?),
+    };
+    let name = mime.replace('/', ".");
+    Some(file(&name, mime, &bytes, Some(SystemTime::now())))
+}
+
+/// An image's MIME type, from its first bytes.
+fn image_type(bytes: &[u8]) -> Option<&'static str> {
+    use image::ImageFormat::{Avif, Bmp, Gif, Jpeg, Png, Tiff, WebP};
+    image::guess_format(bytes)
+        .ok()
+        .filter(|format| matches!(format, Png | Jpeg | WebP | Gif | Bmp | Tiff | Avif))
+        .map(|format| format.to_mime_type())
 }
 
 /// The MIME type a browser reports for a picked file, from its extension.
@@ -404,6 +455,47 @@ mod tests {
         assert_eq!(files[0]["size"], 3);
         assert_eq!(files[0]["data"], "cG5n");
         assert_eq!(mime_type(std::path::Path::new("notes")), "");
+    }
+
+    #[test]
+    fn copied_files_are_images_by_their_bytes_within_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let paths = [
+            file("text.png", b"P1 not a picture"),
+            dir.path().to_path_buf(),
+            dir.path().join("gone.png"),
+            file("large.gif", &[b"GIF89a".as_slice(), &[0; 100]].concat()),
+            file("photo.png", b"\xff\xd8\xff\xe0 jpeg"),
+            file("shot", b"\x89PNG\r\n\x1a\n"),
+            file("over.gif", b"GIF89a"),
+        ];
+        let names: Vec<_> = copied_images(&paths, 20)
+            .iter()
+            .map(|file| format!("{} {} {}", file["name"], file["type"], file["size"]))
+            .collect();
+        assert_eq!(
+            names,
+            [r#""photo.png" "image/jpeg" 9"#, r#""shot" "image/png" 8"#]
+        );
+    }
+
+    #[test]
+    fn a_copied_tiff_becomes_a_png() {
+        let mut tiff = Cursor::new(Vec::new());
+        image::RgbImage::new(3, 2)
+            .write_to(&mut tiff, image::ImageFormat::Tiff)
+            .unwrap();
+        let file = copied_image(tiff.into_inner()).unwrap();
+        assert_eq!(
+            (&file["name"], &file["type"]),
+            (&json!("image.png"), &json!("image/png"))
+        );
+        assert!(copied_image(b"<svg/>".to_vec()).is_none());
     }
 
     #[test]

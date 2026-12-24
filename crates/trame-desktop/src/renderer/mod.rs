@@ -4,6 +4,7 @@
     reason = "pixel, cell and index values are small and in range"
 )]
 pub(crate) mod canvas;
+mod clipboard;
 mod drag;
 mod files;
 mod find;

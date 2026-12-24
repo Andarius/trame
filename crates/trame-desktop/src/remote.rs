@@ -207,7 +207,9 @@ pub(crate) async fn fetch(url: Url, limit: u64) -> Result<Arc<[u8]>> {
 }
 
 // file I/O off the caller's thread, on the I/O runtime's blocking pool
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
     let runtime = RUNTIME.get().context("no I/O runtime")?;
     runtime
         .spawn_blocking(work)

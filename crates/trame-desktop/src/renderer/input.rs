@@ -2,6 +2,7 @@ mod buffer;
 mod layout;
 mod rich;
 
+use super::clipboard;
 use crate::bridge::{Kind, LineEdge, Props, SelectionDirection};
 
 use buffer::{Buffer, Edit, normalized, utf8_range, utf16_range};
@@ -72,6 +73,7 @@ pub(super) struct Input {
     numeric: Option<Numeric>,
     rich: Option<RichInput>,
     disabled: bool,
+    takes_files: bool,
     layout: Option<Rc<TextLayout>>,
     scroll: Point<Pixels>,
     follow_cursor: bool,
@@ -120,6 +122,7 @@ impl Input {
             numeric: None,
             rich: (kind == Kind::RichText).then(RichInput::default),
             disabled: false,
+            takes_files: false,
             layout: None,
             scroll: Point::default(),
             follow_cursor: true,
@@ -199,6 +202,7 @@ impl Input {
             rich.dark = dark;
         }
         self.disabled = props.disabled;
+        self.takes_files = props.on_paste;
         self.masked = !self.multiline && props.input_type.as_deref() == Some("password");
         self.numeric =
             (!self.multiline && props.input_type.as_deref() == Some("number")).then(|| Numeric {
@@ -387,8 +391,8 @@ impl Input {
                     return true;
                 }
                 "v" => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        self.replace(self.buffer.selection(), &text, window, cx);
+                    if !(self.takes_files && Self::paste_files(window, cx)) {
+                        self.paste_text(window, cx);
                     }
                     return true;
                 }
@@ -513,6 +517,39 @@ impl Input {
     ) {
         let dispatch = self.dispatch.clone();
         window.defer(cx, move |window, cx| dispatch(event, payload, window, cx));
+    }
+
+    fn paste_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.replace(self.buffer.selection(), &text, window, cx);
+        }
+    }
+
+    /// Sends the clipboard's images to `onPaste` once they are read; false when its text is to be pasted.
+    fn paste_files(window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(clipboard::Files { or_text, read }) = clipboard::files(window, cx) else {
+            return false;
+        };
+        cx.spawn_in(window, async move |input, cx| {
+            let payload = crate::remote::blocking(move || {
+                let files = read();
+                (!files.is_empty()).then(|| json!({ "files": files }))
+            })
+            .await;
+            let _ = input.update_in(cx, |input, window, cx| {
+                if input.disabled || !input.focus.is_focused(window) {
+                    return;
+                }
+                match payload {
+                    Ok(Some(payload)) => input.queue(c"onPaste", payload, window, cx),
+                    Ok(None) if or_text => input.paste_text(window, cx),
+                    Ok(None) => {}
+                    Err(error) => eprintln!("trame-desktop: paste: {error:#}"),
+                }
+            });
+        })
+        .detach();
+        true
     }
 
     fn emit_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
