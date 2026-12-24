@@ -267,15 +267,27 @@ terminal token (<code dir="auto">x-trame-term</code>):</p>
 
 
 
-<div class="table"><table><thead><tr><th>Route</th><th>Answer</th></tr></thead><tbody><tr id="fact-get-api-remote-machine"><td><code dir="auto">GET /api/remote/&#x3C;machine></code></td><td>the agents and folders it offers, and whether it sandboxes them</td></tr><tr id="fact-post-api-remote-machine-runs-cmdid-cwd-provider-mode-model-e"><td><code dir="auto">POST /api/remote/&#x3C;machine>/runs</code> <code dir="auto">{ cmdId, cwd, provider?, mode?, model?, effort?, account?, text?, worktree? }</code></td><td>the new run and its <code dir="auto">branch</code></td></tr><tr id="fact-get-api-remote-machine-runs-id"><td><code dir="auto">GET /api/remote/&#x3C;machine>/runs/&#x3C;id></code></td><td>the run, with <code dir="auto">answer</code>, <code dir="auto">failed</code>, <code dir="auto">waiting</code> and <code dir="auto">queued</code></td></tr><tr id="fact-post-api-remote-machine-runs-id-inbox-cmdid-text"><td><code dir="auto">POST /api/remote/&#x3C;machine>/runs/&#x3C;id>/inbox</code> <code dir="auto">{ cmdId, text }</code></td><td><code dir="auto">{ queued }</code>; the message starts a turn once the agent is free</td></tr><tr id="fact-get-api-remote-machine-move-run"><td><code dir="auto">GET /api/remote/&#x3C;machine>/move/&#x3C;run></code></td><td>what would travel, and the checkout it would go to</td></tr><tr id="fact-post-api-remote-machine-move-run-label-text"><td><code dir="auto">POST /api/remote/&#x3C;machine>/move/&#x3C;run></code> <code dir="auto">{ label?, text? }</code></td><td>starts the move; <code dir="auto">text</code> is the first prompt there</td></tr><tr id="fact-delete-api-remote-machine-move-run"><td><code dir="auto">DELETE /api/remote/&#x3C;machine>/move/&#x3C;run></code></td><td>calls off a waiting move, or clears a failed one</td></tr></tbody></table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="table"><table><thead><tr><th>Route</th><th>Answer</th></tr></thead><tbody><tr id="fact-get-api-remote-machine"><td><code dir="auto">GET /api/remote/&#x3C;machine></code></td><td>the agents and folders it offers, and whether it sandboxes them</td></tr><tr id="fact-post-api-remote-machine-runs-cmdid-cwd-provider-mode-model-e"><td><code dir="auto">POST /api/remote/&#x3C;machine>/runs</code> <code dir="auto">{ cmdId, cwd, provider?, mode?, model?, effort?, account?, text?, worktree? }</code></td><td>the new run and its <code dir="auto">branch</code></td></tr><tr id="fact-get-api-remote-machine-runs-id"><td><code dir="auto">GET /api/remote/&#x3C;machine>/runs/&#x3C;id></code></td><td>the run, with <code dir="auto">answer</code>, <code dir="auto">failed</code>, <code dir="auto">waiting</code> and <code dir="auto">queued</code></td></tr><tr id="fact-post-api-remote-machine-runs-id-inbox-cmdid-text"><td><code dir="auto">POST /api/remote/&#x3C;machine>/runs/&#x3C;id>/inbox</code> <code dir="auto">{ cmdId, text }</code></td><td><code dir="auto">{ queued }</code>; the message starts a turn once the agent is free</td></tr><tr id="fact-get-api-remote-machine-move-run"><td><code dir="auto">GET /api/remote/&#x3C;machine>/move/&#x3C;run></code></td><td>what would travel, and the checkout it would go to</td></tr><tr id="fact-post-api-remote-machine-move-run-label-text"><td><code dir="auto">POST /api/remote/&#x3C;machine>/move/&#x3C;run></code> <code dir="auto">{ label?, text? }</code></td><td>starts the move; <code dir="auto">text</code> is the first prompt there</td></tr><tr id="fact-delete-api-remote-machine-move-run"><td><code dir="auto">DELETE /api/remote/&#x3C;machine>/move/&#x3C;run></code></td><td>calls off a waiting move, or clears a failed one</td></tr><tr id="fact-get-api-remote-machine-runs-run-bring"><td><code dir="auto">GET /api/remote/&#x3C;machine>/runs/&#x3C;run>/bring</code></td><td>what would travel from there, and the checkout here it would go to</td></tr><tr id="fact-post-api-remote-machine-runs-run-bring-cmdid-text"><td><code dir="auto">POST /api/remote/&#x3C;machine>/runs/&#x3C;run>/bring</code> <code dir="auto">{ cmdId, text? }</code></td><td><code dir="auto">{ ok: true }</code> once that machine agreed to move its run here</td></tr><tr id="fact-delete-api-remote-machine-runs-run-bring"><td><code dir="auto">DELETE /api/remote/&#x3C;machine>/runs/&#x3C;run>/bring</code></td><td>calls off a waiting move here, or clears a failed one</td></tr></tbody></table></div>
 <ul>
 <li><code dir="auto">text</code> is the first prompt, and <code dir="auto">worktree</code> the branch to make in a new worktree.</li>
-<li>A refusal is a <code dir="auto">502</code> with <code dir="auto">{ error }</code>.</li>
+<li>A refusal is a <code dir="auto">502</code> with <code dir="auto">{ error }</code>, a missing <code dir="auto">cmdId</code> a <code dir="auto">400</code>.</li>
 </ul>
 <div class="expressive-code"><figure class="frame not-content"><figcaption class="header"></figcaption><pre data-language="text"><code><div class="ec-line"><div class="code"><span style="--0:#d6deeb;--1:#403f53">caller → target  { type: "rpc.req", reqId, to, cmdId, op, params }</span></div></div><div class="ec-line"><div class="code"><span style="--0:#d6deeb;--1:#403f53">target → caller  { type: "rpc.res", reqId, result }  or  { type: "rpc.res", reqId, error }</span></div></div></code></pre><div class="copy"><div aria-live="polite"></div><button title="Copy to clipboard" data-copied="Copied!" data-code="caller → target  { type: &#x22;rpc.req&#x22;, reqId, to, cmdId, op, params }target → caller  { type: &#x22;rpc.res&#x22;, reqId, result }  or  { type: &#x22;rpc.res&#x22;, reqId, error }"><div></div></button></div></figure></div>
-<p><code dir="auto">op</code> is <code dir="auto">machine.info</code>, <code dir="auto">run.start</code>, <code dir="auto">run.read</code>, <code dir="auto">run.say</code>, <code dir="auto">move.offer</code> or <code dir="auto">run.adopt</code>.</p>
+<p><code dir="auto">op</code> is <code dir="auto">machine.info</code>, <code dir="auto">run.start</code>, <code dir="auto">run.read</code>, <code dir="auto">run.say</code>, or <a href="#moves">one of a move’s</a>.</p>
 <ul>
-<li><strong>Time:</strong> the app gives up after 20 s. A start with a <code dir="auto">text</code> answers once the agent is ready, which can take longer.</li>
+<li><strong>Time:</strong> the app gives up after 20 s, or 60 s for <code dir="auto">move.preview</code> and <code dir="auto">run.send</code>, which ask it something back. A start with a <code dir="auto">text</code> answers once the agent is ready, which can take longer.</li>
 <li><strong>Safe to repeat:</strong> the target keeps the result of a <code dir="auto">cmdId</code> for 5 minutes, so asking again returns the first run. A
 failure is not kept.</li>
 <li><strong>At once:</strong> a machine has 16 unanswered calls at most.</li>
@@ -306,4 +318,50 @@ failure is not kept.</li>
 
 <div class="table"><table><thead><tr><th>Route</th><th>Answer</th></tr></thead><tbody><tr id="fact-post-api-handoffs-to-machine-with-the-package-as-the-body"><td><code dir="auto">POST /api/handoffs?to=&#x3C;machine></code> with the package as the body</td><td><code dir="auto">201</code> <code dir="auto">{ id }</code>; the hub holds 512 MB of packages at most</td></tr><tr id="fact-get-api-handoffs-id"><td><code dir="auto">GET /api/handoffs/&#x3C;id></code></td><td>the package</td></tr><tr id="fact-delete-api-handoffs-id"><td><code dir="auto">DELETE /api/handoffs/&#x3C;id></code></td><td>forgets it, for either machine</td></tr></tbody></table></div>
 <p>The package’s <code dir="auto">id</code> is also the <code dir="auto">cmdId</code> of <code dir="auto">run.adopt</code>, and is saved with the run it became. A repeated request finds that
-run instead of starting a second one.</p></div><footer class="sl-flex" data-astro-cid-ddtxxk7k><div class="meta sl-flex" data-astro-cid-ddtxxk7k><a href="https://github.com/Andarius/trame/edit/master/docs-site/src/content/docs/hub-api.mdx" class="sl-flex print:hidden" data-astro-cid-qlekgd3o><svg data-astro-cid-qlekgd3o="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.2em;" data-astro-cid-hkc32dio><path d="M22 7.24a1 1 0 0 0-.29-.71l-4.24-4.24a1 1 0 0 0-1.1-.22 1 1 0 0 0-.32.22l-2.83 2.83L2.29 16.05a1 1 0 0 0-.29.71V21a1 1 0 0 0 1 1h4.24a1 1 0 0 0 .76-.29l10.87-10.93L21.71 8c.1-.1.17-.2.22-.33a1 1 0 0 0 0-.24v-.14l.07-.05ZM6.83 20H4v-2.83l9.93-9.93 2.83 2.83L6.83 20ZM18.17 8.66l-2.83-2.83 1.42-1.41 2.82 2.82-1.41 1.42Z"/></svg>Edit page</a></div><div class="pagination-links print:hidden" dir="ltr" data-astro-cid-b5raizh3><a href="/trame/sync-walkthrough/" rel="prev" data-astro-cid-b5raizh3><svg data-astro-cid-b5raizh3="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;" data-astro-cid-hkc32dio><path d="M17 11H9.41l3.3-3.29a1.004 1.004 0 1 0-1.42-1.42l-5 5a1 1 0 0 0-.21.33 1 1 0 0 0 0 .76 1 1 0 0 0 .21.33l5 5a1.002 1.002 0 0 0 1.639-.325 1 1 0 0 0-.219-1.095L9.41 13H17a1 1 0 0 0 0-2Z"/></svg><span data-astro-cid-b5raizh3>Previous<br data-astro-cid-b5raizh3><span class="link-title" data-astro-cid-b5raizh3>Sync</span></span></a><a href="/trame/other-machines/" rel="next" data-astro-cid-b5raizh3><svg data-astro-cid-b5raizh3="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;" data-astro-cid-hkc32dio><path d="M17.92 11.62a1.001 1.001 0 0 0-.21-.33l-5-5a1.003 1.003 0 1 0-1.42 1.42l3.3 3.29H7a1 1 0 0 0 0 2h7.59l-3.3 3.29a1.002 1.002 0 0 0 .325 1.639 1 1 0 0 0 1.095-.219l5-5a1 1 0 0 0 .21-.33 1 1 0 0 0 0-.76Z"/></svg><span data-astro-cid-b5raizh3>Next<br data-astro-cid-b5raizh3><span class="link-title" data-astro-cid-b5raizh3>Agents on other machines</span></span></a></div></footer></div></div></main></div></div></div></div></body></html>
+run instead of starting a second one.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="table"><table><thead><tr><th><code dir="auto">op</code></th><th>Asked by</th><th>What the other machine does</th></tr></thead><tbody><tr id="fact-move-offer-provider-remote-grant"><td><code dir="auto">move.offer</code> <code dir="auto">{ provider, remote, grant? }</code></td><td>the machine the run is on</td><td>names its checkout of the repo, or says why it can’t take the run</td></tr><tr id="fact-run-adopt-handoff-grant"><td><code dir="auto">run.adopt</code> <code dir="auto">{ handoff, grant? }</code></td><td>the machine the run is on</td><td>fetches the package <code dir="auto">handoff</code>, and answers once the agent runs</td></tr><tr id="fact-move-preview-run-grant"><td><code dir="auto">move.preview</code> <code dir="auto">{ run, grant }</code></td><td>the machine that wants the run</td><td>says what would travel</td></tr><tr id="fact-run-send-run-grant-label-text"><td><code dir="auto">run.send</code> <code dir="auto">{ run, grant, label, text }</code></td><td>the machine that wants the run</td><td>moves it to the one that asked, shown as <code dir="auto">label</code></td></tr><tr id="fact-move-cancel-run"><td><code dir="auto">move.cancel</code> <code dir="auto">{ run }</code></td><td>the machine that wants the run</td><td>calls off a waiting move, or clears a failed one</td></tr></tbody></table></div>
+<ul>
+<li><strong>Each needs Control</strong> on the machine asked, except the first two when they carry a grant.</li>
+<li><strong>A grant</strong> is a random id from the machine that wants the run. It lets one run of that one machine in, past
+<strong>Your other machines</strong> and <strong>Sandbox the agents they start</strong>.</li>
+<li><strong>It ends</strong> once the run arrived or was called off from there, after 24 h, or when the app that gave it restarts. A
+refused package may be asked for again for 5 minutes.</li>
+<li><strong>Progress</strong> is in the run’s state, on its stream: <code dir="auto">move</code> <code dir="auto">{ to, label, phase, runId, error }</code>, with <code dir="auto">runId</code> the new run.
+<code dir="auto">phase</code> is <code dir="auto">waiting</code>, <code dir="auto">sending</code>, <code dir="auto">starting</code>, <code dir="auto">moved</code>, <code dir="auto">unsure</code> or <code dir="auto">failed</code>, as in
+<a href="../other-machines/#continue-a-run-on-another-machine">the steps of a move</a>.</li>
+</ul></div><footer class="sl-flex" data-astro-cid-ddtxxk7k><div class="meta sl-flex" data-astro-cid-ddtxxk7k><a href="https://github.com/Andarius/trame/edit/master/docs-site/src/content/docs/hub-api.mdx" class="sl-flex print:hidden" data-astro-cid-qlekgd3o><svg data-astro-cid-qlekgd3o="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.2em;" data-astro-cid-hkc32dio><path d="M22 7.24a1 1 0 0 0-.29-.71l-4.24-4.24a1 1 0 0 0-1.1-.22 1 1 0 0 0-.32.22l-2.83 2.83L2.29 16.05a1 1 0 0 0-.29.71V21a1 1 0 0 0 1 1h4.24a1 1 0 0 0 .76-.29l10.87-10.93L21.71 8c.1-.1.17-.2.22-.33a1 1 0 0 0 0-.24v-.14l.07-.05ZM6.83 20H4v-2.83l9.93-9.93 2.83 2.83L6.83 20ZM18.17 8.66l-2.83-2.83 1.42-1.41 2.82 2.82-1.41 1.42Z"/></svg>Edit page</a></div><div class="pagination-links print:hidden" dir="ltr" data-astro-cid-b5raizh3><a href="/trame/sync-walkthrough/" rel="prev" data-astro-cid-b5raizh3><svg data-astro-cid-b5raizh3="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;" data-astro-cid-hkc32dio><path d="M17 11H9.41l3.3-3.29a1.004 1.004 0 1 0-1.42-1.42l-5 5a1 1 0 0 0-.21.33 1 1 0 0 0 0 .76 1 1 0 0 0 .21.33l5 5a1.002 1.002 0 0 0 1.639-.325 1 1 0 0 0-.219-1.095L9.41 13H17a1 1 0 0 0 0-2Z"/></svg><span data-astro-cid-b5raizh3>Previous<br data-astro-cid-b5raizh3><span class="link-title" data-astro-cid-b5raizh3>Sync</span></span></a><a href="/trame/other-machines/" rel="next" data-astro-cid-b5raizh3><svg data-astro-cid-b5raizh3="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;" data-astro-cid-hkc32dio><path d="M17.92 11.62a1.001 1.001 0 0 0-.21-.33l-5-5a1.003 1.003 0 1 0-1.42 1.42l3.3 3.29H7a1 1 0 0 0 0 2h7.59l-3.3 3.29a1.002 1.002 0 0 0 .325 1.639 1 1 0 0 0 1.095-.219l5-5a1 1 0 0 0 .21-.33 1 1 0 0 0 0-.76Z"/></svg><span data-astro-cid-b5raizh3>Next<br data-astro-cid-b5raizh3><span class="link-title" data-astro-cid-b5raizh3>Agents on other machines</span></span></a></div></footer></div></div></main></div></div></div></div></body></html>
