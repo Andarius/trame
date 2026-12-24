@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Adapted from Trame app/web/src/agents/AgentView.tsx (licenses/trame-MIT.txt).
+import { LoaderCircle } from "lucide-react";
 import { memo, type ReactNode, type Ref, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "../md/md";
 import { Popover } from "../plugins/web-api-overlays";
@@ -37,6 +38,9 @@ import { QuestionCard } from "./QuestionCard";
 import { AccountDot, AccountTag } from "./claude-accounts";
 import { isAway } from "./move";
 import { MoveBanner, MoveDialog } from "./MoveRun";
+import { type PromptDraft, refusal, type RunNow } from "./prompt-draft";
+import { AddImages, ImageTiles } from "./PromptImages";
+import { useDraft, useLasting, useNotice, usePromptDraft } from "./use-prompt-draft";
 
 const STATUS: Record<RunStatus, { label: string; tone: string }> = {
   starting: { label: "starting", tone: "text-ink-faint" },
@@ -67,7 +71,22 @@ export const AgentView = memo(function AgentView(
   const run = useAgentRun(runId);
   const remote = useMemo(() => remoteRun(runId), [runId]);
   const { state, writer, send: sendCommand } = run;
-  const [notice, setNotice] = useState<string | null>(null);
+  // a remote run restarts over its own socket: its machine checks this one still drives it
+  const restart = useCallback(async () => {
+    if (!remote) return void await restartRun(runId);
+    const r = await sendCommand("restart");
+    if (!r.accepted) throw new Error(r.reason ?? "refused");
+  }, [remote, runId, sendCommand]);
+  const now: RunNow = {
+    status: state?.status, writer, connected: run.connected, epoch: run.epoch, canResume: state?.capabilities?.resume !== false,
+  };
+  const { draft, submit } = usePromptDraft(runId, {
+    run: now,
+    send: useCallback((message) => sendCommand("prompt", message), [sendCommand]),
+    restart,
+  });
+  const notice = useNotice(draft);
+  const setNotice = draft.tell;
   const [moving, setMoving] = useState(false);
   // ⌘N: another run of this agent, on its account and in its folder
   const { cwd, sessionId, provider: harness, account, model, droppedItems } = state ?? {};
@@ -126,29 +145,20 @@ export const AgentView = memo(function AgentView(
 
   useEffect(() => {
     // a remote run says why it was refused instead of closing
-    if (run.gone && !remote) onClosed(runId);
-  }, [run.gone, onClosed, runId, remote]);
+    if (!run.gone || remote) return;
+    draft.clear();
+    onClosed(runId);
+  }, [run.gone, onClosed, runId, remote, draft]);
   // the composer keeps stable callbacks, so streaming renders never reach it
   const latest = useRef({
     interrupt: () => {},
     cycleMode: () => {},
-    prompt: (_text: string): Promise<Reply> => Promise.resolve({ accepted: false }),
   });
   const interrupt = useCallback(() => latest.current.interrupt(), []);
   const cycleMode = useCallback(() => latest.current.cycleMode(), []);
-  const prompt = useCallback((text: string) => latest.current.prompt(text), []);
-  // a message written to a stopped run resumes it, then goes out once it is ready
-  const queued = useRef<string | null>(null);
-  useEffect(() => {
-    if (status !== "ready" || !writer || !queued.current) return;
-    const text = queued.current;
-    queued.current = null;
-    void sendCommand("prompt", { text }).then((r) => setNotice(r.accepted ? null : r.reason ?? "refused"));
-  }, [status, writer, sendCommand]);
-  const tell = (r: Reply) => setNotice(r.accepted ? null : r.reason ?? "refused");
   const send = async (kind: string, payload?: Record<string, unknown>) => {
     const r = await sendCommand(kind, payload);
-    tell(r);
+    setNotice(r.accepted ? null : r.reason ?? "refused");
     return r;
   };
 
@@ -172,17 +182,11 @@ export const AgentView = memo(function AgentView(
   const provider = state.provider ?? "claude";
   const who = PROVIDER_NAME[provider];
   const modes = modesFor(state);
-  const canResume = state.capabilities?.resume !== false;
+  const { canResume } = now;
   const away = isAway(state.move);
   const canMove = run.control && !!onOpenRun && !state.move && !state.sandboxed && (provider === "claude" || provider === "codex");
   const canHandoff = !away && (state.capabilities?.resumeInTerminal ?? !isAcp(provider));
   const toTerminal = () => runToTerminal(runId).then((r) => onTerminal(r.term), (e: Error) => setNotice(e.message));
-  // a remote run restarts over its own socket: its machine checks this one still drives it
-  const restart = async () => {
-    if (!remote) return void await restartRun(runId);
-    const r = await sendCommand("restart");
-    if (!r.accepted) throw new Error(r.reason ?? "refused");
-  };
   const resume = () => void restart().then(() => setNotice(null), (e: Error) => setNotice(e.message));
   const copyHook = () =>
     runHook(runId).then(
@@ -236,18 +240,6 @@ export const AgentView = memo(function AgentView(
   );
   // Shift+Tab steps through the modes, as in the CLI
   latest.current = {
-    prompt: async (text) => {
-      if (!ended) return send("prompt", { text });
-      queued.current = text;
-      try {
-        await restart();
-        return { accepted: true };
-      } catch (e) {
-        queued.current = null;
-        setNotice(e instanceof Error ? e.message : String(e));
-        return { accepted: false };
-      }
-    },
     interrupt: () => void send("interrupt"),
     cycleMode: () => {
       if (!modes.length || !writer) return;
@@ -328,13 +320,14 @@ export const AgentView = memo(function AgentView(
             bar={bar}
             who={who}
             commands={state.commands}
-            ready={writer && (state.status === "ready" || (ended && canResume))}
+            ready={!refusal(now)}
             stopped={ended}
             canResume={canResume}
             busy={busy}
             pending={pending?.kind}
             active={active}
-            onSend={prompt}
+            draft={draft}
+            onSend={submit}
             onInterrupt={interrupt}
             onCycleMode={cycleMode}
             watching={away || (!!remote && !run.control)}
@@ -361,9 +354,9 @@ export const AgentView = memo(function AgentView(
 const LINE = 18;
 const PAD = 8;
 
-// The textarea keeps its own state so streaming renders never touch what is being typed.
+// Follows the draft by itself, so streaming renders never touch what is being typed.
 const Composer = memo(function Composer(
-  { draftTask, bar, who, commands, ready, active, stopped, canResume, busy, pending, onSend, onInterrupt, onCycleMode, watching, asking }: {
+  { draftTask, bar, who, commands, ready, active, stopped, canResume, busy, pending, draft, onSend, onInterrupt, onCycleMode, watching, asking }: {
     draftTask: Ref<(item: string) => void>;
     asking: boolean;
     bar: ReactNode;
@@ -378,18 +371,22 @@ const Composer = memo(function Composer(
     active: boolean;
     busy: boolean;
     pending?: Interaction["kind"];
-    onSend: (text: string) => Promise<Reply>;
+    draft: PromptDraft;
+    onSend: () => void;
     onInterrupt: () => void;
   },
 ) {
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
+  const { text, images, reading, sending } = useDraft(draft);
+  const slowRead = useLasting(reading > 0);
   const [focused, setFocused] = useState(false);
   const box = useRef<HostRef>(null);
+  const noImages = !!sending || (stopped && !canResume);
+  const addImages = (files: File[] | Promise<File[]>) =>
+    void (noImages ? Promise.resolve(files).catch(() => {}) : draft.add(files));
   useImperativeHandle(draftTask, () => (item) => {
     if (!ready || !active || asking || watching || sending) return;
     const next = appendTask(text, item);
-    setText(next);
+    draft.setText(next);
     box.current?.focus();
     box.current?.setSelectionRange(next.length, next.length);
   });
@@ -398,13 +395,7 @@ const Composer = memo(function Composer(
   useEffect(() => {
     if (ready && active && !asking) box.current?.focus();
   }, [ready, active, asking]);
-  const submit = async () => {
-    if (!ready || sending || !text.trim()) return;
-    setSending(true);
-    const r = await onSend(text);
-    setSending(false);
-    if (r.accepted) setText("");
-  };
+  const empty = !text.trim() && !images.length && !reading;
   const rows = Math.min(8, Math.max(1, text.split("\n").length));
   if (watching || asking) {
     return (
@@ -428,7 +419,7 @@ const Composer = memo(function Composer(
               type="button"
               className="flex w-full shrink-0 flex-row items-baseline gap-2 rounded px-2 py-1 text-left text-[12px] text-ink-soft hover:bg-hover focus-visible:bg-hover"
               onClick={() => {
-                setText(`/${name} `);
+                draft.setText(`/${name} `);
                 box.current?.focus();
               }}
             >
@@ -439,65 +430,77 @@ const Composer = memo(function Composer(
           ))}
         </div>
       )}
-      <div className={`flex flex-row items-center gap-2 rounded-xl border bg-panel py-1.5 pl-3 pr-1.5 font-mono text-[12px] ${focused ? "border-copper/60" : "border-chipline"}`}>
-        <textarea
-          ref={box}
-          id="agent-composer"
-          className="min-w-0 flex-1 resize-none bg-transparent py-1 text-ink outline-none placeholder:text-ink-faint"
-          style={{ height: rows * LINE + PAD }}
-          placeholder={stopped
-            ? canResume ? `Stopped · write to resume ${who}` : `${who} has stopped`
-            : pending
-            ? REQUEST_LABEL[pending]
-            : ready
-            ? `Message ${who}…`
-            : busy
-            ? `${who} is working · Esc to stop`
-            : "waiting for the agent"}
-          value={text}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            const composing = (e as unknown as { isComposing?: boolean }).isComposing;
-            if (e.key === "Enter" && !e.shiftKey && !composing) {
-              e.preventDefault();
-              void submit();
-            } else if (e.key === "Escape" && busy) {
-              e.preventDefault();
-              onInterrupt();
-            } else if (e.key === "Tab" && e.shiftKey) {
-              e.preventDefault();
-              onCycleMode();
-            }
-          }}
-        />
-        {/* send while ready, stop while it works, as other agent apps do */}
-        {busy
-          ? (
-            <button
-              type="button"
-              id="agent-stop"
-              title="stop this turn (Esc)"
-              className="group flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-soft hover:bg-hover hover:text-blocked"
-              onClick={onInterrupt}
-            >
-              {/* bg-current takes the button's text colour */}
-              <span className="h-2.5 w-2.5 rounded-[2px] bg-ink-soft group-hover:bg-blocked" />
-            </button>
-          )
-          : (
-            <button
-              type="button"
-              id="agent-send"
-              title="send (Enter · Shift+Enter for a new line)"
-              disabled={!ready || !text.trim()}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[14px] text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-30"
-              onClick={() => void submit()}
-            >
-              ↵
-            </button>
-          )}
+      <div className={`flex flex-col gap-1 rounded-xl border bg-panel py-1.5 pl-3 pr-1.5 font-mono text-[12px] ${focused ? "border-copper/60" : "border-chipline"}`}>
+        <ImageTiles images={images} reading={slowRead} sending={sending} onRemove={(key) => draft.remove(key)} />
+        <div className="flex flex-row items-center gap-0.5">
+          <textarea
+            ref={box}
+            id="agent-composer"
+            className={`min-w-0 flex-1 resize-none bg-transparent py-1 outline-none placeholder:text-ink-faint ${sending ? "text-ink-muted" : "text-ink"}`}
+            style={{ height: rows * LINE + PAD }}
+            placeholder={stopped
+              ? canResume ? `Stopped · write to resume ${who}` : `${who} has stopped`
+              : pending
+              ? REQUEST_LABEL[pending]
+              : ready
+              ? `Message ${who}…`
+              : busy
+              ? `${who} is working · Esc to stop`
+              : "waiting for the agent"}
+            value={text}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            // locked, not disabled, while it sends: a disabled box can't keep the focus
+            onChange={(e) => draft.setText(e.target.value)}
+            onPaste={(e) => addImages(e.files)}
+            onKeyDown={(e) => {
+              const composing = (e as unknown as { isComposing?: boolean }).isComposing;
+              if (e.key === "Enter" && !e.shiftKey && !composing) {
+                e.preventDefault();
+                onSend();
+              } else if (e.key === "Escape" && draft.stop()) {
+                e.preventDefault();
+              } else if (e.key === "Escape" && busy) {
+                e.preventDefault();
+                onInterrupt();
+              } else if (e.key === "Tab" && e.shiftKey) {
+                e.preventDefault();
+                onCycleMode();
+              }
+            }}
+          />
+          <AddImages disabled={noImages} onFiles={addImages} />
+          {/* send while ready, stop while it works, as other agent apps do */}
+          {busy
+            ? (
+              <button
+                type="button"
+                id="agent-stop"
+                title="stop this turn (Esc)"
+                className="group flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-soft hover:bg-hover hover:text-blocked"
+                onClick={onInterrupt}
+              >
+                {/* bg-current takes the button's text colour */}
+                <span className="h-2.5 w-2.5 rounded-[2px] bg-ink-soft group-hover:bg-blocked" />
+              </button>
+            )
+            : (
+              <button
+                type="button"
+                id="agent-send"
+                title={sending ? "sending…" : "send (Enter · Shift+Enter for a new line)"}
+                disabled={!ready || !!sending || empty}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[14px] text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-30"
+                onClick={() => {
+                  onSend();
+                  // Esc is heard by the box
+                  box.current?.focus();
+                }}
+              >
+                {sending ? <LoaderCircle size={14} className="animate-spin" /> : "↵"}
+              </button>
+            )}
+        </div>
       </div>
       <div className="flex flex-row items-center gap-0.5 pl-1 pt-1">{bar}</div>
     </div>

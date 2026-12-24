@@ -1166,7 +1166,8 @@ export type HistoryItem =
   & { ts?: string }
   & (
     // `from`: who sent a prompt through a run's inbox (a hook, another run)
-    | { kind: "user" | "assistant" | "thinking"; text: string; truncated: boolean; from?: string | null }
+    // `images`: how many went with it; the pictures themselves are never kept
+    | { kind: "user" | "assistant" | "thinking"; text: string; truncated: boolean; from?: string | null; images?: number }
     | { kind: "note"; text: string }
     | { kind: "compaction" }
     | { kind: "tool"; id: string; name: string; input: Record<string, unknown> }
