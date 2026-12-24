@@ -37,6 +37,12 @@ export function pickModel(current: AgentDefault, models: ModelChoice[], model: s
   return { model, effort: effortsFor(models, model).includes(current.effort) ? current.effort : "" };
 }
 
+// a model's name with its version: an alias Claude Code labels "Opus" describes itself as "Opus 5.6 · …"
+export function modelName(m: ModelChoice): string {
+  const described = m.description?.split(" · ")[0] ?? "";
+  return m.label && described.startsWith(`${m.label} `) ? described : m.label || m.value;
+}
+
 export type ModelRow = { value: string; label: string; note: string; kind: "unset" | "listed" | "unlisted" | "typed" };
 
 // the rows under the model box: not set, a picked model its list no longer has, the list filtered by
@@ -49,9 +55,10 @@ export function modelRows(models: ModelChoice[], picked: string, query: string):
   const needle = q.toLowerCase();
   for (const m of models) {
     if (needle && !`${m.value} ${m.label}`.toLowerCase().includes(needle)) continue;
-    // the default entry says what it resolves to; a named model shows its ID
-    const note = m.value === "default" ? `→ ${m.resolved ?? m.description ?? "the agent's choice"}` : m.label && m.label !== m.value ? m.value : m.description ?? "";
-    rows.push({ value: m.value, label: m.label || m.value, note, kind: "listed" });
+    // the default entry and an alias say what they resolve to; a named model shows its ID
+    const resolved = m.resolved && m.resolved !== m.value ? `→ ${m.resolved}` : "";
+    const note = m.value === "default" ? resolved || `→ ${m.description ?? "the agent's choice"}` : resolved ? `${m.value} ${resolved}` : m.label && m.label !== m.value ? m.value : m.description ?? "";
+    rows.push({ value: m.value, label: modelName(m), note, kind: "listed" });
   }
   if (q && q !== picked && !has(q) && validChoice(q)) rows.push({ value: q, label: `Use ${q}`, note: "Exact ID", kind: "typed" });
   return rows;
@@ -61,5 +68,5 @@ export function modelRows(models: ModelChoice[], picked: string, query: string):
 export function modelLabel(models: ModelChoice[], model: string): string {
   if (!model) return "Not set";
   const listed = models.find((m) => m.value === model);
-  return listed?.label || model;
+  return listed ? modelName(listed) : model;
 }

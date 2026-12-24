@@ -20,7 +20,7 @@ A bot keeps a model and an effort for each agent it can run. A run starts on its
 
 1. On the bot's page, open **Settings**. Under **Run defaults**, choose an agent in the list on the left.
 2. Under **Model**, choose a row, or type in the box: it filters the list, and **Use …** takes what you typed as an exact model ID.
-3. Under **Effort**, choose a level. The levels are those of the chosen model.
+3. Under **Effort**, choose a level. The levels are those of the chosen model: an effort for Claude Code and Codex, a thinking level for Antigravity, Mistral Vibe and Pi.
 4. To change which agent the bot runs by default, choose **Make default**. Then choose **Save**.
 
 The list on the left then shows each agent's model and effort.
@@ -30,10 +30,10 @@ The list on the left then shows each agent's model and effort.
 | You see | What it means |
 | --- | --- |
 | **Not set** | The agent chooses, as it does in a terminal. |
-| **List seen** | When this agent last ran on this machine. The models offered are the ones it listed then. |
+| **List seen** | When this agent last listed its models on this machine. The models offered are the ones it listed then. A sandboxed run cannot read the account's models: its shorter list is kept only when the agent has none yet. |
 | **never** | The agent has not run on this machine: type a model ID, or leave it unset until its first run. |
 | **Saved · no longer listed** | The agent's latest list lacks the saved model. Claude Code, Codex and Pi are still asked for it; Antigravity and Mistral Vibe start on their own choice. |
-| **No effort setting** | The agent, or the chosen model, takes no effort level. |
+| **No effort level listed** | The agent's last session listed no effort level for the chosen model. |
 
 A tag in a Slack message, such as `[model=gpt-6.2 effort=high]`, replaces the pair for that run only.
 

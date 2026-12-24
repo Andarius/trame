@@ -93,6 +93,9 @@ pub(super) struct Stream {
     pub(super) previous: Option<(VecDeque<Value>, u64)>,
     pub(super) desired_mode: Option<String>,
     pub(super) desired_model: Option<String>,
+    pub(super) desired_effort: Option<String>,
+    /// the levels of the agent's `thought_level` selector, its effort
+    efforts: Vec<Value>,
     /// Fallback bot instructions for ACP servers without native systemPrompt.append.
     pub(super) pending_instructions: Option<String>,
     chunk: Option<(&'static str, Option<String>)>,
@@ -144,6 +147,30 @@ impl Stream {
                 info[list] = json!(options(&data[list][available], key));
                 info[field] = data[list][current].clone();
             }
+        }
+        // the effort is a selector of its own; the pickers read it off each model
+        if data["configOptions"].is_array() || setup {
+            let level = data["configOptions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|c| {
+                    c["type"] == "select" && c["category"] == "thought_level" && c["id"].is_string()
+                });
+            self.config_ids.remove("effort");
+            self.efforts.clear();
+            if let Some(c) = level {
+                self.config_ids
+                    .insert("effort", c["id"].as_str().unwrap().into());
+                self.efforts = options(&c["options"], "value")
+                    .into_iter()
+                    .map(|o| o["value"].clone())
+                    .collect();
+                info["effort"] = c["currentValue"].clone();
+            }
+        }
+        for model in info["models"].as_array_mut().into_iter().flatten() {
+            model["efforts"] = json!(self.efforts);
         }
         info
     }
@@ -412,6 +439,7 @@ impl Run {
                 }
                 let desired_mode = inner.acp.desired_mode.take();
                 let desired_model = inner.acp.desired_model.take();
+                let desired_effort = inner.acp.desired_effort.take();
                 let mut info = inner.acp.choices(result, true);
                 if !inner.resuming {
                     let Some(session) = result["sessionId"].as_str().filter(|s| valid_session(s))
@@ -426,6 +454,7 @@ impl Run {
                 for (field, desired, current) in [
                     ("mode", desired_mode, inner.state.mode.clone()),
                     ("model", desired_model, inner.state.model.clone()),
+                    ("effort", desired_effort, inner.state.effort.clone()),
                 ] {
                     if let Some(value) = desired.filter(|v| current.as_deref() != Some(v.as_str()))
                     {
@@ -522,12 +551,15 @@ impl Run {
 }
 
 fn send_acp_choice(inner: &mut Inner, field: &'static str, value: &str) -> Reply {
-    let choices = if field == "mode" {
-        &inner.state.modes
-    } else {
-        &inner.state.models
+    let advertised = match field {
+        "mode" => inner.state.modes.iter().any(|c| c["value"] == value),
+        "model" => inner.state.models.iter().any(|c| c["value"] == value),
+        _ => inner.acp.efforts.iter().any(|e| e == value),
     };
-    if !choices.iter().any(|c| c["value"] == value) {
+    if field == "effort" && !inner.acp.config_ids.contains_key(field) {
+        return Err("no effort control");
+    }
+    if !advertised {
         return Err("choice was not advertised");
     }
     let (method, params) = if let Some(id) = inner.acp.config_ids.get(field) {

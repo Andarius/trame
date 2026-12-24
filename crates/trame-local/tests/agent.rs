@@ -936,11 +936,39 @@ fn acp_uses_advertised_vibe_config_and_refuses_unsupported_restart() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let token = agent_token(&base).await;
-        let (run, epoch, mut ws) =
-            ready_run(&base, &token, json!({"cwd":t.root,"provider":"vibe"})).await;
-        let snapshot = run_snapshot(&base, &token, &run).await;
+        let (run, epoch, mut ws) = ready_run(
+            &base,
+            &token,
+            json!({"cwd":t.root,"provider":"vibe","effort":"max"}),
+        )
+        .await;
+        // its effort is the agent's thinking level: the one asked for at start, then one picked live
+        let started = async {
+            loop {
+                let snapshot = run_snapshot(&base, &token, &run).await;
+                if snapshot["state"]["effort"] == "max" {
+                    break snapshot;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let snapshot = tokio::time::timeout(Duration::from_secs(20), started)
+            .await
+            .expect("the effort asked for at start was not applied");
         assert_eq!(snapshot["state"]["model"], "test-model");
         assert_eq!(snapshot["state"]["models"][1]["value"], "next-model");
+        assert_eq!(
+            snapshot["state"]["models"][1]["efforts"],
+            json!(["low", "high", "max"])
+        );
+        for (level, accepted) in [("low", true), ("xhigh", false)] {
+            let reply = send(&mut ws, level, &epoch, "setEffort", json!({"effort":level})).await;
+            assert_eq!(reply["accepted"], accepted, "{reply}");
+        }
+        until(&mut ws, |frame| {
+            frame["kind"] == "run.info" && frame["payload"]["effort"] == "low"
+        })
+        .await;
         let reply = send(
             &mut ws,
             "m1",
