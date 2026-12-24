@@ -3,7 +3,10 @@ mod layout;
 mod rich;
 
 use super::clipboard;
-use crate::bridge::{Kind, LineEdge, Props, SelectionDirection};
+use crate::{
+    bridge::{Kind, LineEdge, Props, SelectionDirection},
+    data_host::with_bytes,
+};
 
 use buffer::{Buffer, Edit, normalized, utf8_range, utf16_range};
 use gpui::{
@@ -532,8 +535,8 @@ impl Input {
         };
         cx.spawn_in(window, async move |input, cx| {
             let payload = crate::remote::blocking(move || {
-                let files = read();
-                (!files.is_empty()).then(|| json!({ "files": files }))
+                let (files, bytes): (Vec<_>, Vec<_>) = read().into_iter().unzip();
+                (!files.is_empty()).then(|| (json!({ "files": files }), bytes))
             })
             .await;
             let _ = input.update_in(cx, |input, window, cx| {
@@ -541,7 +544,12 @@ impl Input {
                     return;
                 }
                 match payload {
-                    Ok(Some(payload)) => input.queue(c"onPaste", payload, window, cx),
+                    Ok(Some((payload, bytes))) => {
+                        let dispatch = input.dispatch.clone();
+                        window.defer(cx, move |window, cx| {
+                            with_bytes(bytes, || dispatch(c"onPaste", payload, window, cx));
+                        });
+                    }
                     Ok(None) if or_text => input.paste_text(window, cx),
                     Ok(None) => {}
                     Err(error) => eprintln!("trame-desktop: paste: {error:#}"),

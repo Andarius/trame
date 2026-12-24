@@ -19,6 +19,14 @@ struct Connection {
 thread_local! {
     static CONNECTION: RefCell<Option<Connection>> = const { RefCell::new(None) };
     static RESULT: RefCell<Option<CString>> = const { RefCell::new(None) };
+    static BYTES: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Sends JS an event that comes with `bytes`, which it takes by index during `turn`.
+pub(crate) fn with_bytes(bytes: Vec<Vec<u8>>, turn: impl FnOnce()) {
+    BYTES.set(bytes);
+    turn();
+    BYTES.take();
 }
 
 // JSI copies each result before the next call on this thread.
@@ -119,15 +127,32 @@ extern "C" fn data_base() -> *const c_char {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn data_command(command: *const c_char) -> *const c_char {
+extern "C" fn data_command(
+    command: *const c_char,
+    body: *const u8,
+    body_len: usize,
+) -> *const c_char {
     let command = unsafe { CStr::from_ptr(command) }.to_str();
+    let body =
+        (!body.is_null()).then(|| unsafe { std::slice::from_raw_parts(body, body_len) }.to_vec());
     let result = CONNECTION.with_borrow_mut(|slot| {
         slot.as_mut()
             .ok_or_else(|| "No backend connection".to_string())?
             .io
-            .submit(command.map_err(|e| e.to_string())?)
+            .submit(command.map_err(|e| e.to_string())?, body)
     });
     result.err().map_or(ptr::null(), result_string)
+}
+
+/// JSI copies the bytes before the event ends.
+#[unsafe(no_mangle)]
+extern "C" fn data_bytes(index: usize, len: *mut usize) -> *const u8 {
+    BYTES.with_borrow(|bytes| {
+        bytes.get(index).map_or(ptr::null(), |bytes| {
+            unsafe { *len = bytes.len() };
+            bytes.as_ptr()
+        })
+    })
 }
 
 #[unsafe(no_mangle)]

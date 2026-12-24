@@ -6,6 +6,7 @@
 use super::Host;
 use crate::{
     bridge::{Id, ROOT},
+    data_host::with_bytes,
     engine::Turn,
 };
 use gpui::{Context, PathPromptOptions};
@@ -55,13 +56,15 @@ impl Host {
             if paths.is_empty() {
                 return;
             }
-            let payload = app
+            let (payload, bytes) = app
                 .background_executor()
                 .spawn(async move { read_files(&paths) })
                 .await;
             let _ = host.update(app, |host, cx| {
                 if host.engine.tree().nodes.contains_key(&id) {
-                    host.turn(Turn::Event(id, c"onChange", &payload.to_string()), cx);
+                    with_bytes(bytes, || {
+                        host.turn(Turn::Event(id, c"onChange", &payload.to_string()), cx);
+                    });
                 }
             });
         })
@@ -212,23 +215,23 @@ impl Host {
                     resize(&bytes, max_side, &mime, quality.unwrap_or(0.92))
                 })
                 .await;
-            let payload = match result {
-                Ok((bytes, mime)) => {
-                    json!({"request": request, "data": encode_base64(&bytes), "type": mime})
-                }
-                Err(error) => json!({"request": request, "error": error}),
+            let (payload, bytes) = match result {
+                Ok((bytes, mime)) => (json!({"request": request, "type": mime}), vec![bytes]),
+                Err(error) => (json!({"request": request, "error": error}), Vec::new()),
             };
             let _ = host.update(app, |host, cx| {
-                host.turn(Turn::Event(ROOT, c"hostImage", &payload.to_string()), cx);
+                with_bytes(bytes, || {
+                    host.turn(Turn::Event(ROOT, c"hostImage", &payload.to_string()), cx);
+                });
             });
         })
         .detach();
     }
 }
 
-/// The `event.target` of a file input's change: names, types, sizes and base64 bytes.
-fn read_files(paths: &[PathBuf]) -> Value {
-    let files: Vec<Value> = paths
+/// The `event.target` of a file input's change, and each file's bytes.
+fn read_files(paths: &[PathBuf]) -> (Value, Vec<Vec<u8>>) {
+    let (files, bytes): (Vec<Value>, Vec<_>) = paths
         .iter()
         .filter_map(|path| {
             let bytes = std::fs::read(path)
@@ -238,32 +241,34 @@ fn read_files(paths: &[PathBuf]) -> Value {
                 .ok()?;
             let modified = std::fs::metadata(path).and_then(|meta| meta.modified());
             let name = path.file_name()?.to_string_lossy();
-            Some(file(&name, mime_type(path), &bytes, modified.ok()))
+            Some(file(&name, mime_type(path), bytes, modified.ok()))
         })
-        .collect();
+        .unzip();
     let value = files
         .first()
         .and_then(|file| file["name"].as_str())
         .map_or_else(String::new, |name| format!("C:\\fakepath\\{name}"));
-    json!({ "target": { "value": value, "files": files } })
+    let payload = json!({ "target": { "value": value, "files": files } });
+    (payload, bytes)
 }
 
-/// A `PickedFile` of the reconciler.
-fn file(name: &str, mime: &str, bytes: &[u8], modified: Option<SystemTime>) -> Value {
+/// A `PickedFile` of the reconciler, and the bytes that come with it.
+pub(super) type File = (Value, Vec<u8>);
+
+fn file(name: &str, mime: &str, bytes: Vec<u8>, modified: Option<SystemTime>) -> File {
     let modified = modified
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |time| time.as_millis() as u64);
-    json!({
+    let about = json!({
         "name": name,
         "type": mime,
-        "size": bytes.len(),
         "lastModified": modified,
-        "data": encode_base64(bytes),
-    })
+    });
+    (about, bytes)
 }
 
 /// The images among copied files, at most `limit` bytes in all; the others are left out.
-pub(super) fn copied_images(paths: &[PathBuf], mut limit: u64) -> Vec<Value> {
+pub(super) fn copied_images(paths: &[PathBuf], mut limit: u64) -> Vec<File> {
     let mut read = |path: &PathBuf| {
         // not a pipe or a device, whose open or read may never end
         let meta = std::fs::metadata(path)
@@ -280,19 +285,19 @@ pub(super) fn copied_images(paths: &[PathBuf], mut limit: u64) -> Vec<Value> {
         source.read_to_end(&mut bytes).ok()?;
         limit -= meta.len();
         let name = path.file_name()?.to_string_lossy();
-        Some(file(&name, mime, &bytes, meta.modified().ok()))
+        Some(file(&name, mime, bytes, meta.modified().ok()))
     };
     paths.iter().filter_map(&mut read).collect()
 }
 
 /// An image copied by itself, named as browsers do. TIFF, which some macOS apps copy, and BMP become PNG.
-pub(super) fn copied_image(bytes: Vec<u8>) -> Option<Value> {
+pub(super) fn copied_image(bytes: Vec<u8>) -> Option<File> {
     let (bytes, mime) = match image_type(&bytes) {
         Some("image/tiff" | "image/bmp") => resize(&bytes, u32::MAX, "image/png", 1.).ok()?,
         mime => (bytes, mime?),
     };
     let name = mime.replace('/', ".");
-    Some(file(&name, mime, &bytes, Some(SystemTime::now())))
+    Some(file(&name, mime, bytes, Some(SystemTime::now())))
 }
 
 /// An image's MIME type, from its first bytes.
@@ -388,24 +393,6 @@ fn save_icon(bytes: &[u8], svg: bool, size: u32, path: &std::path::Path) -> Resu
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn encode_base64(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
-        for i in 0..4 {
-            out.push(if i <= chunk.len() {
-                BASE64[(n >> (18 - 6 * i) & 63) as usize] as char
-            } else {
-                '='
-            });
-        }
-    }
-    out
-}
-
 fn decode_base64(text: &str) -> Option<Vec<u8>> {
     let text = text.trim_end_matches('=');
     let mut out = Vec::with_capacity(text.len() * 3 / 4);
@@ -427,7 +414,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn base64_round_trips() {
+    fn base64_decodes() {
         for (bytes, text) in [
             (&b""[..], ""),
             (b"f", "Zg=="),
@@ -435,7 +422,6 @@ mod tests {
             (b"foo", "Zm9v"),
             (b"\xff\x00\x10", "/wAQ"),
         ] {
-            assert_eq!(encode_base64(bytes), text);
             assert_eq!(decode_base64(text).as_deref(), Some(bytes));
         }
         assert_eq!(decode_base64("Zm9v!"), None);
@@ -447,13 +433,13 @@ mod tests {
         let path = dir.path().join("Face.PNG");
         std::fs::write(&path, b"png").unwrap();
         let missing = dir.path().join("gone.txt");
-        let target = &read_files(&[path, missing])["target"];
+        let (payload, bytes) = read_files(&[path, missing]);
+        let target = &payload["target"];
         assert_eq!(target["value"], "C:\\fakepath\\Face.PNG");
         let files = target["files"].as_array().unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0]["type"], "image/png");
-        assert_eq!(files[0]["size"], 3);
-        assert_eq!(files[0]["data"], "cG5n");
+        assert_eq!(bytes, [b"png"]);
         assert_eq!(mime_type(std::path::Path::new("notes")), "");
     }
 
@@ -476,7 +462,7 @@ mod tests {
         ];
         let names: Vec<_> = copied_images(&paths, 20)
             .iter()
-            .map(|file| format!("{} {} {}", file["name"], file["type"], file["size"]))
+            .map(|(file, bytes)| format!("{} {} {}", file["name"], file["type"], bytes.len()))
             .collect();
         assert_eq!(
             names,
@@ -490,7 +476,7 @@ mod tests {
         image::RgbImage::new(3, 2)
             .write_to(&mut tiff, image::ImageFormat::Tiff)
             .unwrap();
-        let file = copied_image(tiff.into_inner()).unwrap();
+        let (file, _) = copied_image(tiff.into_inner()).unwrap();
         assert_eq!(
             (&file["name"], &file["type"]),
             (&json!("image.png"), &json!("image/png"))

@@ -2,9 +2,8 @@
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod wayland;
 
-use super::files::{copied_image, copied_images};
+use super::files::{File, copied_image, copied_images};
 use gpui::{App, ClipboardEntry, ClipboardItem, Window};
-use serde_json::Value;
 
 /// The most bytes one paste reads.
 const LIMIT: u64 = 64 * 1024 * 1024;
@@ -12,8 +11,8 @@ const LIMIT: u64 = 64 * 1024 * 1024;
 pub(super) struct Files {
     /// Paste the clipboard's text when none of the copied files is an image.
     pub or_text: bool,
-    /// Reads and encodes the images as `PickedFile`s; blocks, so it runs off the UI thread.
-    pub read: Box<dyn FnOnce() -> Vec<Value> + Send>,
+    /// Reads the images; blocks, so it runs off the UI thread.
+    pub read: Box<dyn FnOnce() -> Vec<File> + Send>,
 }
 
 /// The clipboard's image or copied files; None when its text is to be pasted, if it has any.
@@ -73,7 +72,7 @@ mod tests {
             let found = held(ClipboardItem { entries }).map(|f| (f.or_text, (f.read)()));
             let found = found
                 .as_ref()
-                .map(|(or_text, files)| (*or_text, files[0]["type"].as_str().unwrap()));
+                .map(|(or_text, files)| (*or_text, files[0].0["type"].as_str().unwrap()));
             assert_eq!(found, expected);
         }
     }

@@ -222,6 +222,85 @@ mod tests {
         assert_eq!(engine.tree().revision, 0);
     }
 
+    #[cfg(hermes_source)]
+    #[test]
+    fn an_event_brings_its_bytes_and_only_then() {
+        let source = br"globalThis.dispatchEvent = () => {
+            throw new Error(`took ${[0, 1].map((i) => new Uint8Array(__trameBytes(i)).join())}`);
+        }";
+        let mut engine = super::Engine::from_bytes(source, c"bytes.js", false).unwrap();
+        let mut turn = || {
+            engine
+                .turn(super::Turn::Event(1, c"onPaste", "{}"))
+                .unwrap_err()
+        };
+        crate::data_host::with_bytes(vec![Vec::new(), vec![0, 128, 255]], || {
+            let error = turn();
+            assert!(error.contains("took ,0,128,255"), "{error}");
+        });
+        let error = turn();
+        assert!(error.contains("No such bytes"), "{error}");
+    }
+
+    #[cfg(hermes_source)]
+    #[test]
+    fn a_fetch_sends_the_exact_bytes_of_its_body() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let preferences = dir.path().join("preferences.json");
+        let _host =
+            crate::data_host::DataHost::attach(runtime.handle(), &base, dir.path(), preferences)
+                .unwrap();
+        let post = |body: &str| format!("fetch('/', {{ method: 'POST', body: {body} }})");
+        let command = r#"{"op":"fetch","id":1,"url":"/","method":"POST"}"#;
+        for (call, expected) in [
+            (
+                post("'\\u{e9}t\\u{e9} \\0\\u{1f6b2}'"),
+                "\u{e9}t\u{e9} \0\u{1f6b2}".as_bytes(),
+            ),
+            (post("''"), b""),
+            (
+                post("new Blob([Uint8Array.of(0, 128, 255)])"),
+                &[0, 128, 255],
+            ),
+            (
+                format!("__trameIo('{command}', Uint8Array.of(8, 0, 255, 9).subarray(1, 3))"),
+                &[0, 255],
+            ),
+        ] {
+            let source = format!(
+                "{}\n{}\nglobalThis.dispatchEvent = () => {{ {call}; }};",
+                include_str!("../native/host.js"),
+                include_str!("../native/data-host.js")
+            );
+            let mut engine =
+                super::Engine::from_bytes(source.as_bytes(), c"fetch.js", false).unwrap();
+            engine
+                .turn(super::Turn::Event(1, c"onClick", "{}"))
+                .unwrap();
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = BufReader::new(socket.try_clone().unwrap());
+            let headers = request
+                .by_ref()
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|line| !line.is_empty());
+            // an empty body is sent without a length
+            let length = headers
+                .filter_map(|line| line.strip_prefix("content-length: ")?.parse().ok())
+                .last();
+            let mut sent = vec![0; length.unwrap_or(0)];
+            request.read_exact(&mut sent).unwrap();
+            assert_eq!(sent, expected, "{call}");
+            socket
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        }
+    }
+
     #[test]
     fn reconciler_and_callbacks_on_hermes() {
         super::Engine::self_test().unwrap();

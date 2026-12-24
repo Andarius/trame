@@ -39,7 +39,7 @@ async fn request_headers(socket: &mut TcpStream) -> String {
     reason = "call sites pass `json!` temporaries"
 )]
 fn submit(io: &mut Io, command: Value) {
-    io.submit(&command.to_string()).unwrap();
+    io.submit(&command.to_string(), None).unwrap();
 }
 
 async fn event(events: &Receiver<String>) -> Value {
@@ -68,10 +68,9 @@ async fn fetch_round_trips_bytes_without_following_redirects() {
         socket.write_all(&[255, 2, 0]).await.unwrap();
     });
     let (mut io, events) = Io::new(Handle::current(), &origin).unwrap();
-    submit(
-        &mut io,
-        json!({ "op": "fetch", "id": 1, "url": "/api/upload?name=raw", "method": "POST", "headers": [["content-type", "application/octet-stream"]], "body": [0, 1, 255] }),
-    );
+    let upload = json!({ "op": "fetch", "id": 1, "url": "/api/upload?name=raw", "method": "POST", "headers": [["content-type", "application/octet-stream"]] });
+    io.submit(&upload.to_string(), Some(vec![0, 1, 255]))
+        .unwrap();
     let mut result = event(&events).await;
     result["headers"]
         .as_array_mut()
