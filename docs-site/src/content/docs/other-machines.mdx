@@ -33,7 +33,7 @@ From one machine you can follow, answer and start the agents of another. Each ma
 | see its agents in the sidebar | ✓ | ✓ | ✓ |
 | read a conversation and its waiting approvals | – | ✓ | ✓ |
 | prompt, approve, stop and resume | – | – | ✓ |
-| start an agent there, or move one there | – | – | ✓ |
+| start an agent there, move one there or bring one here | – | – | ✓ |
 
 An agent in a shell is listed too, but only agent view runs open from here.
 
@@ -109,9 +109,24 @@ The other machine needs **Control**, a checkout of the same repo, and the agent 
 | ignored files, such as `.env` and installed packages | – |
 | Git LFS files never pushed, changes in a submodule, repos nested in the folder | – |
 
-- **It lands** in a new worktree beside the checkout, on a branch of the same name.
+- **It lands** in a new worktree beside the checkout, on a branch of the same name, or `<branch>-2` if that one is taken.
 - **Your folder here** stays as it is, and nothing is pushed.
 - **Resume here too** starts a second agent: the two conversations then part ways.
+
+### Bring one here
+
+Open a run of the other machine and choose **Continue on this computer** in its **⋯** menu. It arrives by the same steps
+and rules, and its folder there stays as it is.
+
+| Machine | Needs |
+|---|---|
+| The other one | **Control** |
+| This computer | a checkout of the same repo in one of its projects, and the agent installed and signed in |
+
+- **This computer needs no Control:** whatever **Your other machines** says here, it lets in the run you asked for and
+  nothing else.
+- **If it fails,** the agent goes on there. It fails when, before the run arrives, Trame restarts here or the other
+  machine is taken off **Control**.
 
 ## A machine without a window
 
@@ -142,8 +157,8 @@ hub/deploy-node.sh <ssh-host> --allow-control --root '~/Projects'
 | `agents can't be started in that folder from another machine` | the folder is no checkout of a project's repo | add its parent to **Folders they may start agents in** there |
 | `bypassing permissions is chosen on that machine only` | the mode approves everything | pick a mode that asks |
 | `30 agents started from other machines already run on that machine` | the limit is reached | stop some of them |
-| `no answer from that machine: try again, it won't start a second agent` | it took more than 20 s | try again |
-| `no checkout of … there` | the repo isn't on that machine | clone it there, in a folder it allows |
+| `no answer from that machine: try again, it won't start a second agent` | it took more than 20 s, or 60 s to bring a run here | try again |
+| `no checkout of … there` | the repo isn't on the machine the run goes to | clone it there, in a project or a folder it allows |
 | `agents run in the sandbox there, which can't go on with a conversation` | the machine sandboxes the agents others start | turn **Sandbox the agents they start** off there |
 | `the work that machine doesn't have yet is … MB, over the 50 MB a move carries` | too many commits are only here | push the branch here and fetch it there |
 | `that machine's Trame doesn't know this request: update it` | its Trame is older | update it |

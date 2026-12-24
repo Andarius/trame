@@ -339,6 +339,8 @@ pub struct Move {
     /// the run it became there
     pub run: Option<String>,
     pub error: Option<String>,
+    /// what lets it in there when that machine asked for it; never shown nor saved
+    pub grant: Option<String>,
 }
 
 impl Move {
@@ -362,6 +364,7 @@ impl Move {
             handoff: text("handoff"),
             run: text("runId"),
             error: text("error"),
+            grant: None,
         })
     }
 }
@@ -646,9 +649,18 @@ impl Run {
                 Phase::Unsure if old.to == to.to && old.handoff.is_some() => {
                     to.handoff.clone_from(&old.handoff);
                     to.phase = Phase::Starting;
+                    // asked again from here: that machine still knows the grant it gave
+                    if to.grant.is_none() {
+                        to.grant.clone_from(&old.grant);
+                    }
                 }
                 Phase::Unsure | Phase::Moved => {
-                    return Err(format!("it went to {}: resume it here first", old.label));
+                    // another machine that asked for it would take "here" for itself
+                    let how = match to.grant {
+                        Some(_) => "first resume it on the machine it left",
+                        None => "resume it here first",
+                    };
+                    return Err(format!("it went to {}: {how}", old.label));
                 }
             }
         }
@@ -2570,6 +2582,55 @@ mod tests {
         );
         *super::super::WRITER.lock().unwrap() = None;
         super::super::runs().lock().unwrap().remove(&run.id);
+    }
+
+    #[test]
+    fn an_unsure_move_asked_again_takes_the_new_grant_and_shows_it_nowhere() {
+        let run = Run::new(
+            "test".into(),
+            PathBuf::new(),
+            Provider::Claude,
+            None,
+            Launch::default(),
+            None,
+            vec![],
+        );
+        run.restore_move(&json!({"to":"mac","label":"Mac","phase":"starting","handoff":"h1"}));
+        let again = |to: &str| Move {
+            ticket: uuid::Uuid::new_v4(),
+            to: to.into(),
+            label: to.into(),
+            phase: Phase::Waiting,
+            handoff: None,
+            run: None,
+            error: None,
+            grant: Some("the-grant".into()),
+        };
+        assert!(run.claim_move(again("box")).is_err());
+        let to = run.claim_move(again("mac")).unwrap();
+        assert_eq!(
+            (to.phase, to.handoff.as_deref(), to.grant.as_deref()),
+            (Phase::Starting, Some("h1"), Some("the-grant"))
+        );
+        // asked again from this machine, which was given none: the one it had
+        run.set_move(Some(Move {
+            phase: Phase::Unsure,
+            ..to
+        }));
+        let own = Move {
+            grant: None,
+            ..again("mac")
+        };
+        assert_eq!(
+            run.claim_move(own).unwrap().grant.as_deref(),
+            Some("the-grant")
+        );
+        // others watch the state, and the runs file outlives the grant
+        let state = snapshot(&run.inner.lock().unwrap());
+        for shown in [state, run.record(), run.summary()] {
+            assert!(shown.to_string().contains("h1"));
+            assert!(!shown.to_string().contains("the-grant"), "{shown}");
+        }
     }
 
     #[test]

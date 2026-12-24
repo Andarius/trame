@@ -1,4 +1,5 @@
 mod folders;
+mod grant;
 mod handoff;
 mod rpc;
 mod work;
@@ -319,7 +320,8 @@ pub fn owns(path: &str) -> bool {
 }
 
 /// `/api/remote/<node>`: what an agent may be started with there; `/runs` starts one; `/runs/<id>/ws` opens one;
-/// `/move/<id>` is this machine's run `id` moving there: what it would carry, starting it, calling it off.
+/// `/move/<id>` is this machine's run `id` moving there: what it would carry, starting it, calling it off;
+/// `/runs/<id>/bring` is that machine's run `id` moving here, the same way.
 pub async fn serve(sync: &Sync, req: Request<Body>) -> Response {
     use crate::routes::json_response;
     let path = req.uri().path().to_owned();
@@ -343,9 +345,15 @@ pub async fn serve(sync: &Sync, req: Request<Body>) -> Response {
             rpc::call(node, "run.read", "", json!({"run":run})).await
         }
         (Method::GET, ["", "api", "remote", node, "move", run]) => {
-            handoff::preview(node, run).await
+            handoff::preview(node, run, None).await
         }
         (Method::DELETE, ["", "api", "remote", _, "move", run]) => handoff::call_off(run),
+        (Method::GET, ["", "api", "remote", node, "runs", run, "bring"]) => {
+            handoff::bring_preview(node, run).await
+        }
+        (Method::DELETE, ["", "api", "remote", node, "runs", run, "bring"]) => {
+            handoff::bring_call_off(node, run).await
+        }
         (Method::POST, ["", "api", "remote", node, rest @ ..]) => {
             let Ok(raw) = to_bytes(req.into_body(), 64 << 10).await else {
                 return json_response(413, json!({"error":"body too large"}));
@@ -357,7 +365,10 @@ pub async fn serve(sync: &Sync, req: Request<Body>) -> Response {
                     let message = json!({"run":run,"text":body["text"]});
                     rpc::call(node, "run.say", cmd, message).await
                 }
-                (["runs"] | ["runs", _, "inbox"], None) => {
+                (["runs", run, "bring"], Some(cmd)) => {
+                    handoff::bring(node, run, cmd, &body["text"]).await
+                }
+                (["runs"] | ["runs", _, "inbox" | "bring"], None) => {
                     return json_response(400, json!({"error":"cmdId required"}));
                 }
                 (["move", run], _) => handoff::begin(sync, node, run, &body).await,

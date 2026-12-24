@@ -52,8 +52,10 @@ const BOTTOM = 1e9;
 // The conversation, pending requests and composer for a supervised run.
 // Memoized: the app keeps visited runs mounted behind the dock, so its own renders must not reach them.
 export const AgentView = memo(function AgentView(
-  { runId, active = true, onClosed, onTerminal, onSidebar, onOpenRun }: {
+  { runId, thisNode, active = true, onClosed, onTerminal, onSidebar, onOpenRun }: {
     runId: string;
+    // this computer's id among the user's machines
+    thisNode?: string;
     active?: boolean;
     onClosed: (id: string) => void;
     onTerminal: (term: string) => void;
@@ -172,7 +174,7 @@ export const AgentView = memo(function AgentView(
   const modes = modesFor(state);
   const canResume = state.capabilities?.resume !== false;
   const away = isAway(state.move);
-  const canMove = !remote && !!onOpenRun && !state.move && !state.sandboxed && (provider === "claude" || provider === "codex");
+  const canMove = run.control && !!onOpenRun && !state.move && !state.sandboxed && (provider === "claude" || provider === "codex");
   const canHandoff = !away && (state.capabilities?.resumeInTerminal ?? !isAcp(provider));
   const toTerminal = () => runToTerminal(runId).then((r) => onTerminal(r.term), (e: Error) => setNotice(e.message));
   // a remote run restarts over its own socket: its machine checks this one still drives it
@@ -193,8 +195,17 @@ export const AgentView = memo(function AgentView(
   const resumable = ended && canResume && !away
     ? [{ key: "resume", label: "Resume", hint: "start the agent again on this conversation", run: resume }]
     : [];
+  const move = canMove && state.sessionId
+    ? [{
+      key: "move",
+      label: remote ? "Continue on this computer" : "Continue on another machine",
+      hint: remote ? "bring the conversation and its folder's work here" : "take the conversation and this folder's work there",
+      run: () => setMoving(true),
+    }]
+    : [];
   // the rest (a shell, its hook, the relay) belongs to the machine the run is on
-  const remoteActions = ended || !remote ? resumable : [
+  const remoteActions = ended || !remote ? [...resumable, ...move] : [
+    ...move,
     { key: "stop", label: "Stop this agent", hint: `end it on ${remote.node}; Resume starts it again`, run: () => void send("stop") },
   ];
   const bar = (
@@ -210,9 +221,7 @@ export const AgentView = memo(function AgentView(
         ...(canHandoff && state.sessionId && !busy && state.interactions.length === 0
           ? [{ key: "terminal", label: "Continue in terminal", hint: "stop this run and resume it in a Trame shell", run: toTerminal }]
           : []),
-        ...(canMove && state.sessionId
-          ? [{ key: "move", label: "Continue on another machine", hint: "take the conversation and this folder's work there", run: () => setMoving(true) }]
-          : []),
+        ...move,
         { key: "hook", label: "Copy hook command", hint: "a curl a cron, CI or script can wake this run with", run: copyHook },
         {
           key: "relay",
@@ -255,10 +264,12 @@ export const AgentView = memo(function AgentView(
         </div>
       )}
       {moving && <MoveDialog runId={runId} state={state} onClose={() => setMoving(false)} />}
-      {!remote && state.move && (
-        <MoveBanner runId={runId} move={state.move} onOpen={onOpenRun} onResume={resume} onError={setNotice} />
+      {/* until this computer's id is known, a remote run's banner could name the wrong machine */}
+      {state.move && (!remote || thisNode) && (
+        <MoveBanner runId={runId} move={state.move} thisNode={thisNode} control={run.control} onOpen={onOpenRun}
+          onResume={remote && !writer ? undefined : resume} onError={setNotice} />
       )}
-      {remote && run.connected && (writer || !run.control) && (
+      {remote && !away && run.connected && (writer || !run.control) && (
         <div id="agent-remote-banner" className="flex shrink-0 flex-row items-center gap-3 border-b border-line bg-wait/10 px-6 py-1.5 text-[12px] text-ink-soft">
           {writer
             ? `This agent runs on ${remote.node}. What you send and approve here happens there.`

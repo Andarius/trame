@@ -3,6 +3,7 @@
 
 use super::{
     folders::Places,
+    grant,
     rpc::{self, Answer},
     work,
 };
@@ -30,7 +31,7 @@ const DOWNLOAD: Duration = Duration::from_mins(2);
 const ARRIVE: Duration = Duration::from_mins(3);
 const RETRY: Duration = Duration::from_secs(3);
 const STOP: Duration = Duration::from_secs(10);
-const NOT_HERE: &str = "no such run on this computer";
+const WITHDRAWN: &str = "the machine it runs on stopped letting others control it";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -145,7 +146,7 @@ fn repo_name(remote: &str) -> &str {
 
 /// The run `id` if it may leave, and its checkout's remote.
 fn leaving(id: &str) -> Result<(Arc<Run>, String)> {
-    let run = agent::get(id).ok_or(NOT_HERE)?;
+    let run = agent::get(id).ok_or(super::NO_SUCH_RUN)?;
     movable(run.provider.name())?;
     if run.sandboxed() || run.bot().is_some() {
         return Err("a bot's run stays on its machine".to_owned());
@@ -156,13 +157,14 @@ fn leaving(id: &str) -> Result<(Arc<Run>, String)> {
     Ok((run, remote))
 }
 
-async fn ask(node: &str, run: &Run, remote: &str) -> Answer {
-    let params = json!({"provider":run.provider.name(),"remote":remote});
+async fn ask(node: &str, run: &Run, remote: &str, grant: Option<&str>) -> Answer {
+    let params = json!({"provider":run.provider.name(),"remote":remote,"grant":grant});
     rpc::call(node, "move.offer", "", params).await
 }
 
 /// What moving the run `id` to `node` would carry, and why it can't if so: `{here, there}`, each maybe an `{error}`.
-pub(super) async fn preview(node: &str, id: &str) -> Answer {
+/// `grant` is what `node` lets it in with, when it is the one asking.
+pub(super) async fn preview(node: &str, id: &str, grant: Option<&str>) -> Answer {
     let (owned, asked) = (id.to_owned(), node.to_owned());
     let found = off(move || {
         let (run, remote) = leaving(&owned)?;
@@ -177,7 +179,7 @@ pub(super) async fn preview(node: &str, id: &str) -> Answer {
         Ok(s) => json!({"branch":s.branch,"commits":s.commits,"changed":s.changed,"added":s.added}),
         Err(error) => json!({"error":error}),
     };
-    let there = match ask(&asked, &run, &remote).await {
+    let there = match ask(&asked, &run, &remote, grant).await {
         Ok(offer) => json!({"checkout":offer["checkout"]}),
         Err(error) => json!({"error":error}),
     };
@@ -197,14 +199,19 @@ pub(super) async fn begin(sync: &Sync, node: &str, id: &str, body: &Value) -> An
         handoff: None,
         run: None,
         error: None,
+        grant: body["grant"].as_str().map(str::to_owned),
     };
-    if run.moving().is_some_and(|m| m.phase == Phase::Unsure) {
+    let now = run.moving();
+    if now.as_ref().is_some_and(|m| already(m, &to)) {
+        return Ok(json!({"ok":true}));
+    }
+    if now.is_some_and(|m| m.phase == Phase::Unsure) {
         let to = run.claim_move(to)?;
         tokio::spawn(arrive(sync.clone(), run, to, false));
         return Ok(json!({"ok":true}));
     }
     // a refusal known now is told now, before the agent is touched
-    ask(node, &run, &remote).await?;
+    ask(node, &run, &remote, to.grant.as_deref()).await?;
     let cwd = run.cwd.clone();
     off(move || work::survey(&cwd).map(|_| ())).await?;
     let text = body["text"].as_str().unwrap_or_default().to_owned();
@@ -213,17 +220,59 @@ pub(super) async fn begin(sync: &Sync, node: &str, id: &str, body: &Value) -> An
     Ok(json!({"ok":true}))
 }
 
+/// Whether `now` is the move `asked` makes: its machine missed the first answer and asks again.
+fn already(now: &Move, asked: &Move) -> bool {
+    asked.grant.is_some()
+        && now.grant == asked.grant
+        && !matches!(now.phase, Phase::Unsure | Phase::Failed)
+}
+
 /// Calls off a move still waiting for the turn to end, or clears how the last one ended.
 pub(super) fn call_off(id: &str) -> Answer {
-    let run = agent::get(id).ok_or(NOT_HERE)?;
+    let run = agent::get(id).ok_or(super::NO_SUCH_RUN)?;
     match run.moving().map(|m| m.phase) {
         Some(Phase::Sending | Phase::Starting) => Err("it is already on its way".to_owned()),
-        Some(Phase::Moved | Phase::Unsure) => Err("resume it here instead".to_owned()),
+        Some(Phase::Moved | Phase::Unsure) => {
+            Err("too late to call off: resume the run instead".to_owned())
+        }
         _ => {
             run.set_move(None);
             Ok(json!({"ok":true}))
         }
     }
+}
+
+/// Asks `node` what moving its run `id` here would carry.
+pub(super) async fn bring_preview(node: &str, id: &str) -> Answer {
+    let grant = grant::give(node, id, None, rpc::NESTED);
+    let params = json!({"run":id,"grant":grant});
+    let answer = rpc::call_within(rpc::NESTED, node, "move.preview", "", params).await;
+    grant::end(node, &grant);
+    answer
+}
+
+/// Asks `node` to move its run `id` here, where it goes on with `text`.
+pub(super) async fn bring(node: &str, id: &str, cmd: &str, text: &Value) -> Answer {
+    let grant = grant::give(node, id, Some(cmd), grant::TO_ARRIVE);
+    let label = crate::startup::node_id().unwrap_or_default();
+    let params = json!({"run":id,"grant":grant,"label":label,"text":text});
+    let answer = rpc::call_within(rpc::NESTED, node, "run.send", cmd, params).await;
+    // without an answer it may be on its way
+    if let Err(error) = &answer
+        && !rpc::unanswered(error)
+    {
+        grant::end(node, &grant);
+    }
+    answer
+}
+
+/// Calls off what `bring` asked `node` for; the run isn't let in any more even if `node` doesn't answer.
+pub(super) async fn bring_call_off(node: &str, id: &str) -> Answer {
+    let answer = rpc::call(node, "move.cancel", "", json!({"run":id})).await;
+    if answer.as_ref().err().is_none_or(|e| rpc::unanswered(e)) {
+        grant::revoke(node, id);
+    }
+    answer
 }
 
 async fn depart(sync: Sync, run: Arc<Run>, remote: String, mut to: Move, text: String) {
@@ -238,7 +287,11 @@ async fn depart(sync: Sync, run: Arc<Run>, remote: String, mut to: Move, text: S
             Leave::NotYet => tokio::time::sleep(Duration::from_millis(300)).await,
         }
     };
-    match send(&sync, &run, &remote, &to.to, text).await {
+    // it may have been turned off during the turn; the agent still runs
+    if to.grant.is_some() && rpc::permitted(&sync).is_err() {
+        return stay(&sync, &run, to, WITHDRAWN.to_owned(), false).await;
+    }
+    match send(&sync, &run, &remote, &to, text).await {
         // closed on its way out: nothing was asked of the other machine yet
         Ok(handoff) if agent::get(&run.id).is_none() => forget(&sync, &handoff).await,
         Ok(handoff) => {
@@ -257,21 +310,21 @@ async fn send(
     sync: &Sync,
     run: &Arc<Run>,
     remote: &str,
-    node: &str,
+    to: &Move,
     text: String,
 ) -> Result<String> {
     if !run.stop_and_wait(STOP).await {
         return Err("the agent didn't stop".to_owned());
     }
     // asked again: the turn it waited for may have taken hours
-    let offer = ask(node, run, remote).await?;
+    let offer = ask(&to.to, run, remote, to.grant.as_deref()).await?;
     let (session, provider) = (run.session(), run.provider);
     let id = session.clone();
     let transcript = sync
         .db(move |db| crate::imports::transcript_path(db, provider.name(), &id))
         .await
         .map_err(|e| format!("could not find the conversation: {e:#}"))?
-        .ok_or("nothing was said yet: start a new agent there instead")?;
+        .ok_or("nothing was said yet: start a new agent instead")?;
     let (moved, remote) = (run.clone(), remote.to_owned());
     let bytes = off(move || {
         let survey = work::survey(&moved.cwd)?;
@@ -307,7 +360,7 @@ async fn send(
     })
     .await?;
     let sent = hub(sync, reqwest::Method::POST, "", UPLOAD)?
-        .query(&[("to", node)])
+        .query(&[("to", &to.to)])
         .body(bytes)
         .send()
         .await
@@ -328,9 +381,10 @@ async fn send(
 #[allow(clippy::print_stderr, reason = "stderr is the app log")]
 async fn arrive(sync: Sync, run: Arc<Run>, mut to: Move, ran: bool) {
     let handoff = to.handoff.clone().unwrap_or_default();
+    let params = json!({"handoff":handoff,"grant":to.grant});
     let started = Instant::now();
     loop {
-        match rpc::call(&to.to, "run.adopt", &handoff, json!({"handoff":handoff})).await {
+        match rpc::call(&to.to, "run.adopt", &handoff, params.clone()).await {
             Ok(there) => {
                 eprintln!("remote control: run {} moved to {}", run.id, to.to);
                 to.run = there["id"].as_str().map(str::to_owned);
@@ -359,10 +413,23 @@ async fn arrive(sync: Sync, run: Arc<Run>, mut to: Move, ran: bool) {
     forget(&sync, &handoff).await;
 }
 
+/// `error`, whose "there" is the machine a run goes to, for that machine's own user: it says `name` instead.
+pub(super) fn told(name: &str, error: &str) -> String {
+    // what follows the colon may be the agent's or git's words
+    let (ours, rest) = error.split_at(error.find(": ").unwrap_or(error.len()));
+    let ours = ours
+        .replace("that machine", name)
+        .replace(" there", &format!(" on {name}"));
+    ours + rest
+}
+
 /// The move failed for sure: says why, and lets the agent go on here if it did before.
 async fn stay(sync: &Sync, run: &Arc<Run>, mut to: Move, error: String, ran: bool) {
     to.phase = Phase::Failed;
-    to.error = Some(error);
+    to.error = Some(match to.grant {
+        Some(_) => told(&to.label, &error),
+        None => error,
+    });
     run.set_move(Some(to));
     // a run closed meanwhile stays closed
     if ran
@@ -401,11 +468,6 @@ async fn forget(sync: &Sync, handoff: &str) {
 
 /// The target side: this machine's checkout of `remote`, when `provider` can go on with a conversation in it.
 async fn host(sync: &Sync, provider: &str, remote: &str) -> Result<(Provider, PathBuf)> {
-    if super::sandboxed(sync) {
-        return Err(
-            "agents run in the sandbox there, which can't go on with a conversation".to_owned(),
-        );
-    }
     let provider = movable(provider)?;
     let places = Places::read(sync).await?;
     let remote = remote.to_owned();
@@ -449,8 +511,10 @@ async fn signed_in(provider: Provider) -> Result<()> {
     Ok(())
 }
 
-/// Whether a run could go on here: this machine's checkout of its repo, and the commits it already has.
-pub(super) async fn offer(sync: &Sync, params: &Value) -> Answer {
+/// Whether a run of the machine `from` could go on here: this machine's checkout of its repo, and the commits
+/// it already has.
+pub(super) async fn offer(sync: &Sync, from: &str, params: &Value) -> Answer {
+    grant::welcome(sync, from, params, None)?;
     let asked = |k: &str| params[k].as_str().unwrap_or_default();
     let (provider, repo) = host(sync, asked("provider"), asked("remote")).await?;
     signed_in(provider).await?;
@@ -470,7 +534,7 @@ pub(super) async fn adopt(sync: &Sync, from: &str, params: &Value) -> Answer {
     if let Some(run) = agent::adopted(from, handoff) {
         return Ok(run.summary());
     }
-    rpc::permitted(sync)?;
+    grant::welcome(sync, from, params, Some(handoff))?;
     let got = hub(sync, reqwest::Method::GET, &format!("/{handoff}"), DOWNLOAD)?
         .send()
         .await
@@ -502,8 +566,8 @@ pub(super) async fn adopt(sync: &Sync, from: &str, params: &Value) -> Answer {
         Ok((package, made))
     })
     .await?;
-    // it may have been turned off while the package came
-    let settled = match rpc::permitted(sync) {
+    // it may have been turned off, or called off, while the package came
+    let settled = match grant::welcome(sync, from, params, Some(handoff)) {
         Ok(()) => settle(sync, from, handoff, package, &made).await,
         Err(error) => Err(error),
     };
@@ -608,6 +672,51 @@ mod tests {
             text: "go on\nplease".into(),
             transcript,
         }
+    }
+
+    #[test]
+    fn a_request_sent_again_is_the_move_it_made() {
+        let made = |grant: Option<&str>, phase| Move {
+            ticket: uuid::Uuid::new_v4(),
+            to: "mac".into(),
+            label: "Mac".into(),
+            phase,
+            handoff: None,
+            run: None,
+            error: None,
+            grant: grant.map(str::to_owned),
+        };
+        for (now, asked, phase, same) in [
+            (Some("g1"), Some("g1"), Phase::Waiting, true),
+            (Some("g1"), Some("g1"), Phase::Starting, true),
+            (Some("g1"), Some("g1"), Phase::Moved, true),
+            (Some("g1"), Some("g1"), Phase::Unsure, false),
+            (Some("g1"), Some("g1"), Phase::Failed, false),
+            (Some("g1"), Some("g2"), Phase::Waiting, false),
+            (None, None, Phase::Waiting, false),
+        ] {
+            let got = already(&made(now, phase), &made(asked, Phase::Waiting));
+            assert_eq!(got, same, "{now:?} {asked:?} {phase:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_move_names_the_machine_to_the_user_who_asked_from_it() {
+        for (error, want) in [
+            ("no checkout of web there", "no checkout of web on mac"),
+            (
+                "that machine could not reach the hub: no route",
+                "mac could not reach the hub: no route",
+            ),
+            (
+                "Codex did not start: is there a key?",
+                "Codex did not start: is there a key?",
+            ),
+        ] {
+            assert_eq!(told("mac", error), want);
+        }
+        // it would look like no answer from this machine, and keep the grant
+        assert!(!rpc::unanswered(&told("mac", rpc::NO_ANSWER)));
     }
 
     #[test]

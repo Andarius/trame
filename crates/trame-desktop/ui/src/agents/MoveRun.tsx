@@ -7,41 +7,59 @@ import { AgentIcon, SECTION_LABEL } from "../term/controls";
 import { useFleet } from "../term/fleet";
 import { chipClass, NOT_CONTROLLED } from "../term/RemoteStart";
 import { DeviceIcon } from "../ui/icons";
-import { callOffMove, previewMove, PROVIDER_LABEL, type RunState, startMove } from "./agent-run";
-import { commitsLine, filesLine, type MovePreview, refusal, type RunMove } from "./move";
+import {
+  callOffBring,
+  callOffMove,
+  commandId,
+  previewBring,
+  previewMove,
+  PROVIDER_LABEL,
+  remoteRun,
+  type RunState,
+  startBring,
+  startMove,
+} from "./agent-run";
+import { bringRefusal, commitsLine, filesLine, type MovePreview, moveText, refusal, type RunMove } from "./move";
 
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-// Picks the machine a run goes on with, and shows what travels there.
+// Picks the machine a run goes on with, and shows what travels there; a run on another machine comes to this one.
 export function MoveDialog({ runId, state, onClose }: { runId: string; state: RunState; onClose: () => void }) {
   const fleet = useFleet();
-  const able = fleet.filter((d) => d.control === "control").map((d) => d.device).join("\n");
+  const from = remoteRun(runId);
+  const able = from ? from.node : fleet.filter((d) => d.control === "control").map((d) => d.device).join("\n");
   const [previews, setPreviews] = useState<Record<string, MovePreview>>({});
   const [picked, setPicked] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // kept for a retry, which then never moves the run twice
+  const [cmdId] = useState(commandId);
   useEffect(() => {
     let active = true;
+    const remote = remoteRun(runId);
     for (const node of able ? able.split("\n") : []) {
-      void previewMove(node, runId)
+      void (remote ? previewBring(remote.node, remote.run) : previewMove(node, runId))
         .catch((e): MovePreview => ({ here: { error: said(e) } }))
         .then((p) => active && setPreviews((all) => ({ ...all, [node]: p })));
     }
     return () => { active = false; };
   }, [able, runId]);
   const takes = (node: string) => !!previews[node]?.there && !refusal(previews[node].there);
-  const device = fleet.find((d) => d.device === picked) ?? fleet.find((d) => takes(d.device)) ?? null;
+  const device = from ? null : fleet.find((d) => d.device === picked) ?? fleet.find((d) => takes(d.device)) ?? null;
+  const to = from ? "this computer" : device?.label;
+  const ready = from ? takes(from.node) : !!device;
   const here = Object.values(previews)[0]?.here;
-  const stuck = refusal(here);
+  const stuck = from ? bringRefusal(previews[from.node], from.node) : refusal(here);
   const working = state.status !== "ready" && state.status !== "stopped" && state.status !== "failed";
   const talk = state.items.filter((i) => i.kind === "user" || i.kind === "assistant").length;
   const submit = async () => {
-    if (!device || stuck || busy) return;
+    if (!ready || stuck || busy) return;
     setBusy(true);
     setError(null);
     try {
-      await startMove(device.device, runId, { label: device.label, text: text.trim() });
+      if (from) await startBring(from.node, from.run, { cmdId, text: text.trim() });
+      else if (device) await startMove(device.device, runId, { label: device.label, text: text.trim() });
       onClose();
     } catch (e) {
       setError(said(e));
@@ -56,31 +74,34 @@ export function MoveDialog({ runId, state, onClose }: { runId: string; state: Ru
   );
   return (
     <Modal id="move-run-dialog" width={520} onClose={onClose} onSubmit={() => void submit()} busy={busy}>
-      <div className="text-[15px] font-semibold text-ink">Continue on another machine</div>
-      <div className="flex flex-col gap-1.5">
-        <div className={SECTION_LABEL}>ON</div>
-        <div className="flex flex-row flex-wrap gap-1.5">
-          {fleet.map((d) => {
-            const off = d.control === "control" ? null : NOT_CONTROLLED[d.control ?? "off"];
-            const why = off ? off : !previews[d.device] ? "asking…" : refusal(previews[d.device].there);
-            return (
-              <button key={d.device} id={`move-to-${d.device}`} type="button" aria-pressed={d === device} disabled={!takes(d.device)}
-                title={off ? `Allow Control on ${d.label}: Settings › Agents › Remote` : undefined}
-                className={chipClass(d === device)} onClick={() => setPicked(d.device)}>
-                <DeviceIcon kind={d.kind} size={14} />
-                {d.label}
-                {why && <span className="text-[11px] text-ink-faint">{why}</span>}
-              </button>
-            );
-          })}
+      <div className="text-[15px] font-semibold text-ink">{from ? "Continue on this computer" : "Continue on another machine"}</div>
+      {from && !here && <span className="text-[11.5px] text-ink-faint">{`asking ${from.node}…`}</span>}
+      {!from && (
+        <div className="flex flex-col gap-1.5">
+          <div className={SECTION_LABEL}>ON</div>
+          <div className="flex flex-row flex-wrap gap-1.5">
+            {fleet.map((d) => {
+              const off = d.control === "control" ? null : NOT_CONTROLLED[d.control ?? "off"];
+              const why = off ? off : !previews[d.device] ? "asking…" : refusal(previews[d.device].there);
+              return (
+                <button key={d.device} id={`move-to-${d.device}`} type="button" aria-pressed={d === device} disabled={!takes(d.device)}
+                  title={off ? `Allow Control on ${d.label}: Settings › Agents › Remote` : undefined}
+                  className={chipClass(d === device)} onClick={() => setPicked(d.device)}>
+                  <DeviceIcon kind={d.kind} size={14} />
+                  {d.label}
+                  {why && <span className="text-[11px] text-ink-faint">{why}</span>}
+                </button>
+              );
+            })}
+          </div>
+          {!able && (
+            <span className="text-[11.5px] text-ink-muted">
+              No machine can take it now. On the other one, choose Control in Settings › Agents › Remote, and leave Trame running.
+            </span>
+          )}
         </div>
-        {!able && (
-          <span className="text-[11.5px] text-ink-muted">
-            No machine can take it now. On the other one, choose Control in Settings › Agents › Remote, and leave Trame running.
-          </span>
-        )}
-      </div>
-      {here && !stuck && "commits" in here && (
+      )}
+      {here && "commits" in here && (
         <div className="flex flex-col gap-1.5 rounded-lg border border-line bg-well px-3 py-2">
           {line("Conversation", (
             <span className="flex flex-row items-center gap-1.5">
@@ -92,49 +113,54 @@ export function MoveDialog({ runId, state, onClose }: { runId: string; state: Ru
           {line("Uncommitted", filesLine(here))}
         </div>
       )}
-      {device && !stuck && (
+      {ready && !stuck && (
         <>
           <div className="flex flex-col gap-1.5">
             <div className={SECTION_LABEL}>THEN SAY</div>
-            <input id="move-run-text" autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder="optional: what to do next there"
-              aria-label="What to tell the agent once it is there"
+            <input id="move-run-text" autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder={`optional: what to do next ${from ? "here" : "there"}`}
+              aria-label={`What to tell the agent once it is ${from ? "here" : "there"}`}
               className="rounded-md border border-line bg-transparent px-2 py-1 text-[12px] text-ink outline-none placeholder:text-ink-faint focus:border-copper/50" />
           </div>
           <span className="text-[11.5px] leading-snug text-ink-muted">
-            {`Goes to a new worktree on ${device.label} through your hub. Nothing is pushed, and this folder stays as it is. Ignored files, such as .env, don't travel.`}
+            {`${from ? "Comes" : "Goes"} to a new worktree on ${to} through your hub. Nothing is pushed, and ${
+              from ? `the folder on ${from.node}` : "this folder"
+            } stays as it is. Ignored files, such as .env, don't travel.`}
           </span>
         </>
       )}
       {(error ?? stuck) && <span className="text-[11.5px] text-blocked">{error ?? stuck}</span>}
-      <Footer id="move-run-submit" busy={busy} disabled={!device || !!stuck} onClose={onClose} onSubmit={() => void submit()}
+      <Footer id="move-run-submit" busy={busy} disabled={!ready || !!stuck} onClose={onClose} onSubmit={() => void submit()}
         hint={working ? "The agent is working: it moves when this turn ends." : undefined}
-        action={device ? `Continue on ${device.label}` : "Continue"} />
+        action={to ? `Continue on ${to}` : "Continue"} />
     </Modal>
   );
 }
 
 // How far a move is, above the run it concerns, with what can be done about it.
-export function MoveBanner({ runId, move, onOpen, onResume, onError }: {
+export function MoveBanner({ runId, move, thisNode, control, onOpen, onResume, onError }: {
   runId: string;
   move: RunMove;
+  thisNode?: string;
+  // whether the run's machine lets this one act on it
+  control: boolean;
   onOpen?: (run: string) => void;
-  onResume: () => void;
+  onResume?: () => void;
   onError: (message: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const { label: on, phase, runId: there } = move;
+  const from = remoteRun(runId);
+  const self = !!from && move.to === thisNode;
   const act = (work: () => Promise<unknown>) => {
     setBusy(true);
     void work().catch((e) => onError(said(e))).finally(() => setBusy(false));
   };
-  const TEXT: Record<RunMove["phase"], string> = {
-    waiting: `The agent is working. It moves to ${on} when this turn ends: keep this computer awake until then.`,
-    sending: `Moving to ${on}: sending the conversation and the work in this folder…`,
-    starting: `Moving to ${on}: starting the agent there…`,
-    moved: `This run continues on ${on}. Its folder and changes are untouched here.`,
-    unsure: `${on} stopped answering. The run may already be going there, so it is stopped here.`,
-    failed: `Not moved to ${on}: ${move.error ?? "it didn't work"}.`,
-  };
+  const callOff = () => act(() => from ? callOffBring(from.node, from.run) : callOffMove(move.to, runId));
+  // a new id each time: the last one's answer is remembered, and would ask nothing
+  const askAgain = () =>
+    act(() => from ? startBring(from.node, from.run, { cmdId: commandId(), text: "" }) : startMove(move.to, runId, { label: on, text: "" }));
+  const target = self ? "this computer" : on;
+  const back = from ? `Resume on ${from.node}` : "Resume here";
   const button = (id: string, label: string, run: () => void, main = false, title?: string) => (
     <button type="button" id={id} title={title} disabled={busy} className={`shrink-0 hover:text-ink disabled:opacity-50 ${main ? "text-copper" : "text-ink-muted"}`} onClick={run}>{label}</button>
   );
@@ -142,14 +168,15 @@ export function MoveBanner({ runId, move, onOpen, onResume, onError }: {
     <div id="agent-move-banner" className={`flex shrink-0 flex-row items-center gap-3 border-b px-6 py-1.5 text-[12px] ${
       phase === "failed" ? "border-blocked/40 bg-blocked/10 text-blocked" : "border-line bg-wait/10 text-ink-soft"
     }`}>
-      <span className="min-w-0 flex-1">{TEXT[phase]}</span>
-      {phase === "waiting" && button("agent-move-stay", "Stay here", () => act(() => callOffMove(move.to, runId)), true)}
-      {phase === "moved" && there && onOpen && button("agent-move-open", `Open on ${on}`, () => onOpen(`${move.to}/${there}`), true)}
-      {phase === "unsure" && button("agent-move-retry", "Ask again", () => act(() => startMove(move.to, runId, { label: on, text: "" })), true)}
-      {phase === "moved" && button("agent-move-resume", "Resume here too", onResume, false,
-        `Starts a second agent from where this one stopped. The one on ${on} keeps going, and the two conversations part ways.`)}
-      {phase === "unsure" && button("agent-move-resume", "Resume here", onResume, false, `If it did start on ${on}, two agents will work on this.`)}
-      {phase === "failed" && button("agent-move-dismiss", "Dismiss", () => act(() => callOffMove(move.to, runId)))}
+      <span className="min-w-0 flex-1">{moveText(move, from?.node ?? null, self)}</span>
+      {phase === "waiting" && control && button("agent-move-stay", from ? "Stay there" : "Stay here", callOff, true)}
+      {phase === "moved" && there && onOpen && button("agent-move-open", `Open on ${target}`, () => onOpen(self ? there : `${move.to}/${there}`), true)}
+      {/* only the machine it was going to can ask again */}
+      {phase === "unsure" && control && (!from || self) && button("agent-move-retry", "Ask again", askAgain, true)}
+      {phase === "moved" && onResume && button("agent-move-resume", `${back} too`, onResume, false,
+        `Starts a second agent from where this one stopped. The one on ${target} keeps going, and the two conversations part ways.`)}
+      {phase === "unsure" && onResume && button("agent-move-resume", back, onResume, false, `If it did start on ${target}, two agents will work on this.`)}
+      {phase === "failed" && control && button("agent-move-dismiss", "Dismiss", callOff)}
     </div>
   );
 }
