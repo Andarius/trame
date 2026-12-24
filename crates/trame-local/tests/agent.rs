@@ -961,7 +961,8 @@ fn acp_uses_advertised_vibe_config_and_refuses_unsupported_restart() {
             snapshot["state"]["models"][1]["efforts"],
             json!(["low", "high", "max"])
         );
-        for (level, accepted) in [("low", true), ("xhigh", false)] {
+        // the refused one first: a reply read after the accepted one could swallow its `run.info`
+        for (level, accepted) in [("xhigh", false), ("low", true)] {
             let reply = send(&mut ws, level, &epoch, "setEffort", json!({"effort":level})).await;
             assert_eq!(reply["accepted"], accepted, "{reply}");
         }
