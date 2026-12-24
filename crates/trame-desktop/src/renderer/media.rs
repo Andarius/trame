@@ -199,19 +199,25 @@ fn decode(bytes: &[u8]) -> Result<Arc<RenderImage>> {
     {
         return Ok(animation);
     }
-    let mut rgba = if reader()?.format().is_some() {
-        let (width, height) = reader()?.into_dimensions()?;
-        if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
-            return Err(anyhow!("image exceeds the pixel limit"));
-        }
-        reader()?.decode()?.into_rgba8()
-    } else {
-        decode_svg(bytes)?
-    };
+    let mut rgba = decode_rgba(bytes, 0)?;
     for pixel in rgba.pixels_mut() {
         pixel.0.swap(0, 2);
     }
     Ok(Arc::new(RenderImage::new([Frame::new(rgba)])))
+}
+
+/// An image's first frame; an SVG at its own size, or `svg_side` across when that is larger.
+pub(super) fn decode_rgba(bytes: &[u8], svg_side: u32) -> Result<RgbaImage> {
+    let reader = || ImageReader::new(Cursor::new(bytes)).with_guessed_format();
+    if reader()?.format().is_some() {
+        let (width, height) = reader()?.into_dimensions()?;
+        if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
+            return Err(anyhow!("image exceeds the pixel limit"));
+        }
+        Ok(reader()?.decode()?.into_rgba8())
+    } else {
+        decode_svg(bytes, svg_side)
+    }
 }
 
 /// An animated GIF's frames, None for a still one. Over the budget, every other frame goes and the kept one shows for both.
@@ -402,7 +408,7 @@ fn halve(image: &RenderImage, level: u32) -> Option<RgbaImage> {
     Some(output)
 }
 
-pub(super) fn decode_svg(bytes: &[u8]) -> Result<RgbaImage> {
+pub(super) fn decode_svg(bytes: &[u8], side: u32) -> Result<RgbaImage> {
     let resolvers = usvg::Resolvers {
         image_href: usvg::ImageHrefResolver {
             resolve_data: Box::new(|_, _, _, _| None),
@@ -410,7 +416,12 @@ pub(super) fn decode_svg(bytes: &[u8]) -> Result<RgbaImage> {
         },
     };
     let tree = usvg::Tree::from_data(bytes, &usvg::Options::default(), &resolvers)?;
-    let size = tree.size().to_int_size();
+    let own = tree.size();
+    let scale = (side as f32 / own.width().max(own.height())).max(1.);
+    let size = own
+        .scale_by(scale)
+        .ok_or_else(|| anyhow!("invalid SVG dimensions"))?
+        .to_int_size();
     if u64::from(size.width()) * u64::from(size.height()) > MAX_IMAGE_PIXELS {
         return Err(anyhow!("SVG exceeds the pixel limit"));
     }
@@ -418,7 +429,7 @@ pub(super) fn decode_svg(bytes: &[u8]) -> Result<RgbaImage> {
         .ok_or_else(|| anyhow!("invalid SVG dimensions"))?;
     resvg::render(
         &tree,
-        tiny_skia::Transform::identity(),
+        tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
 

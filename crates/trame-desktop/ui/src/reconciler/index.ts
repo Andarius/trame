@@ -451,16 +451,17 @@ export function createPortal(children: ReactNode, target: HostRef | Container = 
 const ViewContext = createContext<string | null>(null);
 export const useView = () => useContext(ViewContext);
 const windows = new Map<string, ElementNode>();
-export function HostWindow({ name, title, width, height, onClose, children }: {
+export function HostWindow({ name, title, badge, width, height, onClose, children }: {
   name: string; // unique, like window.open's
   title: string;
+  badge?: { id: string; name: string; image: string | null; color: string | null }; // on its taskbar icon (Linux)
   width?: number;
   height?: number;
   onClose: () => void; // the user closed it: unmount the element to let it close
   children: ReactNode;
 }) {
   const [overlay] = useState<Container>(() => ({ kind: "root", id: undefined, children: [] }));
-  return createElement("window", { name, title, width, height, onClose, overlay },
+  return createElement("window", { name, title, badge, width, height, onClose, overlay },
     createElement(ViewContext.Provider, { value: name }, createElement(OverlayContext.Provider, { value: overlay }, children)));
 }
 // raises a mounted window

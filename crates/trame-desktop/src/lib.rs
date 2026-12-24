@@ -107,8 +107,7 @@ pub fn run(
         };
         // a test copy gets its own title and, through its app id's .desktop file, its own icon
         let title = std::env::var("TRAME_DESKTOP_TITLE").unwrap_or_else(|_| title.into());
-        let app_id =
-            std::env::var("TRAME_DESKTOP_APP_ID").unwrap_or_else(|_| "trame-desktop".into());
+        let app_id = renderer::window_icon::app_id();
         let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         let opened = cx.open_window(
             WindowOptions {

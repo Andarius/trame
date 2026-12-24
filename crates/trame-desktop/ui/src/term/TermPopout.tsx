@@ -4,18 +4,21 @@
 // Adapted from Trame app/web/src/term/TermPopout.tsx (licenses/trame-MIT.txt).
 
 import { useEffect, useState } from "react";
+import type { BoardData } from "../api";
 import { HostWindow } from "../reconciler";
 import { useScale, useTheme } from "../settings/preferences";
 import { DockIcon } from "../ui/icons";
 import { IconButton } from "../ui/ui";
 import { AgentIcon } from "./controls";
 import { TerminalView, useTermLook } from "./TerminalView";
-import { closeWindow, sessionName, TERM_POPOUT, termNow, type TermNow, useHandoffTarget, useTermSessions } from "./term-api";
+import { closeWindow, sessionName, TERM_POPOUT, termNow, type TermNow, useHandoffTarget, useTermDock, useTermSessions } from "./term-api";
+import { firstProject, projectBadge } from "./window-badge";
 
 // one shell in a window of its own (`t-<id>`), titled "folder : process"; closing the window sends it back to the dock
-export function TermPopout({ id, onLink }: { id: string; onLink: (url: string) => void }) {
+export function TermPopout({ id, board, onLink }: { id: string; board: BoardData | null; onLink: (url: string) => void }) {
   const [now, setNow] = useState<TermNow | null>(null);
   const running = useTermSessions().find((x) => x.term === id);
+  const shell = useTermDock().terms[id];
   useEffect(() => {
     let live = true;
     const load = () => void termNow(id).then((n) => live && setNow(n));
@@ -30,7 +33,7 @@ export function TermPopout({ id, onLink }: { id: string; onLink: (url: string) =
   const title = [sessionName(running) ?? folder, now?.process].filter(Boolean).join(" : ") || "Terminal";
   const win = `${TERM_POPOUT}${id}`;
   return (
-    <HostWindow name={win} title={title} width={900} height={560} onClose={() => closeWindow(win)}>
+    <HostWindow name={win} title={title} badge={shell && projectBadge(firstProject(board, [shell]))} width={900} height={560} onClose={() => closeWindow(win)}>
       <PopoutBody id={id} title={title} cwd={now?.cwd ?? null} agent={running?.agent ?? null} onLink={onLink}
         onBack={() => closeWindow(win)} />
     </HostWindow>

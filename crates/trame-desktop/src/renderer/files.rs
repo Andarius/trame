@@ -323,7 +323,7 @@ fn resize(
 fn save_icon(bytes: &[u8], svg: bool, size: u32, path: &std::path::Path) -> Result<(), String> {
     let size = size.clamp(1, 4096);
     let image = if svg {
-        super::media::decode_svg(bytes).map_err(|e| e.to_string())?
+        super::media::decode_svg(bytes, 0).map_err(|e| e.to_string())?
     } else {
         image::load_from_memory(bytes)
             .map_err(|e| e.to_string())?

@@ -18,6 +18,7 @@ mod scroll;
 mod style;
 mod terminals;
 mod tick;
+pub(crate) mod window_icon;
 mod windows;
 
 use crate::{
@@ -48,6 +49,7 @@ pub(crate) struct Host {
     active: HashSet<Id>,
     click_claimed: bool,
     surfaces: HashMap<Id, Surface>,
+    started: std::time::Instant,
     trace_xtest: bool,
     last_snapshot: Option<(u64, String)>,
     last_dark: Option<bool>,
@@ -109,6 +111,7 @@ impl Host {
             active: HashSet::default(),
             click_claimed: false,
             surfaces: HashMap::from([(ROOT, Surface::new(cx))]),
+            started: std::time::Instant::now(),
             last_snapshot: None,
             last_dark: None,
             active_window: None,

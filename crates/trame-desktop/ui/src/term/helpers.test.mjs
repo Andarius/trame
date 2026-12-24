@@ -8,6 +8,7 @@ import { termFontSize, zoomBy } from "./font-size.ts";
 import { boardRepos, searchRepos } from "./repo-search.ts";
 import { forkCommand, handoffCommand, withPrompt } from "./shell-quote.ts";
 import { trameScheme } from "./trame-links.ts";
+import { firstProject, projectBadge } from "./window-badge.ts";
 import { groupPrStacks, partitionPrs, prRepo } from "./pr-stacks.ts";
 
 const session = (term, busy) => ({ term, agent: "claude", id: `c-${term}`, name: null, named: false, busy, waiting: null, started_at: null, updated_at: null, done: false });
@@ -94,6 +95,18 @@ test("trame://agent links name a run by its 32-hex id", () => {
   for (const [uri, want] of [[`trame://agent/${run}`, { kind: "agent", run }], [`trame://agent/${run}?x=1`, null], ["trame://agent/9bf1c19c-1c78", null]]) {
     assert.deepEqual(trameScheme(uri), want);
   }
+});
+
+test("a window's icon shows the first project of its shells, by name", () => {
+  const project = (id, name, icon = null) => ({ id, name, icon, color: "#7a9ee7", repos: [] });
+  const logo = "data:image/png;base64,AA";
+  const board = { projects: [project("p1", "Shop", logo), project("p2", "atlas", "🗺️")], sessions: [{ id: "c1", client_id: "p2" }], pages: [] };
+  for (const [shells, want] of [
+    [[{ project: "p1" }, { card: "c1", project: "p1" }], { id: "p2", name: "atlas", image: null, color: "#7a9ee7" }],
+    [[{ cwd: "/tmp" }, { project: "p1" }], { id: "p1", name: "Shop", image: logo, color: "#7a9ee7" }],
+    [[{ cwd: "/tmp" }], undefined],
+    [[], undefined],
+  ]) assert.deepEqual(projectBadge(firstProject(board, shells)), want);
 });
 
 test("trame://window links name one of the app's own windows", () => {
