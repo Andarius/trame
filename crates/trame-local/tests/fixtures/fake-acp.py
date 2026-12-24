@@ -27,17 +27,20 @@ MODES = {
 MODELS = {"currentModelId": "test-model", "availableModels": [{"modelId": "test-model", "name": "Test model"}]}
 
 
-def model_config(current: str) -> list[dict[str, object]]:
-    return [{
-        "id": "model",
-        "category": "model",
-        "type": "select",
-        "currentValue": current,
-        "options": [
-            {"value": "test-model", "name": "Test model"},
-            {"value": "next-model", "name": "Next model"},
-        ],
-    }]
+CHOICES = {"model": ["test-model", "next-model"], "thinking": ["low", "high", "max"]}
+
+
+def config(current: dict[str, str]) -> list[dict[str, object]]:
+    return [
+        {
+            "id": option,
+            "category": "thought_level" if option == "thinking" else option,
+            "type": "select",
+            "currentValue": current[option],
+            "options": [{"value": value, "name": value.replace("-", " ").capitalize()} for value in values],
+        }
+        for option, values in CHOICES.items()
+    ]
 
 
 def send(**fields: object) -> None:
@@ -62,6 +65,7 @@ def main() -> None:
     if args not in ([], ["acp"]):
         raise ValueError(f"unexpected arguments: {args}")
     load_session = args == ["acp"]
+    current = {"model": "test-model", "thinking": "high"}
     prompt_id: int | str | None = None
     cancel_received = False
     permission_cancelled = False
@@ -82,7 +86,7 @@ def main() -> None:
         elif method == "session/new":
             if params != {"cwd": str(Path.cwd()), "mcpServers": []}:
                 raise ValueError(f"unexpected session/new body: {params}")
-            choices = {"modes": MODES, "models": MODELS} if load_session else {"configOptions": model_config("test-model")}
+            choices = {"modes": MODES, "models": MODELS} if load_session else {"configOptions": config(current)}
             send(id=request_id, result={"sessionId": SESSION, **choices})
         elif method == "session/load" and load_session:
             if params != {"sessionId": SESSION, "cwd": str(Path.cwd()), "mcpServers": []}:
@@ -93,9 +97,11 @@ def main() -> None:
             update("user_message_chunk", content={"type": "text", "text": "hold"})
             send(id=request_id, result={"modes": MODES, "models": MODELS})
         elif method == "session/set_config_option" and not load_session:
-            if params != {"sessionId": SESSION, "configId": "model", "value": "next-model"}:
-                raise ValueError(f"unexpected model selection: {params}")
-            send(id=request_id, result={"configOptions": model_config("next-model")})
+            option, value = params.get("configId"), params.get("value")
+            if params.get("sessionId") != SESSION or value not in CHOICES.get(option, []):
+                raise ValueError(f"unexpected selection: {params}")
+            current[option] = value
+            send(id=request_id, result={"configOptions": config(current)})
         elif method == "session/set_mode" and load_session:
             if params != {"sessionId": SESSION, "modeId": "interactive"}:
                 raise ValueError(f"unexpected mode selection: {params}")

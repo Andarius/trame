@@ -864,11 +864,13 @@ impl Run {
                 }
                 inner.acp.desired_mode.clone_from(&launch.mode);
                 inner.acp.desired_model.clone_from(&launch.model);
+                inner.acp.desired_effort.clone_from(&launch.effort);
                 inner.state.commands.clear();
                 inner.state.models.clear();
                 inner.state.modes.clear();
                 inner.state.mode = None;
                 inner.state.model = None;
+                inner.state.effort = None;
             }
             inner.turn_error = false;
             inner.guard = guard;
@@ -975,7 +977,7 @@ impl Run {
         if kind == "run.info"
             && let Some(models) = payload["models"].as_array().filter(|m| !m.is_empty())
         {
-            super::remember_models(self.provider, models);
+            super::remember_models(self.provider, models, inner.sandbox.is_some());
         }
         if kind == "run.info" && matches!(self.provider, Provider::Acp(_)) {
             payload["capabilities"] = inner.state.capabilities();
@@ -1435,16 +1437,17 @@ impl Run {
                     }
                 }
             }
-            Some("setEffort") if matches!(self.provider, Provider::Acp(_)) => {
-                return Err("no effort control");
-            }
             Some("setEffort") => {
                 let effort = cmd["payload"]["effort"].as_str().unwrap_or_default();
                 if !valid_choice(effort) {
                     return Err("unknown effort");
                 }
-                if self.provider == Provider::Pi {
-                    return Err("this agent takes its effort from its model");
+                match self.provider {
+                    Provider::Acp(_) => return self.acp_choice("effort", effort),
+                    Provider::Pi if !self.send(&pi::set_thinking(effort)) => {
+                        return Err("input queue full");
+                    }
+                    _ => {}
                 }
                 self.publish("run.info", json!({"effort":effort}));
                 // Claude takes effort only at launch: resume the same conversation with it
@@ -2158,7 +2161,7 @@ impl Run {
                 (Some("get_state"), true) => {
                     self.publish(
                         "run.info",
-                        json!({"model":pi::model(&event["data"]["model"])}),
+                        json!({"model":pi::model(&event["data"]["model"]),"effort":event["data"]["thinkingLevel"]}),
                     );
                     self.status("ready");
                     self.send(&pi::command("get_available_models"));

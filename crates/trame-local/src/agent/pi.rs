@@ -12,6 +12,9 @@ pub(crate) fn args(session: &str, launch: &Launch) -> Vec<String> {
     if let Some(model) = &launch.model {
         out.extend(["--model".into(), model.clone()]);
     }
+    if let Some(effort) = &launch.effort {
+        out.extend(["--thinking".into(), effort.clone()]);
+    }
     if let Some(instructions) = launch
         .instructions
         .as_deref()
@@ -41,6 +44,29 @@ pub(crate) fn set_model(choice: &str) -> Option<Value> {
     Some(json!({"id":"set_model","type":"set_model","provider":provider,"modelId":id}))
 }
 
+/// pi's name for an effort is a thinking level.
+pub(crate) fn set_thinking(level: &str) -> Value {
+    json!({"id":"set_thinking_level","type":"set_thinking_level","level":level})
+}
+
+/// The thinking levels a model takes: its `thinkingLevelMap` drops and adds levels over pi's usual five.
+fn efforts(m: &Value) -> Vec<&'static str> {
+    const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+    if m["reasoning"] != true {
+        return Vec::new();
+    }
+    let map = m["thinkingLevelMap"].as_object();
+    LEVELS
+        .into_iter()
+        .enumerate()
+        .filter(|(i, level)| match map.and_then(|map| map.get(*level)) {
+            Some(mapped) => !mapped.is_null(),
+            None => *i < 5,
+        })
+        .map(|(_, level)| level)
+        .collect()
+}
+
 /// A model as the pickers name it: `provider/id`.
 pub(crate) fn model(m: &Value) -> Option<String> {
     Some(format!("{}/{}", m["provider"].as_str()?, m["id"].as_str()?))
@@ -51,7 +77,7 @@ pub(crate) fn models(data: &Value) -> Vec<Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|m| Some(json!({"value":model(m)?,"label":m["name"],"description":m["provider"],"efforts":[]})))
+        .filter_map(|m| Some(json!({"value":model(m)?,"label":m["name"],"description":m["provider"],"efforts":efforts(m)})))
         .collect()
 }
 
@@ -145,5 +171,32 @@ mod tests {
             .position(|a| a == "--append-system-prompt")
             .unwrap();
         assert_eq!(argv[pos + 1], "Be brief.");
+    }
+
+    #[test]
+    fn a_model_takes_the_thinking_levels_pi_gives_it() {
+        let listed = json!({"models":[
+            {"provider":"p","id":"plain","reasoning":false},
+            {"provider":"p","id":"usual","reasoning":true},
+            {"provider":"p","id":"mapped","reasoning":true,
+             "thinkingLevelMap":{"off":null,"minimal":null,"medium":null,"xhigh":null,"max":"max"}},
+        ]});
+        let efforts: Vec<Value> = models(&listed)
+            .into_iter()
+            .map(|m| m["efforts"].clone())
+            .collect();
+        assert_eq!(
+            efforts,
+            [
+                json!([]),
+                json!(["off", "minimal", "low", "medium", "high"]),
+                json!(["low", "high", "max"]),
+            ]
+        );
+        let launch = Launch {
+            effort: Some("max".into()),
+            ..Launch::default()
+        };
+        assert!(args("s1", &launch).ends_with(&["--thinking".into(), "max".into()]));
     }
 }

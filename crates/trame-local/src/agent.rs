@@ -160,12 +160,18 @@ fn record(sql: &'static str, params: Vec<Value>) {
     }
 }
 
-/// Keep the models `provider` just advertised: the bot form offers each agent's last list.
-fn remember_models(provider: Provider, models: &[Value]) {
+/// Keep the models a run reported: the bot form offers each agent's last list. A sandboxed agent cannot read its account's models and reports
+/// a shorter list: that one only fills an empty place.
+fn remember_models(provider: Provider, models: &[Value], sandboxed: bool) {
     record(
         "insert into agent_models (provider, models) values ($1, $2::jsonb)
-         on conflict (provider) do update set models = excluded.models, seen_at = now()",
-        vec![json!(provider.name()), json!(json!(models).to_string())],
+         on conflict (provider) do update set models = excluded.models, seen_at = now()
+           where not $3::boolean",
+        vec![
+            json!(provider.name()),
+            json!(json!(models).to_string()),
+            json!(sandboxed),
+        ],
     );
 }
 
@@ -774,9 +780,6 @@ fn requested(body: &Value) -> Result<(Provider, Option<String>, Launch), &'stati
     let (model, effort) = (body["model"].as_str(), body["effort"].as_str());
     if model.into_iter().chain(effort).any(|v| !valid(v)) {
         return Err("unknown model or effort");
-    }
-    if matches!(provider, Provider::Acp(_)) && effort.is_some() {
-        return Err("select an advertised choice after session setup");
     }
     // an unknown account is refused rather than run on the default one
     let account = match body["account"].as_str() {

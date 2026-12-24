@@ -31,7 +31,6 @@ export const MODE_OPTIONS = MODES.map((m) => ({
   ),
 }));
 // the agents whose models take an effort
-const TAKES_EFFORT: ReadonlySet<Agent> = new Set(["claude", "codex"]);
 const icon = (agent: Agent, size = 14) => <AgentIcon a={{ harness: agent, icon: null }} size={size} />;
 
 // The model and effort each agent starts the bot's runs on: every agent in the rail, one edited at a time.
@@ -61,7 +60,7 @@ export function BotAgentDefaults({ provider, onProvider, defaults, onDefaults, s
   const efforts = current.effort && !levels.includes(current.effort) ? [...levels, current.effort] : levels;
   const unlisted = (agent: Agent) => !!defaults[agent].model && models(agent).length > 0 && !models(agent).some((m) => m.value === defaults[agent].model);
   // why an agent has no effort to pick
-  const noEffort = loading ? "" : !seen && TAKES_EFFORT.has(shown) ? `Its efforts show once ${PROVIDER_LABEL[shown]} has run on this machine.` : "No separate effort setting.";
+  const noEffort = loading ? "" : seen ? "Its last session listed no effort level for this model." : `Its efforts show once ${PROVIDER_LABEL[shown]} has run on this machine.`;
 
   const railNote = (agent: Agent): ReactNode => {
     const d = defaults[agent];
@@ -69,7 +68,7 @@ export function BotAgentDefaults({ provider, onProvider, defaults, onDefaults, s
       return <span className="truncate text-[10.5px] text-wait">{d.model === saved[agent].model ? "● Saved · no longer listed" : "● Not in its list"}</span>;
     }
     const takes = effortsFor(models(agent), d.model).length > 0;
-    const effort = d.effort ? `${cap(d.effort)} effort` : takes ? "Effort not set" : loading ? "" : known[agent] ? "No effort setting" : "No sessions on this machine";
+    const effort = d.effort ? `${cap(d.effort)} effort` : takes ? "Effort not set" : loading ? "" : known[agent] ? "No effort level listed" : "No sessions on this machine";
     const withMode = agent === "claude" && provider === "claude" ? `${effort} · ${MODES.find((m) => m.mode === mode)?.label ?? mode}` : effort;
     return <span className="truncate text-[10.5px] text-ink-muted">{withMode}</span>;
   };
