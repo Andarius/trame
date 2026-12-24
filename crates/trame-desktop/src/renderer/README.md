@@ -10,7 +10,15 @@ Use `value` and `onChange={e => setValue(e.target.value)}` on `input` and `texta
 
 An `input` with `type="password"` draws one dot per character over its value and refuses copy and cut. `type="range"` takes `min`, `max`, `step` and a controlled `value`; a press, drag or arrow key sends `onChange` with `target.value`, a release outside the track still sends `onMouseUp`, and `[&::-webkit-slider-thumb]:` classes style the thumb. `type="file"` opens the platform file dialog on click or `ref.click()` and delivers `File` objects in `target.files`; set `TRAME_DESKTOP_PICK_FILES` to a path list to skip the dialog in captures. `resizeImage(blob, { maxSide, type, quality })` from `reconciler/services` downscales and re-encodes an image in Rust, in place of a canvas. The focused element receives `onKeyUp`.
 
-With `onPaste`, an `input` or `textarea` receives a pasted image, or the images among files copied in a file manager, as `File` objects in `event.files`, each typed by its first bytes (64 MiB at most in one paste). When the clipboard also holds text and no image file, the text is pasted and `onPaste` stays silent. They are read off the UI thread, and dropped when the box has lost the focus meanwhile.
+With `onPaste`, an `input` or `textarea` receives a pasted image, or the images among files copied in a file manager. The event comes with the key press, before anything is read, so a handler can hold back a send that follows at once. `event.files` is a promise:
+
+- It resolves with the images as `File` objects, each typed by its first bytes. One paste reads 64 MiB at most, and files past that are left out.
+- It resolves with `[]` when none of the copied files is an image. The text copied with them, if any, is pasted instead.
+- It rejects with an `Error` whose message is meant for the user, when nothing could be read, when every image is past the limit, or when the box was removed meanwhile.
+
+A box that has lost the focus still gets its files. When the clipboard holds text and no copied files, the text is pasted and `onPaste` stays silent, except on X11, where an image beside the text wins.
+
+On Wayland the clipboard is read off the UI thread. On X11 and macOS GPUI reads the clipboard itself in the key handler, and only the copied files are read off the UI thread.
 
 Buttons and editors are focusable by default. Set `tabIndex` on another host to make it focusable. Negative values allow imperative focus and skip sequential navigation. Positive values precede zero, with ties in tree order. Tab navigation activates `focus-visible:` styles. `onKeyDown` bubbles through the host tree and then to `window.addEventListener("keydown", fn)`. `preventDefault()` cancels the native key action. `navigator.clipboard.readText()` and `writeText(text)` return promises backed by the GPUI clipboard.
 

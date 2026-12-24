@@ -113,6 +113,21 @@ export function pickedFiles(files: PickedFile[]): File[] {
   return files.map((f, i) => new File([__trameBytes(i)], f.name, { type: f.type, lastModified: f.lastModified }));
 }
 
+const pendingPastes = new Map<number, { resolve: (files: File[]) => void; reject: (error: Error) => void }>();
+
+// The files of an `onPaste`, which the host reads after the event.
+export function pastedFiles(request: number) {
+  return new Promise<File[]>((resolve, reject) => pendingPastes.set(request, { resolve, reject }));
+}
+
+export function receivePaste(reply: { request: number; files?: PickedFile[]; error?: string }, mounted: boolean) {
+  const pending = pendingPastes.get(reply.request);
+  pendingPastes.delete(reply.request);
+  const error = mounted ? reply.error : "The text box was closed before the paste was read.";
+  if (error !== undefined) pending?.reject(new Error(error));
+  else pending?.resolve(pickedFiles(reply.files ?? []));
+}
+
 const pendingImages = new Map<number, { resolve: (blob: Blob) => void; reject: (error: Error) => void }>();
 
 // Downscales an encoded image to fit `maxSide` and encodes it as `type` (PNG when it can't): the host's canvas.

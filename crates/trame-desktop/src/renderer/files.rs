@@ -13,7 +13,7 @@ use gpui::{Context, PathPromptOptions};
 
 use serde_json::{Value, json};
 use std::{
-    io::{Cursor, Read as _},
+    io::{Cursor, ErrorKind, Read as _},
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -267,27 +267,39 @@ fn file(name: &str, mime: &str, bytes: Vec<u8>, modified: Option<SystemTime>) ->
     (about, bytes)
 }
 
-/// The images among copied files, at most `limit` bytes in all; the others are left out.
-pub(super) fn copied_images(paths: &[PathBuf], mut limit: u64) -> Vec<File> {
-    let mut read = |path: &PathBuf| {
+/// The images among copied files, at most `limit` bytes in all, and why others could not be read.
+pub(super) fn copied_images(paths: &[PathBuf], mut limit: u64) -> (Vec<File>, Vec<ErrorKind>) {
+    let mut read = |path: &PathBuf| -> std::io::Result<Option<File>> {
         // not a pipe or a device, whose open or read may never end
-        let meta = std::fs::metadata(path)
-            .ok()
-            .filter(std::fs::Metadata::is_file)?;
-        let mut source = std::fs::File::open(path).ok()?.take(meta.len());
-        let mut bytes = Vec::new();
-        source.by_ref().take(64).read_to_end(&mut bytes).ok()?;
-        let mime = image_type(&bytes)?;
-        if meta.len() > limit {
-            eprintln!("trame-desktop: {} is too large to paste", path.display());
-            return None;
+        let meta = std::fs::metadata(path)?;
+        if !meta.is_file() {
+            return Ok(None);
         }
-        source.read_to_end(&mut bytes).ok()?;
+        let mut source = std::fs::File::open(path)?.take(meta.len());
+        let mut bytes = Vec::new();
+        source.by_ref().take(64).read_to_end(&mut bytes)?;
+        let (Some(mime), Some(name)) = (image_type(&bytes), path.file_name()) else {
+            return Ok(None);
+        };
+        if meta.len() > limit {
+            return Err(ErrorKind::FileTooLarge.into());
+        }
+        source.read_to_end(&mut bytes)?;
         limit -= meta.len();
-        let name = path.file_name()?.to_string_lossy();
-        Some(file(&name, mime, bytes, meta.modified().ok()))
+        let name = name.to_string_lossy();
+        Ok(Some(file(&name, mime, bytes, meta.modified().ok())))
     };
-    paths.iter().filter_map(&mut read).collect()
+    let (mut files, mut errors) = (Vec::new(), Vec::new());
+    for path in paths {
+        match read(path) {
+            Ok(file) => files.extend(file),
+            Err(error) => {
+                eprintln!("trame-desktop: could not paste {}: {error}", path.display());
+                errors.push(error.kind());
+            }
+        }
+    }
+    (files, errors)
 }
 
 /// An image copied by itself, named as browsers do. TIFF, which some macOS apps copy, and BMP become PNG.
@@ -460,13 +472,22 @@ mod tests {
             file("shot", b"\x89PNG\r\n\x1a\n"),
             file("over.gif", b"GIF89a"),
         ];
-        let names: Vec<_> = copied_images(&paths, 20)
+        let (files, errors) = copied_images(&paths, 20);
+        let names: Vec<_> = files
             .iter()
             .map(|(file, bytes)| format!("{} {} {}", file["name"], file["type"], bytes.len()))
             .collect();
         assert_eq!(
             names,
             [r#""photo.png" "image/jpeg" 9"#, r#""shot" "image/png" 8"#]
+        );
+        assert_eq!(
+            errors,
+            [
+                ErrorKind::NotFound,
+                ErrorKind::FileTooLarge,
+                ErrorKind::FileTooLarge
+            ]
         );
     }
 

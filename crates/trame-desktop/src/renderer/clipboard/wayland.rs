@@ -1,7 +1,7 @@
 // GPUI's Wayland clipboard leaves out copied files and reads images on the UI thread, so a paste asks the compositor.
 #![allow(unsafe_code, reason = "GPUI's Wayland display")]
-use super::{Files, LIMIT, copied_image, copied_images};
-use anyhow::{Result, ensure};
+use super::{FILES_UNREAD, Failure, IMAGE_UNREAD, LIMIT, Read, image, images};
+use anyhow::Result;
 use gpui::Window;
 use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
 use std::{
@@ -71,23 +71,35 @@ impl Offer {
         Some(Self { connection, offer })
     }
 
-    pub(super) fn files(&self) -> Option<Files> {
-        let kind = kind(&self.offer.data::<Types>()?.lock().ok()?)?;
+    pub(super) fn files(&self) -> Option<Read> {
+        let types = self.offer.data::<Types>()?.lock().ok()?;
+        let kind = kind(&types)?;
+        let pasted = self.receive(kind)?;
+        if kind != FILE_LIST {
+            return Some(Box::new(move || {
+                image(read(pasted).map_err(|error| failed(&error, IMAGE_UNREAD))?)
+            }));
+        }
+        let text = TEXT
+            .into_iter()
+            .find(|text| types.iter().any(|t| t == text));
+        // asked for now, as the clipboard may be another one once the files are read
+        let text = text.and_then(|text| self.receive(text));
+        Some(Box::new(move || {
+            let list = read(pasted).map_err(|error| failed(&error, FILES_UNREAD))?;
+            images(&paths(&list), || {
+                let text = text.map(|text| anyhow::Ok(String::from_utf8(read(text)?)?));
+                text.transpose()
+                    .map_err(|error| failed(&error, FILES_UNREAD))
+            })
+        }))
+    }
+
+    fn receive(&self, kind: &str) -> Option<OwnedFd> {
         let (reader, writer) = std::io::pipe().ok()?;
         self.offer.receive(kind.into(), writer.as_fd());
         self.connection.flush().ok()?;
-        let reader = OwnedFd::from(reader);
-        Some(Files {
-            or_text: kind == FILE_LIST,
-            read: Box::new(move || match receive(reader) {
-                Ok(list) if kind == FILE_LIST => copied_images(&paths(&list), LIMIT),
-                Ok(image) => copied_image(image).into_iter().collect(),
-                Err(error) => {
-                    eprintln!("trame-desktop: clipboard: {error:#}");
-                    Vec::new()
-                }
-            }),
-        })
+        Some(reader.into())
     }
 }
 
@@ -112,15 +124,20 @@ fn paths(list: &[u8]) -> Vec<PathBuf> {
         .collect()
 }
 
-fn receive(pipe: OwnedFd) -> Result<Vec<u8>> {
+/// The bytes the app that copied writes, up to one past the limit.
+fn read(pipe: OwnedFd) -> Result<Vec<u8>> {
     let runtime = Handle::try_current()?;
     runtime.block_on(async {
         let mut pipe = pipe::Receiver::from_owned_fd(pipe)?.take(LIMIT + 1);
         let mut bytes = Vec::new();
         while timeout(STALL, pipe.read_buf(&mut bytes)).await?? > 0 {}
-        ensure!(bytes.len() as u64 <= LIMIT, "too large to paste");
         Ok(bytes)
     })
+}
+
+fn failed(error: &anyhow::Error, failure: Failure) -> Failure {
+    eprintln!("trame-desktop: clipboard: {error:#}");
+    failure
 }
 
 #[derive(Default)]

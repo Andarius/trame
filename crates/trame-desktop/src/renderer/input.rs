@@ -2,7 +2,7 @@ mod buffer;
 mod layout;
 mod rich;
 
-use super::clipboard;
+use super::clipboard::{self, Pasted};
 use crate::{
     bridge::{Kind, LineEdge, Props, SelectionDirection},
     data_host::with_bytes,
@@ -10,15 +10,22 @@ use crate::{
 
 use buffer::{Buffer, Edit, normalized, utf8_range, utf16_range};
 use gpui::{
-    App, Bounds, ClipboardItem, Context, DispatchPhase, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, GlobalElementId, InspectorElementId, KeyDownEvent, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
-    SharedString, Subscription, TextStyle, UTF16Selection, Window, point, prelude::*, px,
+    App, AsyncApp, Bounds, ClipboardItem, Context, DispatchPhase, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, FocusHandle, GlobalElementId, InspectorElementId, KeyDownEvent,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollEvent, SharedString, Subscription, TextStyle, UTF16Selection, Window, point, prelude::*,
+    px,
 };
 use layout::{BlockLayouts, TextLayout, TextShape, layout_style};
 use rich::Document;
 use serde_json::{Value, json};
-use std::{cell::RefCell, ffi::CStr, ops::Range, rc::Rc};
+use std::{
+    cell::RefCell,
+    ffi::CStr,
+    ops::Range,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// An `input type="number"`: only number characters, with `min`, `max`, `step` and the arrow keys.
@@ -60,7 +67,7 @@ fn number(value: Option<&Value>) -> Option<f64> {
     }
 }
 
-type Dispatch = dyn Fn(&'static CStr, Value, &mut Window, &mut App);
+type Dispatch = dyn Fn(&'static CStr, Value, &mut App);
 
 pub(super) struct Input {
     focus: FocusHandle,
@@ -109,7 +116,7 @@ impl Input {
     pub(super) fn new(
         focus: FocusHandle,
         kind: Kind,
-        dispatch: impl Fn(&'static CStr, Value, &mut Window, &mut App) + 'static,
+        dispatch: impl Fn(&'static CStr, Value, &mut App) + 'static,
     ) -> Self {
         Self {
             focus,
@@ -394,7 +401,7 @@ impl Input {
                     return true;
                 }
                 "v" => {
-                    if !(self.takes_files && Self::paste_files(window, cx)) {
+                    if !(self.takes_files && self.paste_files(window, cx)) {
                         self.paste_text(window, cx);
                     }
                     return true;
@@ -519,7 +526,7 @@ impl Input {
         cx: &mut Context<Self>,
     ) {
         let dispatch = self.dispatch.clone();
-        window.defer(cx, move |window, cx| dispatch(event, payload, window, cx));
+        window.defer(cx, move |_, cx| dispatch(event, payload, cx));
     }
 
     fn paste_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -528,32 +535,38 @@ impl Input {
         }
     }
 
-    /// Sends the clipboard's images to `onPaste` once they are read; false when its text is to be pasted.
-    fn paste_files(window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(clipboard::Files { or_text, read }) = clipboard::files(window, cx) else {
+    /// Sends `onPaste`, then its files as `hostPaste` once they are read; false when text is to be pasted.
+    fn paste_files(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        static REQUESTS: AtomicU64 = AtomicU64::new(0);
+        let Some(read) = clipboard::files(window, cx) else {
             return false;
         };
+        let request = REQUESTS.fetch_add(1, Ordering::Relaxed);
+        self.queue(c"onPaste", json!({ "request": request }), window, cx);
+        let dispatch = self.dispatch.clone();
         cx.spawn_in(window, async move |input, cx| {
-            let payload = crate::remote::blocking(move || {
-                let (files, bytes): (Vec<_>, Vec<_>) = read().into_iter().unzip();
-                (!files.is_empty()).then(|| (json!({ "files": files }), bytes))
-            })
-            .await;
-            let _ = input.update_in(cx, |input, window, cx| {
-                if input.disabled || !input.focus.is_focused(window) {
-                    return;
+            let pasted = crate::remote::blocking(read).await.unwrap_or_else(|error| {
+                eprintln!("trame-desktop: paste: {error:#}");
+                Err(clipboard::IMAGE_UNREAD)
+            });
+            let (reply, bytes) = match pasted {
+                Ok(Pasted::Files(files)) => {
+                    let (files, bytes): (Vec<_>, _) = files.into_iter().unzip();
+                    (json!({ "request": request, "files": files }), bytes)
                 }
-                match payload {
-                    Ok(Some((payload, bytes))) => {
-                        let dispatch = input.dispatch.clone();
-                        window.defer(cx, move |window, cx| {
-                            with_bytes(bytes, || dispatch(c"onPaste", payload, window, cx));
-                        });
-                    }
-                    Ok(None) if or_text => input.paste_text(window, cx),
-                    Ok(None) => {}
-                    Err(error) => eprintln!("trame-desktop: paste: {error:#}"),
+                Ok(Pasted::Text(text)) => {
+                    let _ = input.update_in(cx, |input, window, cx| {
+                        if !input.disabled {
+                            input.replace(input.buffer.selection(), &text, window, cx);
+                        }
+                    });
+                    (json!({ "request": request, "files": [] }), Vec::new())
                 }
+                Err(error) => (json!({ "request": request, "error": error }), Vec::new()),
+            };
+            // not `update_in`: a closed window's box is answered too
+            AsyncApp::update(cx, |cx| {
+                with_bytes(bytes, || dispatch(c"hostPaste", reply, cx));
             });
         })
         .detach();

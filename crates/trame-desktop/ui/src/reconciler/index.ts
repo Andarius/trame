@@ -9,7 +9,7 @@ import { createElement } from "react";
 import { flushLayoutEffects } from "./layout";
 import {
   hostEvents, windowEvents, command, rect, zeroRect, type Rect, dispatchWindowKey, dataTransfer, receiveClipboard, receiveImage, receiveSave,
-  receiveResolvedTheme, pickedFiles, activeWindowNode, receiveActiveWindow, subscribeActiveWindow,
+  receiveResolvedTheme, pickedFiles, pastedFiles, receivePaste, activeWindowNode, receiveActiveWindow, subscribeActiveWindow,
 } from "./services";
 
 const elementKinds = ["div", "span", "button", "input", "textarea", "richtext", "img", "svg", "canvas", "portal", "terminal", "webview", "window"] as const;
@@ -531,6 +531,10 @@ hostEvents.dispatchEvent = (nodeId, name, payloadJSON) => {
     receiveImage(payload);
     return;
   }
+  if (name === "hostPaste") {
+    receivePaste(payload, mountedElements.has(nodeId));
+    return;
+  }
   if (name === "hostSave") {
     receiveSave(payload);
     return;
@@ -558,7 +562,7 @@ hostEvents.dispatchEvent = (nodeId, name, payloadJSON) => {
     node.scrollTop = payload.scrollTop;
   }
   if (name === "onChange" && payload.target?.files) payload.target.files = pickedFiles(payload.target.files);
-  if (name === "onPaste") payload.files = pickedFiles(payload.files);
+  if (name === "onPaste") payload.files = pastedFiles(payload.request);
   const currentTarget = node && publicInstance(node);
   const event = {
     ...payload, currentTarget, target: payload.target ?? currentTarget, dataTransfer: transfer, view: viewOf(node),
