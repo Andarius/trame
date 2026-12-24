@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use super::transcript::{Source, agy_user_raw, harness_note};
+use super::transcript::{Source, agy_user_raw, codex_said, harness_note};
 
 /// Bytes read per page when paging back; doubled while one line is longer.
 const PAGE: u64 = 1 << 20;
@@ -285,9 +285,15 @@ fn text_item(kind: &str, event: &Value, text: &str) -> Option<Value> {
 }
 
 /// A user turn: injected context and command echoes are dropped, harness messages become notes.
-fn user_item(event: &Value, text: &str) -> Option<Value> {
+fn user_item(event: &Value, text: &str, images: usize) -> Option<Value> {
     let trimmed = text.trim_start();
-    if trimmed.starts_with('<') || trimmed.starts_with("Caveat:") {
+    // beside images the text is the user's, and markup or a paste may start it
+    let injected = if images > 0 {
+        trimmed.starts_with("<system-reminder") || trimmed.starts_with("<command-")
+    } else {
+        trimmed.starts_with('<')
+    };
+    if injected || trimmed.starts_with("Caveat:") {
         return None;
     }
     // a skill's instructions arrive as a user message: show which skill, not its text
@@ -314,6 +320,19 @@ fn user_item(event: &Value, text: &str) -> Option<Value> {
         Some(note) => Some(item("note", event, json!({"text": note}))),
         None => text_item("user", event, text),
     }
+}
+
+/// Tells the user's message among `items` how many images it had: one with images only has an empty text.
+fn with_images(event: &Value, mut items: Vec<Value>, images: usize) -> Vec<Value> {
+    if images > 0 {
+        if !items.iter().any(|i| i["kind"] == "user") {
+            items.push(item("user", event, json!({"text":"","truncated":false})));
+        }
+        if let Some(user) = items.iter_mut().find(|i| i["kind"] == "user") {
+            user["images"] = images.into();
+        }
+    }
+    items
 }
 
 /// Tool input with long strings cut, so a big `Write` does not ship megabytes.
@@ -370,16 +389,25 @@ pub(crate) fn claude_items(event: &Value) -> Vec<Value> {
     match event["type"].as_str() {
         Some("system") if event["subtype"] == "compact_boundary" => vec![compaction_item(event)],
         Some("user") => {
+            // the stream's `isMeta`: Claude's own words, of which only the notes are shown
+            let own = |i: &Value| event["isSynthetic"] != true || i["kind"] != "user";
             if let Some(text) = content.as_str() {
-                return user_item(event, text).into_iter().collect();
+                return user_item(event, text, 0).filter(own).into_iter().collect();
             }
             let Some(parts) = content.as_array() else {
                 return Vec::new();
             };
-            parts
+            let count = |kind: &str| parts.iter().filter(|p| p["type"] == kind).count();
+            // one beside a tool's result is that tool's
+            let images = if event["isSynthetic"] == true || count("tool_result") > 0 {
+                0
+            } else {
+                count("image")
+            };
+            let items = parts
                 .iter()
                 .filter_map(|p| match p["type"].as_str() {
-                    Some("text") => p["text"].as_str().and_then(|t| user_item(event, t)),
+                    Some("text") => user_item(event, p["text"].as_str()?, images).filter(own),
                     Some("tool_result") => Some(result_item(
                         event,
                         p["tool_use_id"].as_str().unwrap_or_default(),
@@ -388,7 +416,8 @@ pub(crate) fn claude_items(event: &Value) -> Vec<Value> {
                     )),
                     _ => None,
                 })
-                .collect()
+                .collect();
+            with_images(event, items, images)
         }
         Some("assistant") => content
             .as_array()
@@ -423,12 +452,12 @@ fn codex_items(event: &Value) -> Vec<Value> {
     let one = |v: Option<Value>| v.into_iter().collect();
     match (p["type"].as_str(), p["role"].as_str()) {
         (Some("message"), Some("user")) => {
-            let text = content_text(&p["content"], &["input_text"]);
+            let (text, images) = codex_said(&p["content"]);
             // AGENTS.md and environment context arrive as user messages
-            if text.trim_start().starts_with('#') {
+            if images == 0 && text.trim_start().starts_with('#') {
                 return Vec::new();
             }
-            one(user_item(event, &text))
+            with_images(event, one(user_item(event, &text, images)), images)
         }
         (Some("message"), Some("assistant")) => one(text_item(
             "assistant",
@@ -500,10 +529,17 @@ fn agy_items(event: &Value) -> Vec<Value> {
         return vec![item("note", event, json!({"text": "interrupted"}))];
     }
     match event["type"].as_str() {
-        Some("USER_INPUT") => agy_user_raw(event)
-            .and_then(|t| user_item(event, &t))
-            .into_iter()
-            .collect(),
+        Some("USER_INPUT") => {
+            let image = |m: &&Value| {
+                m["mime_type"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("image/"))
+            };
+            let media = event["media"].as_array().into_iter().flatten();
+            let images = media.filter(image).count();
+            let said = agy_user_raw(event).and_then(|t| user_item(event, &t, images));
+            with_images(event, said.into_iter().collect(), images)
+        }
         Some("PLANNER_RESPONSE") => {
             let mut out = Vec::new();
             if let Some(thinking) = event["thinking"].as_str() {
@@ -544,23 +580,124 @@ mod tests {
     use super::*;
 
     #[test]
-    fn user_turns_keep_prompts_and_name_injected_skills() {
-        let event = json!({});
-        for (text, want) in [
-            ("fix the cart", Some(("user", "fix the cart"))),
+    fn user_turns_keep_prompts_and_images_and_name_injected_skills() {
+        type Parse = fn(&Value) -> Vec<Value>;
+        let claude = |content: Value| json!({"type":"user","message":{"content":content}});
+        let codex = |content: Value| json!({"type":"response_item","payload":{"type":"message","role":"user","content":content}});
+        let agy = |said: &str, media: Value| json!({"type":"USER_INPUT","media":media,"content":format!("<USER_REQUEST>\n{said}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nuploaded\n</ADDITIONAL_METADATA>")});
+        let marked = |mut event: Value, mark: &str| {
+            event[mark] = true.into();
+            event
+        };
+        let text = |t: &str| json!({"type":"text","text":t});
+        let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"BYTES"}});
+        let typed = |t: &str| json!({"type":"input_text","text":t});
+        let url = json!({"type":"input_image","image_url":"data:image/png;base64,BYTES"});
+        let file = typed("<image name=[Image #1] path=\"/r/a.png\">");
+        let end = typed("</image>");
+        let png = json!({"mime_type":"image/png","uri":"/r/BYTES.png"});
+        let user = |text: &str, images: usize| {
+            let mut item = json!({"kind":"user","text":text,"truncated":false});
+            if images > 0 {
+                item["images"] = images.into();
+            }
+            json!([item])
+        };
+        let note = |text: &str| json!([{"kind":"note","text":text}]);
+        let skill = "Base directory for this skill: /home/u/.claude/skills/trame-track\n\n# Track";
+        let size = "[Image: original 4000x3000, displayed at 2212x1659.]";
+        let result = json!({"type":"tool_result","tool_use_id":"t1","content":[image]});
+        for (parse, event, want) in [
             (
-                "Base directory for this skill: /home/u/.claude/skills/trame-track\n\n# Track",
-                Some(("note", "skill: trame-track")),
+                claude_items as Parse,
+                claude(json!("fix the cart")),
+                user("fix the cart", 0),
             ),
-            ("<command-name>/clear</command-name>", None),
+            (
+                claude_items,
+                claude(json!(skill)),
+                note("skill: trame-track"),
+            ),
+            (
+                claude_items,
+                claude(json!("<command-name>/clear</command-name>")),
+                json!([]),
+            ),
+            (
+                claude_items,
+                claude(json!([image, image, text("look")])),
+                user("look", 2),
+            ),
+            (claude_items, claude(json!([image])), user("", 1)),
+            (
+                claude_items,
+                claude(json!([text("<div> is red"), image])),
+                user("<div> is red", 1),
+            ),
+            (
+                claude_items,
+                claude(json!([image, text("<system-reminder>x</system-reminder>")])),
+                user("", 1),
+            ),
+            // Claude's own: a picture it read, the pages of a PDF, what it is told of them
+            (
+                claude_items,
+                claude(json!([result, image])),
+                json!([{"kind":"result","toolId":"t1","text":"","error":false,"truncated":false}]),
+            ),
+            (
+                claude_items,
+                marked(claude(json!([image, text(size)])), "isMeta"),
+                json!([]),
+            ),
+            (
+                claude_items,
+                marked(claude(json!([image, text(size)])), "isSynthetic"),
+                json!([]),
+            ),
+            (
+                claude_items,
+                marked(claude(json!([text(skill)])), "isSynthetic"),
+                note("skill: trame-track"),
+            ),
+            (
+                codex_items,
+                codex(json!([url, url, typed("look")])),
+                user("look", 2),
+            ),
+            (codex_items, codex(json!([url])), user("", 1)),
+            (
+                codex_items,
+                codex(json!([file, url, end, typed("# look")])),
+                user("# look", 1),
+            ),
+            (codex_items, codex(json!([file, url, end])), user("", 1)),
+            (
+                codex_items,
+                codex(json!([url, typed("<image> or </image>?")])),
+                user("<image> or </image>?", 1),
+            ),
+            (
+                codex_items,
+                codex(json!([typed("what is <image>")])),
+                user("what is <image>", 0),
+            ),
+            (
+                codex_items,
+                codex(json!([
+                    typed("# AGENTS.md"),
+                    typed("<environment_context>")
+                ])),
+                json!([]),
+            ),
+            (
+                agy_items,
+                agy("look", json!([png, {"mime_type":"audio/wav"}])),
+                user("look", 1),
+            ),
+            (agy_items, agy("", json!([png, png])), user("", 2)),
         ] {
-            let got = user_item(&event, text);
-            assert_eq!(
-                got.as_ref()
-                    .map(|v| (v["kind"].as_str().unwrap(), v["text"].as_str().unwrap())),
-                want,
-                "{text}"
-            );
+            assert_eq!(Value::Array(parse(&event)), want, "{event}");
         }
     }
 }

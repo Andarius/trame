@@ -51,6 +51,20 @@ pub(super) fn initialize(id: u64) -> Value {
     )
 }
 
+/// A `session/prompt` with `prompt`, the images it carries, then its text, when there is some.
+pub(super) fn prompt(id: u64, session: &str, text: &str, mut prompt: Vec<Value>) -> Value {
+    if !text.is_empty() {
+        prompt.push(json!({"type":"text","text":text}));
+    }
+    let mut params = json!({"sessionId":session});
+    params["prompt"] = prompt.into();
+    request(id, "session/prompt", params)
+}
+
+pub(super) fn image(kind: &str, data: &str) -> Value {
+    json!({"type":"image","mimeType":kind,"data":data})
+}
+
 fn permission_reply(id: &Value, option: Option<&str>) -> Value {
     let outcome = option.map_or_else(
         || json!({"outcome":"cancelled"}),
@@ -98,8 +112,12 @@ pub(super) struct Stream {
     efforts: Vec<Value>,
     /// Fallback bot instructions for ACP servers without native systemPrompt.append.
     pub(super) pending_instructions: Option<String>,
+    /// the agent says it takes images
+    pub(super) images: bool,
     chunk: Option<(&'static str, Option<String>)>,
     text: String,
+    /// images in the user message being replayed
+    replayed: usize,
     tool_output: HashMap<String, String>,
     config_ids: HashMap<&'static str, String>,
 }
@@ -231,7 +249,12 @@ impl Run {
             } else {
                 std::mem::take(&mut inner.acp.text)
             };
-            self.acp_complete(inner, json!({"kind":kind,"text":text,"truncated":false}));
+            let mut item = json!({"kind":kind,"text":text,"truncated":false});
+            let images = std::mem::take(&mut inner.acp.replayed);
+            if images > 0 {
+                item["images"] = images.into();
+            }
+            self.acp_complete(inner, item);
         }
     }
 
@@ -246,10 +269,13 @@ impl Run {
             _ => None,
         };
         if let Some(kind) = kind {
-            let Some(text) = update["content"]["text"]
-                .as_str()
-                .filter(|_| update["content"]["type"] == "text")
-            else {
+            let content = &update["content"];
+            let text = match content["type"].as_str() {
+                Some("text") => content["text"].as_str(),
+                Some("image") if kind == "user" => Some(""),
+                _ => None,
+            };
+            let Some(text) = text else {
                 return;
             };
             let id = update["messageId"].as_str().map(str::to_owned);
@@ -266,6 +292,7 @@ impl Run {
                 self.emit(inner, "item.delta", json!({"text":text}));
             } else {
                 inner.acp.text.push_str(text);
+                inner.acp.replayed += usize::from(content["type"] == "image");
             }
             return;
         }
@@ -394,6 +421,8 @@ impl Run {
             Rpc::Initialize => {
                 let load = result["agentCapabilities"]["loadSession"] == true;
                 inner.state.can_load = error.is_none().then_some(load);
+                inner.acp.images =
+                    result["agentCapabilities"]["promptCapabilities"]["image"] == true;
                 let problem = error.as_deref().or_else(|| {
                     if result["protocolVersion"] != 1 {
                         Some("unsupported ACP protocol version")
@@ -528,25 +557,24 @@ impl Run {
         Ok(())
     }
 
-    pub(super) fn acp_interrupt(
-        &self,
-        inner: &mut Inner,
-        permit: tokio::sync::mpsc::Permit<'_, String>,
-    ) {
+    pub(super) fn acp_interrupt(&self, inner: &mut Inner) -> Reply {
+        let stdin = inner.stdin.clone().ok_or("not running")?;
+        // the cancel and the answers it owes, all or none
+        let permits = stdin
+            .try_reserve_many(1 + inner.pending.len())
+            .map_err(|_| "input queue full")?;
         let cancel = json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":inner.state.session}});
-        let lines = std::iter::once(cancel.to_string())
-            .chain(
-                inner
-                    .pending
-                    .values()
-                    .map(|p| permission_reply(&p["rpcId"], None).to_string()),
-            )
-            .collect::<Vec<_>>()
-            .join("\n");
-        permit.send(lines);
+        let answers = inner
+            .pending
+            .values()
+            .map(|p| permission_reply(&p["rpcId"], None));
+        for (permit, line) in permits.zip(std::iter::once(cancel).chain(answers)) {
+            permit.send(line);
+        }
         for (key, _) in std::mem::take(&mut inner.pending) {
             self.emit(inner, "interaction.cancelled", json!({"requestId":key}));
         }
+        Ok(())
     }
 }
 
@@ -590,7 +618,7 @@ fn enqueue(inner: &Inner, msg: &Value) -> Reply {
         .stdin
         .as_ref()
         .ok_or("not running")?
-        .try_send(msg.to_string())
+        .try_send(msg.clone())
         .map_err(|_| "input queue full")
 }
 

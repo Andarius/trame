@@ -922,10 +922,120 @@ fn acp_runs_tool_permissions_cancels_approval_and_reloads_the_session() {
                 .filter_map(|item| item["text"].as_str())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(texts("user"), ["run", "hold"]);
+        assert_eq!(texts("user"), ["run", "hold", ""]);
+        let images: Vec<_> = items.iter().filter_map(|i| i["images"].as_u64()).collect();
+        assert_eq!(images, [2, 1]);
+        assert!(!restored.to_string().contains("iVBOR"));
         assert_eq!(texts("thinking"), ["Tests ran successfully"]);
         assert_eq!(texts("assistant"), ["ran tests"]);
     });
+}
+
+/// Upload `bytes` for a prompt to `run`, its path under `/api`: the status and the answer.
+async fn upload(base: &str, token: &str, run: &str, kind: &str, bytes: &[u8]) -> (u16, Value) {
+    let sent = reqwest::Client::new()
+        .post(format!("{base}/api/{run}/images"))
+        .header(TOKEN_HEADER, token)
+        .header("content-type", kind)
+        .body(bytes.to_vec())
+        .send()
+        .await
+        .unwrap();
+    (sent.status().as_u16(), sent.json().await.unwrap())
+}
+
+#[test]
+fn images_reach_the_agent_with_the_prompt_that_names_them() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+    let log = trame_local::workspace().join(format!(
+        ".scratch/agent-images-{}.log",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let t = TestDb::with_env(&[
+        ("TRAME_CLAUDE_BIN", &format!("{dir}/fake-claude.py")),
+        ("TRAME_CODEX_BIN", &format!("{dir}/fake-codex.py")),
+        ("TRAME_AGY_BIN", &format!("{dir}/fake-acp.py")),
+        ("TRAME_VIBE_BIN", &format!("{dir}/fake-acp.py")),
+        ("FAKE_LOG", log.to_str().unwrap()),
+    ]);
+    let base = t.base_url();
+    // the largest taken: 3.5 MiB
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(7 << 19, 7);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let token = agent_token(&base).await;
+        for agent in ["claude", "codex", "agy", "vibe"] {
+            let (run, epoch, mut ws) =
+                ready_run(&base, &token, json!({"cwd":t.root,"provider":agent})).await;
+            let path = format!("agent/runs/{run}");
+            for (text, want) in [
+                ("look", "echo: look [2 images: image/png, image/gif]"),
+                ("", "echo:  [2 images: image/png, image/gif]"),
+            ] {
+                let mut ids = Vec::new();
+                for (kind, bytes) in [("image/png", &png[..]), ("image/gif", b"GIF89a")] {
+                    let (status, held) = upload(&base, &token, &path, kind, bytes).await;
+                    assert_eq!(status, 201, "{held}");
+                    ids.push(held["id"].clone());
+                }
+                let payload = json!({"text":text,"images":ids});
+                let id = format!("c-{text}");
+                let reply = send(&mut ws, &id, &epoch, "prompt", payload).await;
+                assert_eq!(reply["accepted"], true, "{agent}: {reply}");
+                let turn = until(&mut ws, kind("turn.finished")).await;
+                assert_eq!(assistant_texts(&turn), [want], "{agent}");
+            }
+        }
+
+        // one sent to a stopped run waits for its restart
+        let (run, epoch, mut ws) = ready_run(&base, &token, json!({"cwd":t.root})).await;
+        let here = format!("agent/runs/{run}");
+        send(&mut ws, "s1", &epoch, "stop", json!({})).await;
+        until(&mut ws, status("stopped")).await;
+        let (_, held) = upload(&base, &token, &here, "image/png", &png).await;
+        let restarted = reqwest::Client::new()
+            .post(format!("{base}/api/{here}/restart"))
+            .header(TOKEN_HEADER, &token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(restarted.status(), 200);
+        let snap = until(&mut ws, |v| v["type"] == "snapshot").await;
+        let epoch = snap.last().unwrap()["epoch"].as_str().unwrap().to_owned();
+        until(&mut ws, status("ready")).await;
+        let payload = json!({"text":"back","images":[held["id"]]});
+        send(&mut ws, "c1", &epoch, "prompt", payload).await;
+        let turn = until(&mut ws, kind("turn.finished")).await;
+        assert_eq!(assistant_texts(&turn), ["echo: back [1 image: image/png]"]);
+
+        let large = [&png[..], b"x"].concat();
+        let (small, script) = (&png[..9], &b"#!/bin/sh"[..]);
+        let too_large = "an image is up to 3.5 MiB";
+        let no_token = "terminal token required";
+        let other = "an image is a PNG, JPEG, WebP or GIF";
+        for (token, run, bytes, want, why) in [
+            ("nope", &*here, small, 401, no_token),
+            (&token, "agent/runs/gone", small, 404, "no such run"),
+            (&token, &here, script, 415, other),
+            (&token, &here, &large, 413, too_large),
+            ("nope", "remote/mac/runs/r1", small, 401, no_token),
+            (&token, "remote/mac/runs/r1", script, 415, other),
+            (&token, "remote/mac/runs/r1", &large, 413, too_large),
+            // taken here, with no hub to leave it on
+            (
+                &token,
+                "remote/mac/runs/r1",
+                &png,
+                502,
+                "not connected to the hub",
+            ),
+        ] {
+            let (status, refused) = upload(&base, token, run, "image/png", bytes).await;
+            assert_eq!((status, &refused["error"]), (want, &json!(why)), "{run}");
+        }
+    });
+    let _ = std::fs::remove_file(&log);
 }
 
 #[test]

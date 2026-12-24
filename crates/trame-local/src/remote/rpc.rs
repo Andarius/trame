@@ -1,6 +1,6 @@
 //! Calls between one user's machines, through the hub: what to ask another one, and what this one answers.
 
-use super::{folders::Places, grant, handoff, hub_send, work};
+use super::{folders::Places, grant, handoff, hub_send, images, work};
 use crate::{agent, sync::Sync};
 use serde_json::{Value, json};
 use std::{
@@ -126,6 +126,16 @@ async fn answer(sync: &Sync, message: &Value) -> Answer {
         Some("run.start") => once(from, cmd()?, start(sync, from, params)).await,
         Some("run.read") => read(sync, params),
         Some("run.say") => once(from, cmd()?, async { say(sync, from, params) }).await,
+        // for a prompt, which then comes through the run's stream
+        Some("run.attach") => {
+            permitted(sync)?;
+            images::attach(sync, &run(params)?, params).await
+        }
+        Some("run.detach") => {
+            permitted(sync)?;
+            run(params)?.drop_image(params["image"].as_str().unwrap_or_default());
+            Ok(Value::Null)
+        }
         Some("move.offer") => {
             let there = handoff::offer(sync, from, params).await;
             if there.is_err() {
