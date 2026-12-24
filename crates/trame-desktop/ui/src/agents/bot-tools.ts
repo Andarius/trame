@@ -15,6 +15,7 @@ export type ToolPreset = {
   server: string | null; // the variable set to `https://<first host>`
   program: string | null;
   installed: boolean;
+  mint: boolean; // Trame can create its token
 };
 export type ToolInput = { hosts?: string[]; env?: string[]; program?: string; secret?: string };
 export type BlockedHost = { host: string; count: number };

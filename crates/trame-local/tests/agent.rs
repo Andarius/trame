@@ -1304,6 +1304,15 @@ fn an_agent_missing_from_the_app_path_is_found_through_the_login_shell() {
             assistant_texts(&until(&mut w, kind("turn.finished")).await),
             ["echo: hello"]
         );
+        // a bot's tools are looked for in the same place
+        let presets = reqwest::Client::new()
+            .get(format!("{base}/api/agent/tool-presets"))
+            .header(TOKEN_HEADER, &token);
+        let presets: Value = presets.send().await.unwrap().json().await.unwrap();
+        assert_eq!(
+            (&presets[2]["name"], &presets[2]["installed"]),
+            (&json!("gcx"), &json!(true))
+        );
     });
     let _ = std::fs::remove_file(&log);
 }
@@ -2413,7 +2422,7 @@ fn a_bot_gets_its_own_slack_app_without_its_tokens_leaking() {
 
 #[test]
 fn a_bots_tool_is_kept_without_ever_showing_its_token() {
-    let t = TestDb::new();
+    let t = TestDb::with_env(&[("SHELL", "/bin/sh")]);
     let base = t.base_url();
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
@@ -2446,7 +2455,7 @@ fn a_bots_tool_is_kept_without_ever_showing_its_token() {
             listed,
             json!([{
                 "name":"gh","hosts":["api.github.com","github.com"],"env":["GH_TOKEN"],
-                "vars":{"GH_REPO":"a/b"},"program":null,"placeholder":"trame_secret_gh_","token":true,
+                "vars":{"GH_REPO":"a/b","GH_TELEMETRY":"false"},"program":null,"placeholder":"trame_secret_gh_","token":true,
             }])
         );
         for want in [200, 404] {
@@ -2467,7 +2476,160 @@ fn a_bots_tool_is_kept_without_ever_showing_its_token() {
         assert_eq!(presets[2]["name"], "gcx");
         assert_eq!(presets[2]["server"], "GRAFANA_SERVER");
         assert!(presets[0]["installed"].is_boolean());
+        assert_eq!((&presets[0]["mint"], &presets[2]["mint"]), (&json!(false), &json!(true)));
+        let sent = app(http.post(format!("{gh}/mint"))).await.unwrap();
+        assert_eq!(sent.status(), 400, "only gcx can make its token");
     });
+}
+
+#[test]
+fn a_bots_grafana_token_is_made_with_gcx_and_never_shown() {
+    let dir =
+        trame_local::workspace().join(format!(".scratch/gcx-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // first on PATH, over a HOME without a login: a real gcx is never run
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/login-bin:/usr/bin:/bin"
+    );
+    let home = dir.to_str().unwrap();
+    let t = TestDb::with_env(&[("PATH", path), ("HOME", home), ("FAKE_GCX", home)]);
+    let base = t.base_url();
+
+    let grafana = |id: &str| json!({"stacks":{"acme":{"grafana":{"server":"https://acme.grafana.net/",id:1,"token":"**REDACTED**"}}}});
+    let account = |role: &str| json!({"items":[{"id":7,"name":"ada","role":role}]});
+    let nobody = json!({"items":[{"id":5,"name":"other","role":"Viewer"}]});
+    let vars = |id: &str| json!({id:"1","GCX_TELEMETRY":"disabled","GRAFANA_SERVER":"https://acme.grafana.net"});
+    let (create, token, revoke) = ("create ada", "create-token 7", "delete-token 7 3");
+    // gcx's config, its accounts, the key it writes, the request, what comes back, what it changed
+    let cases = [
+        (
+            (grafana("org-id"), &nobody, "glsa_s3cret\n", json!({})),
+            Ok(vars("GRAFANA_ORG_ID")),
+            vec![create, token],
+        ),
+        (
+            (
+                grafana("stack-id"),
+                &account("Viewer"),
+                "glsa_s3cret\n",
+                json!({"hosts":["Acme.grafana.net"]}),
+            ),
+            Ok(vars("GRAFANA_STACK_ID")),
+            vec![token],
+        ),
+        (
+            (
+                grafana("org-id"),
+                &account("Admin"),
+                "glsa_s3cret\n",
+                json!({}),
+            ),
+            Err("not read-only (Admin)"),
+            vec![],
+        ),
+        (
+            (
+                json!({"contexts":{"default":{}}}),
+                &nobody,
+                "glsa_s3cret\n",
+                json!({}),
+            ),
+            Err("gcx is not logged in"),
+            vec![],
+        ),
+        (
+            (
+                grafana("org-id"),
+                &nobody,
+                "glsa_s3cret\n",
+                json!({"hosts":["other.grafana.net"]}),
+            ),
+            Err("gcx is logged in to acme.grafana.net, not other.grafana.net"),
+            vec![],
+        ),
+        (
+            (grafana("org-id"), &account("Viewer"), "", json!({})),
+            Err("gcx: token refused: 403 Forbidden"),
+            vec![token],
+        ),
+        // the tool cannot be saved with it
+        (
+            (
+                grafana("org-id"),
+                &account("Viewer"),
+                "glsa_s3cret two\n",
+                json!({}),
+            ),
+            Err("; the new token was revoked"),
+            vec![token, revoke],
+        ),
+    ];
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let http = reqwest::Client::new();
+        let app_token = agent_token(&base).await;
+        let app = |req: reqwest::RequestBuilder| req.header(TOKEN_HEADER, &app_token).send();
+        let bots = format!("{base}/api/agent/bots");
+        let bot = app(http.post(&bots).json(&json!({"name":"ada"})));
+        let bot: Value = bot.await.unwrap().json().await.unwrap();
+        let tools = format!("{bots}/{}/tools", bot["id"].as_str().unwrap());
+
+        for ((config, accounts, key, body), want, changed) in cases {
+            for (file, content) in [
+                ("config", config.to_string()),
+                ("accounts", accounts.to_string()),
+                ("key", key.to_owned()),
+                ("calls", String::new()),
+            ] {
+                std::fs::write(dir.join(file), content).unwrap();
+            }
+            let sent = app(http.post(format!("{tools}/gcx/mint")).json(&body));
+            let sent = sent.await.unwrap();
+            let status = sent.status().as_u16();
+            let answer = sent.text().await.unwrap();
+            assert!(!answer.contains("s3cret"), "{answer}");
+            assert!(!answer.contains("from-its-config"), "{answer}");
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            let listed: Value = app(http.get(&tools)).await.unwrap().json().await.unwrap();
+            let secrets = std::fs::read(t.root.join("secrets.json")).unwrap_or_default();
+            let secrets: Value = serde_json::from_slice(&secrets).unwrap_or_default();
+            let stored = &secrets["bots"]["ada"]["tools"]["gcx"];
+            match want {
+                Ok(vars) => {
+                    assert_eq!(status, 200, "{answer}");
+                    assert_eq!(answer["hosts"], json!(["acme.grafana.net"]));
+                    assert_eq!((&answer["vars"], &answer["token"]), (&vars, &json!(true)));
+                    assert_eq!(listed, json!([answer]));
+                    assert_eq!(stored, "glsa_s3cret");
+                    app(http.delete(format!("{tools}/gcx"))).await.unwrap();
+                }
+                Err(why) => {
+                    assert_eq!(status, 400, "{answer}");
+                    assert!(answer["error"].as_str().unwrap().contains(why), "{answer}");
+                    assert_eq!((&listed, stored), (&json!([]), &Value::Null), "{why}");
+                }
+            }
+
+            let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+            let made: Vec<&str> = calls
+                .lines()
+                .filter_map(|c| c.split_once(" service-accounts ").map(|(_, c)| c))
+                .filter(|c| !c.starts_with("list "))
+                .collect();
+            assert_eq!(made.len(), changed.len(), "{calls}");
+            for (made, want) in made.iter().zip(&changed) {
+                assert!(made.starts_with(&format!("{want} ")), "{calls}");
+                if let Some((_, file)) = made.split_once("--output-file ") {
+                    let file = file.split(' ').next().unwrap();
+                    let folder = std::path::Path::new(file).parent().unwrap();
+                    assert!(!folder.exists(), "{file} is left behind");
+                }
+            }
+        }
+    });
+    drop(t);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

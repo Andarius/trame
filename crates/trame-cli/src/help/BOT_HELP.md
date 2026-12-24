@@ -10,6 +10,8 @@ tramecli bot — the bots of the running Trame app
   tramecli bot slack <bot> --update    give its Slack app today's scopes and events
   tramecli bot tool <bot> <name> [--host <h>]... [--env <VAR>]... [--set <K=V>]... [--program <path>]
                                       give the bot's sandbox a tool and its token
+  tramecli bot tool <bot> gcx --mint [--host <h>]
+                                      the same, with a read-only token Trame creates
   tramecli bot tool <bot> <name> --remove
                                       take it away
   tramecli bot tools <bot> [--json]    its tools: hosts, variables, program
@@ -54,4 +56,22 @@ lists the hosts the sandbox blocked in the bot's runs, to add with `--host`.
 
   tramecli bot tool ada gh
   tramecli bot tool ada sentry
-  tramecli bot tool ada gcx --host acme.grafana.net
+  tramecli bot tool ada gcx --host acme.grafana.net --set GRAFANA_ORG_ID=1
+
+gcx needs its organization or stack next to the host: `--set GRAFANA_ORG_ID=<n>`
+for a self-hosted Grafana, `--set GRAFANA_STACK_ID=<n>` for Grafana Cloud.
+Without it, gcx stops with `missing stacks.default.grafana.org-id or
+stacks.default.grafana.stack-id`. On an existing tool, `--set` replaces the plain
+variables, except those its preset sets.
+
+`--mint` creates gcx's token instead of asking for it, with your own gcx login,
+which must be allowed to create service accounts:
+
+  tramecli bot tool ada gcx --mint
+
+It uses the Viewer service account named after the bot in the Grafana gcx is
+logged in to, creates it the first time, and gives it a token that does not
+expire. The host and the organization or stack come from gcx's config; `--host`
+is for a Grafana gcx reaches at another address than https on port 443. Each
+`--mint` adds a token. To revoke one, delete it from the service account in
+Grafana, or delete the account to revoke them all.
