@@ -1,5 +1,9 @@
 // Each `<window>` element opens an OS window that renders its subtree of the same React tree.
-use super::{Host, layers::BoundsMap};
+use super::{
+    Host,
+    layers::BoundsMap,
+    window_icon::{self, Badge},
+};
 use crate::{
     bridge::{Id, ROOT},
     engine::Turn,
@@ -9,6 +13,10 @@ use gpui::{
     TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, div, px, size,
 };
 use serde_json::Value;
+use std::{collections::HashMap, time::Duration};
+
+/// Windows opened this soon after the start are the last session's.
+const RESTORING: Duration = Duration::from_secs(10);
 
 /// What one window needs of its own: focus, tab order and painted bounds.
 pub(super) struct Surface {
@@ -23,6 +31,9 @@ pub(super) struct Surface {
     // None: the main window
     window: Option<Opened>,
     title: String,
+    badge: Option<Badge>,
+    // among the windows with this badge
+    nth: usize,
 }
 
 enum Opened {
@@ -54,6 +65,8 @@ impl Surface {
             regions: Vec::new(),
             window: None,
             title: String::new(),
+            badge: None,
+            nth: 0,
         }
     }
 }
@@ -85,16 +98,24 @@ fn title_of(value: Option<&Value>) -> String {
     }
 }
 
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "moved into the window closure"
-)]
-fn open(host: WeakEntity<Host>, node: Id, title: String, size: Size<Pixels>, cx: &mut App) {
+/// Opens the window under `app_id`, made for `shown`: the badge can change meanwhile.
+fn open(
+    host: WeakEntity<Host>,
+    node: Id,
+    size: Size<Pixels>,
+    app_id: String,
+    shown: Option<Badge>,
+    cx: &mut App,
+) {
+    let Some(title) = host.upgrade().and_then(|host| {
+        let surface = host.read(cx).surfaces.get(&node)?;
+        Some(surface.title.clone())
+    }) else {
+        return; // unmounted meanwhile
+    };
     let bounds = Bounds::centered(None, size, cx);
     let options = WindowOptions {
-        app_id: Some(
-            std::env::var("TRAME_DESKTOP_APP_ID").unwrap_or_else(|_| "trame-desktop".into()),
-        ),
+        app_id: Some(app_id),
         titlebar: Some(TitlebarOptions {
             title: Some(title.clone().into()),
             ..Default::default()
@@ -127,6 +148,9 @@ fn open(host: WeakEntity<Host>, node: Id, title: String, size: Size<Pixels>, cx:
             let _ = host.update(cx, |host, cx| match host.surfaces.get_mut(&node) {
                 Some(surface) => {
                     surface.window = Some(Opened::Open(handle));
+                    if surface.badge != shown {
+                        host.badge_window(node, cx);
+                    }
                     cx.notify();
                 }
                 None => close(handle, cx),
@@ -141,6 +165,19 @@ fn close(handle: WindowHandle<WindowView>, cx: &mut App) {
     cx.defer(move |cx| {
         let _ = handle.update(cx, |_, window, _| window.remove_window());
     });
+}
+
+/// The first number no other window with this badge has.
+fn nth(surfaces: &HashMap<Id, Surface>, node: Id, badge: Option<&Badge>) -> usize {
+    let id = |badge: Option<&Badge>| badge.map(|badge| badge.id.clone());
+    let taken: Vec<usize> = surfaces
+        .iter()
+        .filter(|(other, surface)| **other != node && id(surface.badge.as_ref()) == id(badge))
+        .map(|(_, surface)| surface.nth)
+        .collect();
+    (1..=taken.len())
+        .find(|n| !taken.contains(n))
+        .unwrap_or(taken.len() + 1)
 }
 
 impl Host {
@@ -158,6 +195,8 @@ impl Host {
                 close(handle, cx);
             }
         }
+        let restoring = self.started.elapsed() < RESTORING;
+        let mut rebadged = Vec::new();
         for &id in &tree.windows {
             let props = &tree.nodes[&id].props;
             let title = title_of(props.title.as_ref());
@@ -171,19 +210,63 @@ impl Host {
                         });
                     }
                 }
+                if surface.badge != props.badge {
+                    surface.badge.clone_from(&props.badge);
+                    rebadged.push(id);
+                }
                 continue;
             }
             let mut surface = Surface::new(cx);
             surface.title.clone_from(&title);
+            surface.badge.clone_from(&props.badge);
             surface.window = Some(Opened::Opening);
+            surface.nth = nth(&self.surfaces, id, props.badge.as_ref());
+            let badge = props.badge.clone();
+            let app_id = window_icon::identity(badge.clone(), surface.nth, restoring, cx);
             self.surfaces.insert(id, surface);
             let size = size(
                 px(props.width.unwrap_or(900.)),
                 px(props.height.unwrap_or(560.)),
             );
             let host = cx.weak_entity();
-            cx.defer(move |cx| open(host, id, title, size, cx));
+            cx.spawn(async move |_, cx| {
+                let app_id = app_id.await;
+                cx.update(|cx| open(host, id, size, app_id, badge, cx));
+            })
+            .detach();
         }
+        for id in rebadged {
+            self.badge_window(id, cx);
+        }
+    }
+
+    /// Shows the badge of the `<window>` on its taskbar icon.
+    fn badge_window(&mut self, node: Id, cx: &mut Context<Self>) {
+        let Some((handle, badge)) = self
+            .surfaces
+            .get(&node)
+            .and_then(|surface| Some((surface.handle()?, surface.badge.clone())))
+        else {
+            return; // done once it is open
+        };
+        let nth = nth(&self.surfaces, node, badge.as_ref());
+        if let Some(surface) = self.surfaces.get_mut(&node) {
+            surface.nth = nth;
+        }
+        let made = window_icon::identity(badge.clone(), nth, false, cx);
+        cx.spawn(async move |host, cx| {
+            let app_id = made.await;
+            cx.update(|cx| {
+                let current = host.upgrade().is_some_and(|host| {
+                    let surface = host.read(cx).surfaces.get(&node);
+                    surface.is_some_and(|s| s.badge == badge && s.nth == nth)
+                });
+                if current {
+                    let _ = handle.update(cx, |_, window, _| window.set_app_id(&app_id));
+                }
+            });
+        })
+        .detach();
     }
 
     /// The OS asks to close a `<window>`: it closes when React unmounts the element.

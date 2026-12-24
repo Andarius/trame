@@ -16,6 +16,7 @@ import { TermToolsRow, useTermTools } from "./AgentTools";
 import { TermCards } from "./TermCards";
 import TerminalDock from "./TerminalDock";
 import { TermPopout } from "./TermPopout";
+import { firstProject, projectBadge } from "./window-badge";
 import {
   adoptTerminals, ALL_AGENTS, closeWindow, GROUP_POPOUT, TERM_POPOUT, listTerms, NEW_TERMINAL, useRepoNames, savedShells,
   type TermInfo, useHandoffTarget, useTermDock, useTermSessions,
@@ -34,14 +35,17 @@ type Props = {
 
 // the windows of their own the dock opened, one per project (or every agent) or shell; closing one brings its shells back
 export function TermWindows(props: Props) {
-  const { wins } = useTermDock();
+  const { wins, out, terms } = useTermDock();
+  if (!props.board) return null; // a window opens on its project's icon
   return wins.map((win) => {
-    if (win.startsWith(TERM_POPOUT)) return <TermPopout key={win} id={win.slice(TERM_POPOUT.length)} onLink={props.onLink} />;
+    if (win.startsWith(TERM_POPOUT)) return <TermPopout key={win} id={win.slice(TERM_POPOUT.length)} board={props.board} onLink={props.onLink} />;
     const project = win.slice(GROUP_POPOUT.length);
-    const name = props.board?.projects.find((p) => p.id === project)?.name ?? "Project";
+    const p = props.board?.projects.find((p) => p.id === project);
+    const name = p?.name ?? "Project";
+    const held = Object.keys(out).filter((id) => out[id].group === project).flatMap((id) => terms[id] ?? []);
     return (
       <HostWindow key={win} name={win} title={project === ALL_AGENTS ? "Agents" : `${name} · agents`}
-        width={900} height={560} onClose={() => closeWindow(win)}>
+        badge={projectBadge(p ?? firstProject(props.board, held))} width={900} height={560} onClose={() => closeWindow(win)}>
         <TermGroupPopout project={project} {...props} />
       </HostWindow>
     );

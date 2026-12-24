@@ -6807,6 +6807,7 @@ dependencies = [
  "resvg 0.51.0",
  "serde",
  "serde_json",
+ "swash",
  "taffy 0.17.0",
  "tempfile",
  "tokio",

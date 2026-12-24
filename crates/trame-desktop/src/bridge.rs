@@ -123,6 +123,7 @@ pub(crate) struct Props {
     pub width: Option<f32>,
     pub height: Option<f32>,
     pub icon: Option<crate::renderer::media::SvgIcon>,
+    pub badge: Option<crate::renderer::window_icon::Badge>,
     pub draw: Vec<crate::renderer::canvas::Shape>,
     pub on_click: bool,
     pub on_double_click: bool,
