@@ -59,38 +59,45 @@ export function Modal({ width = 560, full = false, label, onClose, onSubmit, chi
   );
 }
 
-export function Popover({ onClose, children, className, style, portal = false, point, alignRight }: {
+export function Popover({ onClose, children, className, style, portal = false, point, alignRight, aroundParent }: {
   onClose: () => void; children: ReactNode; className?: string; style?: CSSProperties;
   portal?: boolean; point?: { x: number; y: number }; alignRight?: boolean; // right edge on the anchor's
+  aroundParent?: boolean; // its parent holds only the trigger: opening upward, it leaves the trigger in view
 }) {
   const close = useDismiss(onClose);
   const anchor = useRef<HostRef>(null);
   const menu = useRef<HostRef>(null);
   const bounds = useRef<HostRef>(null);
-  const [position, setPosition] = useState<{ left: number; top: number }>();
+  const [position, setPosition] = useState<{ left: number; top: number }>(); // hidden until measured
+  const up = useRef<boolean>(undefined); // kept once chosen: a list filtered as you type stays on its side
+  // bumped once laid out: a second window's overlay measures empty on the first pass
+  const [laidOut, setLaidOut] = useState(0);
+  const relayout = () => setLaidOut((n) => n + 1);
   const x = portal ? point?.x : undefined;
   const y = portal ? point?.y : undefined;
   useLayoutEffect(() => {
     const viewport = bounds.current?.getBoundingClientRect();
     const panel = menu.current?.getBoundingClientRect();
     const target = anchor.current?.getBoundingClientRect();
-    if (!viewport || !panel) return;
+    if (!viewport?.width || !panel?.width) return;
     const left = x ?? (alignRight && target ? target.right - panel.width : target?.left) ?? 0;
     const below = y ?? target?.bottom ?? 0;
     const above = y ?? target?.top ?? 0;
-    const top = below + panel.height + 4 > viewport.height ? above - panel.height - 4 : below + 4;
-    setPosition({
+    up.current ??= below + panel.height + 4 > viewport.height;
+    const top = up.current ? above - panel.height - 4 : below + 4;
+    const next = {
       left: Math.max(4, Math.min(left, viewport.width - panel.width - 4)),
       top: Math.max(4, Math.min(top, viewport.height - panel.height - 4)),
-    });
-  }, [x, y]);
+    };
+    setPosition((previous) => previous?.left === next.left && previous.top === next.top ? previous : next);
+  }, [x, y, laidOut]);
   return (
     <>
-      {x === undefined && <div ref={anchor} className="h-0 w-full shrink-0" />}
+      {x === undefined && <div ref={anchor} onLayout={relayout} className={aroundParent ? "pointer-events-none absolute inset-0" : "h-0 w-full shrink-0"} />}
       {createPortal(
         <>
-          <div ref={bounds} className="absolute inset-0" onMouseDown={close} />
-          <div ref={menu} style={{ ...style, ...(position ?? { left: 0, top: 0, opacity: 0, pointerEvents: "none" as const }) }}
+          <div ref={bounds} className="absolute inset-0" onMouseDown={close} onLayout={relayout} />
+          <div ref={menu} onLayout={relayout} style={{ ...style, ...(position ?? { left: 0, top: 0, opacity: 0, pointerEvents: "none" as const }) }}
             className={`absolute flex max-h-[80%] min-w-[210px] max-w-[95%] flex-col border-chipline p-1.5 ${POPOVER_FRAME} ${className ?? ""}`}>
             {children}
           </div>
