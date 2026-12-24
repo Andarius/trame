@@ -6746,7 +6746,7 @@ dependencies = [
 
 [[package]]
 name = "trame-cli"
-version = "0.51.0"
+version = "0.52.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6842,7 +6842,7 @@ dependencies = [
 
 [[package]]
 name = "trame-local"
-version = "0.51.0"
+version = "0.52.0"
 dependencies = [
  "anyhow",
  "axum",
