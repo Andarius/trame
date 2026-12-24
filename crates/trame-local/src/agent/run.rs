@@ -2536,6 +2536,43 @@ mod tests {
     }
 
     #[test]
+    fn a_run_reports_its_models_while_the_runs_are_saved() {
+        let run = Run::new(
+            uuid::Uuid::new_v4().to_string(),
+            PathBuf::new(),
+            Provider::Codex,
+            None,
+            Launch::default(),
+            None,
+            vec![],
+        );
+        let (tx, _written) = std::sync::mpsc::channel();
+        *super::super::WRITER.lock().unwrap() = Some(tx);
+        super::super::runs()
+            .lock()
+            .unwrap()
+            .insert(run.id.clone(), run.clone());
+        let (done, reported) = std::sync::mpsc::channel();
+        let reporting = run.clone();
+        std::thread::spawn(move || {
+            let mut inner = reporting.inner.lock().unwrap();
+            let saving = std::thread::spawn(super::super::save);
+            // it now waits for this run
+            std::thread::sleep(Duration::from_millis(200));
+            reporting.emit(&mut inner, "run.info", json!({"models":[{"id":"m"}]}));
+            drop(inner);
+            saving.join().unwrap();
+            done.send(()).unwrap();
+        });
+        assert!(
+            reported.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "each waits for the other"
+        );
+        *super::super::WRITER.lock().unwrap() = None;
+        super::super::runs().lock().unwrap().remove(&run.id);
+    }
+
+    #[test]
     fn a_lease_is_taken_only_when_free_or_claimed_outright() {
         let run = Run::new(
             "test".into(),
