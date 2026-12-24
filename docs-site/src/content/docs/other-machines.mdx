@@ -55,6 +55,38 @@ Open it from the sidebar, under **ON** and the machine's name.
 - You see the last 100 items of a long conversation.
 - A mode that approves everything can only be chosen on the machine that runs the agent.
 
+### Send images
+
+In the message box, paste a screenshot or image files copied in the file manager, or pick files with the image button.
+They go with your next message, which needs no text. A run of this machine takes them the same way.
+
+<Flow
+	caption="The text and the images stay in the box until the agent has them, so a failed send loses nothing."
+	nodes={[
+		{ icon: 'image', label: 'In the box', sub: 'each can be removed' },
+		{ icon: 'laptop', label: 'This machine', sub: 'checks them when you send' },
+		{ icon: 'trame', label: 'Your hub', sub: 'only for another machine', href: '../hub-api/#images' },
+		{ icon: 'server', label: 'The other machine', sub: 'checks them again' },
+		{ icon: ['claude', 'codex', 'antigravity', 'vibe', 'pi'], label: 'The agent', sub: 'gets them with the text' },
+	]}
+/>
+
+| Limit | Value |
+|---|---|
+| Formats | PNG, JPEG, WebP and GIF |
+| Images in a message | 6 |
+| Size of an image | 3.5 MB, and 2560 px on its longer side; larger images are shrunk to 2560 px, and a shrunk GIF keeps its first frame only |
+
+- **Esc** stops a message whose images are still uploading, or whose agent is still starting. It stays in the box.
+- **If you leave the conversation,** what you wrote is still there when you come back, as long as Trame stays open. A
+  message whose images were still uploading goes out only if you are back before they are done.
+- **The conversation shows** how many images a message had, not the images.
+- **Text wins:** when the clipboard holds text and an image, such as a copied spreadsheet cell, the text is pasted.
+- **An agent that can't read images** refuses the message, when it tells Trame so: Antigravity and Vibe for themselves,
+  Codex and Pi for the model in use. Claude Code doesn't tell, so it is always given the images.
+- **After a restart** of Antigravity, its earlier messages no longer show how many images they had, and those with images
+  only are missing: it doesn't repeat images.
+
 ## Start an agent
 
 In **New terminal**, pick the machine under **On**, then one of its folders.
@@ -162,6 +194,19 @@ hub/deploy-node.sh <ssh-host> --allow-control --root '~/Projects'
 | `agents run in the sandbox there, which can't go on with a conversation` | the machine sandboxes the agents others start | turn **Sandbox the agents they start** off there |
 | `the work that machine doesn't have yet is … MB, over the 50 MB a move carries` | too many commits are only here | push the branch here and fetch it there |
 | `that machine's Trame doesn't know this request: update it` | its Trame is older | update it |
+| `6 images at most in one message: … left out.` | the message was full | send the others in the next message |
+| `… is not a PNG, JPEG, WebP or GIF image.` | the file holds something else, whatever its name says | convert it to PNG |
+| `Nothing was pasted: no copied file is an image.` | the copied files are of other formats | convert them to PNG |
+| `… can't be read: the file looks damaged.` | the image doesn't open | save or export it again |
+| `… is too large: it could not be shrunk under 3.5 MB.` | it stays too large at 1600 pixels | crop it |
+| `Not sent: …` | an image didn't reach the run, for the reason given | send again: the text and the images are still in the box |
+| `an image of this message is no longer held: send it again` | the message reached the run more than 10 minutes after its images | send again |
+| `this agent does not take images` | the agent, or the model it uses, says that it reads text only | remove the images, or pick another agent |
+| `the hub is too old to carry this: update it` | the hub is older than v0.50.0 | update the hub |
+| `Not sent: the conversation was closed before the message went out.` | you left it while the images were uploading or the agent was starting | send again: the message is still in the box |
+| `Not sent: this window no longer drives this run.` | another window took over before the message went out | choose **Take over**, then send again |
+| `Not sent: the agent is no longer ready for a message.` | it was given something else first | send again when its turn ends |
+| `Not sent: the agent stopped before it was ready.` | the message was for a stopped run, which didn't start again | read the error above the conversation, then send again |
 
 ## Limitations
 
