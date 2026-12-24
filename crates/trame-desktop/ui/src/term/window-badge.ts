@@ -6,13 +6,14 @@ import { clientColor } from "../components/client-color.ts";
 import { shellProject } from "./project-for.ts";
 import type { TermInfo } from "./term-api.ts";
 
-// what a window's taskbar icon shows on its corner: an image, else the name's first letter on the colour
-export type WindowBadge = { id: string; name: string; image: string | null; color: string | null };
+// what a window's taskbar icon shows: an image, else the name's first letter on the colour; as a narrower card for a
+// `single` terminal
+export type WindowBadge = { id: string; name: string; image: string | null; color: string | null; single: boolean };
 
-export function projectBadge(project: Project | null | undefined): WindowBadge | undefined {
+export function projectBadge(project: Project | null | undefined, single = false): WindowBadge | undefined {
   if (!project) return undefined;
   const { id, name, icon, color } = project;
-  return { id, name, image: icon?.startsWith("data:image/") ? icon : null, color: clientColor(name, color) };
+  return { id, name, image: icon?.startsWith("data:image/") ? icon : null, color: clientColor(name, color), single };
 }
 
 // the first project of these shells, by name as the agents list sorts them
