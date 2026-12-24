@@ -717,6 +717,16 @@ export function joinPane(terms: string[], target: string, at: string) {
   return true;
 }
 
+// a shell dropped on a window's tab row: it leaves its pane for a tab of its own, before `before` (null: last)
+export function ownTab(term: string, before: string | null, win?: string) {
+  adopt([term]);
+  const own = tab(group([term]), term, win);
+  const tabs = [...(unplace(term).tabs ?? state.tabs)];
+  const at = tabs.findIndex((t) => t.id === before);
+  tabs.splice(at < 0 ? tabs.length : at, 0, own);
+  set({ tabs, ...withActive(win, own.id), open: !win || state.open });
+}
+
 export const setTermDrag = (drag: TermDrag | null) => set({ drag });
 
 export function focusPane(tabId: string, pane: string) {
