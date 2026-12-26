@@ -80,6 +80,7 @@ export default defineConfig({
 						{ label: 'Agents on other machines', slug: 'other-machines' },
 						{ label: 'Plugins', slug: 'plugins' },
 						{ label: 'Bot webhooks', slug: 'bot-webhooks' },
+						{ label: 'Bot sandbox', slug: 'bot-sandbox' },
 						{ label: 'Configuration & secrets', slug: 'configuration' },
 					],
 				},
