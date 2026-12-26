@@ -8,6 +8,7 @@ import { PromptDraft } from "./prompt-draft.ts";
 const PNG = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x10\0\0\0\x10";
 const file = (name, head = PNG) => new File([Uint8Array.from(head, (c) => c.charCodeAt(0))], name, { type: "image/png" });
 const run = (change) => ({ status: "ready", writer: true, connected: true, epoch: "1", canResume: true, ...change });
+const small = (name) => ({ name, width: 16, height: 16, thumb: "data:image/png;base64,eA==" });
 const LEFT = "Not sent: the conversation was closed before the message went out.";
 const TAKEN = "Not sent: this window no longer drives this run.";
 
@@ -42,7 +43,7 @@ function setup(now = run()) {
 
 test("Enter before a paste is read sends the message after it, if nothing else changed", async () => {
   for (const [name, meanwhile, sent, notice] of [
-    ["an image", ({ paste }) => paste.done([file("a.png")]), { text: "look", images: ["id"] }, null],
+    ["an image", ({ paste }) => paste.done([file("a.png")]), { text: "look", images: ["id"], pictures: [small("a.png")] }, null],
     ["text after all", ({ draft, paste }) => (draft.setText("look: cells"), paste.done([])), { text: "look: cells" }, null],
     ["typed on", ({ draft, paste }) => (draft.setText("look at"), paste.done([file("a.png")])), null, null],
     ["typed on, and text after all", ({ draft, paste }) => (draft.setText("look at"), draft.setText("look at cells"), paste.done([])), null, null],
@@ -141,5 +142,19 @@ test("Esc stops the uploads and keeps the message, until it is out", async () =>
   t.uploads.slice(2).forEach((u, i) => u.done(`id${i}`));
   await settled();
   assert.equal(t.draft.stop(), false);
-  assert.deepEqual(t.sent, [{ text: "look", images: ["id0", "id1"] }]);
+  assert.deepEqual(t.sent, [{ text: "look", images: ["id0", "id1"], pictures: [small("a.png"), small("b.png")] }]);
+});
+
+test("an image removed takes its name out of the text, unless the message is on its way", async () => {
+  const t = setup();
+  await t.draft.add([file("a.png"), file("b.png"), file("c.png")]);
+  const [, b, c] = t.draft.state.images;
+  t.draft.setText("[image 2] like [image 3]");
+  t.draft.remove(b.key);
+  const left = { text: "like [image 2]", images: ["a.png", "c.png"], notice: null };
+  assert.deepEqual(t.state(), { ...left, sending: false });
+  t.draft.remove(b.key);
+  void t.draft.submit(t.view);
+  t.draft.remove(c.key);
+  assert.deepEqual(t.state(), { ...left, sending: "soon" });
 });

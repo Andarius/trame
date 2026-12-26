@@ -32,6 +32,7 @@ import {
 } from "./agent-history";
 import { isProvider, PROVIDER_LABEL } from "./agent-run-state";
 import { imageCount } from "./prompt-images";
+import { SentImages } from "./PromptImages";
 
 const FOLLOW_MS = 2500;
 // 2ch of the 12px mono column
@@ -306,12 +307,14 @@ export const TurnView = memo(function TurnView({ turn, results, working, provide
             <span className="font-medium text-copper">{prompt.from ? `↘ ${prompt.from}` : "You"}</span>
             {prompt.ts && <span>{hhmm(prompt.ts)}</span>}
             <span className="flex-1" />
-            <CopyButton id={`agent-copy-prompt-${turn.key}`} text={prompt.text} />
+            {prompt.text && <CopyButton id={`agent-copy-prompt-${turn.key}`} text={prompt.text} />}
           </div>
           {(prompt.text || !prompt.images) && (
             <span className="whitespace-pre-wrap text-[13px] text-ink">{prompt.text + (prompt.truncated ? " …" : "")}</span>
           )}
-          {!!prompt.images && <ImageCount n={prompt.images} />}
+          {prompt.pictures?.length
+            ? <SentImages pictures={prompt.pictures} ruled={!!prompt.text} />
+            : !!prompt.images && <ImageCount n={prompt.images} />}
         </div>
       )}
       {quiet && work.length > 0 && <Body items={work} results={results} />}

@@ -60,6 +60,18 @@ Open it from the sidebar, under **ON** and the machine's name.
 In the message box, paste a screenshot or image files copied in the file manager, or pick files with the image button.
 They go with your next message, which needs no text. A run of this machine takes them the same way.
 
+Each image gets a row above the text, with its number, a small picture, its name and its size in pixels as it will be
+sent.
+
+| To | Do |
+|---|---|
+| Name an image in your text | Click its number: **#2** writes `[image 2]` at the cursor |
+| See it large | Click its picture or the button beside its name, or press **Enter** on its row; **←** and **→** show the others |
+| Remove it | Click **×**, or press **Delete** on its row or in the large view |
+
+**Tab** goes from the text to the buttons, then to the rows. When you remove image 2, `[image 2]` leaves the text and
+`[image 3]` becomes `[image 2]`, so a name always points at the image you meant.
+
 <Flow
 	caption="The text and the images stay in the box until the agent has them, so a failed send loses nothing."
 	nodes={[
@@ -80,7 +92,8 @@ They go with your next message, which needs no text. A run of this machine takes
 - **Esc** stops a message whose images are still uploading, or whose agent is still starting. It stays in the box.
 - **If you leave the conversation,** what you wrote is still there when you come back, as long as Trame stays open. A
   message whose images were still uploading goes out only if you are back before they are done.
-- **The conversation shows** how many images a message had, not the images.
+- **The conversation shows** a small picture of each image sent, with its number, name and size. Once Trame is closed on
+  the machine that runs the agent, it shows only how many there were.
 - **Text wins:** when the clipboard holds text and an image, such as a copied spreadsheet cell, the text is pasted.
 - **An agent that can't read images** refuses the message, when it tells Trame so: Antigravity and Vibe for themselves,
   Codex and Pi for the model in use. Claude Code doesn't tell, so it is always given the images.

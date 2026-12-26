@@ -8,6 +8,8 @@ import { Markdown } from "../md/md";
 import { Popover } from "../plugins/web-api-overlays";
 import { pressed } from "../app/keymap";
 import type { HostRef } from "../reconciler";
+import type { EditorSelection } from "../reconciler/jsx-runtime";
+import { useScale } from "../settings/preferences";
 import { AgentIcon, SECTION_LABEL } from "../term/controls";
 import { finalReply, type Keyed, type Tool, toolArg, toolDiffs, toTurns } from "./agent-history";
 import {
@@ -39,8 +41,8 @@ import { AccountDot, AccountTag } from "./claude-accounts";
 import { isAway } from "./move";
 import { MoveBanner, MoveDialog } from "./MoveRun";
 import { type PromptDraft, refusal, type RunNow } from "./prompt-draft";
-import { AddImages, ImageTiles } from "./PromptImages";
-import { useDraft, useLasting, useNotice, usePromptDraft } from "./use-prompt-draft";
+import { AddImages, ImageRows, ImageViewer } from "./PromptImages";
+import { useDraft, useImageNames, useLasting, useNotice, usePromptDraft } from "./use-prompt-draft";
 
 const STATUS: Record<RunStatus, { label: string; tone: string }> = {
   starting: { label: "starting", tone: "text-ink-faint" },
@@ -379,7 +381,16 @@ const Composer = memo(function Composer(
   const { text, images, reading, sending } = useDraft(draft);
   const slowRead = useLasting(reading > 0);
   const [focused, setFocused] = useState(false);
+  const [width, setWidth] = useState(0);
+  const scale = useScale();
+  const [viewed, setViewed] = useState<number | null>(null);
+  const viewedAt = images.findIndex((image) => image.key === viewed);
+  const viewing = viewedAt >= 0;
   const box = useRef<HostRef>(null);
+  const names = useImageNames(draft, box);
+  useEffect(() => {
+    if (viewing) return () => box.current?.focus();
+  }, [viewing]);
   const noImages = !!sending || (stopped && !canResume);
   const addImages = (files: File[] | Promise<File[]>) =>
     void (noImages ? Promise.resolve(files).catch(() => {}) : draft.add(files));
@@ -393,8 +404,8 @@ const Composer = memo(function Composer(
   const commandDraft = ready && text.startsWith("/") && !/\s/.test(text);
   const matches = commandDraft ? commands?.filter(({ name }) => name.startsWith(text.slice(1))) : undefined;
   useEffect(() => {
-    if (ready && active && !asking) box.current?.focus();
-  }, [ready, active, asking]);
+    if (ready && active && !asking && !viewing) box.current?.focus();
+  }, [ready, active, asking, viewing]);
   const empty = !text.trim() && !images.length && !reading;
   const rows = Math.min(8, Math.max(1, text.split("\n").length));
   if (watching || asking) {
@@ -430,14 +441,15 @@ const Composer = memo(function Composer(
           ))}
         </div>
       )}
-      <div className={`flex flex-col gap-1 rounded-xl border bg-panel py-1.5 pl-3 pr-1.5 font-mono text-[12px] ${focused ? "border-copper/60" : "border-chipline"}`}>
-        <ImageTiles images={images} reading={slowRead} sending={sending} onRemove={(key) => draft.remove(key)} />
-        <div className="flex flex-row items-center gap-0.5">
+      {/* the images are drawn above the text but follow it, as Shift+Tab in the text steps through the modes */}
+      <div onLayout={(rect) => setWidth(rect.width / scale)}
+        className={`flex flex-col-reverse rounded-xl border bg-panel font-mono text-[12px] ${focused ? "border-copper/60" : "border-chipline"}`}>
+        <div className="flex flex-row items-center gap-0.5 py-1.5 pl-3 pr-1.5">
           <textarea
             ref={box}
             id="agent-composer"
             className={`min-w-0 flex-1 resize-none bg-transparent py-1 outline-none placeholder:text-ink-faint ${sending ? "text-ink-muted" : "text-ink"}`}
-            style={{ height: rows * LINE + PAD }}
+            style={{ height: (rows * LINE + PAD) * scale }}
             placeholder={stopped
               ? canResume ? `Stopped · write to resume ${who}` : `${who} has stopped`
               : pending
@@ -453,6 +465,7 @@ const Composer = memo(function Composer(
             // locked, not disabled, while it sends: a disabled box can't keep the focus
             onChange={(e) => draft.setText(e.target.value)}
             onPaste={(e) => addImages(e.files)}
+            onSelect={(e) => names.select(e as unknown as EditorSelection)}
             onKeyDown={(e) => {
               const composing = (e as unknown as { isComposing?: boolean }).isComposing;
               if (e.key === "Enter" && !e.shiftKey && !composing) {
@@ -501,7 +514,27 @@ const Composer = memo(function Composer(
               </button>
             )}
         </div>
+        <ImageRows images={images} reading={slowRead} sending={sending} width={width}
+          onName={names.insert}
+          onView={setViewed}
+          onRemove={(key, next) => {
+            names.remove(key);
+            (next ?? box.current)?.focus();
+          }}
+        />
       </div>
+      {viewing && (
+        <ImageViewer
+          images={images}
+          at={viewedAt}
+          onView={setViewed}
+          onRemove={sending ? undefined : () => {
+            setViewed((images[viewedAt + 1] ?? images[viewedAt - 1])?.key ?? null);
+            names.remove(images[viewedAt].key);
+          }}
+          onClose={() => setViewed(null)}
+        />
+      )}
       <div className="flex flex-row items-center gap-0.5 pl-1 pt-1">{bar}</div>
     </div>
   );

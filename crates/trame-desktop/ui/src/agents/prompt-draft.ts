@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 // The message being written to a run, until the run takes it. It outlives the views that show it.
+import type { Picture } from "../api";
 import type { Reply, RunStatus } from "./agent-run-state";
-import { type PromptImage, type Resize, takeImages } from "./prompt-images.ts";
+import { dropName, picturesOf, type PromptImage, type Resize, takeImages } from "./prompt-images.ts";
 
 export type HeldImage = PromptImage & { key: number };
 export type Draft = {
@@ -19,7 +20,7 @@ export type Draft = {
 export type RunNow = { status?: RunStatus; writer: boolean; connected: boolean; epoch: string | null; canResume: boolean };
 export type DraftView = {
   run: RunNow;
-  send: (message: { text: string; images?: string[] }) => Promise<Reply>;
+  send: (message: { text: string; images?: string[]; pictures?: Picture[] }) => Promise<Reply>;
   restart: () => Promise<void>;
 };
 export type DraftHost = {
@@ -97,7 +98,7 @@ export class PromptDraft {
       // the text of a paste made before Enter is no change made after it
       if (!got.length && this.askedAt !== undefined && this.changes > this.askedAt) this.askedAt++;
       refused = await takeImages(got, this.seats, this.host.resize, (image) =>
-        this.set({ images: [...this.state.images, { ...image, key: this.nextKey++ }] }));
+        this.set({ images: [...this.state.images, { ...image, key: this.nextKey++ }] }), !Array.isArray(files));
     } catch (e) {
       refused = messageOf(e);
     }
@@ -116,11 +117,14 @@ export class PromptDraft {
     else void this.submit(view);
   }
 
+  /** Takes an image out, and its name out of the text. */
   remove(key: number) {
-    if (this.state.sending) return;
+    const { text, images, sending } = this.state;
+    const at = images.findIndex((image) => image.key === key);
+    if (sending || at < 0) return;
     this.changes++;
     this.seats.taken--;
-    this.set({ images: this.state.images.filter((image) => image.key !== key), notice: null });
+    this.set({ text: dropName(text, at + 1), images: images.filter((_, i) => i !== at), notice: null });
   }
 
   /** Sends the message through `view`, once everything in it is read and its run is there to take it. */
@@ -217,8 +221,8 @@ export class PromptDraft {
     if (reason) return this.keep(reason);
     this.going = this.uploaded = undefined;
     this.set({ sending: "out" });
-    const { text } = this.state;
-    const reply = await view.send(ids.length ? { text, images: ids } : { text });
+    const { text, images } = this.state;
+    const reply = await view.send(ids.length ? { text, images: ids, pictures: picturesOf(images) } : { text });
     if (reply.accepted) this.clear();
     else this.keep(reply.reason ?? "refused");
   }
