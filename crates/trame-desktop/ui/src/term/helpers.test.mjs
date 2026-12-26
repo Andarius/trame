@@ -102,8 +102,8 @@ test("a window's icon shows the first project of its shells, by name", () => {
   const logo = "data:image/png;base64,AA";
   const board = { projects: [project("p1", "Shop", logo), project("p2", "atlas", "🗺️")], sessions: [{ id: "c1", client_id: "p2" }], pages: [] };
   for (const [shells, want] of [
-    [[{ project: "p1" }, { card: "c1", project: "p1" }], { id: "p2", name: "atlas", image: null, color: "#7a9ee7" }],
-    [[{ cwd: "/tmp" }, { project: "p1" }], { id: "p1", name: "Shop", image: logo, color: "#7a9ee7" }],
+    [[{ project: "p1" }, { card: "c1", project: "p1" }], { id: "p2", name: "atlas", image: null, color: "#7a9ee7", single: false }],
+    [[{ cwd: "/tmp" }, { project: "p1" }], { id: "p1", name: "Shop", image: logo, color: "#7a9ee7", single: false }],
     [[{ cwd: "/tmp" }], undefined],
     [[], undefined],
   ]) assert.deepEqual(projectBadge(firstProject(board, shells)), want);
