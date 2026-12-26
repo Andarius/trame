@@ -539,7 +539,7 @@
 
   let nextId = 0;
   const pending = new Map();
-  const send = command => __trameIo(JSON.stringify(command));
+  const send = (command, body) => __trameIo(JSON.stringify(command), body);
   function resourceURL(input, protocols) {
     const url = new URL(input, globalThis.__trameBaseURL || undefined);
     if (!protocols.includes(url.protocol) || url.username || url.password) throw new TypeError("Invalid resource URL");
@@ -589,7 +589,7 @@
       }
       algorithms?.add(abort);
       try {
-        send({ op: "fetch", id, url: url.href, method, headers: [...headers], body: body === null ? undefined : [...body] });
+        send({ op: "fetch", id, url: url.href, method, headers: [...headers] }, body ?? undefined);
       } catch (error) {
         cleanup();
         reject(new TypeError(error.message));

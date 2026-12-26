@@ -3,9 +3,10 @@
 # Stands in for `claude -p --input-format stream-json ...` in the agent supervisor tests.
 # Prompts pick a behaviour: "write", "ask" and "plan" block on a decision, "cancelme" asks then
 # withdraws, "garbage" prints a malformed line, "hang" waits for an interrupt, "crash" exits with
-# an error; anything else is echoed.
+# an error; anything else is echoed, with the count and types of its images.
 # USAGE
 # FAKE_LOG=argv.log fake-claude.py <claude args>
+import base64
 import json
 import os
 import sys
@@ -53,6 +54,14 @@ def reply(text):
     out({"type": "result", "subtype": "success", "is_error": False, "session_id": session, "total_cost_usd": 0.001})
 
 
+def noted(images):
+    """The images as an echo ends with them: `[2 images: image/png, image/gif]`, or nothing."""
+    for _, data in images:
+        base64.b64decode(data, validate=True)
+    kinds = ", ".join(kind for kind, _ in images)
+    return f" [{len(images)} image{'s' if len(images) > 1 else ''}: {kinds}]" if images else ""
+
+
 def answered(tool, response):
     if response.get("behavior") != "allow":
         return reply(f"{tool} deny: {response.get('message', '')}")
@@ -90,7 +99,9 @@ for line in sys.stdin:
         tool = pending.pop(response["request_id"], "?")
         answered(tool, response.get("response", {}))
         continue
-    text = msg["message"]["content"][0]["text"]
+    content = msg["message"]["content"]
+    text = "".join(part["text"] for part in content if part["type"] == "text")
+    images = [(p["source"]["media_type"], p["source"]["data"]) for p in content if p["type"] == "image"]
     out({"type": "system", "subtype": "init", "session_id": session, "model": "fake-model", "permissionMode": mode})
     if text in ASKS:
         tool, tool_input = ASKS[text]
@@ -110,4 +121,4 @@ for line in sys.stdin:
     else:
         if text == "garbage":
             sys.stdout.write("this is not json\n")
-        reply("echo: " + text)
+        reply("echo: " + text + noted(images))

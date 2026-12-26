@@ -78,6 +78,8 @@ pub(crate) fn thread(
     let mut params = json!({"cwd":cwd,"approvalPolicy":"on-request","sandbox":"workspace-write"});
     if let Some(id) = resume {
         params["threadId"] = id.into();
+        // the past turns go unread, and with their images the answer can pass MAX_LINE
+        params["excludeTurns"] = true.into();
         ("thread/resume", params)
     } else {
         if let Some(text) = instructions.filter(|s| !s.trim().is_empty()) {
@@ -87,8 +89,18 @@ pub(crate) fn thread(
     }
 }
 
-pub(crate) fn user_input(text: &str) -> Value {
-    json!([{"type":"text","text":text,"text_elements":[]}])
+/// A `turn/start` with `input`, the images it carries, then its text, when there is some.
+pub(crate) fn turn(id: u64, params: &Value, text: &str, mut input: Vec<Value>) -> Value {
+    if !text.is_empty() {
+        input.push(json!({"type":"text","text":text,"text_elements":[]}));
+    }
+    let mut line = request(id, "turn/start", params);
+    line["params"]["input"] = input.into();
+    line
+}
+
+pub(crate) fn image(kind: &str, data: &str) -> Value {
+    json!({"type":"image","url":format!("data:{kind};base64,{data}")})
 }
 
 /// A file change as the patch text `apply_patch` items carry, so it renders as a diff.
@@ -213,6 +225,7 @@ mod tests {
         assert_eq!(params["developerInstructions"], "Focus on invariants.");
         let (method, params) = thread("/repo", Some("th-1"), Some("Focus on invariants."));
         assert_eq!(method, "thread/resume");
+        assert_eq!(params["excludeTurns"], true);
         assert!(params.get("developerInstructions").is_none());
     }
 

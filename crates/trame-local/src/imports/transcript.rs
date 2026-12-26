@@ -167,18 +167,34 @@ fn message_text(message: &Value) -> String {
     }
 }
 
+/// What a Codex user message says, and its images: a file's comes between an `<image …>` and an `</image>` text.
+pub(crate) fn codex_said(content: &Value) -> (String, usize) {
+    let parts = content.as_array().map_or(&[][..], Vec::as_slice);
+    let is = |i: usize, kind: &str| parts.get(i).is_some_and(|p| p["type"] == kind);
+    let text = |i: usize| {
+        parts.get(i)?["text"]
+            .as_str()
+            .filter(|_| is(i, "input_text"))
+    };
+    let wrapped = |i: usize| {
+        text(i).is_some_and(|t| t.starts_with("<image") && t.ends_with('>'))
+            && is(i + 1, "input_image")
+            && text(i + 2) == Some("</image>")
+    };
+    let said: Vec<&str> = (0..parts.len())
+        .filter(|&i| !(wrapped(i) || i > 1 && wrapped(i - 2)))
+        .filter_map(text)
+        .collect();
+    let images = (0..parts.len()).filter(|&i| is(i, "input_image")).count();
+    (said.join("\n"), images)
+}
+
 pub(crate) fn codex_user(event: &Value) -> Option<String> {
     let p = &event["payload"];
     let text = if event["type"] == "event_msg" && p["type"] == "user_message" {
         p["message"].as_str()?.to_owned()
     } else if event["type"] == "response_item" && p["type"] == "message" && p["role"] == "user" {
-        p["content"]
-            .as_array()?
-            .iter()
-            .filter(|c| c["type"] == "input_text")
-            .filter_map(|c| c["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
+        codex_said(&p["content"]).0
     } else {
         return None;
     };
@@ -309,7 +325,7 @@ fn steps(event: &Value, source: Source) -> Vec<Value> {
             return Vec::new();
         }
         return match (p["type"].as_str(), p["role"].as_str()) {
-            (Some("message"), Some("user")) => texts(&p["content"], "input_text")
+            (Some("message"), Some("user")) => said(&codex_said(&p["content"]).0)
                 .filter(|t| !t.starts_with('#'))
                 .map(|t| vec![json!({"role":"user","text":t})])
                 .unwrap_or_default(),

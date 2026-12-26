@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::claude::Launch;
+use super::{claude::Launch, images};
 
 // `pi --mode rpc`: one JSON command per line on stdin, responses and events on stdout.
 
@@ -34,8 +34,12 @@ pub(crate) fn command(kind: &str) -> Value {
     json!({"id":kind,"type":kind})
 }
 
-pub(crate) fn prompt(text: &str) -> Value {
-    json!({"id":"prompt","type":"prompt","message":text})
+pub(crate) fn prompt(text: &str, images: Vec<Value>) -> Value {
+    let mut line = json!({"id":"prompt","type":"prompt","message":text});
+    if !images.is_empty() {
+        line["images"] = images.into();
+    }
+    line
 }
 
 /// `set_model` for a `provider/id` choice.
@@ -77,7 +81,7 @@ pub(crate) fn models(data: &Value) -> Vec<Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|m| Some(json!({"value":model(m)?,"label":m["name"],"description":m["provider"],"efforts":efforts(m)})))
+        .filter_map(|m| Some(json!({"value":model(m)?,"label":m["name"],"description":m["provider"],"efforts":efforts(m),"images":images::taken(&m["input"])})))
         .collect()
 }
 

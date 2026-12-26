@@ -1,3 +1,4 @@
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -17,8 +18,8 @@ pub use acp::{ACP_PRESETS, Preset};
 
 use super::claude::{self, Frame, Launch};
 use super::codex::{self, Msg};
-use super::pi;
 use super::sandbox::{self, Sandbox};
+use super::{images, pi};
 use crate::imports::history::claude_items;
 
 /// Events kept for a reconnecting client; an older cursor gets a snapshot instead.
@@ -26,8 +27,8 @@ const RING: usize = 512;
 const BROADCAST_CAPACITY: usize = 1024;
 /// Completed items kept in the snapshot; older ones stay in the provider's transcript.
 const ITEMS: usize = 2000;
-/// A longer stdout line is dropped and reported, not buffered.
-const MAX_LINE: usize = 16 << 20;
+/// A longer stdout line is dropped and reported, not buffered; an agent may echo a prompt with all its images.
+const MAX_LINE: usize = 32 << 20;
 const STDERR_LINES: usize = 40;
 const SEEN_COMMANDS: usize = 256;
 const STDIN_QUEUE: usize = 64;
@@ -221,7 +222,8 @@ struct Inner {
     /// the other machine that attachment is on, if any
     writer_on: Option<String>,
     next_lease: u64,
-    stdin: Option<mpsc::Sender<String>>,
+    /// lines for the child, made text only in `write_stdin`: a prompt's images are too long for that under the lock
+    stdin: Option<mpsc::Sender<Value>>,
     child_pid: Option<i32>,
     requests: u64,
     stopping: bool,
@@ -246,6 +248,8 @@ struct Inner {
     handoff: Option<String>,
     /// Told to the agent with its next prompt, once; the transcript shows the prompt alone.
     note: Option<String>,
+    /// Images uploaded for a prompt to come, kept through a restart.
+    images: images::Held,
     /// when a run nobody started by hand last got work: its bot may stop it to make room
     spare_since: Option<Instant>,
     /// a person wrote to it or restarted it, so it is theirs to stop
@@ -448,6 +452,13 @@ impl State {
             "move": self.moving.as_ref().map(Move::to_json),
         })
     }
+
+    /// Whether the agent lists the model it runs on as one that takes no images: it would leave them out unsaid.
+    fn reads_text_only(&self) -> bool {
+        let runs_on = |m: &&Value| m["value"].as_str() == self.model.as_deref();
+        let listed = self.models.iter().find(runs_on);
+        listed.is_some_and(|m| m["images"] == false)
+    }
 }
 
 /// What a client gets on attach: either the missed events or a snapshot, then live updates.
@@ -557,6 +568,7 @@ impl Run {
                 started_from: None,
                 handoff: None,
                 note: None,
+                images: images::Held::default(),
                 spare_since: None,
                 attended: false,
                 rpc: HashMap::new(),
@@ -722,11 +734,47 @@ impl Run {
     pub fn say(&self, from: &str, text: &str) {
         let mut inner = self.inner.lock().unwrap();
         inner.attend();
-        if !text.trim().is_empty() && self.send_prompt(&mut inner, text, None).is_err() {
+        if !text.trim().is_empty()
+            && self
+                .send_prompt(&mut inner, text, (&[], Value::Null), None)
+                .is_err()
+        {
             // the agent gets it as typed, not as a message from someone
             inner.inbox.push_back((None, text.to_owned()));
             self.emit(&mut inner, "inbox.queued", json!({"from":from,"text":text}));
         }
+    }
+
+    /// Keeps an image for the prompt that names the id it gets here.
+    pub(crate) fn hold_image(self: &Arc<Self>, kind: &str, bytes: &[u8]) -> String {
+        let data = STANDARD.encode(bytes);
+        let block = match self.provider {
+            Provider::Claude => claude::image(kind, &data),
+            Provider::Codex => codex::image(kind, &data),
+            // pi's are shaped as ACP's
+            Provider::Acp(_) | Provider::Pi => acp::image(kind, &data),
+        };
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        self.inner.lock().unwrap().images.hold(id.clone(), block);
+        // one nobody sends must not stay in memory until the next
+        let run = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(images::KEEP).await;
+            if let Some(run) = run.upgrade() {
+                run.inner.lock().unwrap().images.expire();
+            }
+        });
+        id
+    }
+
+    /// Lets go of an image whose sender gave up on it.
+    pub(crate) fn drop_image(&self, id: &str) {
+        self.inner.lock().unwrap().images.forget(id);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held_images(&self) -> usize {
+        self.inner.lock().unwrap().images.len()
     }
 
     pub fn started_from(&self) -> Option<String> {
@@ -883,22 +931,21 @@ impl Run {
         let init = match self.provider {
             Provider::Claude => {
                 let init = self.next_request();
-                let _ = stdin_tx.try_send(claude::initialize(&init).to_string());
+                let _ = stdin_tx.try_send(claude::initialize(&init));
                 init
             }
             Provider::Codex => {
                 let id = self.rpc(Rpc::Initialize);
-                let _ = stdin_tx
-                    .try_send(codex::request(id, "initialize", &codex::initialize()).to_string());
+                let _ = stdin_tx.try_send(codex::request(id, "initialize", &codex::initialize()));
                 String::new()
             }
             Provider::Acp(_) => {
                 let id = self.rpc(Rpc::Initialize);
-                let _ = stdin_tx.try_send(acp::initialize(id).to_string());
+                let _ = stdin_tx.try_send(acp::initialize(id));
                 String::new()
             }
             Provider::Pi => {
-                let _ = stdin_tx.try_send(pi::command("get_state").to_string());
+                let _ = stdin_tx.try_send(pi::command("get_state"));
                 String::new()
             }
         };
@@ -957,7 +1004,7 @@ impl Run {
 
     fn send(&self, line: &Value) -> bool {
         let stdin = self.inner.lock().unwrap().stdin.clone();
-        stdin.is_some_and(|s| s.try_send(line.to_string()).is_ok())
+        stdin.is_some_and(|s| s.try_send(line.clone()).is_ok())
     }
 
     /// Apply an event to the state and hand it to every client, in one step under the lock.
@@ -995,14 +1042,30 @@ impl Run {
         let _ = self.tx.send(event);
     }
 
-    /// Start a turn with `text`; `from` names who sent it when it came through the inbox.
-    fn send_prompt(&self, inner: &mut Inner, text: &str, from: Option<&str>) -> Reply {
+    /// Start a turn with `text` and the held `images`, shown as `pictures`; `from` names who sent it when it came through the inbox.
+    fn send_prompt(
+        &self,
+        inner: &mut Inner,
+        text: &str,
+        (images, pictures): (&[&str], Value),
+        from: Option<&str>,
+    ) -> Reply {
         inner.state.moving_away()?;
         if inner.state.status != "ready" || !inner.pending.is_empty() || inner.stopping {
             return Err("busy");
         }
         let stdin = inner.stdin.as_ref().ok_or("not running")?;
         let permit = stdin.try_reserve().map_err(|_| "input queue full")?;
+        let takes = match self.provider {
+            Provider::Acp(_) => inner.acp.images,
+            _ => !inner.state.reads_text_only(),
+        };
+        if !images.is_empty() && !takes {
+            return Err("this agent does not take images");
+        }
+        // the last thing that can refuse it: a refused prompt keeps its images
+        let images = inner.images.take(images)?;
+        let count = images.len();
         // the agent sees who wrote: a hook, another run, a relayed agent
         let said = match from {
             Some(from) => format!("Message from {from}:\n\n{text}"),
@@ -1013,7 +1076,7 @@ impl Run {
             None => said,
         };
         let line = match self.provider {
-            Provider::Claude => claude::user_message(&said),
+            Provider::Claude => claude::user_message(&said, images),
             Provider::Acp(_) => {
                 inner.rpc_next += 1;
                 inner.rpc.insert(inner.rpc_next, Rpc::Turn);
@@ -1023,27 +1086,21 @@ impl Run {
                     }
                     None => said,
                 };
-                acp::request(
-                    inner.rpc_next,
-                    "session/prompt",
-                    json!({"sessionId":inner.state.session,"prompt":[{"type":"text","text":prompt_text}]}),
-                )
+                acp::prompt(inner.rpc_next, &inner.state.session, &prompt_text, images)
             }
             Provider::Codex => {
                 inner.rpc_next += 1;
                 let id = inner.rpc_next;
                 inner.rpc.insert(id, Rpc::Turn);
-                let params = json!({
-                    "threadId":inner.state.session,"input":codex::user_input(&said),"model":inner.state.model,"effort":inner.state.effort,
-                });
-                codex::request(id, "turn/start", &params)
+                let params = json!({"threadId":inner.state.session,"model":inner.state.model,"effort":inner.state.effort});
+                codex::turn(id, &params, &said, images)
             }
             Provider::Pi => {
                 inner.turn_error = false;
-                pi::prompt(&said)
+                pi::prompt(&said, images)
             }
         };
-        permit.send(line.to_string());
+        permit.send(line);
         if matches!(self.provider, Provider::Acp(_)) {
             self.acp_flush(inner);
         }
@@ -1055,11 +1112,14 @@ impl Run {
         self.emit(inner, "turn.started", json!({}));
         // the transcript names the machine a prompt came from; the agent isn't told
         let shown = from.map(str::to_owned).or_else(|| inner.writer_on.clone());
-        self.emit(
-            inner,
-            "item.completed",
-            json!({"kind":"user","text":text,"truncated":false,"ts":now(),"from":shown}),
-        );
+        let mut item = json!({"kind":"user","text":text,"truncated":false,"ts":now(),"from":shown});
+        if count > 0 {
+            item["images"] = count.into();
+        }
+        if !pictures.is_null() {
+            item["pictures"] = pictures;
+        }
+        self.emit(inner, "item.completed", item);
         Ok(())
     }
 
@@ -1116,7 +1176,10 @@ impl Run {
 
     fn pump(&self, inner: &mut Inner) {
         if let Some((from, text)) = inner.inbox.pop_front() {
-            if self.send_prompt(inner, &text, from.as_deref()).is_ok() {
+            if self
+                .send_prompt(inner, &text, (&[], Value::Null), from.as_deref())
+                .is_ok()
+            {
                 self.emit(inner, "inbox.delivered", json!({"from":from}));
             } else {
                 inner.inbox.push_front((from, text));
@@ -1293,12 +1356,12 @@ impl Run {
 
     fn interrupt_locked(&self, inner: &mut Inner) -> Reply {
         let stdin = inner.stdin.clone().ok_or("not running")?;
-        let permit = stdin.try_reserve().map_err(|_| "input queue full")?;
+        let send = |line| stdin.try_send(line).map_err(|_| "input queue full");
         match self.provider {
-            Provider::Acp(_) => self.acp_interrupt(inner, permit),
+            Provider::Acp(_) => self.acp_interrupt(inner)?,
             Provider::Claude => {
                 inner.requests += 1;
-                permit.send(claude::interrupt(&format!("trame-{}", inner.requests)).to_string());
+                send(claude::interrupt(&format!("trame-{}", inner.requests)))?;
             }
             Provider::Codex => {
                 let turn = inner
@@ -1307,21 +1370,20 @@ impl Run {
                     .ok_or("the turn hasn't started yet")?;
                 inner.rpc_next += 1;
                 let id = inner.rpc_next;
-                inner.rpc.insert(id, Rpc::Other);
-                let line = codex::request(
+                send(codex::request(
                     id,
                     "turn/interrupt",
                     &json!({"threadId":inner.state.session,"turnId":turn}),
-                );
-                permit.send(line.to_string());
+                ))?;
+                inner.rpc.insert(id, Rpc::Other);
             }
             Provider::Pi => {
-                permit.send(pi::command("abort").to_string());
+                send(pi::command("abort"))?;
                 // a cancelled turn's open requests are answered as cancelled
                 let open: Vec<String> = inner.pending.drain().map(|(id, _)| id).collect();
                 for id in open {
                     if let Some(stdin) = &inner.stdin {
-                        let _ = stdin.try_send(pi::ui_response(&id, None).to_string());
+                        let _ = stdin.try_send(pi::ui_response(&id, None));
                     }
                     self.emit(inner, "interaction.cancelled", json!({"requestId":id}));
                 }
@@ -1388,10 +1450,14 @@ impl Run {
         }
         match cmd["kind"].as_str() {
             Some("prompt") => {
-                if text.trim().is_empty() {
+                let images = images::named(&cmd["payload"])?;
+                let text = if text.trim().is_empty() { "" } else { &text };
+                if text.is_empty() && images.is_empty() {
                     return Err("empty prompt");
                 }
-                self.send_prompt(&mut self.inner.lock().unwrap(), &text, None)?;
+                let pictures = images::pictures(&cmd["payload"], images.len())?;
+                let mut inner = self.inner.lock().unwrap();
+                self.send_prompt(&mut inner, text, (&images, pictures), None)?;
             }
             Some("answer") => return self.answer(&cmd["payload"]),
             Some("setMode") => {
@@ -1955,6 +2021,23 @@ impl Run {
 }
 
 impl Run {
+    /// Opens the Codex thread; `turns` lets a resumed one come with its turns.
+    fn codex_thread(&self, turns: bool) {
+        let (cwd, resume, instructions) = {
+            let inner = self.inner.lock().unwrap();
+            (
+                inner.state.cwd.clone(),
+                inner.resuming.then(|| inner.state.session.clone()),
+                inner.state.instructions.clone(),
+            )
+        };
+        let (method, mut params) = codex::thread(&cwd, resume.as_deref(), instructions.as_deref());
+        if turns && let Some(params) = params.as_object_mut() {
+            params.remove("excludeTurns");
+        }
+        self.send(&codex::request(self.rpc(Rpc::Thread), method, &params));
+    }
+
     fn codex(&self, msg: Msg) {
         match msg {
             Msg::Response { id, result, error } => {
@@ -1964,17 +2047,11 @@ impl Run {
                 match (purpose, error) {
                     (Some(Rpc::Initialize), None) => {
                         self.send(&codex::notify("initialized"));
-                        let (cwd, resume, instructions) = {
-                            let inner = self.inner.lock().unwrap();
-                            (
-                                inner.state.cwd.clone(),
-                                inner.resuming.then(|| inner.state.session.clone()),
-                                inner.state.instructions.clone(),
-                            )
-                        };
-                        let (method, params) =
-                            codex::thread(&cwd, resume.as_deref(), instructions.as_deref());
-                        self.send(&codex::request(self.rpc(Rpc::Thread), method, &params));
+                        self.codex_thread(false);
+                    }
+                    // Codex before 0.152 leaves the turns out for experimental clients only
+                    (Some(Rpc::Thread), Some(e)) if e.contains("excludeTurns") => {
+                        self.codex_thread(true);
                     }
                     (Some(Rpc::Thread), None) => {
                         let thread = result["thread"]["id"]
@@ -2022,7 +2099,7 @@ impl Run {
                                     .flatten()
                                     .map(|e| e["reasoningEffort"].clone())
                                     .collect();
-                                json!({"value":m["model"],"label":m["displayName"],"description":m["description"],"efforts":efforts})
+                                json!({"value":m["model"],"label":m["displayName"],"description":m["description"],"efforts":efforts,"images":images::taken(&m["inputModalities"])})
                             })
                             .collect();
                         self.publish("run.info", json!({"models":models}));
@@ -2159,9 +2236,11 @@ impl Run {
         match event["type"].as_str() {
             Some("response") => match (event["command"].as_str(), event["success"] == true) {
                 (Some("get_state"), true) => {
+                    let model = &event["data"]["model"];
+                    // until the list comes, the one it runs on: a prompt may be faster
                     self.publish(
                         "run.info",
-                        json!({"model":pi::model(&event["data"]["model"]),"effort":event["data"]["thinkingLevel"]}),
+                        json!({"model":pi::model(model),"effort":event["data"]["thinkingLevel"],"models":pi::models(&json!({"models":[model]}))}),
                     );
                     self.status("ready");
                     self.send(&pi::command("get_available_models"));
@@ -2409,8 +2488,9 @@ async fn next_line<R: AsyncBufRead + Unpin>(
     }
 }
 
-async fn write_stdin(mut stdin: tokio::process::ChildStdin, mut rx: mpsc::Receiver<String>) {
+async fn write_stdin(mut stdin: tokio::process::ChildStdin, mut rx: mpsc::Receiver<Value>) {
     while let Some(line) = rx.recv().await {
+        let line = line.to_string();
         if stdin.write_all(line.as_bytes()).await.is_err() || stdin.write_all(b"\n").await.is_err()
         {
             return;
@@ -2501,6 +2581,240 @@ mod tests {
             run.publish("turn.started", json!({}));
             assert_eq!(run.report()["failed"], Value::Null);
         }
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    const PNG_DATA: &str = "iVBORw0KGgo=";
+
+    /// A run ready for a prompt from the lease returned, and what its agent would read.
+    fn ready_run(provider: &str) -> (Arc<Run>, mpsc::Receiver<Value>, u64) {
+        let run = Run::new(
+            "test".into(),
+            PathBuf::new(),
+            Provider::parse(provider).unwrap(),
+            Some("s".into()),
+            Launch::default(),
+            None,
+            vec![],
+        );
+        let (stdin, reader) = mpsc::channel(STDIN_QUEUE);
+        {
+            let mut inner = run.inner.lock().unwrap();
+            inner.stdin = Some(stdin);
+            inner.acp.images = true;
+        }
+        run.status("ready");
+        let lease = run.attach(None, None, Claim::Take, None).lease;
+        (run, reader, lease)
+    }
+
+    fn prompt(run: &Arc<Run>, lease: u64, text: &str, images: Value) -> Reply {
+        let mut cmd = json!({"commandId":uuid::Uuid::new_v4().to_string(),"epoch":"","kind":"prompt","payload":{"text":text}});
+        cmd["payload"]["images"] = images;
+        run.command(lease, &cmd)
+    }
+
+    #[tokio::test]
+    async fn each_agent_gets_a_prompts_images_in_its_own_shape_and_nobody_else_sees_them() {
+        type Line = fn(Value) -> Value;
+        let acp_image = json!({"type":"image","mimeType":"image/png","data":PNG_DATA});
+        let acp_line: Line = |c| json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":c}});
+        let claude_line: Line = |c| json!({"type":"user","message":{"role":"user","content":c},"parent_tool_use_id":null});
+        let codex_line: Line = |c| json!({"id":1,"method":"turn/start","params":{"threadId":"s","model":null,"effort":null,"input":c}});
+        let pi_line: Line = |c| json!({"id":"prompt","type":"prompt","images":c});
+        let words = json!({"type":"text","text":"look"});
+        for (agent, image, words, line) in [
+            (
+                "claude",
+                json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":PNG_DATA}}),
+                Some(words.clone()),
+                claude_line,
+            ),
+            (
+                "codex",
+                json!({"type":"image","url":format!("data:image/png;base64,{PNG_DATA}")}),
+                Some(json!({"type":"text","text":"look","text_elements":[]})),
+                codex_line,
+            ),
+            ("agy", acp_image.clone(), Some(words.clone()), acp_line),
+            ("vibe", acp_image.clone(), Some(words), acp_line),
+            // its text stands beside the images
+            ("pi", acp_image, None, pi_line),
+        ] {
+            for (text, said) in [("look", "look"), (" ", "")] {
+                let (run, mut sent, lease) = ready_run(agent);
+                let id = run.hold_image("image/png", PNG);
+                assert_eq!(prompt(&run, lease, text, json!([id])), Ok(()));
+                let mut content = vec![image.clone()];
+                content.extend(words.clone().filter(|_| !said.is_empty()));
+                let mut want = line(content.into());
+                if agent == "pi" {
+                    want["message"] = said.into();
+                }
+                assert_eq!(sent.try_recv().unwrap(), want, "{agent} {text:?}");
+
+                let inner = run.inner.lock().unwrap();
+                let item = inner.state.items.back().unwrap();
+                assert_eq!((&item["images"], &item["text"]), (&json!(1), &json!(said)));
+                let events = json!(inner.ring);
+                let state = snapshot(&inner);
+                drop(inner);
+                for shown in [events, state, run.record(), run.summary(), run.report()] {
+                    let shown = shown.to_string();
+                    assert!(!shown.contains(PNG_DATA) && !shown.contains(&id), "{shown}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sent_image_is_shown_by_its_small_picture() {
+        let (run, mut sent, lease) = ready_run("claude");
+        let id = run.hold_image("image/png", PNG);
+        let picture =
+            json!({"name":"a.png","width":9,"height":12,"thumb":"data:image/png;base64,AAAA"});
+        let ask = |pictures: Value| {
+            let cmd = json!({"commandId":uuid::Uuid::new_v4().to_string(),"epoch":"","kind":"prompt","payload":{"text":"","images":[id],"pictures":pictures}});
+            run.command(lease, &cmd)
+        };
+        let two = json!([picture, picture]);
+        assert_eq!(ask(two), Err("a small picture of this message is not one"));
+        assert!(sent.try_recv().is_err());
+        assert_eq!(ask(json!([picture])), Ok(()), "the image was kept");
+        assert!(!sent.try_recv().unwrap().to_string().contains("AAAA"));
+        let item = run
+            .inner
+            .lock()
+            .unwrap()
+            .state
+            .items
+            .back()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            (&item["images"], &item["pictures"]),
+            (&json!(1), &json!([picture]))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_prompt_keeps_its_images_and_an_accepted_one_uses_them_up() {
+        const GONE: &str = "an image of this message is no longer held: send it again";
+        let (run, mut sent, lease) = ready_run("agy");
+        let id = run.hold_image("image/png", PNG);
+        let one = json!([id]);
+        for (lease, status, takes, images, want) in [
+            (0, "ready", true, &one, Err("not the writer")),
+            (lease, "busy", true, &one, Err("busy")),
+            (
+                lease,
+                "ready",
+                false,
+                &one,
+                Err("this agent does not take images"),
+            ),
+            (lease, "ready", true, &json!([id, "made-up"]), Err(GONE)),
+            (lease, "ready", true, &json!([1]), Err(GONE)),
+            (
+                lease,
+                "ready",
+                true,
+                &json!(vec![&id; 7]),
+                Err("a message takes up to 6 images"),
+            ),
+            (lease, "ready", true, &json!([]), Err("empty prompt")),
+            (lease, "ready", true, &one, Ok(())),
+            (lease, "ready", true, &one, Err(GONE)),
+        ] {
+            let rpc = run.rpc(Rpc::Initialize);
+            run.acp_message(Msg::Response {
+                id: rpc.into(),
+                result: json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":takes}}}),
+                error: None,
+            });
+            assert_eq!(sent.try_recv().unwrap()["method"], "session/new");
+            run.status(status);
+            assert_eq!(prompt(&run, lease, "", images.clone()), want);
+            assert_eq!(sent.try_recv().is_ok(), want.is_ok(), "{want:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn images_go_only_to_a_model_not_listed_as_text_only() {
+        const REFUSED: Reply = Err("this agent does not take images");
+        for (agent, model, want) in [
+            ("pi", "p/text", REFUSED),
+            ("pi", "p/sees", Ok(())),
+            ("pi", "p/silent", Ok(())),
+            ("pi", "p/unlisted", Ok(())),
+            ("codex", "text", REFUSED),
+            ("codex", "sees", Ok(())),
+            ("codex", "silent", Ok(())),
+        ] {
+            let (run, mut sent, lease) = ready_run(agent);
+            let id = run.hold_image("image/png", PNG);
+            let switch = |model: &str| {
+                let cmd = json!({"commandId":uuid::Uuid::new_v4().to_string(),"epoch":"","kind":"setModel","payload":{"model":model}});
+                run.command(lease, &cmd)
+            };
+            if agent == "pi" {
+                let text = json!({"provider":"p","id":"text","input":["text"]});
+                let sees = json!({"provider":"p","id":"sees","input":["text","image"]});
+                let answer = |command: &str, data: Value| json!({"type":"response","command":command,"success":true,"data":data});
+                run.pi(&answer("get_state", json!({"model":text})));
+                // before the list is there
+                assert_eq!(prompt(&run, lease, "", json!([id])), REFUSED);
+                let models = json!({"models":[text, sees, {"provider":"p","id":"silent"}]});
+                run.pi(&answer("get_available_models", models));
+            } else {
+                run.codex(Msg::Response {
+                    id: run.rpc(Rpc::Models).into(),
+                    result: json!({"data":[
+                        {"model":"text","inputModalities":["text"]},
+                        {"model":"sees","inputModalities":["text","image"]},
+                        {"model":"silent"},
+                    ]}),
+                    error: None,
+                });
+            }
+            assert_eq!(switch(model), Ok(()));
+            while sent.try_recv().is_ok() {}
+            assert_eq!(
+                prompt(&run, lease, "", json!([id])),
+                want,
+                "{agent} {model}"
+            );
+            assert_eq!(sent.try_recv().is_ok(), want.is_ok());
+            if want == REFUSED {
+                // words go through, and the image waits for a model that takes it
+                assert_eq!(prompt(&run, lease, "look", json!([])), Ok(()));
+                run.status("ready");
+                assert_eq!(
+                    switch(if agent == "pi" { "p/sees" } else { "sees" }),
+                    Ok(())
+                );
+                assert_eq!(prompt(&run, lease, "", json!([id])), Ok(()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_codex_too_old_to_leave_its_turns_out_resumes_with_them() {
+        let (run, mut sent, _) = ready_run("codex");
+        run.inner.lock().unwrap().resuming = true;
+        run.codex_thread(false);
+        let first = sent.try_recv().unwrap();
+        assert_eq!(first["params"]["excludeTurns"], true);
+        run.codex(Msg::Response {
+            id: first["id"].clone(),
+            result: Value::Null,
+            error: Some("thread/resume.excludeTurns requires experimentalApi capability".into()),
+        });
+        let again = sent.try_recv().unwrap();
+        assert_eq!(again["method"], "thread/resume");
+        assert_eq!(again["params"]["threadId"], "s");
+        assert!(again["params"].get("excludeTurns").is_none());
+        assert_eq!(run.inner.lock().unwrap().state.status, "ready");
     }
 
     #[test]
