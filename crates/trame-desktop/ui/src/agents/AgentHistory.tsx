@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Adapted from Trame app/web/src/agents/AgentHistory.tsx (licenses/trame-MIT.txt).
-import { FileDiff as FileDiffIcon, ListTree, Terminal, X } from "lucide-react";
+import { FileDiff as FileDiffIcon, Image as ImageIcon, ListTree, Terminal, X } from "lucide-react";
 import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type HistoryPage, transcriptHistory } from "../api";
 import { Markdown } from "../md/md";
@@ -31,6 +31,8 @@ import {
   turnReferences,
 } from "./agent-history";
 import { isProvider, PROVIDER_LABEL } from "./agent-run-state";
+import { imageCount } from "./prompt-images";
+import { SentImages } from "./PromptImages";
 
 const FOLLOW_MS = 2500;
 // 2ch of the 12px mono column
@@ -305,9 +307,14 @@ export const TurnView = memo(function TurnView({ turn, results, working, provide
             <span className="font-medium text-copper">{prompt.from ? `↘ ${prompt.from}` : "You"}</span>
             {prompt.ts && <span>{hhmm(prompt.ts)}</span>}
             <span className="flex-1" />
-            <CopyButton id={`agent-copy-prompt-${turn.key}`} text={prompt.text} />
+            {prompt.text && <CopyButton id={`agent-copy-prompt-${turn.key}`} text={prompt.text} />}
           </div>
-          <span className="whitespace-pre-wrap text-[13px] text-ink">{prompt.text + (prompt.truncated ? " …" : "")}</span>
+          {(prompt.text || !prompt.images) && (
+            <span className="whitespace-pre-wrap text-[13px] text-ink">{prompt.text + (prompt.truncated ? " …" : "")}</span>
+          )}
+          {prompt.pictures?.length
+            ? <SentImages pictures={prompt.pictures} ruled={!!prompt.text} />
+            : !!prompt.images && <ImageCount n={prompt.images} />}
         </div>
       )}
       {quiet && work.length > 0 && <Body items={work} results={results} />}
@@ -333,6 +340,13 @@ export const TurnView = memo(function TurnView({ turn, results, working, provide
     </div>
   );
 }, sameTurn);
+
+const ImageCount = ({ n }: { n: number }) => (
+  <span className="flex flex-row items-center gap-1.5 text-[11.5px] text-ink-muted" title="images sent with this message">
+    <ImageIcon size={13} />
+    <span>{imageCount(n)}</span>
+  </span>
+);
 
 type Detail = { kind: "commands" | "edits" | "steps"; label?: string };
 
@@ -635,7 +649,9 @@ export function HistoryRail(
             onClick={() => onJump(t.key)}
           >
             <span className="font-mono text-[10.5px] text-ink-faint">{hhmm(t.prompt!.item.ts)}</span>
-            <span className="line-clamp-2">{t.prompt!.item.kind === "user" ? t.prompt!.item.text : ""}</span>
+            {t.prompt!.item.kind === "user" && (t.prompt!.item.text || !t.prompt!.item.images
+              ? <span className="line-clamp-2">{t.prompt!.item.text}</span>
+              : <ImageCount n={t.prompt!.item.images} />)}
           </button>
         ))}
       </div>

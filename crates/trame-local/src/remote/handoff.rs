@@ -359,15 +359,25 @@ async fn send(
         .bytes()
     })
     .await?;
-    let sent = hub(sync, reqwest::Method::POST, "", UPLOAD)?
-        .query(&[("to", &to.to)])
+    leave(sync, &to.to, bytes, UPLOAD).await
+}
+
+/// Leaves a package on the hub for the machine `to`, within `limit`, and gives its id.
+pub(super) async fn leave(
+    sync: &Sync,
+    to: &str,
+    bytes: impl Into<reqwest::Body>,
+    limit: Duration,
+) -> Result<String> {
+    let sent = hub(sync, reqwest::Method::POST, "", limit)?
+        .query(&[("to", to)])
         .body(bytes)
         .send()
         .await
-        .map_err(|e| format!("could not reach the hub: {}", e.without_url()))?;
+        .map_err(|e| format!("could not reach the hub: {}", why(e)))?;
     match sent.status().as_u16() {
         201 => {}
-        404 | 405 => return Err("the hub doesn't know moves yet: update it".to_owned()),
+        404 | 405 => return Err("the hub is too old to carry this: update it".to_owned()),
         status => return Err(format!("the hub refused the package ({status})")),
     }
     let sent: Value = sent.json().await.unwrap_or_default();
@@ -455,7 +465,35 @@ fn hub(
         .bearer_auth(token))
 }
 
-async fn forget(sync: &Sync, handoff: &str) {
+/// Asks the hub for the package `id` another machine left there for this one, to be read within `limit`.
+pub(super) async fn pick_up(sync: &Sync, id: &str, limit: Duration) -> Result<reqwest::Response> {
+    hub(sync, reqwest::Method::GET, &format!("/{id}"), limit)?
+        .send()
+        .await
+        .map_err(|e| format!("that machine could not reach the hub: {}", why(e)))
+}
+
+/// What went wrong with a request to the hub, in words a user can read.
+pub(super) fn why(e: reqwest::Error) -> String {
+    if e.is_timeout() {
+        return "it took too long".to_owned();
+    }
+    e.without_url().to_string()
+}
+
+/// The id of a package on the hub that `params` hold as `key`.
+pub(super) fn package<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
+    params[key]
+        .as_str()
+        .filter(|h| !h.is_empty() && h.len() <= 128)
+        .filter(|h| {
+            h.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        })
+        .ok_or_else(|| "the request names no package".to_owned())
+}
+
+pub(super) async fn forget(sync: &Sync, handoff: &str) {
     if let Ok(request) = hub(
         sync,
         reqwest::Method::DELETE,
@@ -523,22 +561,12 @@ pub(super) async fn offer(sync: &Sync, from: &str, params: &Value) -> Answer {
 
 /// Goes on here with the run the machine `from` sent, in a new worktree; the same `handoff` never does it twice.
 pub(super) async fn adopt(sync: &Sync, from: &str, params: &Value) -> Answer {
-    let handoff = params["handoff"]
-        .as_str()
-        .filter(|h| !h.is_empty() && h.len() <= 128)
-        .filter(|h| {
-            h.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-        })
-        .ok_or("the request names no package")?;
+    let handoff = package(params, "handoff")?;
     if let Some(run) = agent::adopted(from, handoff) {
         return Ok(run.summary());
     }
     grant::welcome(sync, from, params, Some(handoff))?;
-    let got = hub(sync, reqwest::Method::GET, &format!("/{handoff}"), DOWNLOAD)?
-        .send()
-        .await
-        .map_err(|e| format!("that machine could not reach the hub: {}", e.without_url()))?;
+    let got = pick_up(sync, handoff, DOWNLOAD).await?;
     if !got.status().is_success() {
         return Err("the package is no longer on the hub: move it again".to_owned());
     }

@@ -14,7 +14,7 @@ The hub (`crates/trame-hub`) is the only server your machines talk to. It stores
 		{ icon: 'trame', label: 'Hub', sub: 'checks the device token' },
 		[
 			{ icon: 'database', label: 'Stored', sub: 'synced data, usage totals, waiting webhooks' },
-			{ icon: 'clock', label: 'In memory', sub: 'the list of agents, moves' },
+			{ icon: 'clock', label: 'In memory', sub: 'the list of agents, moves, images' },
 			{ icon: 'send', label: 'Passed on', sub: 'nudges, run streams, calls' },
 		],
 	]}
@@ -29,9 +29,10 @@ The hub (`crates/trame-hub`) is the only server your machines talk to. It stores
 | [Run streams](#run-streams) | `/ws` | no |
 | [Calls to a machine](#calls-to-a-machine) | `/ws` | no |
 | [Moves](#moves) | `/api/handoffs` | 1 h at most, in memory |
+| [Images for a run](#images) | `/api/handoffs` | until the other machine answered, 1 h at most, in memory |
 | [Webhook deliveries](../bot-webhooks/) | `POST /l/w/<token>` | 24 h at most, in its database |
 
-Usage, running agents and moves are for members: a guest gets a `403`.
+Usage, running agents, moves and images are for members: a guest gets a `403`.
 
 ## Usage totals
 
@@ -87,6 +88,7 @@ The hub adds `from`, the sender's machine. A `frame` is `attached`, `snapshot`, 
 
 - **Commands** are the local ones (`prompt`, `answer`, `interrupt`, `stop`, `setMode`, `setModel`, `setEffort`), plus
   `restart` for a stopped run.
+- **`prompt`** takes `{ text, images?, pictures? }`, where `images` lists the ids of [images](#images) left with the run.
 - **Sent twice, run once:** a repeated `commandId` gets the first answer. The window sends an unanswered command again when
   it reattaches, for 15 s.
 - **`writerOn`** names the machine that drives, or is null when it is the run's own.
@@ -114,6 +116,7 @@ terminal token (`x-trame-term`):
 | `GET /api/remote/<machine>/runs/<run>/bring` | what would travel from there, and the checkout here it would go to |
 | `POST /api/remote/<machine>/runs/<run>/bring` `{ cmdId, text? }` | `{ ok: true }` once that machine agreed to move its run here |
 | `DELETE /api/remote/<machine>/runs/<run>/bring` | calls off a waiting move here, or clears a failed one |
+| `POST /api/remote/<machine>/runs/<run>/images` with an image as the body | `201` `{ id }`, for the next [prompt](#images) |
 
 - `text` is the first prompt, and `worktree` the branch to make in a new worktree.
 - A refusal is a `502` with `{ error }`, a missing `cmdId` a `400`.
@@ -123,9 +126,9 @@ caller → target  { type: "rpc.req", reqId, to, cmdId, op, params }
 target → caller  { type: "rpc.res", reqId, result }  or  { type: "rpc.res", reqId, error }
 ```
 
-`op` is `machine.info`, `run.start`, `run.read`, `run.say`, or [one of a move's](#moves).
+`op` is `machine.info`, `run.start`, `run.read`, `run.say`, [`run.attach`, `run.detach`](#images), or [one of a move's](#moves).
 
-- **Time:** the app gives up after 20 s, or 60 s for `move.preview` and `run.send`, which ask it something back. A start with a `text` answers once the agent is ready, which can take longer.
+- **Time:** the app gives up after 20 s, or 60 s for `move.preview`, `run.send` and `run.attach`, which ask for something on the way. A start with a `text` answers once the agent is ready, which can take longer.
 - **Safe to repeat:** the target keeps the result of a `cmdId` for 5 minutes, so asking again returns the first run. A
   failure is not kept.
 - **At once:** a machine has 16 unanswered calls at most.
@@ -167,3 +170,47 @@ run instead of starting a second one.
 - **Progress** is in the run's state, on its stream: `move` `{ to, label, phase, runId, error }`, with `runId` the new run.
   `phase` is `waiting`, `sending`, `starting`, `moved`, `unsure` or `failed`, as in
   [the steps of a move](../other-machines/#continue-a-run-on-another-machine).
+
+## Images
+
+An image is left with a run first, then a prompt names it.
+
+<Flow
+	caption="The bytes stay in memory, and never enter a run's state, its stream or a log."
+	nodes={[
+		{ icon: 'image', label: 'Image', sub: 'the body of the request' },
+		{ icon: 'laptop', label: 'This app', sub: 'checks it' },
+		{ icon: 'trame', label: 'Hub', sub: 'holds it as a package' },
+		{ icon: 'server', label: 'Other app', sub: 'fetches it, checks it again' },
+		{ icon: 'bot', label: 'Run', sub: 'keeps it for a prompt' },
+	]}
+/>
+
+| Route of the local app | The run is on |
+|---|---|
+| `POST /api/agent/runs/<run>/images` | this machine: the hub is not involved |
+| `POST /api/remote/<machine>/runs/<run>/images` | another machine |
+
+Both take the image's bytes as the body, its type as `content-type` and the terminal token (`x-trame-term`), and answer
+`201` `{ id }`. A refusal has `{ error }`:
+
+| Refusal | Why |
+|---|---|
+| `401` | no terminal token |
+| `404` | no such run on this machine |
+| `413` | over 3.5 MiB |
+| `415` | its first bytes are not those of a PNG, JPEG, WebP or GIF, or of another type than `content-type` says |
+| `502` | the hub or the other machine refused |
+
+- **`run.attach` `{ run, package }`** asks the other machine to fetch the package and keep it with the run. It needs
+  **Control**, and answers `{ id }`. The app then deletes the package, whatever the answer.
+- **The prompt** `{ text, images: [id, …] }` takes 6 ids at most, and `text` can be empty. Accepted, it uses them up;
+  refused, it leaves them for the next try.
+- **An id lasts** 10 minutes at most, through a restart of the run but not of the app. A run keeps 12 images, and a new
+  one then replaces the oldest. A prompt with an unknown id is refused, and nothing reaches the agent.
+- **`run.detach` `{ run, image }`** lets go of an image whose sender gave up. It needs **Control**.
+- **Small pictures** are what the conversation shows. The prompt can carry `pictures`, one per image in the same order:
+  `{ name, width, height, thumb }`, with a name of up to 200 characters and a `data:` URL of a PNG, JPEG or WebP of up to
+  16 KB. Anything else is refused.
+- **In the run's state** the `user` item has `images`, their count, and `pictures` when the prompt had them. They stay as
+  long as the app is open: a history read again from the agent's files has the count only.

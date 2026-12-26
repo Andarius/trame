@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # DESCRIPTION
-# Stand in for `agy acp` or `vibe-acp` in the agent supervisor tests.
+# Stand in for `agy acp` or `vibe-acp` in the agent supervisor tests. A prompt with images is echoed
+# with their count and types.
 # USAGE
 # fake-acp.py [acp]
+import base64
 import json
 import sys
 from pathlib import Path
@@ -60,6 +62,14 @@ def prompt_permission(request_id: int) -> None:
     )
 
 
+def noted(images: list[tuple[str, str]]) -> str:
+    """The images as an echo ends with them: `[2 images: image/png, image/gif]`, or nothing."""
+    for _, data in images:
+        base64.b64decode(data, validate=True)
+    kinds = ", ".join(kind for kind, _ in images)
+    return f" [{len(images)} image{'s' if len(images) > 1 else ''}: {kinds}]" if images else ""
+
+
 def main() -> None:
     args = sys.argv[1:]
     if args not in ([], ["acp"]):
@@ -82,7 +92,9 @@ def main() -> None:
                 "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False,
             }:
                 raise ValueError(f"unexpected initialize body: {params}")
-            send(id=request_id, result={"protocolVersion": 1, "agentCapabilities": {"loadSession": load_session}})
+            send(id=request_id, result={"protocolVersion": 1, "agentCapabilities": {
+                "loadSession": load_session, "promptCapabilities": {"image": True},
+            }})
         elif method == "session/new":
             if params != {"cwd": str(Path.cwd()), "mcpServers": []}:
                 raise ValueError(f"unexpected session/new body: {params}")
@@ -94,7 +106,9 @@ def main() -> None:
             update("user_message_chunk", content={"type": "text", "text": "run"})
             update("agent_thought_chunk", content={"type": "text", "text": "Tests ran successfully"})
             update("agent_message_chunk", content={"type": "text", "text": "ran tests"})
-            update("user_message_chunk", content={"type": "text", "text": "hold"})
+            image = {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}
+            for message, content in [("u2", {"type": "text", "text": "hold"}), ("u2", image), ("u2", image), ("u3", image)]:
+                update("user_message_chunk", content=content, messageId=message)
             send(id=request_id, result={"modes": MODES, "models": MODELS})
         elif method == "session/set_config_option" and not load_session:
             option, value = params.get("configId"), params.get("value")
@@ -109,7 +123,12 @@ def main() -> None:
         elif method == "session/prompt" and params.get("sessionId") == SESSION:
             prompt_id = request_id
             prompt = params["prompt"]
-            if prompt == [{"type": "text", "text": "run"}]:
+            images = [(part["mimeType"], part["data"]) for part in prompt if part["type"] == "image"]
+            if images:
+                text = "".join(part["text"] for part in prompt if part["type"] == "text")
+                update("agent_message_chunk", content={"type": "text", "text": f"echo: {text}{noted(images)}"})
+                send(id=prompt_id, result={"stopReason": "end_turn"})
+            elif prompt == [{"type": "text", "text": "run"}]:
                 send(
                     method="fs/readTextFile",
                     id="read",
@@ -117,7 +136,7 @@ def main() -> None:
                 )
             elif prompt == [{"type": "text", "text": "hold"}]:
                 prompt_permission(32)
-            elif len(prompt) == 1 and prompt[0].get("type") == "text" and prompt[0].get("text", "").startswith(("Message from ", "You are agent ")):
+            elif len(prompt) == 1 and prompt[0].get("type") == "text" and prompt[0].get("text", "").startswith(("Message from ", "You are agent ", "plain")):
                 update("agent_message_chunk", content={"type": "text", "text": f"echo: {prompt[0]['text']}"})
                 send(id=prompt_id, result={"stopReason": "end_turn"})
             else:

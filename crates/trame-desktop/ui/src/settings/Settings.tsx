@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AgentRunCard, ClaudeAccountsCard, RelayCard } from "../agents/AgentViewSettings";
 import { downloadConfig, formatImportSummary, importConfig, readJsonFile, reloadBots } from "../agents/bot-api";
 import { notifyPresenceSettings } from "../agents/presence";
+import { dataUrl } from "../agents/prompt-images";
 import {
   type AppStatus, applyUpdate, completePath, getPlugins, getSettings, getUpdate, openInBrowser, type PluginManifest, restartApp,
   type RemoteControl, type Settings as Config, syncNow, testHub, type UpdateInfo, updateLabel,
@@ -348,10 +349,7 @@ function AppearancePage({ data, saver, local }: PageProps) {
     try {
       let blob: Blob = file;
       if (file.type !== "image/svg+xml") blob = await resizeImage(file, { maxSide: 64, type: "image/png" });
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      let binary = "";
-      for (let i = 0; i < bytes.length; i += 0x2000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x2000));
-      saveAvatar(`data:${blob.type || "image/png"};base64,${btoa(binary)}`);
+      saveAvatar(await dataUrl(blob));
     } catch (error) {
       local.mark("avatar", { state: "error", message: String(error) });
     } finally {
