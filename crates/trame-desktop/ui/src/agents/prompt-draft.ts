@@ -5,6 +5,7 @@
 import type { Picture } from "../api";
 import type { Reply, RunStatus } from "./agent-run-state";
 import { dropName, picturesOf, type PromptImage, type Resize, takeImages } from "./prompt-images.ts";
+import { type Recall, recallStep } from "./prompt-recall.ts";
 
 export type HeldImage = PromptImage & { key: number };
 export type Draft = {
@@ -59,6 +60,7 @@ export class PromptDraft {
   private seats = { taken: 0 };
   private nextKey = 0;
   private changes = 0;
+  private recalled: Recall | null = null;
   // `changes` when Enter was pressed before everything was read: any more, and it is not sent
   private askedAt?: number;
   // until the message is out: aborting it stops the uploads
@@ -82,6 +84,15 @@ export class PromptDraft {
     if (this.state.sending || text === this.state.text) return;
     this.changes++;
     this.set({ text });
+  }
+
+  /** Puts an earlier (`back`) or later prompt of `sent` in place of the text, past the last one the text it replaced; false when there is none. */
+  recall(sent: readonly string[], back: boolean): boolean {
+    const next = this.state.sending ? null : recallStep(sent, this.recalled, back, this.state.text);
+    if (!next) return false;
+    this.recalled = next.recall;
+    this.setText(next.text);
+    return true;
   }
 
   /** Reads `files` into the message. A paste gives them later: none when it was one of text, which `setText` got first. */
