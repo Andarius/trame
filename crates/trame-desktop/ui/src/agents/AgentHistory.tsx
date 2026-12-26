@@ -10,6 +10,7 @@ import { InlineCode } from "../md/md-inline";
 import type { HostRef } from "../reconciler";
 import { AgentIcon, SECTION_LABEL } from "../term/controls";
 import { questionsFrom } from "./agent-question";
+import { CopyButton } from "../ui/CopyButton";
 import { TurnMarkIcon } from "../ui/icons";
 import { BOOL_CODEC, useLocalStorage } from "../term/preferences";
 import {
@@ -304,6 +305,8 @@ export const TurnView = memo(function TurnView({ turn, results, working, provide
           <div className="flex flex-row items-center gap-2 text-[11px] text-ink-muted">
             <span className="font-medium text-copper">{prompt.from ? `↘ ${prompt.from}` : "You"}</span>
             {prompt.ts && <span>{hhmm(prompt.ts)}</span>}
+            <span className="flex-1" />
+            <CopyButton id={`agent-copy-prompt-${turn.key}`} text={prompt.text} />
           </div>
           {(prompt.text || !prompt.images) && (
             <span className="whitespace-pre-wrap text-[13px] text-ink">{prompt.text + (prompt.truncated ? " …" : "")}</span>
@@ -318,6 +321,8 @@ export const TurnView = memo(function TurnView({ turn, results, working, provide
             <AgentIcon a={{ harness: provider, icon: null }} size={15} />
             <span className="font-semibold text-ink">{providerName}</span>
             {span && <span className="text-[11px] text-ink-muted">{span}</span>}
+            <span className="flex-1" />
+            <CopyButton id={`agent-copy-reply-${turn.key}`} text={answer.text} />
           </div>
           <InlineCode.Provider value={links ? renderCode : null}>
             <Markdown text={answer.text} size={13.5} className="text-[13.5px] text-ink" />
