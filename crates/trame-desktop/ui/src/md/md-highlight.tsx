@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { CopyButton } from "../ui/CopyButton";
 import { tokenizeCode, type CodeToken } from "./code-tokens";
 
 // The web reader's token colors, the same in both themes.
@@ -53,10 +54,11 @@ export function CodeSource({ source, language = "", className = "px-3 py-2 text-
 // The web reader's snippet card: the language tag sits in the top-right corner.
 export function CodeBlock({ language, source, size = 13 }: { language: string; source: string; size?: number }) {
   return (
-    <div className="relative flex min-w-0 flex-col rounded-md bg-panel">
-      {language && <span className="pointer-events-none absolute right-1.5 top-1 select-none text-[9px] uppercase tracking-wide text-ink-muted/50">
+    <div className="group/code relative flex min-w-0 flex-col rounded-md bg-panel">
+      {language && <span className="pointer-events-none absolute right-1.5 top-1 select-none text-[9px] uppercase tracking-wide text-ink-muted/50 group-hover/code:opacity-0">
         {language}
       </span>}
+      <CopyButton text={source} compact className="absolute right-1 top-1 z-10 bg-panel opacity-0 group-hover/code:opacity-100" />
       <CodeSource source={source} language={language}
         className={`p-2 text-[${Math.round(size * 92) / 100}px] leading-relaxed`} />
     </div>
