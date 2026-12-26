@@ -27,7 +27,7 @@ async function render() {
 }
 render();
 new MutationObserver(render).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-</script><link rel="shortcut icon" href="/trame/pr-preview/pr-834/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.5.2"/><meta name="generator" content="Starlight v0.43.3"/><meta property="og:title" content="Trame"/><meta property="og:type" content="article"/><meta property="og:url" content="https://andarius.github.io/trame/pr-preview/pr-834/"/><meta property="og:locale" content="en"/><meta property="og:description" content="A local-first desktop workspace for running Claude Code, Codex and other coding agents in parallel, and keeping track of every session."/><meta property="og:site_name" content="Trame"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="A local-first desktop workspace for running Claude Code, Codex and other coding agents in parallel, and keeping track of every session."/><script>
+</script><link rel="shortcut icon" href="/trame/pr-preview/pr-834/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.5.3"/><meta name="generator" content="Starlight v0.43.4"/><meta property="og:title" content="Trame"/><meta property="og:type" content="article"/><meta property="og:url" content="https://andarius.github.io/trame/pr-preview/pr-834/"/><meta property="og:locale" content="en"/><meta property="og:description" content="A local-first desktop workspace for running Claude Code, Codex and other coding agents in parallel, and keeping track of every session."/><meta property="og:site_name" content="Trame"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="A local-first desktop workspace for running Claude Code, Codex and other coding agents in parallel, and keeping track of every session."/><script>
 	(() => {
 		const storedTheme =
 			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
@@ -68,7 +68,8 @@ without a card has none: link it to a card first.</p><p>Forks and subagents sit 
 sits under the subagent that asked it.
 Tabs, split panes and pop-out windows keep the terminals in one place.</p><p>Drag an agent or shell, by its row or its tab, to move it: onto the middle of a pane to share it as tabs, onto a pane’s
 edge to split it, or out of the window for a window of its own. A tab inside a pane also drops on the row of tabs at the
-top, where it becomes a tab of its own; a bar shows its place.</p><p>On Linux, each pop-out window has its own taskbar icon: Trame’s, with a project’s logo in the corner. An agents window
+top, where it becomes a tab of its own; a bar shows its place.</p><p>In the agent view, paste screenshots into the message box or pick image files: up to 6
+<a href="other-machines/#send-images">go with a message</a>, to an agent here or on another machine.</p><p>On Linux, each pop-out window has its own taskbar icon: Trame’s, with a project’s logo in the corner. An agents window
 shows its project, or the first by name when it holds several; an agent on its own shows its project; the Bots window
 shows a bot. A project without a logo shows its first letter on its colour. The icons need Trame’s launcher installed,
 which the AppImage does not do.</p><p>The agents active last come first, and a restart of Trame keeps that order. A conversation opens in one tab: resuming
