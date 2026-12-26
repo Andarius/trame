@@ -136,7 +136,7 @@ impl Provider {
 
 /// `name` as the user's login shell finds it. An app launched from the desktop (a macOS app, a
 /// launchd job, an `AppImage`) gets a short PATH without `~/.local/bin`, where the agent CLIs install.
-fn resolve(name: &str) -> Option<String> {
+pub(super) fn resolve(name: &str) -> Option<String> {
     static FOUND: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
     if let Some((_, path)) = FOUND.lock().unwrap().iter().find(|(n, _)| n == name) {
         return Some(path.clone());
@@ -753,7 +753,8 @@ impl Run {
     }
 
     fn spawn(self: &Arc<Self>, resume: bool) -> std::io::Result<()> {
-        let (session, launch) = {
+        let sandbox = self.inner.lock().unwrap().sandbox.clone();
+        let (session, mut launch) = {
             let inner = self.inner.lock().unwrap();
             inner.state.moving_away().map_err(std::io::Error::other)?;
             let st = &inner.state;
@@ -767,6 +768,9 @@ impl Run {
             };
             (st.session.clone(), launch)
         };
+        if sandbox.is_some() && self.provider == Provider::Pi {
+            launch.model = sandbox::pi_model(launch.model.as_deref());
+        }
         let program = self.provider.bin();
         let args = match self.provider {
             Provider::Claude => claude::args(resume.then_some(session.as_str()), &session, &launch),
@@ -780,7 +784,6 @@ impl Run {
             }
             Provider::Pi => pi::args(&session, &launch),
         };
-        let sandbox = self.inner.lock().unwrap().sandbox.clone();
         let (mut cmd, guard) = match &sandbox {
             None => {
                 let mut cmd = Command::new(&program);
@@ -793,6 +796,7 @@ impl Run {
                     self.provider,
                     &program,
                     &args,
+                    launch.model.as_deref(),
                     &self.cwd,
                     &self.id,
                     self.on_deny(),
@@ -800,7 +804,8 @@ impl Run {
                 match prepared {
                     Ok((cmd, guard)) => (cmd, Some(guard)),
                     // fail closed, and say why where the run is watched
-                    Err(why) => {
+                    Err(refusal) => {
+                        let why = refusal.why;
                         self.publish("run.state", json!({"status":"failed","error":why}));
                         return Err(std::io::Error::other(why));
                     }

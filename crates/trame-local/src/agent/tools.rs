@@ -1,5 +1,6 @@
-//! A sandboxed bot's tools (`gh`, `sentry`, `gcx`): the sandbox holds a placeholder, and the
-//! proxy puts the real token in on requests to the tool's hosts only.
+//! A sandboxed bot's tools (`gh`, `sentry`, `gcx`) and its agent's API key (`vibe`, `zai`): the
+//! sandbox holds a placeholder, and the proxy puts the real token in on requests to the tool's hosts
+//! only.
 
 use anyhow::Result;
 use serde_json::{Map, Value, json};
@@ -143,19 +144,24 @@ struct Preset {
     /// variable set to `https://<first host>`
     server: Option<&'static str>,
     program: Option<&'static str>,
+    /// the agent whose API key this is: it comes with no program
+    agent: Option<&'static str>,
 }
 
-const PRESETS: &[&str] = &["gh", "sentry", "gcx"];
+const PRESETS: &[&str] = &["gh", "sentry", "gcx", "vibe", "zai"];
 
-/// The known tools, as `[{name, hosts, env, server, program, installed}]`.
+/// The known tools, as `[{name, hosts, env, server, program, installed, agent}]`.
 pub(crate) fn presets() -> Value {
     PRESETS
         .iter()
         .filter_map(|name| Some((name, preset(name)?)))
         .map(|(name, p)| {
-            let program = super::sandbox::which(p.program.unwrap_or(name));
-            json!({"name":name,"hosts":p.hosts,"env":p.env,"server":p.server,
-                   "program":program,"installed":program.is_some()})
+            let program = match p.agent {
+                Some(_) => None,
+                None => super::sandbox::which(p.program.unwrap_or(name)),
+            };
+            json!({"name":name,"hosts":p.hosts,"env":p.env,"server":p.server,"program":program,
+                   "installed":program.is_some() || p.agent.is_some(),"agent":p.agent})
         })
         .collect()
 }
@@ -163,6 +169,13 @@ pub(crate) fn presets() -> Value {
 fn preset(name: &str) -> Option<Preset> {
     let (hosts, env, server, program): (&[&str], &[&str], _, _) = match name {
         "gh" => (&["api.github.com", "github.com"], &["GH_TOKEN"], None, None),
+        "vibe" => (
+            &["api.mistral.ai", "chat.mistral.ai"],
+            &["MISTRAL_API_KEY"],
+            None,
+            None,
+        ),
+        "zai" => (&["api.z.ai"], &[], None, None),
         "sentry" => (
             &["sentry.io", "us.sentry.io", "de.sentry.io"],
             &["SENTRY_AUTH_TOKEN"],
@@ -177,6 +190,11 @@ fn preset(name: &str) -> Option<Preset> {
         env,
         server,
         program,
+        agent: match name {
+            "vibe" => Some("vibe"),
+            "zai" => Some("pi"),
+            _ => None,
+        },
     })
 }
 
@@ -577,6 +595,11 @@ mod tests {
         let gh = build("gh", &secret, None, missing).unwrap();
         assert_eq!(gh.hosts, ["api.github.com", "github.com"]);
         assert_eq!((gh.env, gh.program), (vec!["GH_TOKEN".to_owned()], None));
+        let vibe = build("vibe", &secret, None, missing).unwrap();
+        assert_eq!(vibe.hosts, ["api.mistral.ai", "chat.mistral.ai"]);
+        assert_eq!(vibe.env, ["MISTRAL_API_KEY"]);
+        let zai = build("zai", &secret, None, missing).unwrap();
+        assert_eq!((zai.hosts, zai.env), (vec!["api.z.ai".to_owned()], vec![]));
 
         assert!(build("gcx", &secret, None, found).is_err(), "no host");
         let body = json!({"hosts":["acme.grafana.net"],"secret":"s3cret"});

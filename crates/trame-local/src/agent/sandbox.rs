@@ -26,6 +26,12 @@ const SOCKET: &str = "/run/trame/proxy.sock";
 const AGENT: &str = "/run/trame/agent";
 /// The programs of the bot's tools.
 const BIN: &str = "/run/trame/bin";
+/// pi's packages, and its program among them.
+const PI_MODULES: &str = "/run/trame/pi/node_modules";
+const PI_CLI: &str = "@earendil-works/pi-coding-agent/dist/bundle/cli.js";
+/// pi's providers whose key goes out as `Authorization: Bearer`, the one header the proxy fills in;
+/// the tool holding the key has the provider's name.
+const PI_PROVIDERS: &[&str] = &["zai"];
 /// The machine's certificate authorities, and the one made for the run.
 const CA: &str = "/run/trame/ca.pem";
 /// What programs read to find `CA`.
@@ -87,23 +93,105 @@ impl Sandbox {
     }
 }
 
-/// What an agent needs in a sandbox: its folder in the home (kept per run), its login there, the
-/// fields of that login it may see, and the hosts it calls.
-struct Needs {
-    state: &'static str,
-    login: &'static str,
-    copy: fn(&Value) -> Option<Value>,
-    hosts: &'static [&'static str],
-    env: &'static [(&'static str, &'static str)],
-    not_logged_in: &'static str,
+/// Why a run cannot start sandboxed; `tool` names the one to add when only its agent's key is missing.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    pub why: String,
+    pub tool: Option<&'static str>,
 }
 
-fn needs(provider: Provider) -> Result<Needs, &'static str> {
+impl From<&str> for Refusal {
+    fn from(why: &str) -> Self {
+        Self {
+            why: why.to_owned(),
+            tool: None,
+        }
+    }
+}
+
+impl From<Refusal> for String {
+    fn from(refusal: Refusal) -> Self {
+        refusal.why
+    }
+}
+
+/// What an agent needs in a sandbox: its folder in the home (kept per run), its login there, its
+/// variables, and the hosts it calls besides those of the bot's tools.
+struct Needs {
+    state: &'static str,
+    login: Option<Login>,
+    hosts: &'static [&'static str],
+    env: Vec<(&'static str, String)>,
+}
+
+/// The login file mounted read-only in an agent's folder.
+enum Login {
+    /// The user's own, with only the fields `copy` keeps.
+    Copied {
+        file: &'static str,
+        copy: fn(&Value) -> Option<Value>,
+        not_logged_in: &'static str,
+    },
+    /// Made for the run around a tool's placeholder: the user's own is never read.
+    Written { file: &'static str, content: Value },
+}
+
+impl Login {
+    fn file(&self) -> &'static str {
+        match self {
+            Self::Copied { file, .. } | Self::Written { file, .. } => file,
+        }
+    }
+}
+
+/// Whether `provider` has a sandbox at all.
+fn supported(provider: Provider) -> Result<(), &'static str> {
+    match provider {
+        Provider::Acp(p) if p.name != "vibe" => {
+            Err("Only Claude, Codex, Vibe and pi can run sandboxed, for now.")
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What `provider` needs to run `model` for bot `bot`. Vibe and pi run on an API key, which is a tool
+/// of the bot: the sandbox holds its placeholder only.
+fn needs(
+    provider: Provider,
+    bot: &str,
+    model: Option<&str>,
+    home: &Path,
+) -> Result<Needs, Refusal> {
+    supported(provider)?;
+    let key = |agent: &str, tool: &'static str| {
+        super::tools::of_bot(bot)
+            .into_iter()
+            .find(|t| t.name == tool)
+            .ok_or_else(|| match bot {
+                // another machine's start has no bot to add a tool to
+                super::REMOTE_BOT => Refusal {
+                    why: format!(
+                        "{agent} runs sandboxed only for a bot with an API key of its own"
+                    ),
+                    tool: None,
+                },
+                _ => Refusal {
+                    why: format!(
+                        "{agent} needs an API key to run sandboxed: add the {tool} tool and its \
+                         token to this bot"
+                    ),
+                    tool: Some(tool),
+                },
+            })
+    };
     match provider {
         Provider::Claude => Ok(Needs {
             state: ".claude",
-            login: ".credentials.json",
-            copy: claude_login,
+            login: Some(Login::Copied {
+                file: ".credentials.json",
+                copy: claude_login,
+                not_logged_in: "Claude Code is not logged in with a Claude account on this machine",
+            }),
             hosts: &[
                 "api.anthropic.com",
                 "*.anthropic.com",
@@ -111,28 +199,80 @@ fn needs(provider: Provider) -> Result<Needs, &'static str> {
                 "*.claude.ai",
                 "*.claude.com",
             ],
-            env: &[
-                ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
-                ("DISABLE_AUTOUPDATER", "1"),
+            env: vec![
+                ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
+                ("DISABLE_AUTOUPDATER", "1".into()),
             ],
-            not_logged_in: "Claude Code is not logged in with a Claude account on this machine",
         }),
         Provider::Codex => Ok(Needs {
             state: ".codex",
-            login: "auth.json",
-            copy: codex_login,
+            login: Some(Login::Copied {
+                file: "auth.json",
+                copy: codex_login,
+                not_logged_in: "Codex is not logged in with ChatGPT on this machine (an API key \
+                     would be exposed in the sandbox)",
+            }),
             hosts: &[
                 "api.openai.com",
                 "auth.openai.com",
                 "chatgpt.com",
                 "*.chatgpt.com",
             ],
-            env: &[],
-            not_logged_in: "Codex is not logged in with ChatGPT on this machine (an API key would be \
-                 exposed in the sandbox)",
+            env: vec![],
         }),
-        Provider::Acp(_) | Provider::Pi => Err("Only Claude and Codex can run sandboxed, for now."),
+        Provider::Acp(_) => Ok(Needs {
+            state: ".vibe",
+            login: None,
+            hosts: &[],
+            env: vec![
+                ("MISTRAL_API_KEY", key("Vibe", "vibe")?.placeholder()),
+                ("VIBE_AUTH_MECHANISM", "api_key".into()),
+                ("VIBE_ENABLE_TELEMETRY", "false".into()),
+                ("VIBE_ENABLE_UPDATE_CHECKS", "false".into()),
+                ("VIBE_ENABLE_CONNECTORS", "false".into()),
+                ("VIBE_DISABLE_EXTERNAL_MONITORING", "1".into()),
+            ],
+        }),
+        Provider::Pi => {
+            let model = pi_model_in(home, model)
+                .ok_or("pi has no default model on this machine: choose one for this bot")?;
+            let asked = model.split('/').next().unwrap_or_default();
+            let provider = *PI_PROVIDERS
+                .iter()
+                .find(|p| **p == asked)
+                .ok_or_else(|| Refusal {
+                    why: format!("pi's provider {asked} cannot run sandboxed yet"),
+                    tool: None,
+                })?;
+            let key = key("pi", provider)?.placeholder();
+            Ok(Needs {
+                state: ".pi/agent",
+                login: Some(Login::Written {
+                    file: "auth.json",
+                    content: json!({ provider: {"type": "api_key", "key": key} }),
+                }),
+                hosts: &[],
+                env: vec![("PI_OFFLINE", "1".into())],
+            })
+        }
     }
+}
+
+/// The model a sandboxed pi is told to use, as `provider/id`: `asked`, completed from the user's
+/// default, which pi cannot read there.
+pub(crate) fn pi_model(asked: Option<&str>) -> Option<String> {
+    pi_model_in(&host_home()?, asked)
+}
+
+fn pi_model_in(home: &Path, asked: Option<&str>) -> Option<String> {
+    if let Some(full) = asked.filter(|m| m.contains('/')) {
+        return Some(full.to_owned());
+    }
+    let settings = std::fs::read(home.join(".pi/agent/settings.json")).ok()?;
+    let settings: Value = serde_json::from_slice(&settings).ok()?;
+    let provider = settings["defaultProvider"].as_str()?;
+    let model = asked.or_else(|| settings["defaultModel"].as_str())?;
+    Some(format!("{provider}/{model}"))
 }
 
 /// The fields of `object` named in `keys`.
@@ -167,24 +307,120 @@ fn codex_login(login: &Value) -> Option<Value> {
     Some(json!({"OPENAI_API_KEY": null, "tokens": kept, "last_refresh": login["last_refresh"]}))
 }
 
+/// How an agent's program starts in a sandbox: the file mounted at `AGENT`, the arguments it takes
+/// before the run's own, and the read-only files and folders it starts from, as (host, inside).
+#[derive(Debug, PartialEq, Eq)]
+struct Runtime {
+    program: PathBuf,
+    args: Vec<String>,
+    mounts: Vec<(PathBuf, String)>,
+}
+
+/// The runtime of `provider`'s installed `program`, a real path; `data` is the user's data folder.
+fn runtime(provider: Provider, program: PathBuf, data: &Path) -> Result<Runtime, &'static str> {
+    match provider {
+        Provider::Claude | Provider::Codex => Ok(Runtime {
+            program,
+            args: vec![],
+            mounts: vec![],
+        }),
+        Provider::Acp(_) => {
+            let mounts = venv(&program)
+                .ok_or("Vibe is not installed with uv or pipx: its Python was not found")?;
+            Ok(Runtime {
+                program,
+                args: vec![],
+                mounts,
+            })
+        }
+        Provider::Pi => {
+            let modules = pi_modules(&program)
+                .ok_or("pi's packages were not found: install pi with its installer or npm")?;
+            Ok(Runtime {
+                program: pi_node(data).ok_or("Node.js, which pi runs on, was not found")?,
+                args: vec![format!("{PI_MODULES}/{PI_CLI}")],
+                mounts: vec![(modules, PI_MODULES.to_owned())],
+            })
+        }
+    }
+}
+
+/// The parts of the virtual environment `script` is in, and of its Python unless that is the
+/// system's: programs and packages only, at the paths the script and `pyvenv.cfg` name.
+fn venv(script: &Path) -> Option<Vec<(PathBuf, String)>> {
+    let root = script.parent()?.parent()?;
+    let config = std::fs::read_to_string(root.join("pyvenv.cfg")).ok()?;
+    let bin = config.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "home").then(|| Path::new(value.trim()))
+    })?;
+    let python = bin.parent().filter(|_| bin.is_absolute())?;
+    let mut parts = vec![root.join("pyvenv.cfg"), root.join("bin"), root.join("lib")];
+    if python != Path::new("/") && !python.starts_with("/usr") {
+        // a real Python: it holds its standard library
+        let mut lib = std::fs::read_dir(python.join("lib")).ok()?.flatten();
+        lib.find(|d| d.path().join("os.py").is_file())?;
+        parts.extend([bin.to_path_buf(), python.join("lib")]);
+    }
+    parts
+        .into_iter()
+        .map(|part| Some((part.canonicalize().ok()?, part.to_str()?.to_owned())))
+        .collect()
+}
+
+/// The `node_modules` holding pi: where its installer's launcher at `program` looks for it, or, from
+/// npm, around `program` itself.
+fn pi_modules(program: &Path) -> Option<PathBuf> {
+    if program.ends_with(PI_CLI) {
+        let depth = Path::new(PI_CLI).components().count();
+        return program.ancestors().nth(depth).map(Path::to_path_buf);
+    }
+    let install = program.parent()?.parent()?.join("install");
+    let version = std::fs::read_to_string(install.join("current-version")).ok()?;
+    let version = version.lines().next().filter(|v| {
+        !["", ".", ".."].contains(v)
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+    })?;
+    let modules = install.join("releases").join(version).join("node_modules");
+    modules.join(PI_CLI).is_file().then_some(modules)
+}
+
+/// The Node.js pi's launcher picks: its installer's own, else the user's.
+fn pi_node(data: &Path) -> Option<PathBuf> {
+    let own = data.join("pi-node/current/bin/node");
+    let node = if own.is_file() {
+        own
+    } else {
+        which(&super::run::resolve("node")?)?
+    };
+    node.canonicalize().ok()
+}
+
 /// The host programs and paths a sandboxed run needs, found and checked.
 struct Tools {
     bwrap: PathBuf,
     systemd_run: PathBuf,
     relay: PathBuf,
-    program: PathBuf,
+    runtime: Runtime,
     home: PathBuf,
     cwd: PathBuf,
     writable: bool,
     needs: Needs,
 }
 
-/// What this machine needs to start `provider` sandboxed at all: the tools, the CLI, its login.
-fn host(provider: Provider, program: &str) -> Result<Tools, &'static str> {
+/// What this machine needs to start `provider` on `model` sandboxed for bot `bot` at all: the tools,
+/// the CLI, its login or key.
+fn host(
+    provider: Provider,
+    program: &str,
+    bot: &str,
+    model: Option<&str>,
+) -> Result<Tools, Refusal> {
     if !cfg!(target_os = "linux") {
-        return Err("sandboxed runs need Linux");
+        return Err("sandboxed runs need Linux".into());
     }
-    let needs = needs(provider)?;
+    supported(provider)?;
     let bwrap = which("bwrap").ok_or("bubblewrap (bwrap) is not installed on this machine")?;
     let systemd_run = which("systemd-run").ok_or("systemd-run is not installed on this machine")?;
     let relay = relay_bin().ok_or("trame-sandbox-relay is missing next to Trame")?;
@@ -192,14 +428,26 @@ fn host(provider: Provider, program: &str) -> Result<Tools, &'static str> {
         .and_then(|p| p.canonicalize().ok())
         .ok_or("the agent's CLI is not installed")?;
     let home = host_home().ok_or("HOME is not set")?;
-    if !home.join(needs.state).join(needs.login).is_file() {
-        return Err(needs.not_logged_in);
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".local/share"));
+    let runtime = runtime(provider, program, &data)?;
+    let needs = needs(provider, bot, model, &home)?;
+    if let Some(Login::Copied {
+        file,
+        not_logged_in,
+        ..
+    }) = &needs.login
+        && !home.join(needs.state).join(file).is_file()
+    {
+        return Err((*not_logged_in).into());
     }
     Ok(Tools {
         bwrap,
         systemd_run,
         relay,
-        program,
+        runtime,
         cwd: home.clone(),
         home,
         writable: false,
@@ -211,16 +459,17 @@ fn tools(
     sandbox: &Sandbox,
     provider: Provider,
     program: &str,
+    model: Option<&str>,
     cwd: &Path,
-) -> Result<Tools, &'static str> {
-    let mut tools = host(provider, program)?;
+) -> Result<Tools, Refusal> {
+    let mut tools = host(provider, program, &sandbox.bot, model)?;
     (tools.cwd, tools.writable) = folder(sandbox, cwd, &tools.home)?;
     Ok(tools)
 }
 
-/// Whether this machine can start `provider` sandboxed now, and if not, why.
-pub(crate) fn ready(provider: Provider) -> Result<(), &'static str> {
-    host(provider, &provider.bin()).map(|_| ())
+/// Whether this machine can start `provider` on `model` sandboxed for bot `bot` now, and if not, why.
+pub(crate) fn ready(provider: Provider, bot: &str, model: Option<&str>) -> Result<(), Refusal> {
+    host(provider, &provider.bin(), bot, model).map(|_| ())
 }
 
 pub(crate) fn host_home() -> Option<PathBuf> {
@@ -269,7 +518,7 @@ pub(crate) fn fits(
     provider: Provider,
     cwd: Option<&Path>,
 ) -> Result<(), &'static str> {
-    needs(provider)?;
+    supported(provider)?;
     match (cwd, host_home()) {
         (Some(cwd), Some(home)) => chosen(root, cwd, &home).map(|_| ()),
         (Some(_), None) => Err("HOME is not set"),
@@ -277,9 +526,14 @@ pub(crate) fn fits(
     }
 }
 
-/// Whether `provider` can start in `sandbox` in `cwd` now, and if not, why.
-pub(crate) fn check(sandbox: &Sandbox, provider: Provider, cwd: &Path) -> Result<(), &'static str> {
-    tools(sandbox, provider, &provider.bin(), cwd).map(|_| ())
+/// Whether `provider` can start on `model` in `sandbox` in `cwd` now, and if not, why.
+pub(crate) fn check(
+    sandbox: &Sandbox,
+    provider: Provider,
+    model: Option<&str>,
+    cwd: &Path,
+) -> Result<(), Refusal> {
+    tools(sandbox, provider, &provider.bin(), model, cwd).map(|_| ())
 }
 
 /// Stops a run's proxy and removes its files once the run has ended.
@@ -303,15 +557,16 @@ pub(crate) fn command(
     provider: Provider,
     program: &str,
     args: &[String],
+    model: Option<&str>,
     cwd: &Path,
     run: &str,
     on_deny: proxy::OnDeny,
-) -> Result<(Command, Guard), &'static str> {
+) -> Result<(Command, Guard), Refusal> {
     let id = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
     if !id(&sandbox.bot) || !id(run) {
-        return Err("could not prepare the sandbox: the run has no valid bot");
+        return Err("could not prepare the sandbox: the run has no valid bot".into());
     }
-    let tools = tools(sandbox, provider, program, cwd)?;
+    let tools = tools(sandbox, provider, program, model, cwd)?;
     let failed = |_| "could not prepare the sandbox";
     let state = sandbox.state(run);
     std::fs::DirBuilder::new()
@@ -320,11 +575,13 @@ pub(crate) fn command(
         .create(&state)
         .map_err(failed)?;
     // the login is mounted over this name: a link the agent left there would move the mount
-    let target = state.join(tools.needs.login);
-    match std::fs::symlink_metadata(&target) {
-        Ok(m) if m.is_dir() => std::fs::remove_dir_all(&target).map_err(failed)?,
-        Ok(m) if !m.is_file() => std::fs::remove_file(&target).map_err(failed)?,
-        _ => {}
+    if let Some(login) = &tools.needs.login {
+        let target = state.join(login.file());
+        match std::fs::symlink_metadata(&target) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&target).map_err(failed)?,
+            Ok(m) if !m.is_file() => std::fs::remove_file(&target).map_err(failed)?,
+            _ => {}
+        }
     }
     let dir = runtime_dir().ok_or("could not prepare the sandbox: no private runtime folder")?;
     // a fresh name per start: a run restarting never touches its last start's files
@@ -333,14 +590,26 @@ pub(crate) fn command(
     let socket = file("sock");
     let login = file("login");
     let mut files = vec![socket.clone(), login.clone()];
-    // only the login's short-lived token goes in: no refresh token that could rotate, and so
-    // revoke, the user's own login; no other service's secrets kept in the same file
-    let copy = std::fs::read(tools.home.join(tools.needs.state).join(tools.needs.login))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| (tools.needs.copy)(&v))
-        .ok_or(tools.needs.not_logged_in)?;
-    private_file(&login, copy.to_string().as_bytes()).map_err(failed)?;
+    let agent_state = tools.home.join(tools.needs.state);
+    let mut login_at = None;
+    if let Some(needed) = &tools.needs.login {
+        let content = match needed {
+            // only the login's short-lived token goes in: no refresh token that could rotate, and so
+            // revoke, the user's own login; no other service's secrets kept in the same file
+            Login::Copied {
+                file,
+                copy,
+                not_logged_in,
+            } => std::fs::read(agent_state.join(file))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .and_then(|v| copy(&v))
+                .ok_or(*not_logged_in)?,
+            Login::Written { content, .. } => content.clone(),
+        };
+        private_file(&login, content.to_string().as_bytes()).map_err(failed)?;
+        login_at = Some(agent_state.join(needed.file()));
+    }
     let user = std::env::var("USER")
         .ok()
         .filter(|u| {
@@ -409,7 +678,7 @@ pub(crate) fn command(
                 .all(|b| b.is_ascii_alphanumeric() || b"_.@-".contains(&b))
         })
         .unwrap_or_else(|| "C.UTF-8".into());
-    let path = if mounts.len() > 1 {
+    let path = if bot_tools.iter().any(|t| t.program.is_some()) {
         format!("{BIN}:{PATH}")
     } else {
         PATH.to_owned()
@@ -438,7 +707,7 @@ pub(crate) fn command(
             .needs
             .env
             .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+            .map(|(k, v)| ((*k).to_owned(), v.clone())),
     );
     // a tool's variable never replaces one the sandbox sets itself
     for (key, value) in tool_env {
@@ -446,14 +715,13 @@ pub(crate) fn command(
             env.push((key, value));
         }
     }
-    let agent_state = tools.home.join(tools.needs.state);
     let plan = Plan {
         home: &tools.home,
+        runtime: &tools.runtime,
         state: (&state, &agent_state),
-        login: (&login, &agent_state.join(tools.needs.login)),
+        login: login_at.as_deref().map(|at| (login.as_path(), at)),
         cwd: &tools.cwd,
         writable: tools.writable,
-        program: &tools.program,
         relay: &tools.relay,
         socket: &socket,
         files: &etc_files,
@@ -492,11 +760,11 @@ fn no_inherited_fds(_: &mut Command) {}
 /// Everything `bwrap_args` lays out, all paths already resolved on the host; pairs are (host, inside).
 struct Plan<'a> {
     home: &'a Path,
+    runtime: &'a Runtime,
     state: (&'a Path, &'a Path),
-    login: (&'a Path, &'a Path),
+    login: Option<(&'a Path, &'a Path)>,
     cwd: &'a Path,
     writable: bool,
-    program: &'a Path,
     relay: &'a Path,
     socket: &'a Path,
     files: &'a [(PathBuf, String)],
@@ -537,9 +805,15 @@ fn bwrap_args(plan: &Plan<'_>, system: &[OsString]) -> Vec<OsString> {
         &"--size", &TMP_BYTES, &"--tmpfs", &"/tmp", &"--tmpfs", &"/run",
     ]);
     push(&[&"--size", &HOME_BYTES, &"--tmpfs", &plan.home]);
+    // before anything the agent writes, so nothing it wrote can redirect them
+    for (path, dest) in &plan.runtime.mounts {
+        push(&[&"--ro-bind", path, dest]);
+    }
     push(&[&"--bind", &plan.state.0, &plan.state.1]);
-    push(&[&"--ro-bind", &plan.login.0, &plan.login.1]);
-    push(&[&"--ro-bind", &plan.program, &AGENT]);
+    if let Some((login, at)) = &plan.login {
+        push(&[&"--ro-bind", login, at]);
+    }
+    push(&[&"--ro-bind", &plan.runtime.program, &AGENT]);
     push(&[
         &"--ro-bind",
         &plan.relay,
@@ -559,7 +833,13 @@ fn bwrap_args(plan: &Plan<'_>, system: &[OsString]) -> Vec<OsString> {
     }
     let port = PORT.to_string();
     push(&[&RELAY, &port, &SOCKET, &"--", &AGENT]);
-    a.extend(plan.args.iter().map(OsString::from));
+    a.extend(
+        plan.runtime
+            .args
+            .iter()
+            .chain(plan.args)
+            .map(OsString::from),
+    );
     a
 }
 
@@ -667,7 +947,35 @@ fn relay_bin() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use crate::agent::run::Run;
+    use crate::agent::tools::{Tool, remember};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    const VIBE_HOSTS: &[&str] = &["api.mistral.ai", "chat.mistral.ai"];
+
+    fn vibe() -> Provider {
+        Provider::parse("vibe").unwrap()
+    }
+
+    fn tool(name: &str, hosts: &[&str], env: &[&str], secret: &str) -> Tool {
+        let owned = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect();
+        Tool {
+            name: name.into(),
+            hosts: owned(hosts),
+            env: owned(env),
+            set: vec![],
+            program: None,
+            secret: secret.into(),
+        }
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("trame-{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
+    }
 
     #[test]
     fn logins_keep_only_the_short_lived_token() {
@@ -746,8 +1054,9 @@ mod tests {
         for (provider, ok) in [
             (Provider::Claude, true),
             (Provider::Codex, true),
+            (vibe(), true),
+            (Provider::Pi, true),
             (Provider::parse("agy").unwrap(), false),
-            (Provider::Pi, false),
         ] {
             assert_eq!(
                 fits(Path::new("/data"), provider, None).is_ok(),
@@ -758,7 +1067,205 @@ mod tests {
     }
 
     #[test]
+    fn vibe_and_pi_run_on_a_key_their_bot_has_as_a_tool() {
+        let home = temp("needs");
+        std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
+        std::fs::write(
+            home.join(".pi/agent/settings.json"),
+            r#"{"defaultProvider":"zai","defaultModel":"glm-5"}"#,
+        )
+        .unwrap();
+        let bot = "0b0d";
+        let lacks = |agent: &str, tool: &'static str| {
+            let why = format!(
+                "{agent} needs an API key to run sandboxed: add the {tool} tool and its token to \
+                 this bot"
+            );
+            Err((why, Some(tool)))
+        };
+        let zai = || Ok(json!({"zai": {"type": "api_key", "key": "trame_secret_zai_"}}));
+        for (token, provider, model, want) in [
+            ("", vibe(), None, lacks("Vibe", "vibe")),
+            ("", Provider::Pi, None, lacks("pi", "zai")),
+            ("s3cret", vibe(), None, Ok(json!("trame_secret_vibe_"))),
+            ("s3cret", Provider::Pi, None, zai()),
+            ("s3cret", Provider::Pi, Some("zai/glm-5"), zai()),
+            (
+                "s3cret",
+                Provider::Pi,
+                Some("anthropic/claude"),
+                Err((
+                    "pi's provider anthropic cannot run sandboxed yet".to_owned(),
+                    None,
+                )),
+            ),
+        ] {
+            remember(
+                bot,
+                vec![tool("vibe", &[], &[], token), tool("zai", &[], &[], token)],
+            );
+            // what the agent finds its key in: a login file, or a variable
+            let got = needs(provider, bot, model, &home)
+                .map(|n| match n.login {
+                    Some(Login::Written { content, .. }) => content,
+                    _ => json!(
+                        n.env
+                            .iter()
+                            .find(|(k, _)| *k == "MISTRAL_API_KEY")
+                            .unwrap()
+                            .1
+                    ),
+                })
+                .map_err(|r| (r.why, r.tool));
+            assert_eq!(got, want, "{provider:?} {model:?} {token:?}");
+        }
+        for (asked, want) in [
+            (None, Some("zai/glm-5")),
+            (Some("glm-4"), Some("zai/glm-4")),
+            (Some("openai/gpt"), Some("openai/gpt")),
+        ] {
+            assert_eq!(pi_model_in(&home, asked).as_deref(), want, "{asked:?}");
+        }
+        assert_eq!(pi_model_in(Path::new("/nowhere"), Some("glm-4")), None);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// The arguments of a run of `runtime` with `-p`, in the bot's own workspace or read-only.
+    fn args_of(runtime: &Runtime, state: &str, login: Option<&str>, writable: bool) -> Vec<String> {
+        let state = Path::new(state);
+        let login = login.map(|file| state.join(file));
+        let args = bwrap_args(
+            &Plan {
+                home: Path::new("/home/u"),
+                runtime,
+                state: (Path::new("/data/bot-state/b/r"), state),
+                login: login
+                    .as_deref()
+                    .map(|at| (Path::new("/run/user/1/trame-sandbox/r.login"), at)),
+                cwd: Path::new("/data/bots/b"),
+                writable,
+                relay: Path::new("/opt/trame/trame-sandbox-relay"),
+                socket: Path::new("/run/user/1/trame-sandbox/r.sock"),
+                files: &[(
+                    PathBuf::from("/run/user/1/trame-sandbox/r.passwd"),
+                    "/etc/passwd".into(),
+                )],
+                mounts: &[(
+                    PathBuf::from("/home/u/.local/bin/gcx"),
+                    format!("{BIN}/gcx"),
+                )],
+                env: &[("HOME".into(), "/home/u".into())],
+                args: &["-p".into()],
+            },
+            &["--symlink".into(), "usr/bin".into(), "/bin".into()],
+        );
+        args.into_iter().map(|a| a.into_string().unwrap()).collect()
+    }
+
+    #[test]
+    fn vibe_and_pi_bring_their_runtime_read_only() {
+        let home = temp("runtime");
+        let data = home.join(".local/share");
+        let file = |path: &str, content: &str| {
+            let path = home.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, content).unwrap();
+            path
+        };
+        // uv names a Python by its minor version: a link to the installed one
+        let python = data.join("uv/python/cpython-3.14");
+        let venv = data.join("uv/tools/mistral-vibe");
+        file(
+            ".local/share/uv/python/cpython-3.14.9/lib/python3.14/os.py",
+            "",
+        );
+        file(".local/share/uv/python/cpython-3.14.9/bin/python3.14", "");
+        std::os::unix::fs::symlink("cpython-3.14.9", &python).unwrap();
+        file(
+            ".local/share/uv/tools/mistral-vibe/pyvenv.cfg",
+            &format!("home = {}/bin\nuv = 0.13.6\n", python.display()),
+        );
+        file(
+            ".local/share/uv/tools/mistral-vibe/lib/python3.14/site.py",
+            "",
+        );
+        file(".local/share/uv/tools/mistral-vibe/uv-receipt.toml", "");
+        let acp = file(".local/share/uv/tools/mistral-vibe/bin/vibe-acp", "");
+        file(".local/share/pi-node/current/bin/node", "");
+        let launcher = file(".pi/agent/bin/pi", "");
+        file(".pi/agent/install/current-version", "1.7.0\n");
+        file(
+            &format!(".pi/agent/install/releases/1.7.0/node_modules/{PI_CLI}"),
+            "",
+        );
+        let npm = file(&format!(".npm/lib/node_modules/{PI_CLI}"), "");
+
+        let shown = |path: PathBuf| path.to_str().unwrap().to_owned();
+        let same = |path: PathBuf| (shown(path.clone()), shown(path));
+        let real = data.join("uv/python/cpython-3.14.9");
+        let modules = |path: &str| vec![(shown(home.join(path)), PI_MODULES.to_owned())];
+        let cli = format!("{PI_MODULES}/{PI_CLI}");
+        for (provider, program, state, mounts, tail) in [
+            (
+                vibe(),
+                acp,
+                ".vibe",
+                vec![
+                    same(venv.join("pyvenv.cfg")),
+                    same(venv.join("bin")),
+                    same(venv.join("lib")),
+                    (shown(real.join("bin")), shown(python.join("bin"))),
+                    (shown(real.join("lib")), shown(python.join("lib"))),
+                ],
+                vec![AGENT, "-p"],
+            ),
+            (
+                Provider::Pi,
+                launcher,
+                ".pi/agent",
+                modules(".pi/agent/install/releases/1.7.0/node_modules"),
+                vec![AGENT, &cli, "-p"],
+            ),
+            (
+                Provider::Pi,
+                npm,
+                ".pi/agent",
+                modules(".npm/lib/node_modules"),
+                vec![AGENT, &cli, "-p"],
+            ),
+        ] {
+            let runtime = runtime(provider, program, &data).unwrap();
+            let args = args_of(&runtime, &format!("/home/u/{state}"), None, true);
+            // mounted into the fresh home, before the folder the agent writes to
+            let from = args.iter().position(|a| a == "/home/u").unwrap() + 1;
+            let to = args.iter().position(|a| a == "--bind").unwrap();
+            let binds: Vec<(String, String)> = args[from..to]
+                .chunks(3)
+                .map(|w| {
+                    assert_eq!(w[0], "--ro-bind");
+                    (w[1].clone(), w[2].clone())
+                })
+                .collect();
+            assert_eq!(binds, mounts, "{provider:?}");
+            assert_eq!(args[args.len() - tail.len()..], tail, "{provider:?}");
+        }
+        for (provider, stray) in [
+            (vibe(), ".local/bin/vibe-acp"),
+            (Provider::Pi, ".local/bin/pi"),
+        ] {
+            let stray = file(stray, "");
+            assert!(runtime(provider, stray, &data).is_err(), "{provider:?}");
+        }
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
     fn bwrap_args_write_only_the_state_and_the_workspace() {
+        let claude = Runtime {
+            program: PathBuf::from("/home/u/.local/share/claude/versions/9"),
+            args: vec![],
+            mounts: vec![],
+        };
         for (writable, want) in [
             (
                 true,
@@ -769,37 +1276,9 @@ mod tests {
             ),
             (false, vec![("/data/bot-state/b/r", "/home/u/.claude")]),
         ] {
-            let cwd = Path::new("/data/bots/b");
-            let args = bwrap_args(
-                &Plan {
-                    home: Path::new("/home/u"),
-                    state: (
-                        Path::new("/data/bot-state/b/r"),
-                        Path::new("/home/u/.claude"),
-                    ),
-                    login: (
-                        Path::new("/run/user/1/trame-sandbox/r.login"),
-                        Path::new("/home/u/.claude/.credentials.json"),
-                    ),
-                    cwd,
-                    writable,
-                    program: Path::new("/home/u/.local/share/claude/versions/9"),
-                    relay: Path::new("/opt/trame/trame-sandbox-relay"),
-                    socket: Path::new("/run/user/1/trame-sandbox/r.sock"),
-                    files: &[(
-                        PathBuf::from("/run/user/1/trame-sandbox/r.passwd"),
-                        "/etc/passwd".into(),
-                    )],
-                    mounts: &[(
-                        PathBuf::from("/home/u/.local/bin/gcx"),
-                        format!("{BIN}/gcx"),
-                    )],
-                    env: &[("HOME".into(), "/home/u".into())],
-                    args: &["-p".into()],
-                },
-                &["--symlink".into(), "usr/bin".into(), "/bin".into()],
-            );
-            let args: Vec<&str> = args.iter().map(|a| a.to_str().unwrap()).collect();
+            let login = Some(".credentials.json");
+            let args = args_of(&claude, "/home/u/.claude", login, writable);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
             for flag in [
                 "--unshare-all",
                 "--disable-userns",
@@ -859,6 +1338,7 @@ mod tests {
                 Provider::Claude,
                 program,
                 &args,
+                None,
                 &work,
                 "1a2b",
                 on_deny.clone(),
@@ -919,7 +1399,6 @@ mod tests {
     #[tokio::test]
     #[ignore = "runs the real sandbox and the network"]
     async fn live_sandbox_swaps_a_tools_token() {
-        use crate::agent::tools::{Tool, remember};
         let base =
             std::env::temp_dir().join(format!("trame-sandbox-{}", uuid::Uuid::new_v4().simple()));
         let sandbox = Sandbox {
@@ -928,19 +1407,12 @@ mod tests {
         };
         let work = sandbox.workspace();
         std::fs::create_dir_all(&work).unwrap();
-        let tool = |name: &str, host: &str, env: &str, secret: &str| Tool {
-            name: name.into(),
-            hosts: vec![host.into()],
-            env: vec![env.into()],
-            set: vec![],
-            program: None,
-            secret: secret.into(),
-        };
+        let (echo, gh) = ("the-real-token", "ghp_not-a-real-token");
         remember(
             "0b0c",
             vec![
-                tool("echo", "httpbin.org", "ECHO_TOKEN", "the-real-token"),
-                tool("gh", "api.github.com", "GH_TOKEN", "ghp_not-a-real-token"),
+                tool("echo", &["httpbin.org"], &["ECHO_TOKEN"], echo),
+                tool("gh", &["api.github.com"], &["GH_TOKEN"], gh),
             ],
         );
         let denied = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -960,6 +1432,7 @@ mod tests {
             Provider::Claude,
             "/bin/bash",
             &args,
+            None,
             &work,
             "1a2c",
             on_deny,
@@ -983,5 +1456,164 @@ mod tests {
             denied.lock().unwrap()
         );
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// One turn of the installed `provider`, run by Trame in the real sandbox behind its real proxy,
+    /// with a stand-in for every host and a made-up key held by the bot's tool `key`: the key
+    /// reaches the stand-in, and `holds` prints the placeholder the sandbox has instead.
+    async fn answers_on_a_key_it_never_sees(
+        provider: Provider,
+        bot: &str,
+        model: Option<&str>,
+        key: Tool,
+        holds: &str,
+        home: &[&str],
+    ) {
+        const ANSWER: &str = "the stand-in answers";
+        let base = temp("sandbox");
+        let sandbox = Sandbox {
+            root: base.clone(),
+            bot: bot.into(),
+        };
+        let work = sandbox.workspace();
+        std::fs::create_dir_all(&work).unwrap();
+        let bearer = format!("Bearer {}", key.secret);
+        remember(bot, vec![key]);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let stand_in = swap::tests::stand_in(move |parts, body| {
+            let authorization = parts.headers.get("authorization");
+            let authorization = authorization.map(|v| v.to_str().unwrap().to_owned());
+            let host = parts.headers["host"].to_str().unwrap();
+            let host = host.split(':').next().unwrap().to_owned();
+            let path = parts.uri.path().to_owned();
+            let turn = path.ends_with("/chat/completions");
+            seen.lock().unwrap().push((host, path, authorization));
+            assert!(!body.contains("made-up"), "{body}");
+            if !turn {
+                let missing = axum::http::Response::builder().status(404);
+                return missing.body("{}".into()).unwrap();
+            }
+            let chunk = |delta: Value, end: Value| {
+                let chunk = json!({
+                    "id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "m",
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": end}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                });
+                format!("data: {chunk}\n\n")
+            };
+            let said = json!({"role": "assistant", "content": ANSWER});
+            let stream = chunk(said, Value::Null) + &chunk(json!({}), json!("stop"));
+            axum::http::Response::builder()
+                .header("content-type", "text/event-stream")
+                .body((stream + "data: [DONE]\n\n").into())
+                .unwrap()
+        })
+        .await;
+        swap::tests::STAND_IN.set(Some(stand_in));
+        let launch = crate::agent::claude::Launch {
+            model: model.map(str::to_owned),
+            ..Default::default()
+        };
+        let run = Run::start(
+            "1a2d".into(),
+            work.clone(),
+            provider,
+            None,
+            launch,
+            None,
+            vec![],
+            Some(sandbox.clone()),
+        )
+        .unwrap();
+        run.started(Duration::from_secs(60)).await.unwrap();
+        run.deliver("test", "Say something.", Some("test")).unwrap();
+        for _ in 0..600 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if run.idle() {
+                break;
+            }
+        }
+        let shown = run.snapshot().to_string();
+        assert!(run.stop_and_wait(Duration::from_secs(10)).await);
+        let asked = asked.lock().unwrap().clone();
+        assert!(shown.contains(ANSWER), "{shown}\n{asked:?}");
+        assert!(!shown.contains("sandbox blocked"), "{shown}");
+        assert!(
+            asked
+                .iter()
+                .any(|(_, path, _)| path.ends_with("/chat/completions"))
+        );
+        for (host, path, authorization) in &asked {
+            assert_eq!(authorization.as_ref(), Some(&bearer), "{host}{path}");
+        }
+
+        // the same sandbox again, on what the agent left there, with a shell in its place
+        let on_deny: proxy::OnDeny = Arc::new(|_: &str, _: &str| {});
+        let program = provider.bin();
+        let (cmd, guard) = command(
+            &sandbox,
+            provider,
+            &program,
+            &[],
+            model,
+            &work,
+            "1a2d",
+            on_deny,
+        )
+        .unwrap();
+        let mut args: Vec<_> = cmd.as_std().get_args().map(OsString::from).collect();
+        assert!(!args.iter().any(|a| a.to_string_lossy().contains("made-up")));
+        let agent = args.iter().rposition(|a| *a == *AGENT).unwrap();
+        args.truncate(agent);
+        let probes = format!(
+            "ls -A ~
+             env | grep made-up
+             grep -rls made-up ~ /run/trame /etc /tmp --exclude-dir=uv --exclude-dir=node_modules
+             {holds}"
+        );
+        args.extend(["/bin/bash".into(), "-c".into(), probes.into()]);
+        let out = Command::new(cmd.as_std().get_program())
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        drop(guard);
+        let said = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(said.lines().collect::<Vec<_>>(), home, "{stderr}");
+        // Vibe leaves folders without the right to write
+        let _ = std::process::Command::new("chmod")
+            .args(["-R", "u+w"])
+            .arg(&base)
+            .status();
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "runs the real sandbox and the installed Vibe, without the network"]
+    async fn live_sandbox_runs_vibe_on_a_placeholder() {
+        let key = tool(
+            "vibe",
+            VIBE_HOSTS,
+            &["MISTRAL_API_KEY"],
+            "made-up-mistral-key",
+        );
+        let holds = "printenv MISTRAL_API_KEY";
+        let home = [".local", ".vibe", "trame_secret_vibe_"];
+        answers_on_a_key_it_never_sees(vibe(), "0b0e", None, key, holds, &home).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "runs the real sandbox and the installed pi, without the network"]
+    async fn live_sandbox_runs_pi_on_a_placeholder() {
+        let key = tool("zai", &["api.z.ai"], &[], "made-up-zai-key");
+        let model = Some("zai/glm-5.4");
+        let holds = "cat ~/.pi/agent/auth.json";
+        let home = [
+            ".pi",
+            r#"{"zai":{"type":"api_key","key":"trame_secret_zai_"}}"#,
+        ];
+        answers_on_a_key_it_never_sees(Provider::Pi, "0b0f", model, key, holds, &home).await;
     }
 }

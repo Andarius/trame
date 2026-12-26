@@ -15,6 +15,7 @@ export type ToolPreset = {
   server: string | null; // the variable set to `https://<first host>`
   program: string | null;
   installed: boolean;
+  agent: "vibe" | "pi" | null; // the agent whose API key this is: it has no program
 };
 export type ToolInput = { hosts?: string[]; env?: string[]; program?: string; secret?: string };
 export type BlockedHost = { host: string; count: number };
@@ -25,7 +26,13 @@ export const TOOL_NAME = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/;
 export const TOOL_VARIABLE = /^[A-Z_][A-Z0-9_]{0,63}$/;
 const HOST_LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
-const TITLES: Record<string, string> = { gh: "GitHub CLI", sentry: "Sentry CLI", gcx: "Grafana CLI" };
+const TITLES: Record<string, string> = {
+  gh: "GitHub CLI",
+  sentry: "Sentry CLI",
+  gcx: "Grafana CLI",
+  vibe: "Mistral API key",
+  zai: "Z.AI API key",
+};
 export const toolTitle = (name: string) => TITLES[name] ?? name;
 
 // The typed host fields as the hosts to save, or why they can't be; empty fields are ignored.
