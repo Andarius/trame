@@ -7,6 +7,7 @@ import { Markdown } from "../md/md";
 import { Popover } from "../plugins/web-api-overlays";
 import { pressed } from "../app/keymap";
 import type { HostRef } from "../reconciler";
+import type { EditorSelection } from "../reconciler/jsx-runtime";
 import { AgentIcon, SECTION_LABEL } from "../term/controls";
 import { finalReply, type Keyed, type Tool, toolArg, toolDiffs, toTurns } from "./agent-history";
 import {
@@ -37,6 +38,7 @@ import { QuestionCard } from "./QuestionCard";
 import { AccountDot, AccountTag } from "./claude-accounts";
 import { isAway } from "./move";
 import { MoveBanner, MoveDialog } from "./MoveRun";
+import { type Recall, recallStep, sentPrompts } from "./prompt-recall";
 
 const STATUS: Record<RunStatus, { label: string; tone: string }> = {
   starting: { label: "starting", tone: "text-ink-faint" },
@@ -115,6 +117,7 @@ export const AgentView = memo(function AgentView(
     });
   }, [active, remote, onSidebar, runId, run.gone, status, cwd, sessionId, harness, account, model, turns, canDraft, items, droppedItems]);
   const results = useMemo(() => resultsOf(items), [items]);
+  const sent = useMemo(() => sentPrompts(state?.items ?? []), [state?.items]);
   const scroller = useRef<HostRef>(null);
   const request = useRef<HostRef>(null);
   const turnRefs = useRef<TurnRefs>(new Map());
@@ -328,6 +331,7 @@ export const AgentView = memo(function AgentView(
             bar={bar}
             who={who}
             commands={state.commands}
+            sent={sent}
             ready={writer && (state.status === "ready" || (ended && canResume))}
             stopped={ended}
             canResume={canResume}
@@ -363,13 +367,15 @@ const PAD = 8;
 
 // The textarea keeps its own state so streaming renders never touch what is being typed.
 const Composer = memo(function Composer(
-  { draftTask, bar, who, commands, ready, active, stopped, canResume, busy, pending, onSend, onInterrupt, onCycleMode, watching, asking }: {
+  { draftTask, bar, who, commands, sent, ready, active, stopped, canResume, busy, pending, onSend, onInterrupt, onCycleMode, watching, asking }: {
     draftTask: Ref<(item: string) => void>;
     asking: boolean;
     bar: ReactNode;
     // a run whose machine lets this one only watch: its status line, nothing to type or stop
     watching?: boolean;
     commands?: CommandChoice[];
+    // what was typed in this conversation, for Up and Down
+    sent: readonly string[];
     stopped: boolean;
     canResume: boolean;
     onCycleMode: () => void;
@@ -385,10 +391,12 @@ const Composer = memo(function Composer(
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [focused, setFocused] = useState(false);
+  const recall = useRef<Recall | null>(null);
   const box = useRef<HostRef>(null);
   useImperativeHandle(draftTask, () => (item) => {
     if (!ready || !active || asking || watching || sending) return;
     const next = appendTask(text, item);
+    recall.current = null;
     setText(next);
     box.current?.focus();
     box.current?.setSelectionRange(next.length, next.length);
@@ -403,7 +411,18 @@ const Composer = memo(function Composer(
     setSending(true);
     const r = await onSend(text);
     setSending(false);
-    if (r.accepted) setText("");
+    if (r.accepted) {
+      recall.current = null;
+      setText("");
+    }
+  };
+  const step = (back: boolean) => {
+    const next = recallStep(sent, recall.current, back, text);
+    if (!next) return false;
+    recall.current = next.recall;
+    setText(next.text);
+    box.current?.setSelectionRange(next.text.length, next.text.length);
+    return true;
   };
   const rows = Math.min(8, Math.max(1, text.split("\n").length));
   if (watching || asking) {
@@ -457,9 +476,13 @@ const Composer = memo(function Composer(
           value={text}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            // an edited prompt is the new draft
+            recall.current = null;
+            setText(e.target.value);
+          }}
           onKeyDown={(e) => {
-            const composing = (e as unknown as { isComposing?: boolean }).isComposing;
+            const { isComposing: composing, firstLine, lastLine } = e as unknown as EditorSelection;
             if (e.key === "Enter" && !e.shiftKey && !composing) {
               e.preventDefault();
               void submit();
@@ -469,6 +492,11 @@ const Composer = memo(function Composer(
             } else if (e.key === "Tab" && e.shiftKey) {
               e.preventDefault();
               onCycleMode();
+            } else if (
+              (e.key === "ArrowUp" ? firstLine : e.key === "ArrowDown" && lastLine) && !composing
+              && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && step(e.key === "ArrowUp")
+            ) {
+              e.preventDefault();
             }
           }}
         />
