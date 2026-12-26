@@ -1,0 +1,117 @@
+---
+title: Bot sandbox
+description: What a bot's agent can reach when it runs in a sandbox on Linux, and why the sandbox is built on bubblewrap.
+---
+
+import Flow from '../../components/Flow.astro';
+
+A bot can run its agent in a sandbox, so that whoever writes to the bot cannot reach the rest of your machine through
+it. The sandbox works on Linux, for Claude Code and Codex.
+
+To turn it on, open the bot's page, click the chip that reads **Not sandboxed** and switch on **Run in a sandbox**. The
+chip then reads **Sandboxed**.
+
+A run that cannot be sandboxed is refused, with the reason: it never starts without the sandbox. A sandboxed run stays
+there: it cannot be opened in a terminal or continued on another machine.
+
+The agents that your other machines start here use the same sandbox when
+[**Sandbox the agents they start**](../other-machines/) is on.
+
+## What the agent can reach
+
+| | Inside the sandbox |
+|---|---|
+| Working folder | The bot's own workspace, read-write, or the project folder you chose, read-only |
+| Home | Empty at each start (256 MB, in memory), except the agent's own settings and sessions, kept per run |
+| `/tmp` | Private, 512 MB |
+| System | `/usr` and a few `/etc` entries (certificates, the loader cache, name lookup, the time zone), read-only |
+| Processes | Only its own |
+| Environment | Cleared, except the variables Trame sets |
+| Login | The access token only, without the refresh token or the logins of MCP servers |
+| Network | HTTPS to the agent's API hosts and to the hosts of the bot's tools |
+| Limits | 4 GB of memory, no swap, 512 processes and threads, 2 CPUs |
+
+A project folder is read-only so that nothing the agent writes there runs later outside the sandbox. It must be a real
+folder inside your home: the home itself, a hidden folder, Trame's data and a path through a symbolic link are refused.
+
+| Agent | API hosts | Login |
+|---|---|---|
+| Claude Code | `api.anthropic.com`, `*.anthropic.com`, `claude.ai`, `*.claude.ai`, `*.claude.com` | A Claude account |
+| Codex | `api.openai.com`, `auth.openai.com`, `chatgpt.com`, `*.chatgpt.com` | ChatGPT. An API key is refused: the agent could read it |
+
+## When it can't start
+
+The chip reads **Sandbox can't start**, and its menu says why.
+
+| The menu says | Cause | Fix |
+|---|---|---|
+| `sandboxed runs need Linux` | the bot runs on a Mac | run it on a Linux machine |
+| `bubblewrap (bwrap) is not installed on this machine` | no `bwrap` command was found | install the `bubblewrap` package |
+| `systemd-run is not installed on this machine` | systemd applies the memory, process and CPU limits | use a Linux system that runs systemd |
+| `trame-sandbox-relay is missing next to Trame` | the helper that ships beside Trame's program is gone | install Trame again |
+| `the agent's CLI is not installed` | no `claude` or `codex` command was found | install the agent |
+| `Claude Code is not logged in with a Claude account on this machine` | there is no login to copy | run `claude` and log in |
+| `Codex is not logged in with ChatGPT on this machine …` | Codex has no login, or uses an API key | run `codex login` and choose ChatGPT |
+| `Only Claude and Codex can run sandboxed, for now.` | the bot runs another agent | choose Claude Code or Codex for the bot |
+
+## How the network works
+
+<Flow
+	caption="The sandbox has one way out."
+	nodes={[
+		{ icon: 'bot', label: 'The agent', sub: 'in the sandbox' },
+		{ icon: 'funnel', label: 'trame-sandbox-relay', sub: '127.0.0.1:3128 in the sandbox' },
+		{ icon: 'shield-check', label: "Trame's proxy", sub: 'over a Unix socket', exit: { tone: 'bad', text: 'any other host' } },
+		{ icon: 'server', label: 'A listed host', sub: 'HTTPS only' },
+	]}
+/>
+
+The sandbox has no network of its own, only its loopback. The proxy runs in Trame, outside the sandbox, and:
+
+- opens only HTTPS tunnels, to listed names: an IP address is refused;
+- refuses a listed name that resolves to this machine or to a private network;
+- checks that the TLS server name is the tunnel's host, so a shared front such as a CDN cannot carry another site;
+- holds 64 tunnels open at most per run.
+
+The first refusals of a run show as notes in it.
+
+## Tools
+
+A sandboxed bot can use `gh`, Sentry, Grafana's `gcx` or a program of your own. Add them from the **Tools** chip on its
+page.
+
+- **In the sandbox:** a placeholder instead of the tool's token.
+- **On the way out:** the proxy opens the requests to the tool's hosts and puts the token in their `Authorization` header.
+- **Everything else:** stays encrypted from the agent to the host; the proxy can't read it.
+
+## Why bubblewrap
+
+[bubblewrap](https://github.com/containers/bubblewrap) (Linux namespaces), with what Trame adds to it, was measured against
+[nono](https://github.com/nolabs-ai/nono) (Landlock, no namespaces) with the same policy, running Claude Code.
+
+| 3 December 2026 | bubblewrap + proxy | nono | nono `--isolate` |
+|---|---|---|---|
+| Checks with the wanted result | **57 / 57** | 42 / 56 | 44 / 56 |
+| Start-up, median | 30 ms | 45 ms | 49 ms |
+| Start-up, 95th percentile | 37 ms | 51 ms | 56 ms |
+| Memory of the engine per session | 7.5 MB | 19.7 MB | 20.5 MB |
+
+Ubuntu with kernel 6.17, bubblewrap 0.9.0, nono 0.83.0, Claude Code 2.1.335. bubblewrap has one more check: nothing goes
+out once its proxy is killed.
+
+In both modes, nono let the agent:
+
+- change the permissions, timestamp or extended attributes of a file outside its folder;
+- read the host's process list;
+- reach an allow-listed name that resolves to `127.0.0.1` or to the local network;
+- exceed the CPU and `/tmp` caps;
+- leave a detached child running after a hard kill of the engine.
+
+[srt](https://github.com/anthropics/sandbox-runtime) 0.0.83, Anthropic's layer over bubblewrap, started in 152 ms against
+9 ms for bubblewrap alone. It needed four workarounds on Ubuntu, whose AppArmor profile blocks its socket filter.
+
+## Limitations
+
+- The access token is inside the sandbox: the agent can read it until it expires.
+- The proxy looks a listed name up on your machine, so your DNS resolver sees it.
+- The measurements ran Claude Code as their only real agent, with a prototype of the proxy.
