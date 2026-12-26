@@ -1166,12 +1166,15 @@ export type HistoryItem =
   & { ts?: string }
   & (
     // `from`: who sent a prompt through a run's inbox (a hook, another run)
-    | { kind: "user" | "assistant" | "thinking"; text: string; truncated: boolean; from?: string | null }
+    // `images`: how many went with it; `pictures`: small ones of them, which only a run Trame still holds has
+    | { kind: "user" | "assistant" | "thinking"; text: string; truncated: boolean; from?: string | null; images?: number; pictures?: Picture[] }
     | { kind: "note"; text: string }
     | { kind: "compaction" }
     | { kind: "tool"; id: string; name: string; input: Record<string, unknown> }
     | { kind: "result"; toolId: string; text: string; error: boolean; truncated: boolean }
   );
+/** What a conversation shows of a sent image; `thumb` is a data URL. */
+export type Picture = { name: string; width: number; height: number; thumb: string };
 export type HistoryPage = { items: HistoryItem[]; start: number; end: number; more: boolean; reset?: boolean };
 export const transcriptHistory = (source: string, id: string, at: { before?: number; after?: number } = {}) => {
   const q = new URLSearchParams({ source, id });

@@ -23,10 +23,22 @@ fn prompt_old() -> Value {
 fn prompt_new() -> Value {
     json!({"timestamp":"2026-09-03T14:11:12.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"can i host this in dedicated scaleway\nmore details"}]}})
 }
+/// The same prompt with an image file, as Codex writes it.
+fn prompt_image() -> Value {
+    let mut prompt = prompt_new();
+    let parts = prompt["payload"]["content"].as_array_mut().unwrap();
+    let image = json!([
+        {"type":"input_text","text":"<image name=[Image #1] path=\"/r/a.png\">"},
+        {"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="},
+        {"type":"input_text","text":"</image>"},
+    ]);
+    parts.splice(0..0, image.as_array().unwrap().clone());
+    prompt
+}
 
 #[test]
 fn codex_parser_keeps_original_prompt_and_activity_contract() {
-    for prompt in [prompt_old(), prompt_new()] {
+    for prompt in [prompt_old(), prompt_new(), prompt_image()] {
         let text = jsonl(&[codex_meta(), context(), prompt]);
         let meta = transcript::codex_meta(&text, &text);
         assert_eq!(meta["hasActivity"], true);
@@ -379,7 +391,7 @@ fn conversation_tail_keeps_each_turns_ask_and_final_reply() {
     ]);
     let codex = jsonl(&[
         context(),
-        prompt_new(),
+        prompt_image(),
         json!({"type":"response_item","payload":{"type":"function_call","name":"shell"}}),
         json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}]}}),
     ]);

@@ -11,15 +11,17 @@ export const sentPrompts = (items: readonly HistoryItem[]): string[] =>
   items.flatMap((x) => x.kind === "user" && !x.from && !x.truncated && x.text.trim() ? [x.text] : []);
 
 // One step back (Up) or forward (Down) from `text`; past the newest prompt the draft returns. Null: nowhere to go.
+// A recalled prompt that was edited is a draft of its own.
 export function recallStep(
   sent: readonly string[],
   recall: Recall | null,
   back: boolean,
   text: string,
 ): { recall: Recall | null; text: string } | null {
-  if (!recall && !back) return null;
-  const at = (recall?.at ?? sent.length) + (back ? -1 : 1);
+  const from = recall && sent[recall.at] === text ? recall : null;
+  if (!from && !back) return null;
+  const at = (from?.at ?? sent.length) + (back ? -1 : 1);
   if (at < 0) return null;
-  const draft = recall?.draft ?? text;
+  const draft = from?.draft ?? text;
   return at < sent.length ? { recall: { at, draft }, text: sent[at] } : { recall: null, text: draft };
 }

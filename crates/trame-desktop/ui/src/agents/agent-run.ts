@@ -20,7 +20,7 @@ export const useAgentDest = (p: Provider) => useLocalStorage<AgentDest>(`trame:t
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = await termToken();
-  const r = await fetch(path, { ...init, headers: { "content-type": "application/json", "x-trame-term": token } });
+  const r = await fetch(path, { ...init, headers: { "content-type": "application/json", ...init.headers as Record<string, string>, "x-trame-term": token } });
   const body = await r.json().catch(() => ({}));
   // the body rides along: a refused resume names the run that already holds the conversation
   if (!r.ok) throw Object.assign(new Error((body as { error?: string }).error ?? `agent: ${r.status}`), { body });
@@ -46,6 +46,13 @@ export const previewBring = (node: string, id: string) => call<MovePreview>(brin
 export const startBring = (node: string, id: string, body: { cmdId: string; text: string }) =>
   call<{ ok: boolean }>(bringPath(node, id), { method: "POST", body: JSON.stringify(body) });
 export const callOffBring = (node: string, id: string) => call<{ ok: boolean }>(bringPath(node, id), { method: "DELETE" });
+const runPath = (id: string) => {
+  const remote = remoteRun(id);
+  return remote ? `/api/remote/${encodeURIComponent(remote.node)}/runs/${encodeURIComponent(remote.run)}` : `/api/agent/runs/${id}`;
+};
+// leaves an image with a run, wherever it is, for the prompt that then names its id
+export const putRunImage = (id: string, image: Blob, signal: AbortSignal) =>
+  call<{ id: string }>(`${runPath(id)}/images`, { method: "POST", body: image, headers: { "content-type": image.type }, signal }).then((r) => r.id);
 export const restartRun = (id: string) => call<{ ok: boolean }>(`/api/agent/runs/${id}/restart`, { method: "POST" });
 // an idle run continues in a Trame shell, and an idle shell's Claude in the agent view
 export const runToTerminal = (id: string) => call<{ term: string }>(`/api/agent/runs/${id}/handoff`, { method: "POST" });
@@ -141,9 +148,7 @@ export function useAgentRun(id: string): RunView {
       if (!alive || !token) return;
       // the host resolves a path against the backend's origin
       const remote = remoteRun(id);
-      const sock = new WebSocket(remote
-        ? `/api/remote/${encodeURIComponent(remote.node)}/runs/${encodeURIComponent(remote.run)}/ws`
-        : `/api/agent/runs/${id}/ws`);
+      const sock = new WebSocket(`${runPath(id)}/ws`);
       ws.current = sock;
       sock.onopen = () => {
         const c = cur.current;
@@ -201,9 +206,18 @@ export function useAgentRun(id: string): RunView {
       alive = false;
       clearTimeout(retry);
       if (frame) cancelAnimationFrame(frame);
-      ws.current?.close();
+      const sock = ws.current;
+      const commands = pending.current;
       ws.current = null;
-      pending.current.refuseAll("disconnected");
+      pending.current = new PendingCommands();
+      if (!sock) return commands.refuseAll("disconnected");
+      // a message sent just before leaving is answered before the connection closes
+      sock.onmessage = (m) => {
+        const f = JSON.parse(String(m.data)) as Frame;
+        if (f.type === "reply") commands.settle(f.commandId, { accepted: f.accepted, reason: f.reason });
+      };
+      sock.onclose = () => commands.refuseAll("disconnected");
+      commands.whenIdle(() => sock.close());
     };
   }, [id, generation]);
 

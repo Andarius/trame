@@ -9,6 +9,7 @@ import { termToken } from "../term/term-api";
 import type { RunSummary } from "./agent-run-state";
 import type { KnownModels, StoredDefaults } from "./bot-agent-defaults.ts";
 import type { BlockedHost, BotTool, ToolInput, ToolPreset } from "./bot-tools.ts";
+import { shrinkImage } from "./prompt-images.ts";
 
 // A bot: a named agent setup that Slack, a hook or the app starts fresh runs from.
 export type Bot = {
@@ -199,14 +200,9 @@ export const BOT_IMAGE_MAX = 256 * 1024;
 // No canvas here: the host downscales and re-encodes, as the web does with one.
 export async function fitBotImage(file: Blob): Promise<Blob> {
   if (file.size <= BOT_IMAGE_MAX) return file;
-  for (const maxSide of [512, 256]) {
-    // the host writes WebP losslessly, so photos usually fall back to JPEG
-    for (const type of ["image/webp", "image/jpeg"]) {
-      const blob = await resizeImage(file, { maxSide, type, quality: 0.9 });
-      if (blob.type === type && blob.size <= BOT_IMAGE_MAX) return blob;
-    }
-  }
-  throw new Error("The image could not be shrunk under 256 KiB.");
+  const fit = await shrinkImage(file, BOT_IMAGE_MAX, [512, 256], resizeImage);
+  if (!fit) throw new Error("The image could not be shrunk under 256 KiB.");
+  return fit;
 }
 export async function putBotImage(id: string, file: Blob) {
   const r = await fetch(`/api/agent/bots/${id}/image`, {

@@ -86,8 +86,8 @@ export function receiveClipboard(request: number, text: string) {
   complete?.(text);
 }
 
-// A picked file: the host sends its bytes as base64.
-export interface PickedFile { name: string; type: string; size: number; lastModified: number; data: string }
+// A picked or pasted file, whose bytes come with the event in the same order.
+export interface PickedFile { name: string; type: string; lastModified: number }
 type FileClass = new (parts: BlobPart[], name: string, options?: FilePropertyBag) => File;
 let HostFile: FileClass | undefined;
 // Hermes has no File; a Blob with a name and a date stands in.
@@ -101,30 +101,43 @@ const fileClass = () => HostFile ??= (globalThis as { File?: FileClass }).File ?
   }
 } as unknown as FileClass;
 
-function bytesOf(base64: string) {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
+declare global {
+  // the bytes that come with the event being handled, by index
+  var __trameBytes: (index: number) => ArrayBuffer;
+  // Hermes has it; TypeScript's ES2022 library does not
+  interface Uint8Array { toBase64(): string }
 }
 
 export function pickedFiles(files: PickedFile[]): File[] {
   const File = fileClass();
-  return files.map((f) => new File([bytesOf(f.data)], f.name, { type: f.type, lastModified: f.lastModified }));
+  return files.map((f, i) => new File([__trameBytes(i)], f.name, { type: f.type, lastModified: f.lastModified }));
+}
+
+const pendingPastes = new Map<number, { resolve: (files: File[]) => void; reject: (error: Error) => void }>();
+
+// The files of an `onPaste`, which the host reads after the event.
+export function pastedFiles(request: number) {
+  return new Promise<File[]>((resolve, reject) => pendingPastes.set(request, { resolve, reject }));
+}
+
+export function receivePaste(reply: { request: number; files?: PickedFile[]; error?: string }, mounted: boolean) {
+  const pending = pendingPastes.get(reply.request);
+  pendingPastes.delete(reply.request);
+  const error = mounted ? reply.error : "The text box was closed before the paste was read.";
+  if (error !== undefined) pending?.reject(new Error(error));
+  else pending?.resolve(pickedFiles(reply.files ?? []));
 }
 
 const pendingImages = new Map<number, { resolve: (blob: Blob) => void; reject: (error: Error) => void }>();
 
 // Downscales an encoded image to fit `maxSide` and encodes it as `type` (PNG when it can't): the host's canvas.
 export async function resizeImage(image: Blob, { maxSide, type, quality }: { maxSide: number; type: string; quality?: number }) {
-  const bytes = new Uint8Array(await image.arrayBuffer());
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x2000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x2000));
+  const data = new Uint8Array(await image.arrayBuffer()).toBase64();
   const request = ++nextRequest;
   return new Promise<Blob>((resolve, reject) => {
     pendingImages.set(request, { resolve, reject });
     try {
-      command(0, "resizeImage", { request, data: btoa(binary), maxSide, type, quality });
+      command(0, "resizeImage", { request, data, maxSide, type, quality });
     } catch (error) {
       pendingImages.delete(request);
       reject(error);
@@ -132,11 +145,11 @@ export async function resizeImage(image: Blob, { maxSide, type, quality }: { max
   });
 }
 
-export function receiveImage(reply: { request: number; data?: string; type?: string; error?: string }) {
+export function receiveImage(reply: { request: number; type?: string; error?: string }) {
   const pending = pendingImages.get(reply.request);
   pendingImages.delete(reply.request);
-  if (reply.error !== undefined || reply.data === undefined) pending?.reject(new Error(reply.error ?? "image resize failed"));
-  else pending?.resolve(new Blob([bytesOf(reply.data)], { type: reply.type }));
+  if (reply.error !== undefined) pending?.reject(new Error(reply.error));
+  else pending?.resolve(new Blob([__trameBytes(0)], { type: reply.type }));
 }
 
 const pendingSaves = new Map<number, { resolve: (saved: boolean) => void; reject: (error: Error) => void }>();

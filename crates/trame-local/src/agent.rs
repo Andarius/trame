@@ -25,6 +25,7 @@ pub mod claude;
 pub mod codex;
 pub(crate) mod connector;
 pub(crate) mod funnel;
+pub(crate) mod images;
 pub(crate) mod pi;
 pub mod relay;
 pub mod run;
@@ -52,7 +53,7 @@ pub fn enabled() -> bool {
     std::env::var("TRAME_AGENT_VIEW").map_or(true, |v| v != "0")
 }
 
-fn runs() -> &'static Mutex<HashMap<String, Arc<Run>>> {
+pub(crate) fn runs() -> &'static Mutex<HashMap<String, Arc<Run>>> {
     static RUNS: OnceLock<Mutex<HashMap<String, Arc<Run>>>> = OnceLock::new();
     RUNS.get_or_init(Mutex::default)
 }
@@ -450,6 +451,11 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
             Err(e) => e.into_response(),
         };
     }
+    if let (&Method::POST, ["", "api", "agent", "runs", id, "images"]) =
+        (req.method(), parts.as_slice())
+    {
+        return hold_image(id, req).await;
+    }
     let (token, hook, query, wh_headers) = {
         let header = |name: &str| {
             req.headers()
@@ -667,6 +673,22 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
             }
         }
         _ => json_response(404, json!({"error":"not found"})),
+    }
+}
+
+/// Keeps the image in `req` for a prompt to the run `id`; read apart from the other routes for its size.
+async fn hold_image(id: &str, req: Request<Body>) -> Response {
+    let token = req.headers().get(TOKEN_HEADER);
+    if token.and_then(|v| v.to_str().ok()) != Some(crate::pty::token()) {
+        return json_response(401, json!({"error":"terminal token required"}));
+    }
+    let (kind, bytes) = match images::read(req).await {
+        Ok(image) => image,
+        Err((status, error)) => return json_response(status, json!({"error":error})),
+    };
+    match get(id) {
+        Some(run) => json_response(201, json!({"id":run.hold_image(kind, &bytes)})),
+        None => json_response(404, json!({"error":"no such run"})),
     }
 }
 

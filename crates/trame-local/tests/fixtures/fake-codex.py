@@ -2,9 +2,11 @@
 # DESCRIPTION
 # Stands in for `codex app-server` (JSON-RPC on stdio) in the agent supervisor tests. Prompts pick a
 # behaviour: "run" asks to approve a command, "edit" a file change, "ask" asks a question, "hang"
-# waits for turn/interrupt; anything else is echoed. Every method received is logged.
+# waits for turn/interrupt; anything else is echoed, with the count and types of its images. Every
+# method received is logged.
 # USAGE
 # FAKE_LOG=calls.log fake-codex.py app-server
+import base64
 import json
 import os
 import sys
@@ -51,6 +53,14 @@ def ask(method, params, then):
     rid = f"srv-{len(waiting)}-{turns}"
     waiting[rid] = then
     out({"id": rid, "method": method, "params": {"threadId": thread, "turnId": turn, **params}})
+
+
+def noted(images):
+    """The images as an echo ends with them: `[2 images: image/png, image/gif]`, or nothing."""
+    for _, data in images:
+        base64.b64decode(data, validate=True)
+    kinds = ", ".join(kind for kind, _ in images)
+    return f" [{len(images)} image{'s' if len(images) > 1 else ''}: {kinds}]" if images else ""
 
 
 def ran(result):
@@ -101,7 +111,9 @@ for line in sys.stdin:
         turn = f"turn-{turns}"
         out({"id": rid, "result": {"turn": {"id": turn, "status": "inProgress", "items": []}}})
         note("turn/started", {"threadId": thread, "turn": {"id": turn}})
-        text = params["input"][0]["text"]
+        text = "".join(part["text"] for part in params["input"] if part["type"] == "text")
+        urls = [part["url"] for part in params["input"] if part["type"] == "image"]
+        images = [url.removeprefix("data:").split(";base64,") for url in urls]
         if text == "run":
             ask("item/commandExecution/requestApproval", {"itemId": "c1", "command": "npm test", "cwd": "/w", "kind": "command"}, ran)
         elif text == "edit":
@@ -118,7 +130,7 @@ for line in sys.stdin:
             note("error", {"threadId": thread, "turnId": turn, "willRetry": False, "error": {"message": "token expired"}})
             finish("failed")
         else:
-            say("echo: " + text)
+            say("echo: " + text + noted(images))
     elif method == "turn/interrupt":
         out({"id": rid, "result": {}})
         finish("interrupted")

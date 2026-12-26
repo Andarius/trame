@@ -1,6 +1,7 @@
 mod folders;
 mod grant;
 mod handoff;
+mod images;
 mod rpc;
 mod work;
 
@@ -321,7 +322,7 @@ pub fn owns(path: &str) -> bool {
 
 /// `/api/remote/<node>`: what an agent may be started with there; `/runs` starts one; `/runs/<id>/ws` opens one;
 /// `/move/<id>` is this machine's run `id` moving there: what it would carry, starting it, calling it off;
-/// `/runs/<id>/bring` is that machine's run `id` moving here, the same way.
+/// `/runs/<id>/bring` is that machine's run `id` moving here, the same way; `/runs/<id>/images` gives it an image.
 pub async fn serve(sync: &Sync, req: Request<Body>) -> Response {
     use crate::routes::json_response;
     let path = req.uri().path().to_owned();
@@ -353,6 +354,16 @@ pub async fn serve(sync: &Sync, req: Request<Body>) -> Response {
         }
         (Method::DELETE, ["", "api", "remote", node, "runs", run, "bring"]) => {
             handoff::bring_call_off(node, run).await
+        }
+        (Method::POST, ["", "api", "remote", node, "runs", run, "images"]) => {
+            let bytes = match crate::agent::images::read(req).await {
+                Ok((_, bytes)) => bytes,
+                Err((status, error)) => return json_response(status, json!({"error":error})),
+            };
+            match images::send(sync, node, run, bytes).await {
+                Ok(held) => return json_response(201, held),
+                Err(error) => Err(error),
+            }
         }
         (Method::POST, ["", "api", "remote", node, rest @ ..]) => {
             let Ok(raw) = to_bytes(req.into_body(), 64 << 10).await else {

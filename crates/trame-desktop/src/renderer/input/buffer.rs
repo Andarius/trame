@@ -340,6 +340,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Id, Kind, ROOT},
+        data_host::with_bytes,
         engine::{Engine, Turn},
     };
 
@@ -390,6 +391,46 @@ mod tests {
             engine.tree().nodes[&id].props.value.as_deref(),
             Some("a日本語b")
         );
+    }
+
+    #[test]
+    fn each_paste_gets_its_own_files_or_an_error() {
+        let mut engine = Engine::open(true).unwrap();
+        let mut turn = |id, name, data: Value, bytes: Vec<Vec<u8>>| {
+            with_bytes(bytes, || {
+                engine
+                    .turn(Turn::Event(id, name, &data.to_string()))
+                    .unwrap();
+            });
+            let id = engine.tree().nodes[&ROOT].children[0];
+            (id, engine.tree().nodes[&id].props.value.clone().unwrap())
+        };
+        let (id, _) = turn(ROOT, c"hostTestPaste", json!({}), Vec::new());
+        for request in 1..=4 {
+            let paste = turn(id, c"onPaste", json!({ "request": request }), Vec::new());
+            assert_eq!(paste, (id, String::new()));
+        }
+        let png = json!([{ "name": "b.png", "type": "image/png", "lastModified": 0 }]);
+        for (reply, bytes, ended) in [
+            (
+                json!({ "request": 2, "files": png }),
+                vec![vec![1, 2, 3]],
+                "b.png image/png 3",
+            ),
+            (
+                json!({ "request": 1, "error": "unread" }),
+                Vec::new(),
+                "unread",
+            ),
+            (json!({ "request": 3, "files": [] }), Vec::new(), "none"),
+        ] {
+            assert_eq!(turn(id, c"hostPaste", reply, bytes), (id, ended.into()));
+        }
+        let (other, _) = turn(ROOT, c"hostTestInput", json!({}), Vec::new());
+        assert_ne!(other, id);
+        let reply = json!({ "request": 4, "files": png });
+        let (_, ended) = turn(id, c"hostPaste", reply, vec![vec![1]]);
+        assert_eq!(ended, "The text box was closed before the paste was read.");
     }
 
     fn dispatch(engine: &mut Engine, id: Id, buffer: &Buffer, edit: Edit) {
