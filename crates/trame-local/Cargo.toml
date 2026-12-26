@@ -40,6 +40,8 @@ default = ["wasm-plugins"]
 wasm-plugins = ["dep:wasmtime", "dep:wasmtime-wasi"]
 
 [dev-dependencies]
+# checks what Trame sends to ACP agents against the official v1 schema
+agent-client-protocol-schema = { version = "1.22.0", default-features = false }
 tower = { version = "0.5.3", features = ["util"] }
 
 [lints]

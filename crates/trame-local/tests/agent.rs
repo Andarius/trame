@@ -1472,6 +1472,43 @@ fn a_bot_start_picks_its_folder_and_agent() {
                 .unwrap();
             assert_eq!(patched["cwd"], want, "{body}");
         }
+        // an agent whose CLI a variable names counts as installed
+        let installed: Value = app(http.get(format!("{base}/api/agent/providers")))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        for name in ["claude", "codex"] {
+            assert!(
+                installed["installed"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(name)),
+                "{installed}"
+            );
+        }
+        // an ACP agent can be its default, and the bot still lists with it
+        for provider in ["agy", "claude"] {
+            let patched: Value = app(http
+                .patch(format!("{bots}/{id}"))
+                .json(&json!({"provider":provider})))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+            assert_eq!(patched["provider"], provider);
+            let listed: Value = app(http.get(&bots)).await.unwrap().json().await.unwrap();
+            assert!(
+                listed
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|b| b["id"] == id && b["provider"] == provider),
+                "{listed}"
+            );
+        }
         let hook: Value = app(http.get(format!("{bots}/{id}/hook")))
             .await
             .unwrap()

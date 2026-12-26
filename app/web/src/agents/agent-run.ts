@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CLOSE_AUTH, CLOSE_GONE, termToken } from "../term/term-api";
 import { enumCodec, useLocalStorage } from "../ui/ui";
-import { applyEvent, type P, type Provider, type Reply, type RunState, type RunSummary } from "./agent-run-state";
+import { applyEvent, isProvider, type P, type Provider, PROVIDERS, type Reply, type RunState, type RunSummary } from "./agent-run-state";
 
 export * from "./agent-run-state";
 
@@ -33,6 +33,26 @@ export const runHook = (id: string) => call<{ url: string; token: string; header
 export const listenOnRelay = (id: string, on: boolean) =>
   call<{ on: boolean }>(`/api/agent/runs/${id}/relay`, { method: "POST", body: JSON.stringify({ on }) });
 export const deleteRun = (id: string) => call<{ ok: boolean }>(`/api/agent/runs/${id}`, { method: "DELETE" });
+
+let installed: Promise<Provider[]> | null = null;
+// the agents whose CLI this machine has, asked once per page load; null until known
+export function useInstalled(): Provider[] | null {
+  const [list, setList] = useState<Provider[] | null>(null);
+  useEffect(() => {
+    let alive = true;
+    installed ??= call<{ installed: string[] }>("/api/agent/providers")
+      .then((r) => r.installed.filter(isProvider))
+      .catch(() => ((installed = null), PROVIDERS));
+    void installed.then((l) => alive && setList(l));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return list;
+}
+// the agents a picker offers: the installed ones, in Trame's order, plus the one already chosen
+export const offered = (installed: Provider[] | null, chosen?: Provider) =>
+  PROVIDERS.filter((p) => p === chosen || (installed ?? PROVIDERS).includes(p));
 
 type Frame =
   | { type: "attached"; lease: number }

@@ -1,9 +1,9 @@
 # Trame
 
 **A desktop workspace for running coding agents in parallel without losing track of them.**
-Start Claude Code, Codex, Antigravity, Mistral Vibe or Pi in Trame's terminals. Every session becomes a card on a
-board, and the agents that need you rise to the top. Plans and notes live in pages your agents can read, write and
-comment on. Close a session today and **Resume** it next week.
+Start Claude Code, Codex, Antigravity, Gemini CLI, GitHub Copilot or seven other agents in Trame's terminals. Every
+session becomes a card on a board, and the agents that need you rise to the top. Plans and notes live in pages your
+agents can read, write and comment on. Close a session today and **Resume** it next week.
 
 Local-first: everything runs and is stored on your machine, offline. A self-hosted hub syncs several machines, and it
 is optional.

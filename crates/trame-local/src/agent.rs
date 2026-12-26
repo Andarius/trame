@@ -53,6 +53,23 @@ fn get(id: &str) -> Option<Arc<Run>> {
     runs().lock().unwrap().get(id).cloned()
 }
 
+/// The agents this machine can run: its CLI is set by its variable or on the login shell's PATH.
+async fn installed() -> Vec<&'static str> {
+    crate::blocking::spawn(|| {
+        let clis: Vec<&str> = Provider::all().map(|p| p.command().1).collect();
+        let found = crate::pty::on_login_path(&clis);
+        Provider::all()
+            .filter(|p| {
+                let (var, cli) = p.command();
+                std::env::var_os(var).is_some() || found.iter().any(|f| f == cli)
+            })
+            .map(Provider::name)
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 // Runs that survive a restart, in this machine's `agent_runs` table
 
 enum Write {
@@ -459,6 +476,9 @@ pub async fn serve(native: Native, req: Request<Body>) -> Response {
             json_response(200, Value::Array(list))
         }
         (Method::POST, ["", "api", "agent", "runs"]) => start(&native, &body).await,
+        (Method::GET, ["", "api", "agent", "providers"]) => {
+            json_response(200, json!({"installed":installed().await}))
+        }
         (Method::POST, ["", "api", "agent", "handoff"]) => from_terminal(&native, &body).await,
         (Method::GET, ["", "api", "agent", "runs", id]) => match get(id) {
             Some(run) => json_response(200, run.snapshot()),
@@ -948,7 +968,7 @@ fn start_overrides(
         None => None,
         Some(v) => Some(
             v.as_str()
-                .and_then(bots::provider)
+                .and_then(Provider::parse)
                 .ok_or_else(|| bad("unknown agent"))?,
         ),
     };

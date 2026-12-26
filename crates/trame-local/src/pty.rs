@@ -2354,24 +2354,13 @@ fn process_cwd(pid: i32) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Agent CLIs the launcher offers, as (command, label).
-const AGENTS: [(&str, &str); 4] = [
-    ("claude", "Claude Code"),
-    ("codex", "Codex"),
-    ("gemini", "Gemini"),
-    ("pi", "Pi"),
-];
+/// Agent CLIs the launcher offers, as (command, label); the ACP presets add theirs.
+const AGENTS: [(&str, &str); 3] = [("claude", "Claude Code"), ("codex", "Codex"), ("pi", "Pi")];
 
-/// The agents on the user's login-shell PATH (a GUI app's own PATH misses ~/.local/bin, nvm, …).
-fn installed_agents() -> Vec<Value> {
+/// Which of `names` the user's login shell finds (a GUI app's own PATH misses ~/.local/bin, nvm, …).
+pub(crate) fn on_login_path(names: &[&str]) -> Vec<String> {
     let shell = CommandBuilder::new_default_prog().get_shell();
-    let presets = crate::agent::run::ACP_PRESETS;
-    let names = AGENTS
-        .iter()
-        .map(|(c, _)| *c)
-        .chain(presets.iter().flat_map(|p| [p.name, p.bin]))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let names = names.join(" ");
     let script =
         format!("for c in {names}; do command -v \"$c\" >/dev/null 2>&1 && echo \"@@$c\"; done");
     let mut probe = std::process::Command::new(&shell);
@@ -2404,17 +2393,29 @@ fn installed_agents() -> Vec<Value> {
     if let Some(mut stdout) = child.stdout.take() {
         let _ = stdout.read_to_string(&mut out);
     }
-    let found: Vec<&str> = out
-        .lines()
+    out.lines()
         .filter_map(|l| l.trim().strip_prefix("@@"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The agents the launcher offers: in a terminal, in the agent view over ACP, or both.
+fn installed_agents() -> Vec<Value> {
+    let presets = crate::agent::run::ACP_PRESETS;
+    let names: Vec<&str> = AGENTS
+        .iter()
+        .map(|(c, _)| *c)
+        .chain(presets.iter().flat_map(|p| [p.name, p.bin]))
         .collect();
+    let found = on_login_path(&names);
+    let found = |name: &str| found.iter().any(|f| f == name);
     AGENTS
         .iter()
-        .filter(|(c, _)| found.contains(c))
+        .filter(|(c, _)| found(c))
         .map(|(c, label)| json!({"command":c,"label":label}))
-        .chain(presets.iter().filter_map(|p|{
-            let terminal = found.contains(&p.name);
-            let acp = found.contains(&p.bin) && crate::agent::enabled();
+        .chain(presets.iter().filter_map(|p| {
+            let terminal = found(p.name);
+            let acp = found(p.bin) && crate::agent::enabled();
             (terminal || acp).then(|| json!({"command":p.name,"label":p.label,"agentProvider":acp.then_some(p.name),"agentOnly":!terminal}))
         }))
         .collect()

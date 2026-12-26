@@ -89,14 +89,26 @@ impl Provider {
         self == Self::Claude
     }
 
-    /// The installed CLI, or a stand-in for tests.
-    pub(crate) fn bin(self) -> String {
-        let (var, default) = match self {
+    /// Every agent a run can drive.
+    pub fn all() -> impl Iterator<Item = Self> {
+        [Self::Claude, Self::Codex, Self::Pi]
+            .into_iter()
+            .chain(ACP_PRESETS.iter().map(Self::Acp))
+    }
+
+    /// The variable that overrides its CLI, and the CLI's name.
+    pub(crate) fn command(self) -> (&'static str, &'static str) {
+        match self {
             Self::Claude => ("TRAME_CLAUDE_BIN", "claude"),
             Self::Codex => ("TRAME_CODEX_BIN", "codex"),
             Self::Acp(p) => (p.env, p.bin),
             Self::Pi => ("TRAME_PI_BIN", "pi"),
-        };
+        }
+    }
+
+    /// The installed CLI, or a stand-in for tests.
+    pub(crate) fn bin(self) -> String {
+        let (var, default) = self.command();
         std::env::var(var)
             .ok()
             .or_else(|| resolve(default))

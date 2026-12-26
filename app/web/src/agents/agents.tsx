@@ -51,7 +51,7 @@ export function AgentIcon({ a, size = "h-3.5 w-3.5" }: { a: Pick<LiveAgent, "har
   }
   if (a.icon) return <span className="text-[12px] leading-none">{a.icon}</span>;
   return (
-    <span className="grid h-3.5 w-3.5 shrink-0 place-items-center rounded-sm bg-card text-[8.5px] font-bold uppercase text-ink-soft">
+    <span className={`grid ${size} shrink-0 place-items-center rounded-sm bg-card text-[8.5px] font-bold uppercase text-ink-soft`}>
       {a.harness[0]}
     </span>
   );

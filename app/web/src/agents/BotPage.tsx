@@ -2,7 +2,7 @@ import { type ReactNode, useMemo, useRef, useState } from "react";
 import { pickTermFolder } from "../term/term-api";
 import { ChevronIcon } from "../ui/icons";
 import { appConfirm, Button, Popover, EmptyState, ErrorNote, Field, MenuRow, SegToggle, TextArea, TextInput, timeAgo } from "../ui/ui";
-import { MODES, modeOf, PROVIDER_LABEL, useAgentRuns } from "./agent-run";
+import { MODES, modeOf, offered, PROVIDER_LABEL, useAgentRuns, useInstalled } from "./agent-run";
 import { AgentIcon } from "./agents";
 import {
   type Agent,
@@ -29,7 +29,6 @@ import {
   useBots,
   usePoll,
 } from "./bot-api";
-import { AGENTS } from "./bot-types";
 import { BotAvatar, bumpBotImage, FACE_STYLES, Glyph, hueWash, type BotState, Switch, TRIGGER_TONE } from "./bot-faces";
 import {
   botFolder,
@@ -118,6 +117,7 @@ function QuickCreate({ onCreated }: { onCreated: (b: Bot) => void }) {
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
   const [provider, setProvider] = useState<Agent>("claude");
+  const installed = useInstalled();
   const [mode, setMode] = useState<string>("auto");
   const [cwd, setCwd] = useState<string | null>(null);
   const [face, setFace] = useState<Face>("s1");
@@ -212,7 +212,7 @@ function QuickCreate({ onCreated }: { onCreated: (b: Bot) => void }) {
                 </button>
                 {open === "agent" && (
                   <Popover onClose={() => setOpen(null)}>
-                    {AGENTS.map((p) => (
+                    {offered(installed, provider).map((p) => (
                       <MenuRow key={p} active={p === provider} onClick={() => (setProvider(p), setOpen(null))}>
                         <AgentIcon a={{ harness: p, icon: null }} size="h-3 w-3" />
                         {PROVIDER_LABEL[p]}
@@ -425,6 +425,7 @@ function InlineText(
 function HeroIdentity({ bot, reload, children }: { bot: Bot; reload: () => void; children?: ReactNode }) {
   const [open, setOpen] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const installed = useInstalled();
   const save = (b: BotInput) =>
     (setOpen(null), updateBot(bot.id, b).then(() => (setError(null), reload()), (e) => setError(e instanceof Error ? e.message : String(e))));
   const toggle = (d: Draft) => setOpen(open === d ? null : d);
@@ -462,7 +463,7 @@ function HeroIdentity({ bot, reload, children }: { bot: Bot; reload: () => void;
           </button>
           {open === "agent" && (
             <Popover onClose={() => setOpen(null)}>
-              {AGENTS.map((p) => (
+              {offered(installed, bot.provider).map((p) => (
                 <MenuRow key={p} active={p === bot.provider} onClick={() => void save({ provider: p, mode: p === "claude" ? bot.mode ?? "auto" : null })}>
                   <AgentIcon a={{ harness: p, icon: null }} size="h-3 w-3" />
                   {PROVIDER_LABEL[p]}
@@ -605,6 +606,7 @@ function RunComposer({ bot, onRun, onCancel }: { bot: Bot; onRun: (run: string) 
   const defaults = { agent: bot.provider, mode: modeOf(bot.mode)?.mode ?? "auto" };
   const [task, setTask] = useState("");
   const [agent, setAgent] = useState<Agent>(bot.provider);
+  const agents = agentOptions(offered(useInstalled(), bot.provider));
   const [mode, setMode] = useState<string>(defaults.mode);
   const [cwd, setCwd] = useState<string | null>(null); // null: the bot's folder
   const [busy, setBusy] = useState(false);
@@ -635,7 +637,7 @@ function RunComposer({ bot, onRun, onCancel }: { bot: Bot; onRun: (run: string) 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <span className="text-[11px] text-ink-faint">Start with</span>
         <span className="flex gap-0.5">
-          <SegToggle options={PROVIDERS} value={agent} onChange={pickAgent} />
+          <SegToggle options={agents} value={agent} onChange={pickAgent} />
         </span>
         {agent === "claude" && (
           <span className="flex gap-0.5">
@@ -969,7 +971,8 @@ function StartedBy({ bot, runs, reload }: { bot: Bot; runs: BotRun[] | null; rel
   );
 }
 
-const PROVIDERS: { value: Agent; label: ReactNode }[] = AGENTS.map((p) => ({
+const agentOptions = (list: Agent[]): { value: Agent; label: ReactNode }[] =>
+  list.map((p) => ({
   value: p,
   label: (
     <span className="inline-flex items-center gap-1.5">
@@ -997,6 +1000,7 @@ function Settings(
   const [name, setName] = useState(bot.name);
   const [cwd, setCwd] = useState(bot.cwd ?? "");
   const [provider, setProvider] = useState<Agent>(bot.provider);
+  const agents = agentOptions(offered(useInstalled(), bot.provider));
   const [mode, setMode] = useState<string>(modeOf(bot.mode ?? "auto")?.mode ?? "auto");
   const [role, setRole] = useState(bot.role ?? "");
   const [face, setFace] = useState<Face>(bot.face ?? "f1");
@@ -1088,7 +1092,7 @@ function Settings(
         </Field>
         <Field label="DEFAULT AGENT" group>
           <div className="flex flex-wrap gap-1">
-            <SegToggle options={PROVIDERS} value={provider} onChange={setProvider} />
+            <SegToggle options={agents} value={provider} onChange={setProvider} />
           </div>
         </Field>
         {provider === "claude" && (

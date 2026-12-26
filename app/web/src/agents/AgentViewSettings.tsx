@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { termToken } from "../term/term-api";
-import { type AgentDest, isProvider, type Provider, PROVIDER_LABEL, useAgentDest } from "./agent-run";
+import { type AgentDest, offered, type Provider, PROVIDER_LABEL, useAgentDest, useInstalled } from "./agent-run";
 import { AgentIcon } from "./agents";
 
 // Per-provider choice of where new and resumed sessions open; absent means the terminal.
 export function AgentViewSettings() {
+  const installed = useInstalled();
   return (
     <div className="flex max-w-[620px] flex-col gap-4">
       <div className="text-[14px] font-semibold">Agent view</div>
@@ -13,7 +14,7 @@ export function AgentViewSettings() {
         questions and review plans, and keeps typing local. It is experimental. The installed CLI still signs in by itself;
         Trame never handles its login.
       </p>
-      {Object.keys(PROVIDER_LABEL).filter(isProvider).map((provider) => <Row key={provider} provider={provider} />)}
+      {offered(installed).map((provider) => <Row key={provider} provider={provider} />)}
       <RelaySettings />
     </div>
   );

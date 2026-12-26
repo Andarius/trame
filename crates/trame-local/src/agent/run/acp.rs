@@ -29,6 +29,63 @@ pub const ACP_PRESETS: &[Preset] = &[
         args: &[],
         resume: Some("vibe --resume"),
     },
+    Preset {
+        name: "omp",
+        label: "Oh My Pi",
+        bin: "omp",
+        env: "TRAME_OMP_BIN",
+        args: &["acp"],
+        resume: Some("omp --resume"),
+    },
+    // commands from each agent's ACP docs; none documents a terminal resume of an ACP session
+    Preset {
+        name: "gemini",
+        label: "Gemini CLI",
+        bin: "gemini",
+        env: "TRAME_GEMINI_BIN",
+        args: &["--acp"],
+        resume: None,
+    },
+    Preset {
+        name: "opencode",
+        label: "OpenCode",
+        bin: "opencode",
+        env: "TRAME_OPENCODE_BIN",
+        args: &["acp"],
+        resume: None,
+    },
+    Preset {
+        name: "copilot",
+        label: "GitHub Copilot",
+        bin: "copilot",
+        env: "TRAME_COPILOT_BIN",
+        args: &["--acp", "--stdio"],
+        resume: None,
+    },
+    Preset {
+        name: "kimi",
+        label: "Kimi",
+        bin: "kimi",
+        env: "TRAME_KIMI_BIN",
+        args: &["acp"],
+        resume: None,
+    },
+    Preset {
+        name: "kiro",
+        label: "Kiro",
+        bin: "kiro-cli",
+        env: "TRAME_KIRO_BIN",
+        args: &["acp"],
+        resume: None,
+    },
+    Preset {
+        name: "qwen",
+        label: "Qwen Code",
+        bin: "qwen",
+        env: "TRAME_QWEN_BIN",
+        args: &["--acp"],
+        resume: None,
+    },
 ];
 
 impl Preset {
@@ -558,6 +615,70 @@ mod tests {
             .unwrap()
             .push(json!({"kind":"reject_once","optionId":"just-once"}));
         assert_eq!(permission_options(&both).0["deny"], "just-once");
+    }
+
+    #[test]
+    fn what_trame_sends_follows_the_acp_schema() {
+        use agent_client_protocol_schema::v1::{
+            ClientNotification, ClientRequest, RequestPermissionResponse,
+        };
+        let run = Run::new(
+            "test".into(),
+            "/tmp".into(),
+            Provider::Acp(&ACP_PRESETS[0]),
+            None,
+            Launch::default(),
+            None,
+            vec![],
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let mut inner = run.inner.lock().unwrap();
+        inner.stdin = Some(tx.clone());
+        tx.try_send(initialize(1).to_string()).unwrap();
+        let ready = json!({"protocolVersion":1,"agentCapabilities":{}});
+        run.acp_response(&mut inner, Rpc::Initialize, &ready, None);
+        let session = json!({"sessionId":"s1","modes":{"currentModeId":"ask","availableModes":[
+            {"id":"ask","name":"Ask"},{"id":"code","name":"Code"}]}});
+        run.acp_response(&mut inner, Rpc::Thread, &session, None);
+        run.send_prompt(&mut inner, "hi", Some("a hook")).unwrap();
+        run.acp_interrupt(&mut inner, tx.try_reserve().unwrap());
+        drop(inner);
+        run.acp_choice("mode", "code").unwrap();
+        for option in [Some("allow-1"), None] {
+            tx.try_send(permission_reply(&json!(7), option).to_string())
+                .unwrap();
+        }
+
+        let mut methods = Vec::new();
+        while let Ok(lines) = rx.try_recv() {
+            for msg in lines
+                .lines()
+                .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            {
+                let Some(method) = msg["method"].as_str() else {
+                    serde_json::from_value::<RequestPermissionResponse>(msg["result"].clone())
+                        .unwrap_or_else(|e| panic!("{msg}: {e}"));
+                    continue;
+                };
+                let parsed = if msg.get("id").is_some() {
+                    ClientRequest::from_method_and_params(method, &msg["params"]).map(drop)
+                } else {
+                    ClientNotification::from_method_and_params(method, &msg["params"]).map(drop)
+                };
+                parsed.unwrap_or_else(|e| panic!("{msg}: {e}"));
+                methods.push(method.to_owned());
+            }
+        }
+        assert_eq!(
+            methods,
+            [
+                "initialize",
+                "session/new",
+                "session/prompt",
+                "session/cancel",
+                "session/set_mode"
+            ]
+        );
     }
 
     #[test]

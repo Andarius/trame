@@ -1,12 +1,24 @@
 import type { HistoryItem } from "../api";
 
-export const PROVIDER_LABEL = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", vibe: "Mistral Vibe", pi: "Pi" };
+// the agents Trame drives over ACP, as the backend's ACP_PRESETS names them
+const ACP_LABEL = {
+  agy: "Antigravity",
+  vibe: "Mistral Vibe",
+  omp: "Oh My Pi",
+  gemini: "Gemini CLI",
+  opencode: "OpenCode",
+  copilot: "GitHub Copilot",
+  kimi: "Kimi",
+  kiro: "Kiro",
+  qwen: "Qwen Code",
+};
+export const PROVIDER_LABEL = { claude: "Claude Code", codex: "Codex", pi: "Pi", ...ACP_LABEL };
 export type Provider = keyof typeof PROVIDER_LABEL;
 export const PROVIDERS = Object.keys(PROVIDER_LABEL) as Provider[];
 // the shorter name running text uses
 export const PROVIDER_NAME: Record<Provider, string> = { ...PROVIDER_LABEL, claude: "Claude" };
 export const isProvider = (value: string | undefined): value is Provider => value !== undefined && Object.hasOwn(PROVIDER_LABEL, value);
-export const isAcp = (provider: Provider | undefined) => provider === "agy" || provider === "vibe";
+export const isAcp = (provider: Provider | undefined) => provider !== undefined && Object.hasOwn(ACP_LABEL, provider);
 
 export type RunStatus = "starting" | "ready" | "busy" | "interrupting" | "stopped" | "failed";
 type PermissionDecision = "allow" | "allowSession" | "deny";
