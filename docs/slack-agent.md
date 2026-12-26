@@ -131,7 +131,7 @@ A bot with **Sandboxed** on runs without your files, your logins, or any program
 
 You need a sandboxed bot and a token made for it.
 
-1. Create a token for the bot in the service. The bot can do everything the token allows: make it read-only and limit it to the repositories or projects the bot needs. Do not reuse your own.
+1. Create a token for the bot in the service, or [let Trame create it](#let-trame-create-the-grafana-token) for Grafana. The bot can do everything the token allows: make it read-only and limit it to the repositories or projects the bot needs. Do not reuse your own.
 2. On the bot's page, open the **Tools** chip in the header and choose **Add tool**.
 3. Choose the program, check the hosts its token goes to, paste the token, and add it. The field hides the token, and Trame never shows it again.
 4. Check it: the chip lists the tool as `token set`, and the **Wiring** tab draws the tool, Trame and the hosts that get its token. The bot's next run has it: `@ada run gh api user and tell me the login`.
@@ -140,15 +140,46 @@ You need a sandboxed bot and a token made for it.
 
 From the terminal, `tramecli bot tool ada gh` does the same and asks for the token with the echo off; `tramecli bot tools ada` lists the tools.
 
-`gh`, `sentry` and `gcx` need nothing more than their name, and `gcx` its Grafana host:
+`gh` and `sentry` need nothing more than their name. `gcx` needs its Grafana host and an ID, which `--mint` reads from your own `gcx`:
 
 | Tool | Command | Variable in the sandbox | Hosts that get the token |
 | --- | --- | --- | --- |
 | GitHub CLI | `tramecli bot tool ada gh` | `GH_TOKEN` | `api.github.com`, `github.com` |
 | Sentry CLI | `tramecli bot tool ada sentry` | `SENTRY_AUTH_TOKEN` | `sentry.io`, `us.sentry.io`, `de.sentry.io` |
-| Grafana CLI | `tramecli bot tool ada gcx --host acme.grafana.net` | `GRAFANA_TOKEN`, with `GRAFANA_SERVER` set to the host | the host you give |
+| Grafana CLI | `tramecli bot tool ada gcx --mint` | `GRAFANA_TOKEN`, with `GRAFANA_SERVER` and `GRAFANA_ORG_ID` or `GRAFANA_STACK_ID` | your Grafana's host |
+
+Trame also sets `GH_TELEMETRY=false` for `gh` and `GCX_TELEMETRY=disabled` for `gcx`: the sandbox refuses their usage reports anyway.
 
 Any other program works the same way when it reads its token from a variable and sends it in the `Authorization` header: choose **Custom program**, or run `tramecli bot tool ada acme --program acme-cli --env ACME_TOKEN --host api.acme.example`. `tramecli bot --help` lists the options. **Remove** on a tool, or `tramecli bot tool ada gh --remove`, takes it away.
+
+### Let Trame create the Grafana token
+
+Trame makes the bot a read-only Grafana token with your own `gcx`, so you have nothing to copy. You need `gcx` logged in to the bot's Grafana, with an account allowed to create service accounts, such as an organization admin.
+
+- **On the bot's page**: choose **Grafana CLI** in **Add tool**, then **Create a read-only token**. You can leave the host empty.
+- **From the terminal**: run `tramecli bot tool ada gcx --mint`.
+
+![Adding the Grafana CLI to a bot with Create a read-only token: the tool appears with its host, variables and token](bot-tool-mint.gif)
+
+In Grafana, Trame:
+
+1. Looks for the service account named after the bot, here `ada`, and creates it with the `Viewer` role when there is none. It refuses an account of that name with another role.
+2. Adds a token to it, named `ada-` and eight characters, that does not expire.
+
+Trame then saves the tool with that token, the host, and the organization or stack ID from your `gcx` configuration. If the tool cannot be saved, Trame revokes the new token, or names it in the error when it could not.
+
+To take the access away, delete the token from the service account in Grafana, or delete the account. Removing the tool or the bot in Trame leaves both in Grafana, and creating a token again leaves the earlier one valid.
+
+The token is for the Grafana `gcx` is logged in to: to use another one, switch with `gcx config use-context` first. When `gcx` reaches your Grafana at an address that is not `https` on port 443, give the host that is, with `--host`.
+
+### Add the Grafana CLI with your own token
+
+Give the host and the ID `gcx` needs next to it, then paste the token:
+
+- **Self-hosted Grafana**: `tramecli bot tool ada gcx --host grafana.example.com --set GRAFANA_ORG_ID=1`
+- **Grafana Cloud**: `tramecli bot tool ada gcx --host acme.grafana.net --set GRAFANA_STACK_ID=123456`
+
+On your machine, `gcx config view --minify` shows the ID as `org-id` or `stack-id`. The bot's page has no field for it: after adding the tool there, run the command with `--set` and press Enter to keep the token.
 
 ### Find a tool's hosts
 
@@ -179,8 +210,11 @@ Trame keeps the token in its secrets file on this machine, readable by you only;
 | Symptom | Cause | Remedy |
 | --- | --- | --- |
 | The tool answers `401` or "invalid token" | The token is wrong, expired, or lacks a right | Run `tramecli bot tool ada <tool>` again and paste a new token |
-| `<tool> is not installed on this machine` | Trame did not find the program on your `PATH` | Install it, or pass `--program /path/to/it` |
+| `<tool> is not installed on this machine` | Trame did not find the program on its own `PATH` or your login shell's | Install it, or pass `--program /path/to/it` |
 | `this tool needs its token` | The tool was saved without a token | Run the command again and paste the token |
+| `gcx` stops with `missing stacks.default.grafana.org-id or stacks.default.grafana.stack-id` | The tool has no organization or stack ID | Run `tramecli bot tool ada gcx --set GRAFANA_ORG_ID=<n>`, or `GRAFANA_STACK_ID` for Grafana Cloud, and press Enter to keep the token |
+| `gcx is not logged in to a Grafana` | Trame creates the token with your own `gcx` login, and there is none | Run `gcx login`, then try again |
+| `Grafana has a service account named ada that is not read-only` | An account of the bot's name has another role than `Viewer` | Give it the `Viewer` role, delete it, or paste a token you made |
 
 ## Configure the shared Slack app
 

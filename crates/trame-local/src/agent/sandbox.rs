@@ -617,7 +617,7 @@ fn private_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
     clippy::verbose_bit_mask,
     reason = "a permission mask reads clearer than trailing zeros"
 )]
-fn runtime_dir() -> Option<PathBuf> {
+pub(super) fn runtime_dir() -> Option<PathBuf> {
     let (uid, _) = ids();
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)

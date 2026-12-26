@@ -190,6 +190,9 @@ export const createBotSlackApp = (id: string, team: string) =>
 export const botTools = (id: string) => call<BotTool[]>(`/api/agent/bots/${id}/tools`);
 export const saveBotTool = (id: string, name: string, b: ToolInput) =>
   call<BotTool>(`/api/agent/bots/${id}/tools/${name}`, { method: "PUT", body: JSON.stringify(b) });
+// the tool, saved with a read-only token made with this machine's own login
+export const mintBotTool = (id: string, name: string, b: { hosts?: string[] }) =>
+  call<BotTool>(`/api/agent/bots/${id}/tools/${name}/mint`, { method: "POST", body: JSON.stringify(b) });
 export const deleteBotTool = (id: string, name: string) =>
   call<{ ok: boolean }>(`/api/agent/bots/${id}/tools/${name}`, { method: "DELETE" });
 export const toolPresets = () => call<ToolPreset[]>("/api/agent/tool-presets");

@@ -8,10 +8,12 @@ use serde_json::{Value, json};
 
 use crate::target::{RequestFailure, Target, local_target};
 
-const USAGE: &str = "usage: tramecli bot list | export <bot> [file] [--url <base>] | import [file] [--bot <name>] [--dry-run] [--replace] [--url <base>] | slack <bot> [--team <T…> | --app <A…>] [--allow <U…,U…> | --anyone] | slack <bot> --update | tool <bot> <name> [--host <h>]… [--env <VAR>]… [--set <K=V>]… [--program <path>] | tool <bot> <name> --remove | tools <bot>";
+const USAGE: &str = "usage: tramecli bot list | export <bot> [file] [--url <base>] | import [file] [--bot <name>] [--dry-run] [--replace] [--url <base>] | slack <bot> [--team <T…> | --app <A…>] [--allow <U…,U…> | --anyone] | slack <bot> --update | tool <bot> <name> [--host <h>]… [--env <VAR>]… [--set <K=V>]… [--program <path>] | tool <bot> gcx --mint [--host <h>]… | tool <bot> <name> --remove | tools <bot>";
 const CONFIG_PAGE: &str = "https://api.slack.com/apps";
 /// connecting checks both tokens with Slack
 const SLOW: Duration = Duration::from_secs(30);
+/// minting runs gcx up to six times, 30 s each at most
+const MINTING: Duration = Duration::from_secs(200);
 
 /// `tramecli bot`: list the bots, give one its own Slack app, or its sandbox tools.
 pub async fn main(args: &[String], json_out: bool) -> Result<i32> {
@@ -86,6 +88,16 @@ struct App {
 
 impl App {
     async fn call(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
+        self.call_within(SLOW, method, path, body).await
+    }
+
+    async fn call_within(
+        &self,
+        limit: Duration,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value> {
         let mut body = body.cloned().unwrap_or_else(|| json!({}));
         body["token"] = json!(self.token);
         let sep = if path.contains('?') { '&' } else { '?' };
@@ -95,7 +107,7 @@ impl App {
         } else {
             Some(&body)
         };
-        self.target.request(method, &path, send, Some(SLOW)).await
+        self.target.request(method, &path, send, Some(limit)).await
     }
 }
 
@@ -224,6 +236,8 @@ struct ToolFlags {
     env: Vec<String>,
     set: Vec<(String, String)>,
     program: Option<String>,
+    /// Trame creates the token
+    mint: bool,
     remove: bool,
 }
 
@@ -234,6 +248,10 @@ impl ToolFlags {
         while let Some(arg) = args.next() {
             if arg == "--remove" {
                 flags.remove = true;
+                continue;
+            }
+            if arg == "--mint" {
+                flags.mint = true;
                 continue;
             }
             let Some(value) = args.next() else {
@@ -260,6 +278,16 @@ impl ToolFlags {
                 })
         {
             bail!("--remove takes no other option");
+        }
+        if flags.mint
+            && flags
+                != (Self {
+                    mint: true,
+                    hosts: flags.hosts.clone(),
+                    ..Self::default()
+                })
+        {
+            bail!("--mint takes no other option than --host");
         }
         Ok(flags)
     }
@@ -319,11 +347,16 @@ async fn tool(app: &App, bot: &str, name: &str, flags: &ToolFlags, json_out: boo
         eprintln!("{name} is removed from {bot}");
         return Ok(0);
     }
-    let secret = ask(&format!("Token for {name} (hidden): "), true)?;
-    let saved = app
-        .call(Method::PUT, &path, Some(&flags.body(&secret)))
-        .await
-        .map_err(|e| anyhow::anyhow!(reason(&e)))?;
+    let saved = if flags.mint {
+        let (path, body) = (format!("{path}/mint"), flags.body(""));
+        app.call_within(MINTING, Method::POST, &path, Some(&body))
+            .await
+    } else {
+        let secret = ask(&format!("Token for {name} (hidden): "), true)?;
+        app.call(Method::PUT, &path, Some(&flags.body(&secret)))
+            .await
+    };
+    let saved = saved.map_err(|e| anyhow::anyhow!(reason(&e)))?;
     if json_out {
         println!("{saved}");
         return Ok(0);
@@ -566,13 +599,22 @@ mod tests {
     #[test]
     fn tool_flags_send_only_what_was_asked() {
         let cases = [
-            ("", Some(json!({"secret":"s"}))),
+            ("", Some((false, json!({"secret":"s"})))),
+            (
+                "--mint --host a.com",
+                Some((true, json!({"hosts":["a.com"],"secret":"s"}))),
+            ),
+            ("--mint --env TOKEN", None),
+            ("--mint --remove", None),
             (
                 "--host a.com --host b.com --env TOKEN --set K=a=b --program gcx",
-                Some(json!({
-                    "hosts":["a.com","b.com"],"env":["TOKEN"],"vars":{"K":"a=b"},
-                    "program":"gcx","secret":"s",
-                })),
+                Some((
+                    false,
+                    json!({
+                        "hosts":["a.com","b.com"],"env":["TOKEN"],"vars":{"K":"a=b"},
+                        "program":"gcx","secret":"s",
+                    }),
+                )),
             ),
             ("--set K", None),
             ("--host", None),
@@ -580,7 +622,8 @@ mod tests {
             ("--token x", None),
         ];
         for (line, want) in cases {
-            let got = ToolFlags::parse(&args(line)).ok().map(|f| f.body("s"));
+            let got = ToolFlags::parse(&args(line)).ok();
+            let got = got.map(|f| (f.mint, f.body("s")));
             assert_eq!(got, want, "{line}");
         }
     }

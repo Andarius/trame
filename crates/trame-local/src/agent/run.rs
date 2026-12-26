@@ -136,7 +136,7 @@ impl Provider {
 
 /// `name` as the user's login shell finds it. An app launched from the desktop (a macOS app, a
 /// launchd job, an `AppImage`) gets a short PATH without `~/.local/bin`, where the agent CLIs install.
-fn resolve(name: &str) -> Option<String> {
+pub(super) fn resolve(name: &str) -> Option<String> {
     static FOUND: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
     if let Some((_, path)) = FOUND.lock().unwrap().iter().find(|(n, _)| n == name) {
         return Some(path.clone());
