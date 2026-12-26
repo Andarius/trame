@@ -4,6 +4,7 @@
     reason = "pixel, cell and index values are small and in range"
 )]
 pub(crate) mod canvas;
+mod clipboard;
 mod drag;
 mod files;
 mod find;
@@ -1373,9 +1374,10 @@ impl Host {
             let editor = self.focus.editors.entry(id).or_insert_with(|| {
                 let handle = focus.clone().unwrap_or_else(|| cx.focus_handle());
                 cx.new(|_| {
-                    input::Input::new(handle, node.kind, move |name, data, _, app| {
+                    input::Input::new(handle, node.kind, move |name, data, app| {
                         let _ = host.update(app, |host, cx| {
-                            if host.engine.tree().nodes.contains_key(&id) {
+                            // a removed box is told how its paste ended, so nothing waits for it
+                            if name == c"hostPaste" || host.engine.tree().nodes.contains_key(&id) {
                                 host.turn(Turn::Event(id, name, &data.to_string()), cx);
                                 if name == c"onChange" {
                                     cx.notify();

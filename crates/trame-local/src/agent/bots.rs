@@ -1004,7 +1004,7 @@ pub(crate) fn stats(db: &mut Db, bot: Option<&str>, days: i64) -> Result<Vec<Val
         .collect())
 }
 
-/// The image type `bytes` hold, when it is one an avatar may be.
+/// The image type `bytes` hold, when it is one a prompt may carry; an avatar takes all but GIF.
 pub(crate) fn image_type(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
         [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] => Some("image/png"),
@@ -1024,6 +1024,7 @@ pub(crate) fn image_type(bytes: &[u8]) -> Option<&'static str> {
             b'P',
             ..,
         ] => Some("image/webp"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("image/gif"),
         _ => None,
     }
 }

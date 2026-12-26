@@ -15,9 +15,18 @@ export function jsxs(type: ElementType | "webview", props: unknown, key?: Key) {
   return reactJsxs(type === "webview" ? Webview : type, props, key);
 }
 
+/** An image or copied files pasted into a text box, sent before they are read. A paste of text sends `onChange` alone. */
+export interface PasteEvent {
+  /** The images, each typed by its first bytes; none when no copied file is one. Rejects with a message for the user. */
+  files: Promise<File[]>;
+  currentTarget: HostRef;
+  target: HostRef;
+}
+
 type Kind = "button" | "div" | "span" | "input" | "textarea" | "img" | "svg" | "canvas";
-type NativeProps<K extends Kind> = Omit<ReactJSX.IntrinsicElements[K], "ref" | "onScroll"> & {
+type NativeProps<K extends Kind> = Omit<ReactJSX.IntrinsicElements[K], "ref" | "onScroll" | "onPaste"> & {
   ref?: Ref<HostRef>;
+  onPaste?: K extends "input" | "textarea" ? (event: PasteEvent) => void : never;
   onLayout?: (bounds: Rect) => void;
   onScroll?: (event: {
     scrollLeft: number;

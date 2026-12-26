@@ -90,12 +90,19 @@ pub(crate) fn set_model(request_id: &str, model: &str) -> Value {
     json!({"type":"control_request","request_id":request_id,"request":{"subtype":"set_model","model":model}})
 }
 
-pub(crate) fn user_message(text: &str) -> Value {
-    json!({
-        "type":"user",
-        "message":{"role":"user","content":[{"type":"text","text":text}]},
-        "parent_tool_use_id":null,
-    })
+/// A prompt: `content`, the images it carries, then its text, when there is some.
+pub(crate) fn user_message(text: &str, mut content: Vec<Value>) -> Value {
+    if !text.is_empty() {
+        content.push(json!({"type":"text","text":text}));
+    }
+    let mut line = json!({"type":"user","message":{"role":"user"},"parent_tool_use_id":null});
+    // moved in: `json!` would copy the images
+    line["message"]["content"] = content.into();
+    line
+}
+
+pub(crate) fn image(kind: &str, data: &str) -> Value {
+    json!({"type":"image","source":{"type":"base64","media_type":kind,"data":data}})
 }
 
 pub(crate) fn respond(request_id: &str, response: &Value) -> Value {

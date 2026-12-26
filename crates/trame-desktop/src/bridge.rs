@@ -135,6 +135,7 @@ pub(crate) struct Props {
     pub on_mouse_move: bool,
     pub on_wheel: bool,
     pub on_key_up: bool,
+    pub on_paste: bool,
     pub on_close: bool,
     pub on_selection: bool,
 }
