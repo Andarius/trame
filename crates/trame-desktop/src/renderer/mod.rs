@@ -665,14 +665,15 @@ impl Frame<'_> {
                     } else {
                         c"onMouseLeave"
                     };
-                    host.pointer(
-                        id,
-                        name,
-                        window.mouse_position(),
-                        None,
-                        window.modifiers(),
-                        cx,
-                    );
+                    let (at, modifiers) = (window.mouse_position(), window.modifiers());
+                    if *inside {
+                        // as in a browser: what the pointer left hears it first
+                        cx.defer_in(window, move |host, _, cx| {
+                            host.pointer(id, name, at, None, modifiers, cx);
+                        });
+                    } else {
+                        host.pointer(id, name, at, None, modifiers, cx);
+                    }
                 }
             }));
         }

@@ -163,6 +163,17 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+// a text of any length as a pill, on up to three lines; an option (`-o out.md`) stays beside its value
+function Chip({ text }: { text: string }) {
+  const [, option, value] = /^(-\S+) ([^]+)$/.exec(text) ?? [null, null, text];
+  return (
+    <Pill className="flex max-w-full flex-row gap-1.5">
+      {option && <span className="shrink-0">{option}</span>}
+      <span className="min-w-0 whitespace-normal line-clamp-3 [overflow-wrap:anywhere]">{value}</span>
+    </Pill>
+  );
+}
+
 // a long text: two lines, the rest on a click
 function Folded({ label, text, mono = false }: { label: string; text: string; mono?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -211,7 +222,8 @@ export const clock = (ms: number) => {
 };
 const kb = (b: number) => (b < 1000 ? `${b} B` : `${(b / 1000).toFixed(1)} kB`);
 const tok = (n: number) => (n < 1000 ? `${n}` : `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`);
-const home = (path: string) => path.replace(/^\/home\/[^/]+|^\/Users\/[^/]+/, "~");
+// a path, or an option with one: `-o /home/me/out.md`
+const home = (path: string) => path.replace(/(^| )\/(home|Users)\/[^/]+/, "$1~");
 const Live = ({ children }: { children: ReactNode }) => (
   <span className="flex flex-row items-center gap-1.5 text-live"><PresenceDot state="working" />{children}</span>
 );
@@ -255,7 +267,7 @@ export function SubagentCard({ a, parent, state, pinned, inline }: { a: Subagent
         <div className="flex flex-row items-center gap-1.5">
           <span className="w-10 shrink-0 text-[11px] text-ink-faint">Tools</span>
           <span className="flex min-w-0 flex-1 flex-row flex-wrap gap-1">
-            {d.tools.slice(0, 5).map(([n, c]) => <Pill key={n}>{`${n} ${c}`}</Pill>)}
+            {d.tools.slice(0, 5).map(([n, c]) => <Chip key={n} text={`${n.replace(/^mcp__.+?__/, "")} ${c}`} />)}
           </span>
           <span className="shrink-0 font-mono text-[10.5px] text-ink-faint" title="tokens in its latest request · tokens it wrote">
             {d.context ? `${tok(d.context)} ctx · ` : ""}{tok(d.output)} out
@@ -329,9 +341,9 @@ export function AdviceCard({ a, parent, state, pinned, harness, inline }: {
 
 export function WorkerCard({ w, parent, state, pinned, inline }: { w: Worker; parent: string; state: ReactNode; pinned: boolean; inline?: boolean }) {
   const sandbox = w.sandbox;
-  // model, effort and sandbox have their own place
+  // model, effort and sandbox have their own place; `-` is the prompt read from stdin
   const others = w.flags.filter((f) =>
-    !/^((-m|--model|-s|--sandbox) |(-c|--config) model_reasoning_effort=|--full-auto$|--yolo$|--dangerously-bypass-approvals-and-sandbox$)/.test(f)
+    !/^((-m|--model|-s|--sandbox) |(-c|--config) model_reasoning_effort=|--full-auto$|--yolo$|--dangerously-bypass-approvals-and-sandbox$|-$)/.test(f)
   );
   const command = [`${w.agent} exec`, ...w.flags, ...(w.prompt ? [quote(w.prompt)] : [])].join(" ");
   return (
@@ -348,7 +360,7 @@ export function WorkerCard({ w, parent, state, pinned, inline }: { w: Worker; pa
         <Row label="Flags">
           <span className="flex flex-row flex-wrap gap-1">
             {sandbox && <Pill tone={sandbox === "none" ? "bad" : "copper"} title="sandbox">{`sandbox ${sandbox}`}</Pill>}
-            {others.map((f, i) => <Pill key={i}>{f}</Pill>)}
+            {others.map((f, i) => <Chip key={i} text={home(f)} />)}
           </span>
         </Row>
       )}
