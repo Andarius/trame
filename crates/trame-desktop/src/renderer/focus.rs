@@ -452,6 +452,17 @@ impl Host {
     }
 }
 
+const FUNCTION_KEYS: [&str; 24] = [
+    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15",
+    "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24",
+];
+
+fn function_key(name: &str) -> Option<&'static str> {
+    FUNCTION_KEYS
+        .into_iter()
+        .find(|key| key.eq_ignore_ascii_case(name))
+}
+
 /// The DOM `key` of a keystroke.
 fn dom_key(k: &gpui::Keystroke) -> &str {
     match k.key.as_str() {
@@ -469,11 +480,12 @@ fn dom_key(k: &gpui::Keystroke) -> &str {
         "end" => "End",
         "pageup" => "PageUp",
         "pagedown" => "PageDown",
-        other => k
-            .key_char
-            .as_deref()
-            .filter(|s| !s.chars().any(char::is_control))
-            .unwrap_or(other),
+        other => function_key(other).unwrap_or_else(|| {
+            k.key_char
+                .as_deref()
+                .filter(|s| !s.chars().any(char::is_control))
+                .unwrap_or(other)
+        }),
     }
 }
 
@@ -511,10 +523,7 @@ fn physical_code(name: &str) -> String {
             "down" => "ArrowDown".into(),
             "pageup" => "PageUp".into(),
             "pagedown" => "PageDown".into(),
-            other if other.starts_with('f') && other[1..].parse::<u8>().is_ok() => {
-                other.to_uppercase()
-            }
-            _ => String::new(),
+            other => function_key(other).unwrap_or_default().into(),
         },
     }
 }
@@ -539,6 +548,23 @@ mod tests {
                 ""
             ]
         );
+    }
+    #[test]
+    fn dom_keys_name_function_keys_and_keep_typed_text() {
+        for (key, text, want) in [
+            ("f1", None, "F1"),
+            ("f12", None, "F12"),
+            ("f", Some("f"), "f"),
+            ("é", Some("é"), "é"),
+            ("escape", None, "Escape"),
+        ] {
+            let stroke = gpui::Keystroke {
+                key: key.into(),
+                key_char: text.map(Into::into),
+                ..Default::default()
+            };
+            assert_eq!(dom_key(&stroke), want);
+        }
     }
     #[test]
     fn tab_sequence_uses_positive_indices_then_document_order_and_skips_disabled() {
