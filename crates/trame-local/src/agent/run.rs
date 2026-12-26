@@ -734,7 +734,11 @@ impl Run {
     pub fn say(&self, from: &str, text: &str) {
         let mut inner = self.inner.lock().unwrap();
         inner.attend();
-        if !text.trim().is_empty() && self.send_prompt(&mut inner, text, &[], None).is_err() {
+        if !text.trim().is_empty()
+            && self
+                .send_prompt(&mut inner, text, (&[], Value::Null), None)
+                .is_err()
+        {
             // the agent gets it as typed, not as a message from someone
             inner.inbox.push_back((None, text.to_owned()));
             self.emit(&mut inner, "inbox.queued", json!({"from":from,"text":text}));
@@ -1038,12 +1042,12 @@ impl Run {
         let _ = self.tx.send(event);
     }
 
-    /// Start a turn with `text` and the held `images`; `from` names who sent it when it came through the inbox.
+    /// Start a turn with `text` and the held `images`, shown as `pictures`; `from` names who sent it when it came through the inbox.
     fn send_prompt(
         &self,
         inner: &mut Inner,
         text: &str,
-        images: &[&str],
+        (images, pictures): (&[&str], Value),
         from: Option<&str>,
     ) -> Reply {
         inner.state.moving_away()?;
@@ -1112,6 +1116,9 @@ impl Run {
         if count > 0 {
             item["images"] = count.into();
         }
+        if !pictures.is_null() {
+            item["pictures"] = pictures;
+        }
         self.emit(inner, "item.completed", item);
         Ok(())
     }
@@ -1169,7 +1176,10 @@ impl Run {
 
     fn pump(&self, inner: &mut Inner) {
         if let Some((from, text)) = inner.inbox.pop_front() {
-            if self.send_prompt(inner, &text, &[], from.as_deref()).is_ok() {
+            if self
+                .send_prompt(inner, &text, (&[], Value::Null), from.as_deref())
+                .is_ok()
+            {
                 self.emit(inner, "inbox.delivered", json!({"from":from}));
             } else {
                 inner.inbox.push_front((from, text));
@@ -1445,7 +1455,9 @@ impl Run {
                 if text.is_empty() && images.is_empty() {
                     return Err("empty prompt");
                 }
-                self.send_prompt(&mut self.inner.lock().unwrap(), text, &images, None)?;
+                let pictures = images::pictures(&cmd["payload"], images.len())?;
+                let mut inner = self.inner.lock().unwrap();
+                self.send_prompt(&mut inner, text, (&images, pictures), None)?;
             }
             Some("answer") => return self.answer(&cmd["payload"]),
             Some("setMode") => {
@@ -2653,6 +2665,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_sent_image_is_shown_by_its_small_picture() {
+        let (run, mut sent, lease) = ready_run("claude");
+        let id = run.hold_image("image/png", PNG);
+        let picture =
+            json!({"name":"a.png","width":9,"height":12,"thumb":"data:image/png;base64,AAAA"});
+        let ask = |pictures: Value| {
+            let cmd = json!({"commandId":uuid::Uuid::new_v4().to_string(),"epoch":"","kind":"prompt","payload":{"text":"","images":[id],"pictures":pictures}});
+            run.command(lease, &cmd)
+        };
+        let two = json!([picture, picture]);
+        assert_eq!(ask(two), Err("a small picture of this message is not one"));
+        assert!(sent.try_recv().is_err());
+        assert_eq!(ask(json!([picture])), Ok(()), "the image was kept");
+        assert!(!sent.try_recv().unwrap().to_string().contains("AAAA"));
+        let item = run
+            .inner
+            .lock()
+            .unwrap()
+            .state
+            .items
+            .back()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            (&item["images"], &item["pictures"]),
+            (&json!(1), &json!([picture]))
+        );
     }
 
     #[tokio::test]

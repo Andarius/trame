@@ -88,7 +88,7 @@ The hub adds `from`, the sender's machine. A `frame` is `attached`, `snapshot`, 
 
 - **Commands** are the local ones (`prompt`, `answer`, `interrupt`, `stop`, `setMode`, `setModel`, `setEffort`), plus
   `restart` for a stopped run.
-- **`prompt`** takes `{ text, images? }`, where `images` lists the ids of [images](#images) left with the run.
+- **`prompt`** takes `{ text, images?, pictures? }`, where `images` lists the ids of [images](#images) left with the run.
 - **Sent twice, run once:** a repeated `commandId` gets the first answer. The window sends an unanswered command again when
   it reattaches, for 15 s.
 - **`writerOn`** names the machine that drives, or is null when it is the run's own.
@@ -126,7 +126,7 @@ caller → target  { type: "rpc.req", reqId, to, cmdId, op, params }
 target → caller  { type: "rpc.res", reqId, result }  or  { type: "rpc.res", reqId, error }
 ```
 
-`op` is `machine.info`, `run.start`, `run.read`, `run.say`, [`run.attach`](#images), or [one of a move's](#moves).
+`op` is `machine.info`, `run.start`, `run.read`, `run.say`, [`run.attach`, `run.detach`](#images), or [one of a move's](#moves).
 
 - **Time:** the app gives up after 20 s, or 60 s for `move.preview`, `run.send` and `run.attach`, which ask for something on the way. A start with a `text` answers once the agent is ready, which can take longer.
 - **Safe to repeat:** the target keeps the result of a `cmdId` for 5 minutes, so asking again returns the first run. A
@@ -208,4 +208,9 @@ Both take the image's bytes as the body, its type as `content-type` and the term
   refused, it leaves them for the next try.
 - **An id lasts** 10 minutes at most, through a restart of the run but not of the app. A run keeps 12 images, and a new
   one then replaces the oldest. A prompt with an unknown id is refused, and nothing reaches the agent.
-- **In the run's state** the `user` item has `images`, their count.
+- **`run.detach` `{ run, image }`** lets go of an image whose sender gave up. It needs **Control**.
+- **Small pictures** are what the conversation shows. The prompt can carry `pictures`, one per image in the same order:
+  `{ name, width, height, thumb }`, with a name of up to 200 characters and a `data:` URL of a PNG, JPEG or WebP of up to
+  16 KB. Anything else is refused.
+- **In the run's state** the `user` item has `images`, their count, and `pictures` when the prompt had them. They stay as
+  long as the app is open: a history read again from the agent's files has the count only.

@@ -1,10 +1,11 @@
-//! Images waiting for the prompt that sends them: in memory only, never in a run's state, record or events.
+//! Images waiting for the prompt that sends them, in memory only: a run's state and events get their small pictures.
 
 use super::bots::image_type;
 use axum::{
     body::{Body, Bytes, to_bytes},
     http::Request,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::VecDeque,
@@ -25,6 +26,10 @@ const NOT_ONE: Refusal = (415, "an image is a PNG, JPEG, WebP or GIF");
 const OTHER_TYPE: Refusal = (415, "this image is not the type it says it is");
 const GONE: &str = "an image of this message is no longer held: send it again";
 const TOO_MANY: &str = "a message takes up to 6 images";
+const BAD_PICTURE: &str = "a small picture of this message is not one";
+/// The most text one small picture takes: every view of the run gets it.
+const THUMB: usize = 16 << 10;
+const NAME: usize = 200;
 
 /// The type `bytes` hold, when it is an image agents take.
 pub(crate) fn check(bytes: &[u8]) -> Result<&'static str, Refusal> {
@@ -69,6 +74,43 @@ pub(super) fn named(payload: &Value) -> Result<Vec<&str>, &'static str> {
 pub(super) fn taken(inputs: &Value) -> Option<bool> {
     let inputs = inputs.as_array()?;
     Some(inputs.iter().any(|kind| kind == "image"))
+}
+
+/// What the conversation shows of a sent image.
+#[derive(Deserialize, Serialize)]
+struct Picture {
+    name: String,
+    width: u32,
+    height: u32,
+    /// a data URL
+    thumb: String,
+}
+
+impl Picture {
+    fn is_one(&self) -> bool {
+        let data = self.thumb.strip_prefix("data:image/").and_then(|rest| {
+            ["png", "jpeg", "webp"]
+                .iter()
+                .find_map(|kind| rest.strip_prefix(kind)?.strip_prefix(";base64,"))
+        });
+        let base64 = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=');
+        self.thumb.len() <= THUMB
+            && self.name.chars().count() <= NAME
+            && data.is_some_and(|d| !d.is_empty() && d.bytes().all(base64))
+    }
+}
+
+/// The small pictures a prompt's payload has, one for each of its `count` images; null when it has none.
+pub(super) fn pictures(payload: &Value, count: usize) -> Result<Value, &'static str> {
+    let given = &payload["pictures"];
+    if given.is_null() {
+        return Ok(Value::Null);
+    }
+    let pictures = Vec::<Picture>::deserialize(given).map_err(|_| BAD_PICTURE)?;
+    if pictures.len() != count || !pictures.iter().all(Picture::is_one) {
+        return Err(BAD_PICTURE);
+    }
+    serde_json::to_value(pictures).map_err(|_| BAD_PICTURE)
 }
 
 struct Image {
@@ -157,6 +199,45 @@ mod tests {
                 .unwrap();
             let got = read(req).await;
             assert_eq!(got.map(|(kind, _)| kind), want, "{declared}, {len} bytes");
+        }
+    }
+
+    #[test]
+    fn a_small_picture_is_an_image_of_a_fair_size_and_nothing_else() {
+        let one = |name: &str, thumb: &str| json!({"name":name,"width":900,"height":1200,"thumb":thumb,"id":"secret"});
+        let png = "data:image/png;base64,iVBORw0KGgo=";
+        let long = format!("data:image/webp;base64,{}", "A".repeat(THUMB));
+        let good = json!([{"name":"é.png","width":900,"height":1200,"thumb":png}]);
+        for (given, count, want) in [
+            (json!(null), 1, Ok(json!(null))),
+            (json!([one("é.png", png)]), 1, Ok(good)),
+            (json!([one("a", png)]), 2, Err(BAD_PICTURE)),
+            (
+                json!([one(&"é".repeat(NAME + 1), png)]),
+                1,
+                Err(BAD_PICTURE),
+            ),
+            (json!([one("a", &long)]), 1, Err(BAD_PICTURE)),
+            (
+                json!([one("a", "https://example.com/a.png")]),
+                1,
+                Err(BAD_PICTURE),
+            ),
+            (
+                json!([one("a", "data:image/svg+xml;base64,AAAA")]),
+                1,
+                Err(BAD_PICTURE),
+            ),
+            (
+                json!([one("a", "data:image/png;base64,\"><svg>")]),
+                1,
+                Err(BAD_PICTURE),
+            ),
+            (json!([{"name":"a"}]), 1, Err(BAD_PICTURE)),
+            (json!("a"), 1, Err(BAD_PICTURE)),
+        ] {
+            let payload = json!({"pictures":given});
+            assert_eq!(pictures(&payload, count), want, "{given}");
         }
     }
 
