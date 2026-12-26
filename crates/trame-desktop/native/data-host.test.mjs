@@ -14,7 +14,7 @@ function createHost(globals = {}) {
     console: { error: error => { throw error; } },
     Intl: undefined,
     __trameBaseURL: "http://127.0.0.1:4810/",
-    __trameIo: command => commands.push(JSON.parse(command)),
+    __trameIo: (command, body) => commands.push({ ...JSON.parse(command), ...(body && { body: [...body] }) }),
     __trameParseURL: command => {
       const { input, base, set } = JSON.parse(command);
       try {

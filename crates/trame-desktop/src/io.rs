@@ -30,7 +30,6 @@ enum Command {
         method: String,
         #[serde(default)]
         headers: Headers,
-        body: Option<Vec<u8>>,
     },
     AbortFetch {
         id: u64,
@@ -261,7 +260,8 @@ impl Io {
         (io, receiver)
     }
 
-    pub(crate) fn submit(&mut self, command: &str) -> Result<(), String> {
+    /// Runs a command of the JS transport; `body` is a fetch's.
+    pub(crate) fn submit(&mut self, command: &str, body: Option<Vec<u8>>) -> Result<(), String> {
         let command = serde_json::from_str(command).map_err(|error| error.to_string())?;
         match command {
             Command::Fetch {
@@ -269,7 +269,6 @@ impl Io {
                 url,
                 method,
                 headers,
-                body,
             } => {
                 let url = self.origin.resolve(&url, "http");
                 let client = self.client.clone();

@@ -6,12 +6,17 @@
 use super::Host;
 use crate::{
     bridge::{Id, ROOT},
+    data_host::with_bytes,
     engine::Turn,
 };
 use gpui::{Context, PathPromptOptions};
 
 use serde_json::{Value, json};
-use std::{io::Cursor, path::PathBuf, time::UNIX_EPOCH};
+use std::{
+    io::{Cursor, ErrorKind, Read as _},
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 // Tests and headless captures pick these paths instead of opening the dialog.
 const PICK_OVERRIDE: &str = "TRAME_DESKTOP_PICK_FILES";
@@ -51,13 +56,15 @@ impl Host {
             if paths.is_empty() {
                 return;
             }
-            let payload = app
+            let (payload, bytes) = app
                 .background_executor()
                 .spawn(async move { read_files(&paths) })
                 .await;
             let _ = host.update(app, |host, cx| {
                 if host.engine.tree().nodes.contains_key(&id) {
-                    host.turn(Turn::Event(id, c"onChange", &payload.to_string()), cx);
+                    with_bytes(bytes, || {
+                        host.turn(Turn::Event(id, c"onChange", &payload.to_string()), cx);
+                    });
                 }
             });
         })
@@ -208,23 +215,23 @@ impl Host {
                     resize(&bytes, max_side, &mime, quality.unwrap_or(0.92))
                 })
                 .await;
-            let payload = match result {
-                Ok((bytes, mime)) => {
-                    json!({"request": request, "data": encode_base64(&bytes), "type": mime})
-                }
-                Err(error) => json!({"request": request, "error": error}),
+            let (payload, bytes) = match result {
+                Ok((bytes, mime)) => (json!({"request": request, "type": mime}), vec![bytes]),
+                Err(error) => (json!({"request": request, "error": error}), Vec::new()),
             };
             let _ = host.update(app, |host, cx| {
-                host.turn(Turn::Event(ROOT, c"hostImage", &payload.to_string()), cx);
+                with_bytes(bytes, || {
+                    host.turn(Turn::Event(ROOT, c"hostImage", &payload.to_string()), cx);
+                });
             });
         })
         .detach();
     }
 }
 
-/// The `event.target` of a file input's change: names, types, sizes and base64 bytes.
-fn read_files(paths: &[PathBuf]) -> Value {
-    let files: Vec<Value> = paths
+/// The `event.target` of a file input's change, and each file's bytes.
+fn read_files(paths: &[PathBuf]) -> (Value, Vec<Vec<u8>>) {
+    let (files, bytes): (Vec<Value>, Vec<_>) = paths
         .iter()
         .filter_map(|path| {
             let bytes = std::fs::read(path)
@@ -232,25 +239,86 @@ fn read_files(paths: &[PathBuf]) -> Value {
                     eprintln!("trame-desktop: could not read {}: {error}", path.display());
                 })
                 .ok()?;
-            let modified = std::fs::metadata(path)
-                .and_then(|meta| meta.modified())
-                .ok()
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |time| time.as_millis() as u64);
-            Some(json!({
-                "name": path.file_name()?.to_string_lossy(),
-                "type": mime_type(path),
-                "size": bytes.len(),
-                "lastModified": modified,
-                "data": encode_base64(&bytes),
-            }))
+            let modified = std::fs::metadata(path).and_then(|meta| meta.modified());
+            let name = path.file_name()?.to_string_lossy();
+            Some(file(&name, mime_type(path), bytes, modified.ok()))
         })
-        .collect();
+        .unzip();
     let value = files
         .first()
         .and_then(|file| file["name"].as_str())
         .map_or_else(String::new, |name| format!("C:\\fakepath\\{name}"));
-    json!({ "target": { "value": value, "files": files } })
+    let payload = json!({ "target": { "value": value, "files": files } });
+    (payload, bytes)
+}
+
+/// A `PickedFile` of the reconciler, and the bytes that come with it.
+pub(super) type File = (Value, Vec<u8>);
+
+fn file(name: &str, mime: &str, bytes: Vec<u8>, modified: Option<SystemTime>) -> File {
+    let modified = modified
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |time| time.as_millis() as u64);
+    let about = json!({
+        "name": name,
+        "type": mime,
+        "lastModified": modified,
+    });
+    (about, bytes)
+}
+
+/// The images among copied files, at most `limit` bytes in all, and why others could not be read.
+pub(super) fn copied_images(paths: &[PathBuf], mut limit: u64) -> (Vec<File>, Vec<ErrorKind>) {
+    let mut read = |path: &PathBuf| -> std::io::Result<Option<File>> {
+        // not a pipe or a device, whose open or read may never end
+        let meta = std::fs::metadata(path)?;
+        if !meta.is_file() {
+            return Ok(None);
+        }
+        let mut source = std::fs::File::open(path)?.take(meta.len());
+        let mut bytes = Vec::new();
+        source.by_ref().take(64).read_to_end(&mut bytes)?;
+        let (Some(mime), Some(name)) = (image_type(&bytes), path.file_name()) else {
+            return Ok(None);
+        };
+        if meta.len() > limit {
+            return Err(ErrorKind::FileTooLarge.into());
+        }
+        source.read_to_end(&mut bytes)?;
+        limit -= meta.len();
+        let name = name.to_string_lossy();
+        Ok(Some(file(&name, mime, bytes, meta.modified().ok())))
+    };
+    let (mut files, mut errors) = (Vec::new(), Vec::new());
+    for path in paths {
+        match read(path) {
+            Ok(file) => files.extend(file),
+            Err(error) => {
+                eprintln!("trame-desktop: could not paste {}: {error}", path.display());
+                errors.push(error.kind());
+            }
+        }
+    }
+    (files, errors)
+}
+
+/// An image copied by itself, named as browsers do. TIFF, which some macOS apps copy, and BMP become PNG.
+pub(super) fn copied_image(bytes: Vec<u8>) -> Option<File> {
+    let (bytes, mime) = match image_type(&bytes) {
+        Some("image/tiff" | "image/bmp") => resize(&bytes, u32::MAX, "image/png", 1.).ok()?,
+        mime => (bytes, mime?),
+    };
+    let name = mime.replace('/', ".");
+    Some(file(&name, mime, bytes, Some(SystemTime::now())))
+}
+
+/// An image's MIME type, from its first bytes.
+fn image_type(bytes: &[u8]) -> Option<&'static str> {
+    use image::ImageFormat::{Avif, Bmp, Gif, Jpeg, Png, Tiff, WebP};
+    image::guess_format(bytes)
+        .ok()
+        .filter(|format| matches!(format, Png | Jpeg | WebP | Gif | Bmp | Tiff | Avif))
+        .map(|format| format.to_mime_type())
 }
 
 /// The MIME type a browser reports for a picked file, from its extension.
@@ -337,24 +405,6 @@ fn save_icon(bytes: &[u8], svg: bool, size: u32, path: &std::path::Path) -> Resu
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn encode_base64(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
-        for i in 0..4 {
-            out.push(if i <= chunk.len() {
-                BASE64[(n >> (18 - 6 * i) & 63) as usize] as char
-            } else {
-                '='
-            });
-        }
-    }
-    out
-}
-
 fn decode_base64(text: &str) -> Option<Vec<u8>> {
     let text = text.trim_end_matches('=');
     let mut out = Vec::with_capacity(text.len() * 3 / 4);
@@ -376,7 +426,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn base64_round_trips() {
+    fn base64_decodes() {
         for (bytes, text) in [
             (&b""[..], ""),
             (b"f", "Zg=="),
@@ -384,7 +434,6 @@ mod tests {
             (b"foo", "Zm9v"),
             (b"\xff\x00\x10", "/wAQ"),
         ] {
-            assert_eq!(encode_base64(bytes), text);
             assert_eq!(decode_base64(text).as_deref(), Some(bytes));
         }
         assert_eq!(decode_base64("Zm9v!"), None);
@@ -396,14 +445,64 @@ mod tests {
         let path = dir.path().join("Face.PNG");
         std::fs::write(&path, b"png").unwrap();
         let missing = dir.path().join("gone.txt");
-        let target = &read_files(&[path, missing])["target"];
+        let (payload, bytes) = read_files(&[path, missing]);
+        let target = &payload["target"];
         assert_eq!(target["value"], "C:\\fakepath\\Face.PNG");
         let files = target["files"].as_array().unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0]["type"], "image/png");
-        assert_eq!(files[0]["size"], 3);
-        assert_eq!(files[0]["data"], "cG5n");
+        assert_eq!(bytes, [b"png"]);
         assert_eq!(mime_type(std::path::Path::new("notes")), "");
+    }
+
+    #[test]
+    fn copied_files_are_images_by_their_bytes_within_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let paths = [
+            file("text.png", b"P1 not a picture"),
+            dir.path().to_path_buf(),
+            dir.path().join("gone.png"),
+            file("large.gif", &[b"GIF89a".as_slice(), &[0; 100]].concat()),
+            file("photo.png", b"\xff\xd8\xff\xe0 jpeg"),
+            file("shot", b"\x89PNG\r\n\x1a\n"),
+            file("over.gif", b"GIF89a"),
+        ];
+        let (files, errors) = copied_images(&paths, 20);
+        let names: Vec<_> = files
+            .iter()
+            .map(|(file, bytes)| format!("{} {} {}", file["name"], file["type"], bytes.len()))
+            .collect();
+        assert_eq!(
+            names,
+            [r#""photo.png" "image/jpeg" 9"#, r#""shot" "image/png" 8"#]
+        );
+        assert_eq!(
+            errors,
+            [
+                ErrorKind::NotFound,
+                ErrorKind::FileTooLarge,
+                ErrorKind::FileTooLarge
+            ]
+        );
+    }
+
+    #[test]
+    fn a_copied_tiff_becomes_a_png() {
+        let mut tiff = Cursor::new(Vec::new());
+        image::RgbImage::new(3, 2)
+            .write_to(&mut tiff, image::ImageFormat::Tiff)
+            .unwrap();
+        let (file, _) = copied_image(tiff.into_inner()).unwrap();
+        assert_eq!(
+            (&file["name"], &file["type"]),
+            (&json!("image.png"), &json!("image/png"))
+        );
+        assert!(copied_image(b"<svg/>".to_vec()).is_none());
     }
 
     #[test]
