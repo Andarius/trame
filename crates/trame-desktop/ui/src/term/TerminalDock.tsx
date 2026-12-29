@@ -24,6 +24,7 @@ import {
   dismissTerminals,
   droppedOutside,
   handOff,
+  ownTab,
   type DropSide,
   findTerminal,
   focusPane,
@@ -113,7 +114,7 @@ export default function TerminalDock(
     kept?: React.ReactNode; // covers that stay mounted while hidden (agent runs); they position themselves over the panes
     keptActive?: boolean; // a kept cover is showing
     cover?: React.ReactNode; // shown over the panes (a past session, All sessions); the tabs stay above it
-    onUncover?: (term: string) => void; // a tab clicked while covered: show that shell's group
+    onUncover?: (term: string) => void; // a tab clicked while covered, or a shell dropped on the tabs: show that shell's group
     onAgent?: (run: string) => void; // a new session the user sends to the agent view
   },
 ) {
@@ -210,6 +211,31 @@ export default function TerminalDock(
   // a tab or a shell being dragged onto the panes (Konsole-style layout)
   const drag = dock.drag;
   const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // a shell dragged from a pane it shares, or from the sidebar, over the tab row: the tab it would land before (null: last)
+  const [slot, setSlot] = useState<string | null>();
+  const tabNodes = useRef(new Map<string, HostRef>()).current;
+  const from = drag?.kind === "term" ? dock.tabs.find((t) => leaves(t.root).includes(drag.id)) : undefined;
+  const loose = drag?.kind === "term" && !dock.out[drag.id] && !(from && leaves(from.root).length === 1) ? drag.id : null;
+  const slotAt = (e: React.DragEvent, i: number) => {
+    const r = tabNodes.get(tabs[i].id)?.getBoundingClientRect();
+    const next = tabs.slice(r && e.clientX > r.left + r.width / 2 ? i + 1 : i);
+    return next.find((t) => !pinned(t))?.id ?? null;
+  };
+  const toRow = (at: (e: React.DragEvent) => string | null) => loose ? {
+    onDragOver: (e: React.DragEvent) => {
+      e.preventDefault();
+      setSlot(at(e));
+    },
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      clearTimeout(hoverTimer.current);
+      setSlot(undefined);
+      setTermDrag(null);
+      ownTab(loose, at(e), view ?? undefined);
+      if (cover || (scope && !scope.all)) onUncover?.(loose);
+    },
+  } : {};
+  const landing = loose ? slot : undefined;
   // the tab right-clicked: close the others, or those to its left or right
   const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const closeTabs = async (ids: string[]) => {
@@ -345,7 +371,8 @@ export default function TerminalDock(
           resize.current = null;
           setResizing(false);
         }} />)}
-      <div className="flex h-9 shrink-0 flex-row items-center gap-1 px-2 text-xs">
+      <div className="flex h-9 shrink-0 flex-row items-center gap-1 px-2 text-xs" {...toRow(() => null)}
+        onDragLeave={loose ? () => setSlot(undefined) : undefined}>
         <span className="pr-1 text-[11px] font-medium text-ink-muted">{scope ? "Agents" : "Terminal"}</span>
         {/* scrollbar hidden: it overlays the tab labels; the wheel scrolls the strip sideways */}
         <div
@@ -365,7 +392,9 @@ export default function TerminalDock(
             return (
               <div
                 key={t.id}
+                ref={(node) => { if (node) tabNodes.set(t.id, node); else tabNodes.delete(t.id); }}
                 draggable
+                {...toRow((e) => slotAt(e, i))}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setTabMenu({ id: t.id, x: e.clientX, y: e.clientY });
@@ -388,8 +417,11 @@ export default function TerminalDock(
                     hoverTimer.current = setTimeout(() => selectTab(t.id), 400);
                   }
                 }}
-                onDragLeave={() => clearTimeout(hoverTimer.current)}
-                className={`group flex w-56 min-w-0 shrink-0 cursor-grab flex-row items-center gap-1 border-r border-line pl-3 pr-1.5 text-[13px] ${
+                onDragLeave={() => {
+                  clearTimeout(hoverTimer.current);
+                  setSlot(undefined);
+                }}
+                className={`group relative flex w-56 min-w-0 shrink-0 cursor-grab flex-row items-center gap-1 border-r border-line pl-3 pr-1.5 text-[13px] ${
                   t.id === active && open && !cover
                     ? `bg-tab-active ${why ? "text-wait" : "text-ink"}`
                     : why
@@ -397,6 +429,9 @@ export default function TerminalDock(
                     : "text-ink-muted hover:bg-hover hover:text-ink-soft"
                 } ${drag?.kind === "tab" && drag.id === t.id ? "opacity-50" : ""}`}
               >
+                {(landing === t.id || (landing === null && i === tabs.length - 1)) && (
+                  <span className={`pointer-events-none absolute bottom-0 top-0 w-[2px] bg-copper ${landing ? "left-0" : "right-0"}`} />
+                )}
                 <button
                   type="button"
                   title={[name, project ? `${project.name} · ${lead?.cwd}` : lead?.cwd].filter(Boolean).join("\n")}
@@ -912,7 +947,7 @@ function PaneStrip(
 }
 
 // one shell in a pane's strip: "folder : process" (live while shown), its agent and whether it waits on you;
-// drag it onto a pane to move it there
+// drag it onto a pane to move it there, or onto the tab row for a tab of its own
 function ShellTab({ id, tab, shown, focused }: { id: string; tab: string; shown: boolean; focused: boolean }) {
   const view = useView();
   const { terms } = useTermDock();
@@ -942,7 +977,7 @@ function ShellTab({ id, tab, shown, focused }: { id: string; tab: string; shown:
   return (
     <div
       draggable
-      title={`${cwd ? `${cwd} · ` : ""}drag onto a pane to move this shell there, or out of the window to give it its own`}
+      title={`${cwd ? `${cwd} · ` : ""}drag onto a pane to move this shell there, onto the tabs above for its own tab, or out of the window for its own window`}
       onDragStart={(e) => {
         e.dataTransfer.setData("application/x-trame-term", id);
         setTermDrag({ kind: "term", id });
