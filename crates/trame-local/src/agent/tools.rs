@@ -13,6 +13,8 @@ use std::{
 use super::bots::{self, Refused};
 use crate::db::Db;
 
+mod gcx;
+
 /// One tool of a bot; its token never enters the sandbox.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Tool {
@@ -146,11 +148,15 @@ struct Preset {
     program: Option<&'static str>,
     /// the agent whose API key this is: it comes with no program
     agent: Option<&'static str>,
+    /// plain variables
+    vars: &'static [(&'static str, &'static str)],
+    /// Trame can create its token
+    mint: bool,
 }
 
 const PRESETS: &[&str] = &["gh", "sentry", "gcx", "vibe", "zai"];
 
-/// The known tools, as `[{name, hosts, env, server, program, installed, agent}]`.
+/// The known tools, as `[{name, hosts, env, server, program, installed, agent, mint}]`; may start a shell.
 pub(crate) fn presets() -> Value {
     PRESETS
         .iter()
@@ -158,10 +164,10 @@ pub(crate) fn presets() -> Value {
         .map(|(name, p)| {
             let program = match p.agent {
                 Some(_) => None,
-                None => super::sandbox::which(p.program.unwrap_or(name)),
+                None => installed(p.program.unwrap_or(name)),
             };
             json!({"name":name,"hosts":p.hosts,"env":p.env,"server":p.server,"program":program,
-                   "installed":program.is_some() || p.agent.is_some(),"agent":p.agent})
+                   "installed":program.is_some() || p.agent.is_some(),"agent":p.agent,"mint":p.mint})
         })
         .collect()
 }
@@ -195,6 +201,23 @@ fn preset(name: &str) -> Option<Preset> {
             "zai" => Some("pi"),
             _ => None,
         },
+        // their usage reports, which the sandbox refuses anyway
+        vars: match name {
+            "gh" => &[("GH_TELEMETRY", "false")],
+            "gcx" => &[("GCX_TELEMETRY", "disabled")],
+            _ => &[],
+        },
+        mint: name == "gcx",
+    })
+}
+
+/// `name` on PATH or in the system folders, else where the agents' CLIs are looked for.
+fn installed(name: &str) -> Option<PathBuf> {
+    super::sandbox::which(name).or_else(|| {
+        let bare = !name.contains('/');
+        bare.then(|| super::run::resolve(name))
+            .flatten()
+            .map(PathBuf::from)
     })
 }
 
@@ -299,7 +322,9 @@ fn build(
         return Err("a tool name is a-z, 0-9 and inner dashes, up to 32 characters".into());
     }
     let field = |k: &str| body.get(k).filter(|v| !v.is_null());
-    let preset = current.is_none().then(|| preset(name)).flatten();
+    let known = preset(name);
+    // a stored tool keeps its own fields
+    let preset = known.as_ref().filter(|_| current.is_none());
     let owned = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
 
     let hosts = match field("hosts") {
@@ -312,14 +337,14 @@ fn build(
             hosts
         }
         None => current.map_or_else(
-            || preset.as_ref().map_or_else(Vec::new, |p| owned(p.hosts)),
+            || preset.map_or_else(Vec::new, |p| owned(p.hosts)),
             |t| t.hosts.clone(),
         ),
     };
     if hosts.len() > MAX_HOSTS {
         return Err("at most 8 hosts".into());
     }
-    if hosts.is_empty() && preset.as_ref().is_some_and(|p| p.server.is_some()) {
+    if hosts.is_empty() && preset.is_some_and(|p| p.server.is_some()) {
         return Err(format!("{name} needs its host"));
     }
     if hosts.iter().any(|h| h.contains('*')) {
@@ -332,22 +357,34 @@ fn build(
     let env = match field("env") {
         Some(v) => strings(v, "env")?,
         None => current.map_or_else(
-            || preset.as_ref().map_or_else(Vec::new, |p| owned(p.env)),
+            || preset.map_or_else(Vec::new, |p| owned(p.env)),
             |t| t.env.clone(),
         ),
     };
     if env.len() > MAX_ENV {
         return Err("at most 8 token variables".into());
     }
-    let mut set = match field("vars") {
-        Some(v) => variables(v)?,
-        None => current.map_or_else(Vec::new, |t| t.set.clone()),
+    let server = |hosts: &[String]| {
+        let var = known.as_ref().and_then(|p| p.server);
+        var.zip(hosts.first())
+            .map(|(var, host)| (var.to_owned(), format!("https://{host}")))
     };
-    if let Some(var) = preset.as_ref().and_then(|p| p.server)
-        && !set.iter().any(|(k, _)| k == var)
-        && let Some(host) = hosts.first()
-    {
-        set.push((var.to_owned(), format!("https://{host}")));
+    let mut set = match (field("vars"), current) {
+        (Some(v), _) => variables(v)?,
+        (None, Some(t)) => {
+            // the one made from the first host follows it
+            let made = server(&t.hosts);
+            let kept = t.set.iter().filter(|v| made.as_ref() != Some(v));
+            kept.cloned().collect()
+        }
+        (None, None) => Vec::new(),
+    };
+    let plain = known.iter().flat_map(|p| p.vars);
+    let plain = plain.map(|(k, v)| ((*k).to_owned(), (*v).to_owned()));
+    for var in plain.chain(server(&hosts)) {
+        if !set.iter().any(|(k, _)| *k == var.0) {
+            set.push(var);
+        }
     }
     if set.len() > MAX_VARS {
         return Err("at most 16 plain variables".into());
@@ -361,14 +398,18 @@ fn build(
 
     let program = match field("program") {
         Some(v) => Some(resolve(v.as_str().ok_or("a program is text")?, &lookup)?),
-        None => match current {
-            Some(t) => t.program.clone(),
-            None => preset
-                .and_then(|p| p.program)
-                .map(|p| {
-                    resolve(p, &lookup).map_err(|_| format!("{p} is not installed on this machine"))
-                })
-                .transpose()?,
+        None => match (current, preset.map(|p| p.program)) {
+            (Some(t), _) => t.program.clone(),
+            (None, Some(Some(p))) => Some(
+                resolve(p, &lookup).map_err(|_| format!("{p} is not installed on this machine"))?,
+            ),
+            // an agent's key runs no program
+            (None, Some(None)) if preset.is_some_and(|p| p.agent.is_some()) => None,
+            // the sandbox has what /usr holds
+            (None, Some(None)) => resolve(name, &lookup)
+                .ok()
+                .filter(|p| p.canonicalize().is_ok_and(|p| !p.starts_with("/usr"))),
+            (None, None) => None,
         },
     };
 
@@ -486,17 +527,28 @@ pub(crate) fn list(db: &mut Db, bot_id: &str) -> Result<Vec<Value>, Refused> {
     Ok(stored(db, &bot)?.iter().map(view).collect())
 }
 
-/// Create or update tool `name` of bot `bot_id` from `{hosts?, env?, vars?, program?, secret?}`.
-pub(crate) fn save(db: &mut Db, bot_id: &str, name: &str, body: &Value) -> Result<Value, Refused> {
-    let _writing = WRITING.lock().unwrap();
+/// Bot `bot_id`'s id and name, and its tool `name` as `body` would save it.
+fn plan(
+    db: &mut Db,
+    bot_id: &str,
+    name: &str,
+    body: &Value,
+) -> Result<(String, String, Tool), Refused> {
     let (bot, bot_name) = known(db, bot_id)?.ok_or(Refused::Missing)?;
-    let root = db.root_path()?.to_path_buf();
     let tools = stored(db, &bot)?;
     let current = tools.iter().find(|t| t.name == name);
     if current.is_none() && tools.len() >= MAX_TOOLS {
         return Err(Refused::Invalid("a bot has at most 8 tools".into()));
     }
-    let tool = build(name, body, current, super::sandbox::which).map_err(Refused::Invalid)?;
+    let tool = build(name, body, current, installed).map_err(Refused::Invalid)?;
+    Ok((bot, bot_name, tool))
+}
+
+/// Create or update tool `name` of bot `bot_id` from `{hosts?, env?, vars?, program?, secret?}`.
+pub(crate) fn save(db: &mut Db, bot_id: &str, name: &str, body: &Value) -> Result<Value, Refused> {
+    let _writing = WRITING.lock().unwrap();
+    let (bot, bot_name, tool) = plan(db, bot_id, name, body)?;
+    let root = db.root_path()?.to_path_buf();
     db.query(
         "insert into agent_bot_tools (bot_id, name, hosts, env, vars, program)
          values ($1::uuid, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6)
@@ -514,6 +566,43 @@ pub(crate) fn save(db: &mut Db, bot_id: &str, name: &str, body: &Value) -> Resul
     crate::secrets::set_bot_tool_token(&root, &bot_name, &tool.name, Some(&tool.secret))?;
     remember(&bot, stored(db, &bot)?);
     Ok(view(&tool))
+}
+
+/// Create a read-only token with the user's own login, then [`save`] tool `name` with it; `{hosts?}`.
+pub(crate) fn mint(db: &mut Db, bot_id: &str, name: &str, body: &Value) -> Result<Value, Refused> {
+    let invalid = Refused::Invalid;
+    if !preset(name).is_some_and(|p| p.mint) {
+        return Err(invalid(format!(
+            "Trame cannot create a token for {name}: paste one"
+        )));
+    }
+    let (bot, bot_name) = known(db, bot_id)?.ok_or(Refused::Missing)?;
+    let current = stored(db, &bot)?.into_iter().find(|t| t.name == name);
+    // the user's own program, never the one the tool names
+    let program = resolve(name, installed)
+        .map_err(|_| invalid(format!("{name} is not installed on this machine")))?;
+    let stack = gcx::Stack::current(&program).map_err(invalid)?;
+
+    // refused before Grafana makes anything
+    let request = stack.tool(&body["hosts"], current.as_ref());
+    let mut request = request.map_err(invalid)?;
+    request["secret"] = json!("not-made-yet");
+    let (_, _, planned) = plan(db, bot_id, name, &request)?;
+    stack.check(&planned.hosts).map_err(invalid)?;
+
+    let token = gcx::mint(&program, &bot_name).map_err(invalid)?;
+    request["secret"] = json!(token.key);
+    save(db, bot_id, name, &request).map_err(|refused| {
+        let why = match refused {
+            Refused::Missing => "the bot is gone".to_owned(),
+            Refused::Invalid(why) => why,
+            Refused::Db(e) => {
+                eprintln!("bots: {e:#}");
+                "the tool could not be saved".to_owned()
+            }
+        };
+        invalid(why + &token.revoke(&program))
+    })
 }
 
 /// Remove tool `name` of bot `bot_id`; false when it has none of that name.
@@ -600,24 +689,50 @@ mod tests {
         assert_eq!(vibe.env, ["MISTRAL_API_KEY"]);
         let zai = build("zai", &secret, None, missing).unwrap();
         assert_eq!((zai.hosts, zai.env), (vec!["api.z.ai".to_owned()], vec![]));
+        // outside /usr, the sandbox must be given it, but an agent's key has no program
+        for (name, want) in [("gh", Some(program.as_path())), ("vibe", None)] {
+            let tool = build(name, &secret, None, |_| Some(program.clone())).unwrap();
+            assert_eq!(tool.program.as_deref(), want, "{name}");
+        }
 
         assert!(build("gcx", &secret, None, found).is_err(), "no host");
         let body = json!({"hosts":["acme.grafana.net"],"secret":"s3cret"});
         let gcx = build("gcx", &body, None, found).unwrap();
-        assert_eq!(
-            gcx.set,
-            [(
-                "GRAFANA_SERVER".to_owned(),
-                "https://acme.grafana.net".to_owned()
-            )]
-        );
+        let server = json!("https://acme.grafana.net");
+        let vars = json!({"GCX_TELEMETRY":"disabled","GRAFANA_SERVER":server});
+        assert_eq!(vars_object(&gcx), vars);
         assert_eq!(gcx.program.as_deref(), Some(program.as_path()));
         assert_eq!(
             build("gcx", &body, None, missing).unwrap_err(),
             "gcx is not installed on this machine"
         );
         // an update keeps the stored token and fields
-        assert_eq!(build("gcx", &json!({}), Some(&gcx), missing), Ok(gcx));
+        assert_eq!(
+            build("gcx", &json!({}), Some(&gcx), missing).as_ref(),
+            Ok(&gcx)
+        );
+        // whatever an update sends, the preset's variables stay, and the server follows the host
+        for (update, id, server) in [
+            (json!({"vars":{"GRAFANA_ORG_ID":"1"}}), json!("1"), server),
+            (
+                json!({"hosts":["b.grafana.net"]}),
+                Value::Null,
+                json!("https://b.grafana.net"),
+            ),
+            (
+                json!({"vars":{"GRAFANA_SERVER":"https://acme.grafana.net/sub"}}),
+                Value::Null,
+                json!("https://acme.grafana.net/sub"),
+            ),
+        ] {
+            let vars = vars_object(&build("gcx", &update, Some(&gcx), missing).unwrap());
+            assert_eq!(
+                (&vars["GRAFANA_ORG_ID"], &vars["GRAFANA_SERVER"]),
+                (&id, &server),
+                "{update}"
+            );
+            assert_eq!(vars["GCX_TELEMETRY"], "disabled", "{update}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

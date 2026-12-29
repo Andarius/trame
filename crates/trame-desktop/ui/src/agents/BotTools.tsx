@@ -8,7 +8,7 @@ import type { CanvasShape } from "../reconciler/canvas";
 import { useScale } from "../settings/preferences";
 import { ToolIcon } from "../ui/icons";
 import { PROVIDER_LABEL } from "./agent-run-state.ts";
-import { type Bot, botBlocked, botTools, deleteBotTool, saveBotTool, toolPresets, usePoll } from "./bot-api.ts";
+import { type Bot, botBlocked, botTools, deleteBotTool, mintBotTool, saveBotTool, toolPresets, usePoll } from "./bot-api.ts";
 import { Glyph } from "./bot-faces.tsx";
 import {
   type BlockedHost,
@@ -413,6 +413,19 @@ export function ToolSetup({ bot, tools }: { bot: Bot; tools: BotTools }) {
       (e) => (setBusy(false), setError(said(e))),
     );
   };
+  const mints = !custom && !editing?.token && !!tools.presets?.find((p) => p.name === toolName)?.mint;
+  // without a host, the backend takes the Grafana gcx is logged in to
+  const badHosts = parsed.hosts.length ? parsed.error : null;
+  const [minting, setMinting] = useState(false);
+  const mint = () => {
+    setBusy(true);
+    setMinting(true);
+    setError(null);
+    mintBotTool(bot.id, toolName, { hosts: parsed.hosts }).then(
+      () => (tools.reload(), tools.closeSetup()),
+      (e) => (setBusy(false), setMinting(false), setError(said(e))),
+    );
+  };
   const programChoice = (id: string, label: string, note: string, off: boolean) => {
     const on = (editing?.name ?? choice) === id;
     return (
@@ -548,6 +561,16 @@ export function ToolSetup({ bot, tools }: { bot: Bot; tools: BotTools }) {
               ? `${bot.name} runs on this key, but never reads it. Make a key for this bot only, with a spending limit.`
               : `${bot.name} can use the service, but never reads the token. Make the token read-only, for this bot only.`}
           </span>
+          {mints && (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex flex-row">
+                <Button id="bot-tool-mint" size="sm" disabled={busy || !!badHosts} onClick={mint}>
+                  {minting ? "Creating the token…" : "Create a read-only token"}
+                </Button>
+              </div>
+              <span className="text-[11px] text-ink-faint">{`Creates a Viewer service account named ${bot.name} in your Grafana stack, with gcx.`}</span>
+            </div>
+          )}
           <Field label={word.toUpperCase()}>
             <TextInput
               id="bot-tool-token"

@@ -16,6 +16,7 @@ export type ToolPreset = {
   program: string | null;
   installed: boolean;
   agent: "vibe" | "pi" | null; // the agent whose API key this is: it has no program
+  mint: boolean; // Trame can create its token
 };
 export type ToolInput = { hosts?: string[]; env?: string[]; program?: string; secret?: string };
 export type BlockedHost = { host: string; count: number };
