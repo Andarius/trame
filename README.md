@@ -215,7 +215,7 @@ through writing, composing, testing and releasing one.
 ### 4. Multi-machine sync (optional)
 
 The hub is a small API in front of Postgres on a machine you own (Docker + openssl; certs are generated there and the
-CA key never leaves it). Laptops reach it over the home LAN, and [away from home over Tailscale](#away-from-home).
+CA key never leaves it). Laptops reach it over the LAN, and over [any other address you give it](#hub-addresses): a VPN, your own DNS name.
 
 ```bash
 just db-deploy       # ssh: copies compose+schema+hba, the hub binary and link viewer to ~/Apps/trame, creates .env+certs, starts it
@@ -236,15 +236,6 @@ Paste the URL + token in ⚙ Settings → Sync hub, or add to `~/.local/share/tr
 ```json
 { "hubApi": "https://192.168.1.x:8443", "hubApiToken": "<minted token>" }
 ```
-
-#### Away from home
-
-With [Tailscale](https://tailscale.com/) running on the hub, `just db-deploy` also makes the hub answer on its Tailscale
-address and prints it at the end. Use that one as the URL on every laptop that leaves the house: it works at home too,
-as long as Tailscale runs on the laptop. If you install Tailscale on the hub later, run `just db-deploy` again.
-```json
-{ "hubApi": "https://<hub>.<tailnet>.ts.net:8443" }
-```
 Env (shell profile, or the project `.env` for `just`):
 ```bash
 export TRACKER_NODE_ID="mbp-14"                                   # unique per machine
@@ -255,6 +246,17 @@ export TRACKER_EMBED_HOSTS="grafana.example.com"
 # optional: client names detected from a repo path (/<Client>/); anything else → "Side-projects"
 export TRACKER_CLIENTS="Acme,Globex"
 ```
+
+#### Hub addresses
+
+The hub answers on its LAN IP. To reach it from elsewhere, list more names and addresses in `~/Apps/trame/.env` on the
+hub, then run `just db-deploy` again:
+```bash
+# tailscale = the hub's own Tailscale name and address; an IP must be one the hub has; a DNS name must point to one
+TRACKER_ADDRESSES=tailscale,10.8.0.x,hub.example.com
+```
+The certificate covers all of them, signed by the same CA. Each laptop uses one of these as its `hubApi`. Details:
+[Hub addresses](https://andarius.github.io/trame/sync-walkthrough/#hub-addresses).
 
 ### 5. Build from source
 
