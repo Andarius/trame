@@ -132,8 +132,18 @@ tramecli agent read <run> --on <machine> --wait
 
 ## Continue a run on another machine
 
-In a run's **⋯** menu, choose **Continue on another machine**. It moves a Claude Code or Codex conversation with the work
-in its folder.
+Choose **Continue on another machine**. It moves a Claude Code or Codex conversation with the work in its folder.
+
+| The conversation is in | Open | The agent |
+|---|---|---|
+| the agent view | its **⋯** menu | can be working: it moves when its turn ends |
+| a terminal | its right-click menu, in the sidebar | must be idle |
+
+Both open the same window: pick the machine, see what travels, then choose **Continue on `<machine>`**. Nothing changes
+before that.
+
+From a terminal, the agent then leaves the shell and its conversation opens in the agent view, where you follow the
+move. If the move fails, the agent goes on in the agent view, not in the shell.
 
 <Flow
 	caption="A move that fails at any step leaves the agent running here."

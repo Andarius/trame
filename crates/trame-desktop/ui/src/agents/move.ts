@@ -8,6 +8,10 @@ export type MovePhase = "waiting" | "sending" | "starting" | "moved" | "unsure" 
 export type RunMove = { to: string; label: string; phase: MovePhase; runId?: string | null; error?: string | null };
 export type MoveHere = { branch?: string | null; commits: number; changed: number; added: number };
 type Refusal = { error: string };
+// the agents whose conversation another machine can go on with
+export const movable = (agent: string | undefined) => agent === "claude" || agent === "codex";
+// what the dialog moves: an agent view run, or the conversation of an agent in a shell
+export type Mover = { run: string } | { shell: string };
 export type MovePreview = { here: MoveHere | Refusal; there?: { checkout: string } | Refusal };
 
 export const refusal = (x: object | undefined) => (x && "error" in x ? (x as Refusal).error : null);

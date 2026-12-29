@@ -1857,7 +1857,7 @@ fn default_mode(provider: Provider) -> Option<String> {
     }
 }
 
-/// `{term}`: move the idle Claude or Gemini (`agy`) conversation of a Trame shell into the agent
+/// `{term}`: move the idle Claude, Codex or Gemini (`agy`) conversation of a Trame shell into the agent
 /// view. The CLI exits first (Ctrl+C, as a user would), then the same conversation resumes in its folder.
 async fn from_terminal(native: &Native, body: &Value) -> Response {
     let Some(term) = body["term"].as_str() else {
@@ -1887,6 +1887,13 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
         return json_response(
             409,
             json!({"error":format!("{label} is working or waiting in that shell: let it finish first")}),
+        );
+    }
+    // Codex names a conversation at its first message: before that, a run would start another one
+    if provider == Provider::Codex && agent.id.is_none() {
+        return json_response(
+            409,
+            json!({"error":"nothing was said to Codex in that shell yet"}),
         );
     }
     let Some(cwd) = agent.cwd.map(PathBuf::from).filter(|p| p.is_dir()) else {
