@@ -2560,12 +2560,14 @@ fn a_bots_tool_is_kept_without_ever_showing_its_token() {
         }
         let listed = app(http.get(&tools)).await.unwrap().text().await.unwrap();
         assert!(!listed.contains("s3cret"), "{listed}");
-        let listed: Value = serde_json::from_str(&listed).unwrap();
+        let mut listed: Value = serde_json::from_str(&listed).unwrap();
+        // where `gh` is installed differs by machine
+        listed[0].as_object_mut().unwrap().remove("program");
         assert_eq!(
             listed,
             json!([{
                 "name":"gh","hosts":["api.github.com","github.com"],"env":["GH_TOKEN"],
-                "vars":{"GH_REPO":"a/b","GH_TELEMETRY":"false"},"program":null,"placeholder":"trame_secret_gh_","token":true,
+                "vars":{"GH_REPO":"a/b","GH_TELEMETRY":"false"},"placeholder":"trame_secret_gh_","token":true,
             }])
         );
         for want in [200, 404] {
