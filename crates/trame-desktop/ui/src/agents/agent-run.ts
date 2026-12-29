@@ -36,6 +36,9 @@ export const startRemoteRun = (node: string, body: { cmdId: string; cwd: string;
 const movePath = (node: string, id: string) => `/api/remote/${encodeURIComponent(node)}/move/${id}`;
 // what moving a run of this computer to `node` would carry, and why it can't
 export const previewMove = (node: string, id: string) => call<MovePreview>(movePath(node, id));
+// the same for the conversation in the shell `term`, before it leaves it
+export const previewShellMove = (node: string, term: string) =>
+  call<MovePreview>(`/api/remote/${encodeURIComponent(node)}/move-shell/${encodeURIComponent(term)}`);
 export const startMove = (node: string, id: string, body: { label: string; text: string }) =>
   call<{ ok: boolean }>(movePath(node, id), { method: "POST", body: JSON.stringify(body) });
 export const callOffMove = (node: string, id: string) => call<{ ok: boolean }>(movePath(node, id), { method: "DELETE" });

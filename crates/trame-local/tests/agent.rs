@@ -569,6 +569,89 @@ fn runs_come_back_stopped_with_their_history_and_hand_off_to_a_terminal() {
 }
 
 #[test]
+fn a_codex_in_a_shell_becomes_a_run_of_its_thread_once_it_has_one() {
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-codex.py");
+    let log = trame_local::workspace().join(format!(
+        ".scratch/agent-shell-codex-{}.log",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let t = TestDb::with_env(&[
+        ("TRAME_CODEX_BIN", fake),
+        ("FAKE_LOG", log.to_str().unwrap()),
+        ("SHELL", "/bin/bash"),
+    ]);
+    let (base, cwd) = (t.base_url(), t.root.to_str().unwrap().to_owned());
+    let thread = "0197a1f2-0000-7000-8000-0000000000cc";
+    // an idle stand-in, run by an interpreter as npm's `codex` is
+    let codex = t.root.join("codex");
+    std::fs::write(&codex, "sleep 600;").unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let client = reqwest::Client::new();
+        let token = client
+            .get(format!("{base}/api/term/token"))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let post = |path: &str, body: Value| {
+            client
+                .post(format!("{base}{path}"))
+                .header(TOKEN_HEADER, &token)
+                .json(&body)
+                .send()
+        };
+        for (args, wanted) in [("", 409), (thread, 201)] {
+            let resume = if args.is_empty() { "" } else { "resume " };
+            let command = format!("perl {} {resume}{args}", codex.display());
+            let shell: Value = post("/api/term", json!({"cwd":cwd,"command":command}))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let term = shell["id"].as_str().unwrap();
+            let running = async || {
+                let all: Value = client
+                    .get(format!("{base}/api/term/sessions"))
+                    .header(TOKEN_HEADER, &token)
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                all.as_array().unwrap().iter().any(|s| s["term"] == term)
+            };
+            for _ in 0..100 {
+                if running().await {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let handed = post("/api/agent/handoff", json!({"term":term}))
+                .await
+                .unwrap();
+            assert_eq!(handed.status(), wanted, "codex {resume}{args}");
+            // refused, it is still there to talk to
+            assert_eq!(running().await, wanted == 409);
+            let body: Value = handed.json().await.unwrap();
+            if wanted == 201 {
+                assert_eq!(
+                    (&body["provider"], &body["sessionId"]),
+                    (&json!("codex"), &json!(thread))
+                );
+            }
+        }
+    });
+    let _ = std::fs::remove_file(&log);
+}
+
+#[test]
 fn codex_runs_turns_approvals_questions_and_resumes_its_thread() {
     let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-codex.py");
     let log = trame_local::workspace().join(format!(

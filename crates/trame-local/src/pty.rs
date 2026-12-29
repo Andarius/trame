@@ -2586,14 +2586,15 @@ pub(crate) async fn agent_in_shell(term: &str) -> Option<ShellAgent> {
     let r = running_in_shells()
         .await
         .into_iter()
-        .find(|r| r.term == term && matches!(r.agent, "claude" | "agy") && !r.asleep)
+        .find(|r| r.term == term && matches!(r.agent, "claude" | "codex" | "agy") && !r.asleep)
         // its daemon would keep writing to the conversation
         .filter(|r| r.session.job.is_none())?;
     let cwd = i32::try_from(r.pid)
         .ok()
         .and_then(process_cwd)
         .or_else(|| get(term).map(|t| t.cwd.clone()));
-    let id = (r.agent != "agy" || crate::routes::valid_uuid(&r.session.id)).then_some(r.session.id);
+    let known = r.agent == "claude" || crate::routes::valid_uuid(&r.session.id);
+    let id = known.then_some(r.session.id);
     Some(ShellAgent {
         agent: r.agent,
         cwd,

@@ -38,7 +38,7 @@ import { runSession } from "../term/agent-inbox";
 import { Diffs, HistoryChanges, HistoryRail, jumpTo, type Pin, pinOnScroll, resultsOf, ToolInput, type TurnRefs, TurnView } from "./AgentHistory";
 import { QuestionCard } from "./QuestionCard";
 import { AccountDot, AccountTag } from "./claude-accounts";
-import { isAway } from "./move";
+import { isAway, movable } from "./move";
 import { MoveBanner, MoveDialog } from "./MoveRun";
 import { type PromptDraft, refusal, type RunNow } from "./prompt-draft";
 import { AddImages, ImageRows, ImageViewer } from "./PromptImages";
@@ -188,7 +188,7 @@ export const AgentView = memo(function AgentView(
   const modes = modesFor(state);
   const { canResume } = now;
   const away = isAway(state.move);
-  const canMove = run.control && !!onOpenRun && !state.move && !state.sandboxed && (provider === "claude" || provider === "codex");
+  const canMove = run.control && !!onOpenRun && !state.move && !state.sandboxed && movable(provider);
   const canHandoff = !away && (state.capabilities?.resumeInTerminal ?? !isAcp(provider));
   const toTerminal = () => runToTerminal(runId).then((r) => onTerminal(r.term), (e: Error) => setNotice(e.message));
   const resume = () => void restart().then(() => setNotice(null), (e: Error) => setNotice(e.message));
@@ -259,7 +259,11 @@ export const AgentView = memo(function AgentView(
           {state.error ?? "the agent stopped unexpectedly"}
         </div>
       )}
-      {moving && <MoveDialog runId={runId} state={state} onClose={() => setMoving(false)} />}
+      {moving && (
+        <MoveDialog mover={{ run: runId }} provider={provider} working={!ended && state.status !== "ready"}
+          talk={`${state.items.filter((i) => i.kind === "user" || i.kind === "assistant").length}${state.droppedItems ? "+" : ""} messages`}
+          onClose={() => setMoving(false)} />
+      )}
       {/* until this computer's id is known, a remote run's banner could name the wrong machine */}
       {state.move && (!remote || thisNode) && (
         <MoveBanner runId={runId} move={state.move} thisNode={thisNode} control={run.control} onOpen={onOpenRun}

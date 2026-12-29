@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Julien Brayere
 // SPDX-License-Identifier: MIT
 
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Footer, Modal } from "../modals/modal-ui";
 import { AgentIcon, SECTION_LABEL } from "../term/controls";
 import { useFleet } from "../term/fleet";
@@ -13,20 +13,39 @@ import {
   commandId,
   previewBring,
   previewMove,
+  previewShellMove,
   PROVIDER_LABEL,
   remoteRun,
-  type RunState,
+  type Provider,
   startBring,
   startMove,
+  terminalToRun,
 } from "./agent-run";
-import { bringRefusal, commitsLine, filesLine, type MovePreview, moveText, refusal, type RunMove } from "./move";
+import { bringRefusal, commitsLine, filesLine, type MovePreview, type Mover, moveText, refusal, type RunMove } from "./move";
 
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-// Picks the machine a run goes on with, and shows what travels there; a run on another machine comes to this one.
-export function MoveDialog({ runId, state, onClose }: { runId: string; state: RunState; onClose: () => void }) {
+// Picks the machine a conversation goes on with, and shows what travels there; a run on another machine comes to this one.
+export function MoveDialog({ mover, provider, talk, working = false, onRun, onClose }: {
+  mover: Mover;
+  provider: Provider;
+  // how long the conversation is, when known
+  talk?: string;
+  working?: boolean;
+  // a shell's conversation became this run, which shows how the move goes
+  onRun?: (run: string) => void;
+  onClose: () => void;
+}) {
   const fleet = useFleet();
-  const from = remoteRun(runId);
+  const shell = "shell" in mover ? mover.shell : null;
+  const runId = "run" in mover ? mover.run : null;
+  const from = runId ? remoteRun(runId) : null;
+  // the run a shell's conversation became: it has left the shell, even if the move then fails
+  const became = useRef<string | null>(null);
+  const close = () => {
+    if (became.current) onRun?.(became.current);
+    onClose();
+  };
   const able = from ? from.node : fleet.filter((d) => d.control === "control").map((d) => d.device).join("\n");
   const [previews, setPreviews] = useState<Record<string, MovePreview>>({});
   const [picked, setPicked] = useState<string | null>(null);
@@ -37,30 +56,32 @@ export function MoveDialog({ runId, state, onClose }: { runId: string; state: Ru
   const [cmdId] = useState(commandId);
   useEffect(() => {
     let active = true;
-    const remote = remoteRun(runId);
+    const remote = runId ? remoteRun(runId) : null;
+    const local = runId ?? became.current;
     for (const node of able ? able.split("\n") : []) {
-      void (remote ? previewBring(remote.node, remote.run) : previewMove(node, runId))
+      void (remote ? previewBring(remote.node, remote.run) : local ? previewMove(node, local) : previewShellMove(node, shell!))
         .catch((e): MovePreview => ({ here: { error: said(e) } }))
         .then((p) => active && setPreviews((all) => ({ ...all, [node]: p })));
     }
     return () => { active = false; };
-  }, [able, runId]);
+  }, [able, runId, shell]);
   const takes = (node: string) => !!previews[node]?.there && !refusal(previews[node].there);
   const device = from ? null : fleet.find((d) => d.device === picked) ?? fleet.find((d) => takes(d.device)) ?? null;
   const to = from ? "this computer" : device?.label;
   const ready = from ? takes(from.node) : !!device;
   const here = Object.values(previews)[0]?.here;
   const stuck = from ? bringRefusal(previews[from.node], from.node) : refusal(here);
-  const working = state.status !== "ready" && state.status !== "stopped" && state.status !== "failed";
-  const talk = state.items.filter((i) => i.kind === "user" || i.kind === "assistant").length;
   const submit = async () => {
     if (!ready || stuck || busy) return;
     setBusy(true);
     setError(null);
     try {
       if (from) await startBring(from.node, from.run, { cmdId, text: text.trim() });
-      else if (device) await startMove(device.device, runId, { label: device.label, text: text.trim() });
-      onClose();
+      else if (device) {
+        const id = runId ?? (became.current ??= (await terminalToRun(shell!)).id);
+        await startMove(device.device, id, { label: device.label, text: text.trim() });
+      }
+      close();
     } catch (e) {
       setError(said(e));
       setBusy(false);
@@ -73,7 +94,7 @@ export function MoveDialog({ runId, state, onClose }: { runId: string; state: Ru
     </div>
   );
   return (
-    <Modal id="move-run-dialog" width={520} onClose={onClose} onSubmit={() => void submit()} busy={busy}>
+    <Modal id="move-run-dialog" width={520} onClose={close} onSubmit={() => void submit()} busy={busy}>
       <div className="text-[15px] font-semibold text-ink">{from ? "Continue on this computer" : "Continue on another machine"}</div>
       {from && !here && <span className="text-[11.5px] text-ink-faint">{`asking ${from.node}…`}</span>}
       {!from && (
@@ -105,8 +126,8 @@ export function MoveDialog({ runId, state, onClose }: { runId: string; state: Ru
         <div className="flex flex-col gap-1.5 rounded-lg border border-line bg-well px-3 py-2">
           {line("Conversation", (
             <span className="flex flex-row items-center gap-1.5">
-              <AgentIcon a={{ harness: state.provider ?? "claude", icon: null }} />
-              {`${PROVIDER_LABEL[state.provider ?? "claude"]} · ${talk}${state.droppedItems ? "+" : ""} messages`}
+              <AgentIcon a={{ harness: provider, icon: null }} />
+              {[PROVIDER_LABEL[provider], talk].filter(Boolean).join(" · ")}
             </span>
           ))}
           {line("Commits not pushed", commitsLine(here))}
@@ -124,12 +145,12 @@ export function MoveDialog({ runId, state, onClose }: { runId: string; state: Ru
           <span className="text-[11.5px] leading-snug text-ink-muted">
             {`${from ? "Comes" : "Goes"} to a new worktree on ${to} through your hub. Nothing is pushed, and ${
               from ? `the folder on ${from.node}` : "this folder"
-            } stays as it is. Ignored files, such as .env, don't travel.`}
+            } stays as it is. Ignored files, such as .env, don't travel.${shell ? " The agent leaves this terminal and shows in the agent view." : ""}`}
           </span>
         </>
       )}
       {(error ?? stuck) && <span className="text-[11.5px] text-blocked">{error ?? stuck}</span>}
-      <Footer id="move-run-submit" busy={busy} disabled={!ready || !!stuck} onClose={onClose} onSubmit={() => void submit()}
+      <Footer id="move-run-submit" busy={busy} disabled={!ready || !!stuck} onClose={close} onSubmit={() => void submit()}
         hint={working ? "The agent is working: it moves when this turn ends." : undefined}
         action={to ? `Continue on ${to}` : "Continue"} />
     </Modal>

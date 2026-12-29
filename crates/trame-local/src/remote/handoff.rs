@@ -31,6 +31,7 @@ const DOWNLOAD: Duration = Duration::from_mins(2);
 const ARRIVE: Duration = Duration::from_mins(3);
 const RETRY: Duration = Duration::from_secs(3);
 const STOP: Duration = Duration::from_secs(10);
+const NOTHING_SAID: &str = "nothing was said yet: start a new agent instead";
 const WITHDRAWN: &str = "the machine it runs on stopped letting others control it";
 
 type Result<T> = std::result::Result<T, String>;
@@ -151,27 +152,60 @@ fn leaving(id: &str) -> Result<(Arc<Run>, String)> {
     if run.sandboxed() || run.bot().is_some() {
         return Err("a bot's run stays on its machine".to_owned());
     }
-    let remote = repos::identity(&run.cwd.to_string_lossy())
-        .map(|i| i.remote)
-        .ok_or("this folder has no git remote to find its checkout by there")?;
+    let remote = remote_of(&run.cwd)?;
     Ok((run, remote))
 }
 
-async fn ask(node: &str, run: &Run, remote: &str, grant: Option<&str>) -> Answer {
-    let params = json!({"provider":run.provider.name(),"remote":remote,"grant":grant});
+fn remote_of(cwd: &Path) -> Result<String> {
+    repos::identity(&cwd.to_string_lossy())
+        .map(|i| i.remote)
+        .ok_or_else(|| "this folder has no git remote to find its checkout by there".to_owned())
+}
+
+async fn ask(node: &str, provider: Provider, remote: &str, grant: Option<&str>) -> Answer {
+    let params = json!({"provider":provider.name(),"remote":remote,"grant":grant});
     rpc::call(node, "move.offer", "", params).await
 }
 
 /// What moving the run `id` to `node` would carry, and why it can't if so: `{here, there}`, each maybe an `{error}`.
 /// `grant` is what `node` lets it in with, when it is the one asking.
 pub(super) async fn preview(node: &str, id: &str, grant: Option<&str>) -> Answer {
-    let (owned, asked) = (id.to_owned(), node.to_owned());
+    let owned = id.to_owned();
     let found = off(move || {
         let (run, remote) = leaving(&owned)?;
-        Ok((work::survey(&run.cwd), run, remote))
-    })
-    .await;
-    let (survey, run, remote) = match found {
+        Ok((work::survey(&run.cwd), run.provider, remote))
+    });
+    carried(node, found.await, grant).await
+}
+
+/// The same for the conversation in the shell `term`, which moves once it is an agent view run.
+pub(super) async fn preview_shell(sync: &Sync, node: &str, term: &str) -> Answer {
+    carried(node, in_shell(sync, term).await, None).await
+}
+
+async fn in_shell(sync: &Sync, term: &str) -> Result<(Result<work::Survey>, Provider, String)> {
+    let shell = crate::pty::agent_in_shell(term)
+        .await
+        .ok_or("no agent that can move runs in that shell")?;
+    let provider = movable(shell.agent)?;
+    transcript(sync, provider, shell.id.ok_or(NOTHING_SAID)?).await?;
+    let cwd = PathBuf::from(shell.cwd.ok_or("the conversation's folder is gone")?);
+    off(move || Ok((work::survey(&cwd), provider, remote_of(&cwd)?))).await
+}
+
+async fn transcript(sync: &Sync, provider: Provider, session: String) -> Result<PathBuf> {
+    sync.db(move |db| crate::imports::transcript_path(db, provider.name(), &session))
+        .await
+        .map_err(|e| format!("could not find the conversation: {e:#}"))?
+        .ok_or_else(|| NOTHING_SAID.to_owned())
+}
+
+async fn carried(
+    node: &str,
+    found: Result<(Result<work::Survey>, Provider, String)>,
+    grant: Option<&str>,
+) -> Answer {
+    let (survey, provider, remote) = match found {
         Ok(found) => found,
         Err(error) => return Ok(json!({"here":{"error":error}})),
     };
@@ -179,7 +213,7 @@ pub(super) async fn preview(node: &str, id: &str, grant: Option<&str>) -> Answer
         Ok(s) => json!({"branch":s.branch,"commits":s.commits,"changed":s.changed,"added":s.added}),
         Err(error) => json!({"error":error}),
     };
-    let there = match ask(&asked, &run, &remote, grant).await {
+    let there = match ask(node, provider, &remote, grant).await {
         Ok(offer) => json!({"checkout":offer["checkout"]}),
         Err(error) => json!({"error":error}),
     };
@@ -211,7 +245,7 @@ pub(super) async fn begin(sync: &Sync, node: &str, id: &str, body: &Value) -> An
         return Ok(json!({"ok":true}));
     }
     // a refusal known now is told now, before the agent is touched
-    ask(node, &run, &remote, to.grant.as_deref()).await?;
+    ask(node, run.provider, &remote, to.grant.as_deref()).await?;
     let cwd = run.cwd.clone();
     off(move || work::survey(&cwd).map(|_| ())).await?;
     let text = body["text"].as_str().unwrap_or_default().to_owned();
@@ -317,14 +351,9 @@ async fn send(
         return Err("the agent didn't stop".to_owned());
     }
     // asked again: the turn it waited for may have taken hours
-    let offer = ask(&to.to, run, remote, to.grant.as_deref()).await?;
+    let offer = ask(&to.to, run.provider, remote, to.grant.as_deref()).await?;
     let (session, provider) = (run.session(), run.provider);
-    let id = session.clone();
-    let transcript = sync
-        .db(move |db| crate::imports::transcript_path(db, provider.name(), &id))
-        .await
-        .map_err(|e| format!("could not find the conversation: {e:#}"))?
-        .ok_or("nothing was said yet: start a new agent instead")?;
+    let transcript = transcript(sync, provider, session.clone()).await?;
     let (moved, remote) = (run.clone(), remote.to_owned());
     let bytes = off(move || {
         let survey = work::survey(&moved.cwd)?;

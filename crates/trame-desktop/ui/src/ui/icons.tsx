@@ -59,6 +59,8 @@ export const ForkIcon = dock([circle(4.5, 3.5, 1.5), circle(11.5, 3.5, 1.5), cir
 export const DetachIcon = dock([p("M12.5 13H8a3.5 3.5 0 0 1-3.5-3.5V3"), p("M2 5.5 4.5 3 7 5.5")]);
 export const NestIcon = dock([p("M4.5 3v4.5A3.5 3.5 0 0 0 8 11h5.5"), p("M11 8.5l2.5 2.5-2.5 2.5")]);
 export const HandoffIcon = dock([circle(3.5, 8, 1.75), p("M7.5 8h6M11 5.5 13.5 8 11 10.5")]);
+// a screen with an arrow leaving it
+export const MoveMachineIcon = dock([p("M8 2.5H3a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V8.5M5.5 13.5h4M8.5 7l5-5M10 2h3.5v3.5")]);
 export const MoonIcon = dock([p("M13 9.5A5.5 5.5 0 1 1 6.5 3a4.5 4.5 0 0 0 6.5 6.5z")]);
 export const PlayIcon = dock([p("M5 3.5v9l7-4.5z")]);
 export const RestartIcon = dock([p("M12.5 8A4.5 4.5 0 1 1 11 4.6"), p("M11.5 2v3h-3")]);

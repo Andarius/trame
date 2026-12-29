@@ -14,7 +14,8 @@ import { RecentList } from "../agents/RecentList";
 import { archiveSession } from "../agents/scan";
 import { deleteRun, runToTerminal, terminalToRun, useAgentRuns } from "../agents/agent-run";
 import type { RunSummary } from "../agents/agent-run-state";
-import { moveLabel } from "../agents/move";
+import { movable, moveLabel } from "../agents/move";
+import { MoveDialog } from "../agents/MoveRun";
 import { AccountDot } from "../agents/claude-accounts";
 import { type AgentPresence, type Live } from "../agents/presence";
 import { AgentHeading, AgentList, selectedAgentRow, selectionBar } from "./AgentList";
@@ -22,7 +23,7 @@ import { activity, type AgentChoice, isRun, type ListedSession, RUN, runSession,
 import { GroupMenu } from "./GroupMenu";
 import { Elapsed } from "../app/WorkingNow";
 import { ActionMenu, type ActionItem, MOD } from "../ui/ActionMenu";
-import { AgentViewIcon, ArchiveIcon, CloseIcon, DetachIcon, DeviceIcon, FolderIcon, FoldMark, ForkIcon, HandoffIcon, LinkIcon, MoonIcon, NestIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TagIcon, TerminalIcon } from "../ui/icons";
+import { AgentViewIcon, ArchiveIcon, CloseIcon, DetachIcon, DeviceIcon, FolderIcon, FoldMark, ForkIcon, HandoffIcon, LinkIcon, MoonIcon, MoveMachineIcon, NestIcon, PinIcon, PlayIcon, PlusIcon, PopOutIcon, RestartIcon, StopIcon, TagIcon, TerminalIcon } from "../ui/icons";
 import { TagEditor } from "../ui/TagEditor";
 import { fmtMem } from "../ui/ui";
 import Icon from "../components/lucide";
@@ -164,6 +165,7 @@ export function TermCards(
   const [menuFor, setMenuFor] = useState<string | null>(null); // the project right-clicked for a new terminal
   const [newOpen, setNewOpen] = useState(false);
   const [linkFor, setLinkFor] = useState<string | null>(null); // the shell to link to a card
+  const [moveFor, setMoveFor] = useState<{ term: string; agent: "claude" | "codex" } | null>(null); // the shell whose conversation goes to another machine
   const [menu, setMenu] = useState<string | null>(null); // the agent row right-clicked
   const [restartFor, setRestartFor] = useState<string | null>(null); // the Gemini row whose menu shows Restart with…
   const [handoffFor, setHandoffFor] = useState<string | null>(null); // the row whose menu shows Hand off to…
@@ -660,7 +662,7 @@ export function TermCards(
           </Popover>
         )}
         {menu === key && restartFor !== key && handoffFor !== key && tagsFor !== key && (
-          <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className="w-60 p-1">
+          <Popover point={menuAt ?? { x: 0, y: 0 }} onClose={() => setMenu(null)} className={`max-h-full ${fleet.length ? "w-72" : "w-60"} p-1`}>
             <AgentMenu
               x={x}
               state={waiting ? "waiting" : working ? "working" : x.asleep ? (x.suspended ? "suspended" : "asleep") : "idle"}
@@ -685,9 +687,13 @@ export function TermCards(
                 : undefined}
               nest={from && topLevel(from.f) ? { under: sessionLabel(from.parent), run: () => setTopLevel(from.f, false) } : undefined}
               onHandoff={["writing", "starting"].includes(handoffs[x.term]?.state ?? "") ? undefined : () => (setMenu(key), setHandoffFor(key))}
-              onAgentView={!popout && x.agent === "claude" && !x.job
+              onAgentView={!popout && ["claude", "codex", "agy"].includes(x.agent) && !x.job
                 ? () => terminalToRun(x.term).then((r) => onSelectAgent(r.id), (e: Error) => setLaunchError(e.message))
                 : undefined}
+              onMove={!popout && movable(x.agent) && !x.job && fleet.length > 0
+                ? () => setMoveFor({ term: x.term, agent: x.agent as "claude" | "codex" })
+                : undefined}
+              noMachine={!fleet.some((d) => d.control === "control")}
               onStop={() => void interruptTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
               onSuspend={() => void suspendTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
               onResume={() => void resumeTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
@@ -1629,6 +1635,9 @@ export function TermCards(
         </>
       )}
       </AgentList>
+      {moveFor && (
+        <MoveDialog mover={{ shell: moveFor.term }} provider={moveFor.agent} onRun={onSelectAgent} onClose={() => setMoveFor(null)} />
+      )}
       {linkFor && (
         <LinkCardDialog
           board={board}
@@ -1702,7 +1711,7 @@ const STATE_LABEL: Record<MenuState, string> = { idle: "Idle", working: "Working
 const STATE_DOT: Record<MenuState, string> = { idle: "bg-ink-faint", working: "bg-live", waiting: "bg-wait", suspended: "border border-dashed border-ink-faint", asleep: "border border-dashed border-ink-faint" };
 
 // an agent row's right-click menu: its state and memory, then workspace, conversation and process actions
-export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onTags, onFork, nest, onHandoff, onAgentView, onStop, onSuspend, onResume, onRestart, onRestartWith, onArchive, onClose, keys }: {
+export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onTags, onFork, nest, onHandoff, onAgentView, onMove, noMachine, onStop, onSuspend, onResume, onRestart, onRestartWith, onArchive, onClose, keys }: {
   x: Pick<TermSession, "rss">;
   state: MenuState;
   since: string | null;
@@ -1715,6 +1724,8 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onTags
   nest?: { under: string; run: () => void }; // a detached fork: back under the agent it was forked from
   onHandoff?: () => void; // pick the agent that takes this work over
   onAgentView?: () => void;
+  onMove?: () => void; // pick the machine this conversation goes on with
+  noMachine?: boolean; // none of the user's other machines takes one now
   onStop: () => void;
   onSuspend: () => void;
   onResume: () => void;
@@ -1767,6 +1778,24 @@ export function AgentMenu({ x, state, since, pinned, done, onPin, onLink, onTags
         group: 1,
         title: state === "idle"
           ? "the agent exits in this shell and the same conversation continues in Trame's agent view"
+          : "let it finish first",
+      }]
+      : []),
+    ...(onMove && !asleep
+      ? [{
+        id: "move",
+        label: "Continue on another machine…",
+        icon: <MoveMachineIcon />,
+        combo: { key: "o", label: "O" },
+        run: state === "idle" && !noMachine ? onMove : undefined,
+        pill: noMachine
+          ? { text: "None ready", tone: "wait" as const }
+          : state === "working" ? { text: "Working", tone: "live" as const } : state === "waiting" ? { text: "Needs you", tone: "wait" as const } : undefined,
+        group: 1,
+        title: noMachine
+          ? "on the other one, choose Control in Settings › Agents › Remote, and leave Trame running"
+          : state === "idle"
+          ? "take the conversation and this folder's work to another of your machines; you choose which first"
           : "let it finish first",
       }]
       : []),
