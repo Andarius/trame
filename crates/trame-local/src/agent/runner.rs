@@ -278,7 +278,7 @@ impl<T: Transport> Start<T> {
             .find(|b| b.name == bot);
         let id = found.as_ref().map(|bot| bot.id.clone());
         let started = found
-            .ok_or("this machine no longer offers that bot")
+            .ok_or_else(|| "this machine no longer offers that bot".to_owned())
             .and_then(|bot| {
                 let overrides = super::bots::Overrides {
                     provider: asked.agent,
@@ -313,7 +313,7 @@ impl<T: Transport> Start<T> {
             Err(error) => {
                 eprintln!("Slack run for {bot} not started: {error}");
                 let failed = Report {
-                    answer: Some(error.to_owned()),
+                    answer: Some(error),
                     ..Report::new(Status::Failed)
                 };
                 let (_, updates) = watch::channel(failed);

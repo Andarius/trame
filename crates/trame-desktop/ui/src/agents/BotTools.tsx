@@ -7,6 +7,7 @@ import { Check, input, Modal } from "../modals/modal-ui";
 import type { CanvasShape } from "../reconciler/canvas";
 import { useScale } from "../settings/preferences";
 import { ToolIcon } from "../ui/icons";
+import { PROVIDER_LABEL } from "./agent-run-state.ts";
 import { type Bot, botBlocked, botTools, deleteBotTool, saveBotTool, toolPresets, usePoll } from "./bot-api.ts";
 import { Glyph } from "./bot-faces.tsx";
 import {
@@ -31,7 +32,8 @@ const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 // One copy of the bot's tools for the header chip, the Wiring card and the setup.
-export function useBotTools(bot: Bot) {
+// `changed`: the bot itself is read again, since its sandbox may start or stop with a key
+export function useBotTools(bot: Bot, changed?: () => void) {
   const list = usePoll(() => botTools(bot.id), 5000, bot.id);
   const presets = usePoll(toolPresets, 30_000, "tool-presets");
   const hostless = !!list.data?.some((t) => !t.hosts.length);
@@ -39,7 +41,7 @@ export function useBotTools(bot: Bot) {
   // `name` null: a new tool
   const [setup, setSetup] = useState<{ name: string | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const done = () => (setError(null), list.reload(), blocked.reload());
+  const done = () => (setError(null), list.reload(), blocked.reload(), changed?.());
   return {
     list: list.data,
     error: error ?? list.error,
@@ -368,6 +370,8 @@ export function ToolSetup({ bot, tools }: { bot: Bot; tools: BotTools }) {
   const preset = tools.presets?.find((p) => p.name === choice) ?? null;
   const custom = !editing && choice === CUSTOM;
   const toolName = editing?.name ?? preset?.name ?? name;
+  // an agent's API key: it has no program
+  const keyOf = custom ? null : tools.presets?.find((p) => p.name === toolName)?.agent ?? null;
   const variables = editing?.env ?? preset?.env ?? (variable ? [variable] : []);
   // a variable made from the first host (gcx) would no longer match it
   const locked = !!editing && Object.values(editing.vars).includes(`https://${editing.hosts[0]}`);
@@ -375,7 +379,7 @@ export function ToolSetup({ bot, tools }: { bot: Bot; tools: BotTools }) {
   const moved = !!editing && parsed.hosts.join(" ") !== editing.hosts.join(" ");
   const taken = tools.list?.some((t) => t.name === name) ?? false;
   const problem = !editing && !choice
-    ? "Choose a program."
+    ? "Choose a program or a key."
     : custom && !TOOL_NAME.test(name)
     ? "A name is a-z, 0-9 and inner dashes, up to 32 characters."
     : custom && (taken || tools.presets?.some((p) => p.name === name))
@@ -386,7 +390,8 @@ export function ToolSetup({ bot, tools }: { bot: Bot; tools: BotTools }) {
     ? "A variable is letters, digits and _."
     : parsed.error;
   const ready = !problem && !busy && (!!token || (moved && !!editing?.token));
-  const action = !editing ? `Add ${toolName || "tool"}` : !token && moved ? "Save hosts" : editing.token ? "Replace token" : "Set token";
+  const word = keyOf ? "key" : "token";
+  const action = !editing ? (keyOf ? "Add key" : `Add ${toolName || "tool"}`) : !token && moved ? "Save hosts" : editing.token ? `Replace ${word}` : `Set ${word}`;
 
   const choose = (next: string) => {
     setChoice(next);
@@ -449,31 +454,39 @@ export function ToolSetup({ bot, tools }: { bot: Bot; tools: BotTools }) {
       }
     >
       <div className={`flex gap-5 ${stacked ? "flex-col" : "flex-row items-start"}`}>
-        <Step n={1} title="Choose a program" stacked={stacked}>
+        <Step n={1} title="Choose a program or a key" stacked={stacked}>
           {(tools.presets ?? []).map((p) => {
             const added = !editing && !!tools.list?.some((t) => t.name === p.name);
-            const note = added ? "already added" : !editing && !p.installed ? `${p.name} is not installed on this machine` : p.name;
+            const note = added
+              ? "already added"
+              : !editing && !p.installed
+              ? `${p.name} is not installed on this machine`
+              : p.agent
+              ? `Runs ${PROVIDER_LABEL[p.agent]} in the sandbox`
+              : p.name;
             return programChoice(p.name, toolTitle(p.name), note, added || !p.installed);
           })}
           {listed ? programChoice(editing.name, editing.name, "Your program", false) : programChoice(CUSTOM, "Custom program", "Your program", false)}
         </Step>
         <Step n={2} title="Define access" stacked={stacked}>
-          {!editing && !choice ? <span className="text-[11.5px] text-ink-faint">Choose a program first.</span> : (
+          {!editing && !choice ? <span className="text-[11.5px] text-ink-faint">Choose a program or a key first.</span> : (
             <>
               <Field label="NAME">
                 {custom
                   ? <TextInput id="bot-tool-name" mono value={name} placeholder="linear" onChange={(e) => setName(e.target.value.toLowerCase())} />
                   : <Fixed>{toolName}</Fixed>}
               </Field>
-              <Field label="PROGRAM">
-                {custom
+              <Field label={keyOf ? "AGENT" : "PROGRAM"}>
+                {keyOf
+                  ? <Fixed>{PROVIDER_LABEL[keyOf]}</Fixed>
+                  : custom
                   ? <TextInput id="bot-tool-program" mono value={program} placeholder="/usr/local/bin/linear" onChange={(e) => setProgram(e.target.value)} />
                   : <Fixed>{editing ? editing.program ?? editing.name : preset?.program ?? toolName}</Fixed>}
               </Field>
               <Field label="PLACEHOLDER VARIABLE">
                 {custom
                   ? <TextInput id="bot-tool-variable" mono value={variable} placeholder="LINEAR_API_KEY" onChange={(e) => setVariable(e.target.value)} />
-                  : <Fixed>{variables.join(", ")}</Fixed>}
+                  : <Fixed>{variables.join(", ") || (keyOf ? "none: it is in the agent's login" : "none")}</Fixed>}
               </Field>
               <Field label="EXACT HOSTS" hint={`${parsed.hosts.length} / ${MAX_HOSTS}`} group>
                 {locked
@@ -517,28 +530,32 @@ export function ToolSetup({ bot, tools }: { bot: Bot; tools: BotTools }) {
             </>
           )}
         </Step>
-        <Step n={3} title="Give it a token" stacked={stacked}>
+        <Step n={3} title={`Give it a ${word}`} stacked={stacked}>
           <div className="flex flex-col gap-1.5 rounded-lg border border-line bg-well px-3 py-2.5">
             <div className="flex flex-row items-center gap-2">
               <ToolIcon name={toolName} size={16} />
               <span className="min-w-0 truncate text-[12.5px] font-semibold text-ink">{toolName || "new tool"}</span>
             </div>
-            <span className="text-[10px] font-medium tracking-[0.8px] text-ink-muted">TOKEN GOES ONLY TO</span>
+            <span className="text-[10px] font-medium tracking-[0.8px] text-ink-muted">{`${word.toUpperCase()} GOES ONLY TO`}</span>
             {parsed.hosts.length
               ? parsed.hosts.map((h, i) => <span key={i} className={`truncate ${HOST}`}>{h}</span>)
               : <span className="text-[11px] text-wait">No host yet</span>}
             <span className="text-[10px] font-medium tracking-[0.8px] text-ink-muted">BOT READS A PLACEHOLDER IN</span>
-            <span className="truncate font-mono text-[11px] text-ink-soft">{variables.join(", ") || "not named yet"}</span>
+            <span className="truncate font-mono text-[11px] text-ink-soft">{variables.join(", ") || (keyOf ? "its agent's login" : "not named yet")}</span>
           </div>
-          <span className="text-[11.5px] text-ink-soft">{`${bot.name} can use the service, but never reads the token. Make the token read-only, for this bot only.`}</span>
-          <Field label="TOKEN">
+          <span className="text-[11.5px] text-ink-soft">
+            {keyOf
+              ? `${bot.name} runs on this key, but never reads it. Make a key for this bot only, with a spending limit.`
+              : `${bot.name} can use the service, but never reads the token. Make the token read-only, for this bot only.`}
+          </span>
+          <Field label={word.toUpperCase()}>
             <TextInput
               id="bot-tool-token"
               mono
               type="password"
               autoComplete="off"
               autoFocus={!!editing}
-              placeholder={editing?.token ? "Leave empty to keep its token" : "Paste token"}
+              placeholder={editing?.token ? `Leave empty to keep its ${word}` : `Paste ${word}`}
               aria-label="token"
               value={token}
               onChange={(e) => setToken(e.target.value)}

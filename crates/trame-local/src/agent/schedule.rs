@@ -365,7 +365,7 @@ pub(crate) fn fire(
     native: &Native,
     bot: &bots::Bot,
     sched: &Schedule,
-) -> std::result::Result<Value, &'static str> {
+) -> std::result::Result<Value, String> {
     let from = format!("schedule ({})", sched.name);
     let started = bots::start(
         bot,

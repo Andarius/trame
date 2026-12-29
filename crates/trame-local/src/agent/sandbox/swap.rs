@@ -95,7 +95,10 @@ impl Swaps {
             tools,
             issuer: Issuer::new(params, key),
             configs: Mutex::default(),
+            #[cfg(not(test))]
             upstream: None,
+            #[cfg(test)]
+            upstream: tests::STAND_IN.take(),
         };
         Ok((swaps, authority))
     }
@@ -119,6 +122,8 @@ impl Swaps {
         let mut params = CertificateParams::new(vec![host.to_owned()])?;
         params.distinguished_name.push(DnType::CommonName, host);
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        // Python 3.13 and later refuse a certificate without it
+        params.use_authority_key_identifier_extension = true;
         valid_for_a_year(&mut params);
         let cert = params.signed_by(&key, &self.issuer)?;
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
@@ -371,15 +376,25 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::proxy::{self, Allow};
     use super::*;
-    use hyper::body::Bytes;
-    use rustls::pki_types::{CertificateDer, ServerName};
+    use hyper::{body::Bytes, http::request::Parts};
+    use rustls::{
+        pki_types::{CertificateDer, ServerName},
+        server::Acceptor,
+    };
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, UnixStream},
     };
+    use tokio_rustls::LazyConfigAcceptor;
+
+    thread_local! {
+        /// What stands in for every host of the next `Swaps` made on this thread.
+        pub(in super::super) static STAND_IN: std::cell::Cell<Option<(SocketAddr, reqwest::Certificate)>> =
+            const { std::cell::Cell::new(None) };
+    }
 
     const HOST: &str = "api.example.com";
     const TOKEN: &str = "ghp_the-real-token";
@@ -395,41 +410,35 @@ mod tests {
         }
     }
 
-    /// A stand-in for the tool's host: it answers with what it was asked, as it read it.
-    async fn stand_in() -> (SocketAddr, reqwest::Certificate) {
+    /// A stand-in for every host: it gives `answer` to each request, read whole.
+    pub(in super::super) async fn stand_in(
+        answer: impl Fn(&Parts, &str) -> Response<Body> + Send + Sync + 'static,
+    ) -> (SocketAddr, reqwest::Certificate) {
         let (authority, root) = Swaps::new(&[]).unwrap();
-        let config = authority.config(HOST).unwrap();
+        let (authority, answer) = (Arc::new(authority), Arc::new(answer));
         let root = reqwest::Certificate::from_pem(root.as_bytes()).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             while let Ok((conn, _)) = listener.accept().await {
-                let acceptor = TlsAcceptor::from(config.clone());
+                let (authority, answer) = (authority.clone(), answer.clone());
                 tokio::spawn(async move {
-                    let tls = acceptor.accept(conn).await.unwrap();
-                    let service = service_fn(|request: Request<Incoming>| async move {
-                        let (parts, body) = request.into_parts();
-                        let body = axum::body::to_bytes(Body::new(body), 1 << 20)
-                            .await
-                            .unwrap();
-                        let header = |name: &str| {
-                            let value = parts.headers.get(name).map(HeaderValue::as_bytes);
-                            String::from_utf8_lossy(value.unwrap_or_default()).into_owned()
-                        };
-                        let seen = [
-                            parts.method.to_string(),
-                            parts.uri.to_string(),
-                            header("host"),
-                            header("authorization"),
-                            header("x-probe"),
-                            header("content-length"),
-                            String::from_utf8_lossy(&body).into_owned(),
-                        ];
-                        let answer = Response::builder()
-                            .header("x-echo", header("authorization"))
-                            .body(Body::from(seen.join("\n")))
-                            .unwrap();
-                        Ok::<_, Infallible>(answer)
+                    let hello = LazyConfigAcceptor::new(Acceptor::default(), conn)
+                        .await
+                        .unwrap();
+                    let host = hello.client_hello().server_name().unwrap().to_owned();
+                    let config = authority.config(&host).unwrap();
+                    let tls = hello.into_stream(config).await.unwrap();
+                    let service = service_fn(|request: Request<Incoming>| {
+                        let answer = answer.clone();
+                        async move {
+                            let (parts, body) = request.into_parts();
+                            let body = axum::body::to_bytes(Body::new(body), 1 << 20)
+                                .await
+                                .unwrap();
+                            let body = String::from_utf8_lossy(&body);
+                            Ok::<_, Infallible>(answer(&parts, &body))
+                        }
                     });
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(tls), service)
@@ -438,6 +447,27 @@ mod tests {
             }
         });
         (addr, root)
+    }
+
+    /// What a request held, as the stand-in read it.
+    fn echo(parts: &Parts, body: &str) -> Response<Body> {
+        let header = |name: &str| {
+            let value = parts.headers.get(name).map(HeaderValue::as_bytes);
+            String::from_utf8_lossy(value.unwrap_or_default()).into_owned()
+        };
+        let seen = [
+            parts.method.to_string(),
+            parts.uri.to_string(),
+            header("host"),
+            header("authorization"),
+            header("x-probe"),
+            header("content-length"),
+            body.to_owned(),
+        ];
+        Response::builder()
+            .header("x-echo", header("authorization"))
+            .body(Body::from(seen.join("\n")))
+            .unwrap()
     }
 
     #[test]
@@ -474,9 +504,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_opened_tunnel_sends_the_token_to_its_host_only() {
-        let (addr, root) = stand_in().await;
-        let (mut swaps, authority) = Swaps::new(&[gh()]).unwrap();
-        swaps.upstream = Some((addr, root));
+        let (addr, root) = stand_in(echo).await;
+        STAND_IN.set(Some((addr, root)));
+        let (swaps, authority) = Swaps::new(&[gh()]).unwrap();
         let socket =
             std::env::temp_dir().join(format!("trame-swap-{}.sock", uuid::Uuid::new_v4().simple()));
         let denied = Arc::new(Mutex::new(Vec::new()));
@@ -515,6 +545,9 @@ mod tests {
             .connect(name, conn)
             .await
             .unwrap();
+        // 2.5.29.35, the Authority Key Identifier strict clients ask for
+        let leaf = &tls.get_ref().1.peer_certificates().unwrap()[0];
+        assert!(leaf.windows(5).any(|w| w == [6, 3, 0x55, 0x1d, 0x23]));
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
             .await
             .unwrap();
