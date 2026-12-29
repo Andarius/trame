@@ -76,3 +76,24 @@ export const addTerms = (n: PaneNode, at: string, terms: string[]): PaneNode => 
 // the pane holding `term`
 export const groupOf = (n: PaneNode, term: string): PaneGroup | undefined =>
   isGroup(n) ? (n.terms.includes(term) ? n : undefined) : groupOf(n.a, term) ?? groupOf(n.b, term);
+// new pane ids: a pane may leave some of its shells behind, under the old one
+const renew = (n: PaneNode): PaneNode => (isGroup(n) ? group(n.terms, n.active) : { ...n, a: renew(n.a), b: renew(n.b) });
+// `terms` arranged as `roots` have them, then a pane each for the others
+export const pick = (roots: PaneNode[], terms: string[]): PaneNode[] => {
+  const placed = new Set<string>();
+  const picked = roots.flatMap((root) => {
+    const kept = prune(root, (id) => terms.includes(id) && !placed.has(id) && !!placed.add(id));
+    return kept ? [renew(kept)] : [];
+  });
+  return [...picked, ...terms.filter((id) => !placed.has(id)).map((id) => group([id]))];
+};
+// the same shells in the same panes, whichever each pane shows
+const sameShape = (a: PaneNode, b: PaneNode): boolean =>
+  isGroup(a)
+    ? isGroup(b) && a.terms.join() === b.terms.join()
+    : !isGroup(b) && a.dir === b.dir && sameShape(a.a, b.a) && sameShape(a.b, b.b);
+// `term` back in the tree it left: where it was in `before` if the rest has not moved since, else in the pane of `near`
+export const putBack = (n: PaneNode, term: string, before: PaneNode, near: string): PaneNode => {
+  const rest = prune(before, (id) => id !== term);
+  return rest && sameShape(rest, n) ? before : addTerms(n, near, [term]);
+};
