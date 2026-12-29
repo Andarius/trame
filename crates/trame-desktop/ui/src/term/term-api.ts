@@ -11,7 +11,7 @@ import type { Provider } from "../agents/agent-run-state";
 import { activateWindow, useView } from "../reconciler";
 import { readStore, writeStore } from "./preferences";
 import { keptOnClose, nextUnseen, type TermSession } from "./attention";
-import { activate, addTerms, type DropSide, group, groupOf, groups, insertAt, isGroup, leaves, type PaneNode, prune, type SplitDir, splitAt } from "./pane-tree";
+import { activate, addTerms, type DropSide, group, groupOf, groups, insertAt, isGroup, leaves, type PaneNode, pick, prune, putBack, type SplitDir, splitAt } from "./pane-tree";
 export { type DropSide, groups, isGroup, leaves, type PaneGroup, type PaneNode, type SplitDir } from "./pane-tree";
 
 export type { TermSession };
@@ -111,8 +111,8 @@ export const pickTermFolder = (start?: string | null) =>
 export const MAX_PANES = 6;
 // a dock tab: a split tree of panes; `focus` gets the keyboard and is always its pane's active shell
 // `win`: the window of its own whose dock holds it (TermGroupPopout), else the main window's
-// `from`: a shell in a window of its own (TermPopout) goes back beside `near` in tab `tab`
-export type TermTab = { id: string; root: PaneNode; focus: string; win?: string; from?: { tab: string; near: string | null } };
+// `from`: a shell in a window of its own (TermPopout) goes back to its place in tab `tab`, laid out as `root`, or beside `near`
+export type TermTab = { id: string; root: PaneNode; focus: string; win?: string; from?: { tab: string; root: PaneNode; near: string | null } };
 // what is being dragged onto the panes: a whole tab, one shell (from a tab or the sidebar), or a card from the
 // Terminals column (its tab when it has one, else a new shell in its folder)
 export type TermDrag =
@@ -251,7 +251,7 @@ function reopenWins(wins: string[], terms: Record<string, TermInfo>) {
   for (const win of wins) {
     if (win.startsWith(GROUP_POPOUT)) {
       const ids = savedShells(win).filter((id) => terms[id]);
-      if (ids.length) popOutGroup(win.slice(GROUP_POPOUT.length), ids);
+      if (ids.length) popOutGroup(win.slice(GROUP_POPOUT.length), ids, true);
     } else if (win.startsWith(TERM_POPOUT) && terms[win.slice(TERM_POPOUT.length)]) {
       popOut(win.slice(TERM_POPOUT.length));
     }
@@ -277,16 +277,11 @@ function savedTabs(ids: string[], win?: string) {
   try {
     saved = JSON.parse(readStore(layoutKey(win)) ?? "[]");
   } catch { /* corrupt layout: one tab per shell */ }
-  const front = readStore(frontKey(win));
-  const placed = new Set<string>();
-  const tabs: TermTab[] = [];
-  for (const root of Array.isArray(saved) ? saved : []) {
-    const kept = prune(root, (id) => ids.includes(id) && !placed.has(id) && !!placed.add(id));
-    if (kept) tabs.push(tab(kept, leaves(kept).find((id) => id === front) ?? groups(kept).at(-1)!.active, win));
-  }
-  for (const id of ids) if (!placed.has(id)) tabs.push(tab(group([id]), undefined, win));
-  return tabs;
+  return arrange(Array.isArray(saved) ? saved : [], ids, [readStore(frontKey(win))], win);
 }
+// `ids` in tabs for `win`, laid out as `roots` have them; `fronts`: the shells to focus
+const arrange = (roots: PaneNode[], ids: string[], fronts: (string | undefined)[], win?: string) =>
+  pick(roots, ids).map((root) => tab(root, leaves(root).find((id) => fronts.includes(id)) ?? groups(root).at(-1)!.active, win));
 
 // the tab that was in front at quit, else the first
 const frontTab = (tabs: TermTab[], win?: string) => (tabs.find((t) => t.focus === readStore(frontKey(win))) ?? tabs[0])?.id ?? null;
@@ -764,41 +759,42 @@ export const ALL_AGENTS = "all";
 // asks this window's dock for its New terminal dialog (the agents' own window's +)
 export const NEW_TERMINAL = "trame:term-new";
 
-// a window's dock takes in `list`, but the shells another window holds: in the layout it saved, later ones in tabs
-export function adoptTerminals(win: string, list: TermInfo[]) {
+// a window's dock takes in `list`, but the shells another window holds: laid out as in the main dock, or as the window
+// was left when it is `reopened` at launch
+export function adoptTerminals(win: string, list: TermInfo[], reopened = false) {
   const elsewhere = new Set(state.tabs.filter((t) => t.win).flatMap((t) => leaves(t.root)));
   const fresh = list.filter((t) => !t.exited && !elsewhere.has(t.id) && left.get(t.id) !== win);
   if (!fresh.length || !(win in state.wins)) return;
   state = { ...state, terms: { ...state.terms, ...Object.fromEntries(fresh.filter((t) => !state.terms[t.id]).map((t) => [t.id, t])) } };
   const ids = fresh.map((t) => t.id);
-  // read before the moves below: each saves this window's layout, still empty on reopening
-  const own = state.tabs.some((t) => t.win === win) ? ids.map((id) => tab(group([id]), undefined, win)) : savedTabs(ids, win);
+  // read before the moves below: each takes a shell out of the dock, and saves this window's layout, still empty
+  const docked = state.tabs.filter((t) => !t.win);
+  const own = reopened ? savedTabs(ids, win) : arrange(docked.map((t) => t.root), ids, docked.map((t) => t.focus), win);
   for (const t of fresh) if (state.tabs.some((x) => leaves(x.root).includes(t.id))) set(unplace(t.id));
   set({ tabs: [...state.tabs, ...own], ...withActive(win, activeIn(win) ?? frontTab(own, win)) });
 }
 
 // a project's agents (`ids`) move to a window of their own, opened or raised
-export function popOutGroup(project: string, ids: string[]) {
+export function popOutGroup(project: string, ids: string[], reopened = false) {
   const win = `${GROUP_POPOUT}${project}`;
   for (const id of ids) if (left.get(id) === win) left.delete(id);
   if (!(win in state.wins)) set({ wins: { ...state.wins, [win]: null } });
   // in id order, as the window's own adoption takes them, with the other shells its saved layout holds
-  adoptTerminals(win, [...new Set([...ids, ...savedShells(win)])].sort().map((id) => state.terms[id]).filter(Boolean));
+  adoptTerminals(win, [...new Set([...ids, ...savedShells(win)])].sort().map((id) => state.terms[id]).filter(Boolean), reopened);
   activateWindow(win);
 }
 export const showGroupPopout = (project: string) => activateWindow(`${GROUP_POPOUT}${project}`);
 // every agent in one window, but those another window holds
 export const popOutAgents = () => popOutGroup(ALL_AGENTS, sessions.map((x) => x.term));
 
-// a window closed: its shells come back to the dock together, in one tab (one shell, beside where it was)
+// a window closed: its tabs come back to the dock as they are (one shell, where it was)
 export function closeWindow(win: string) {
   if (win.startsWith(TERM_POPOUT)) return popIn(win);
-  const ids = state.tabs.filter((t) => t.win === win).flatMap((t) => leaves(t.root)).filter((id) => state.terms[id]);
-  const { [win]: _, ...wins } = state.wins;
+  const { [win]: front, ...wins } = state.wins;
   const tabs = state.tabs.filter((t) => t.win !== win);
-  if (!ids.length) return set({ tabs, wins });
-  const own = tab(group(ids));
-  set({ wins, tabs: [...tabs, own], active: own.id, open: true });
+  const back = state.tabs.filter((t) => t.win === win).map(({ win: _, ...t }) => t);
+  if (!back.length) return set({ tabs, wins });
+  set({ wins, tabs: [...tabs, ...back], active: front ?? back[0].id, open: true });
 }
 
 // A shell dragged out of its window goes to the Trame window the pointer enters next: a drag never sees past its own
@@ -856,12 +852,12 @@ export function popOut(id: string) {
   const near = groupOf(t.root, id)!.terms.find((x) => x !== id) ?? leaves(t.root).find((x) => x !== id) ?? null;
   const win = `${TERM_POPOUT}${id}`;
   set(unplace(id));
-  const own = { ...tab(group([id]), id, win), from: { tab: t.id, near } };
+  const own = { ...tab(group([id]), id, win), from: { tab: t.id, root: t.root, near } };
   set({ tabs: [...state.tabs, own], wins: { ...state.wins, [win]: own.id } });
   activateWindow(win);
 }
 
-// back from its window: into the pane it left when that is still there, else a tab of its own
+// back from its window: where it was, or into the pane it left when that is still there, else a tab of its own
 function popIn(win: string) {
   const held = state.tabs.find((t) => t.win === win);
   const { [win]: _, ...wins } = state.wins;
@@ -871,7 +867,7 @@ function popIn(win: string) {
   const from = held.from;
   const dst = from && tabs.find((t) => t.id === from.tab && from.near && leaves(t.root).includes(from.near));
   if (dst) {
-    const next = { ...dst, root: addTerms(dst.root, from!.near!, [id]), focus: id };
+    const next = { ...dst, root: putBack(dst.root, id, from!.root, from!.near!), focus: id };
     return set({ wins, tabs: tabs.map((t) => (t === dst ? next : t)), ...withActive(dst.win, dst.id), open: !dst.win || state.open });
   }
   const own = tab(group([id]));
