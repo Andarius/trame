@@ -40,7 +40,7 @@ jobs:
           TRAME_PG_BIN: ${{ github.workspace }}/.scratch/package/pg/usr/lib/postgresql/18/bin
         run: cargo fmt --all -- --check && cargo clippy --workspace --exclude trame-desktop --exclude trame-desktop-shell --all-targets --locked -- -D warnings && cargo test --workspace --exclude trame-desktop --exclude trame-desktop-shell --locked
 
-      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-deny@0.22.2
 
