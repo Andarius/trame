@@ -12,12 +12,13 @@ import { BotsPane, useRunBot } from "./BotsView";
 
 export const BOTS_WINDOW = "bots";
 
-// the bot icon, white on dark
+// the bot icon, white
 const BADGE = {
   id: "bots",
   name: "Bots",
   color: null,
-  image: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5 -5 26 26"><path fill="#1b1d24" d="M-5-5h26v26H-5z"/><g fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="11" height="8.5" rx="2.5"/><path d="M8 2.5V5M6 9v.5M10 9v.5"/></g></svg>')}`,
+  single: false,
+  image: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="1.5 1.5 13 13"><g fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="11" height="8.5" rx="2.5"/><path d="M8 2.5V5M6 9v.5M10 9v.5"/></g></svg>')}`,
 };
 
 // The Bots view in a window of its own (`trame://window/bots`), on the selection it had in the main one; a run handed

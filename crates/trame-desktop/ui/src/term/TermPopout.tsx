@@ -33,7 +33,7 @@ export function TermPopout({ id, board, onLink }: { id: string; board: BoardData
   const title = [sessionName(running) ?? folder, now?.process].filter(Boolean).join(" : ") || "Terminal";
   const win = `${TERM_POPOUT}${id}`;
   return (
-    <HostWindow name={win} title={title} badge={shell && projectBadge(firstProject(board, [shell]))} width={900} height={560} onClose={() => closeWindow(win)}>
+    <HostWindow name={win} title={title} badge={shell && projectBadge(firstProject(board, [shell]), true)} width={900} height={560} onClose={() => closeWindow(win)}>
       <PopoutBody id={id} title={title} cwd={now?.cwd ?? null} agent={running?.agent ?? null} onLink={onLink}
         onBack={() => closeWindow(win)} />
     </HostWindow>

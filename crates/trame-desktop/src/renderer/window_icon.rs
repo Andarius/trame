@@ -4,8 +4,8 @@
     clippy::cast_sign_loss,
     reason = "pixel values are small and in range"
 )]
-// A window's own taskbar icon: Trame's with a badge. Taskbars take a window's icon from the launcher its app id names,
-// so each badge gets a hidden launcher of its own, made from the installed one.
+// A window's own taskbar icon: its project's picture with Trame's mark on a corner. Taskbars take a window's icon from
+// the launcher its app id names, so each badge gets a hidden launcher of its own, made from the installed one.
 use super::media::decode_rgba;
 use anyhow::{Context as _, Result, anyhow};
 use data_url::DataUrl;
@@ -26,12 +26,19 @@ use swash::{
 };
 
 const SIDE: u32 = 512;
-const BADGE: u32 = 308;
-// the gap that keeps the badge apart from the icon
-const RING: f32 = 18.;
+// pixels per unit: the icon is drawn on a grid of 128
+const UNIT: u32 = SIDE / 128;
+/// Raise it when the drawing changes: a picture already on disk is kept as is.
+const LOOK: u32 = 2;
 const FONT: &[u8] = include_bytes!("../../assets/fonts/Inter-Bold.ttf");
-const ICON: &[u8] = include_bytes!("../../packaging/linux/trame-desktop.png");
-const DISC: Rgba<u8> = Rgba([0x1b, 0x1d, 0x24, 0xff]);
+const DARK: &str = "#1b1d24";
+const LIGHT: &str = "#e6e9ef";
+const EDGE: &str = "#2b1f17";
+/// Trame's logo in the upper left corner, and the gap around it.
+const STAMP: &str = "<rect x='4' y='4' width='46' height='46' rx='13' fill='#c98a63' stroke='#2b1f17' stroke-width='2.5'/><rect x='13' y='19' width='28' height='7' rx='3.5' fill='#2b1f17'/><rect x='24' y='13' width='7' height='27' rx='3.5' fill='#5a4130'/>";
+const GAP: &str = "<rect width='58' height='58' rx='18'/>";
+/// The tab with an arrow out of a single terminal's card.
+const TAB: &str = "<path d='M84 36H112A12 12 0 0 1 124 48V80A12 12 0 0 1 112 92H84Z' fill='#c98a63' stroke='#2b1f17' stroke-width='3'/><path d='M97 74L113 58M101 58H113V70' fill='none' stroke='#1b1d24' stroke-width='6.5' stroke-linecap='round' stroke-linejoin='round'/>";
 /// Plasma looks for new launchers at most every 1.5 s: windows restored in one go would fall under one icon.
 const LAUNCHERS_READ: Duration = Duration::from_millis(1700);
 
@@ -42,6 +49,8 @@ pub(crate) struct Badge {
     /// A data URL; else the name's first letter on `color`.
     pub image: Option<String>,
     pub color: Option<String>,
+    /// A window with one terminal, not a project's.
+    pub single: bool,
 }
 
 pub(crate) fn app_id() -> String {
@@ -117,7 +126,7 @@ fn launcher(
     }
     // a new picture is a new id: desktops read an icon once per id
     let mut hasher = DefaultHasher::new();
-    badge.hash(&mut hasher);
+    (LOOK, badge).hash(&mut hasher);
     let id = format!("{window}.{:016x}", hasher.finish());
     let (apps, icons) = (
         home.join("applications"),
@@ -175,26 +184,78 @@ fn entry(own: &str, id: &str, badge: Option<(&Badge, &Path)>) -> String {
     out
 }
 
-/// Trame's icon with the badge in a disc on its lower right corner, as a PNG.
+/// The project's logo on most of the icon, or its letter on its colour, and Trame's mark on the upper left corner. A
+/// single terminal is a narrower card with an arrow on its side. As a PNG.
 fn draw(badge: &Badge) -> Result<Vec<u8>> {
-    let mut out = decode_rgba(ICON, 0)?;
-    let logo = badge.image.as_deref().map(logo).transpose();
-    let badge = match logo {
-        Ok(Some(logo)) => disc(&logo),
-        // a logo that does not decode: the letter still tells the project
-        Ok(None) | Err(_) => letter(&badge.name, badge.color.as_deref()),
+    let color = rgb(badge.color.as_deref());
+    let [r, g, b] = color;
+    let color_css = format!("rgb({r},{g},{b})");
+    let tile = if badge.single {
+        "<rect x='8' y='8' width='84' height='112' rx='22'"
+    } else {
+        "<rect x='8' y='8' width='112' height='112' rx='26'"
     };
-    let radius = BADGE as f32 / 2.;
-    let center = SIDE as f32 - radius;
-    for (x, y, pixel) in out.enumerate_pixels_mut() {
-        let cut = coverage(x, y, center, radius + RING);
-        pixel.0[3] = (f32::from(pixel.0[3]) * (1. - cut)) as u8;
+    // a logo that does not decode: the letter still tells the project
+    let logo = badge.image.as_deref().and_then(|src| logo(src).ok());
+    let fills = logo.as_ref().is_some_and(|logo| {
+        logo.width() == logo.height() && logo.pixels().all(|pixel| pixel.0[3] > 250)
+    });
+    let fill = match &logo {
+        Some(logo) if !fills && dark(logo) => LIGHT,
+        Some(_) => DARK,
+        None => &color_css,
+    };
+    let mut out = vector(&format!(
+        "{}{tile} fill='{fill}'/>",
+        if badge.single { TAB } else { "" }
+    ))?;
+    match (&logo, badge.single) {
+        // a picture with its own background: clear of the mark, the background filling the tile
+        (Some(logo), false) if fills => {
+            let clip = vector(&format!("{tile}/>"))?;
+            place(&mut out, logo, (30, 30), 90, Some((&clip, 22)));
+        }
+        (Some(logo), true) if fills => {
+            let clip = vector("<rect x='14' y='42' width='72' height='72' rx='13'/>")?;
+            place(&mut out, logo, (14, 42), 72, Some((&clip, 0)));
+        }
+        (Some(logo), false) => place(&mut out, &trimmed(logo), (32, 32), 78, None),
+        (Some(logo), true) => place(&mut out, &trimmed(logo), (17, 42), 66, None),
+        (None, single) => {
+            let (center, size) = if single {
+                ((50, 76), 62.)
+            } else {
+                ((70, 72), 76.)
+            };
+            letter(&mut out, &badge.name, color, center, size);
+        }
     }
-    let at = i64::from(SIDE - BADGE);
-    imageops::overlay(&mut out, &round(badge), at, at);
+    // a card on the dark tile wears its project's colour
+    let edge = if badge.single && logo.is_some() {
+        format!("{tile} fill='none' stroke='{color_css}' stroke-width='6'/>")
+    } else {
+        format!("{tile} fill='none' stroke='{EDGE}' stroke-width='3'/>")
+    };
+    imageops::overlay(&mut out, &vector(&edge)?, 0, 0);
+    for (pixel, gap) in out.pixels_mut().zip(vector(GAP)?.pixels()) {
+        pixel.0[3] = scaled(pixel.0[3], 255 - gap.0[3]);
+    }
+    imageops::overlay(&mut out, &vector(STAMP)?, 0, 0);
     let mut png = Cursor::new(Vec::new());
     out.write_to(&mut png, ImageFormat::Png)?;
     Ok(png.into_inner())
+}
+
+/// Shapes on the icon's grid.
+fn vector(shapes: &str) -> Result<RgbaImage> {
+    let svg = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='128' height='128' viewBox='0 0 128 128'>{shapes}</svg>"
+    );
+    decode_rgba(svg.as_bytes(), SIDE)
+}
+
+fn scaled(value: u8, by: u8) -> u8 {
+    (u32::from(value) * u32::from(by) / 255) as u8
 }
 
 fn logo(src: &str) -> Result<RgbaImage> {
@@ -202,39 +263,109 @@ fn logo(src: &str) -> Result<RgbaImage> {
     let (bytes, _) = url
         .decode_to_vec()
         .map_err(|error| anyhow!("badge: {error:?}"))?;
-    decode_rgba(&bytes, BADGE)
+    decode_rgba(&bytes, SIDE)
 }
 
-/// The name's first letter on a colour (`#rrggbb`), black or white by what reads best.
-fn letter(name: &str, color: Option<&str>) -> RgbaImage {
-    let rgb = color
+/// The image as large as it fits in a square of `side` units.
+fn fit(image: &RgbaImage, side: u32) -> RgbaImage {
+    let (width, height) = image.dimensions();
+    let scale = (side * UNIT) as f32 / width.max(height).max(1) as f32;
+    let sized = |length: u32| ((length as f32 * scale).round() as u32).max(1);
+    imageops::resize(
+        image,
+        sized(width),
+        sized(height),
+        imageops::FilterType::Lanczos3,
+    )
+}
+
+/// The image without its transparent margins.
+fn trimmed(image: &RgbaImage) -> RgbaImage {
+    let seen = |(x, y, pixel): (u32, u32, &Rgba<u8>)| (pixel.0[3] > 8).then_some((x, y));
+    let (left, top, right, bottom) = image.enumerate_pixels().filter_map(seen).fold(
+        (u32::MAX, u32::MAX, 0, 0),
+        |(left, top, right, bottom), (x, y)| {
+            (left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1))
+        },
+    );
+    if left == u32::MAX {
+        return image.clone();
+    }
+    imageops::crop_imm(image, left, top, right - left, bottom - top).to_image()
+}
+
+/// The image in the middle of the square at `at`. With a clip, inside it and its first row and column repeated over
+/// that many units above and to the left.
+fn place(
+    out: &mut RgbaImage,
+    image: &RgbaImage,
+    at: (u32, u32),
+    side: u32,
+    clip: Option<(&RgbaImage, u32)>,
+) {
+    let mut image = fit(image, side);
+    let middle = |at: u32, length: u32| at * UNIT + (side * UNIT - length) / 2;
+    let (mut left, mut top) = (middle(at.0, image.width()), middle(at.1, image.height()));
+    if let Some((clip, more)) = clip {
+        let more = more * UNIT;
+        (left, top) = (left - more, top - more);
+        image = RgbaImage::from_fn(image.width() + more, image.height() + more, |x, y| {
+            let mut pixel = *image.get_pixel(x.saturating_sub(more), y.saturating_sub(more));
+            pixel.0[3] = scaled(pixel.0[3], clip.get_pixel(left + x, top + y).0[3]);
+            pixel
+        });
+    }
+    imageops::overlay(out, &image, left.into(), top.into());
+}
+
+/// Whether a logo is made for a light background: it would vanish on the dark tile.
+fn dark(logo: &RgbaImage) -> bool {
+    let (sum, weight) = logo.pixels().fold((0_u64, 0_u64), |(sum, weight), pixel| {
+        let [r, g, b, a] = pixel.0;
+        (
+            sum + u64::from(light([r, g, b])) * u64::from(a),
+            weight + u64::from(a),
+        )
+    });
+    sum < weight * 60
+}
+
+/// How light a colour looks, up to 255.
+fn light([r, g, b]: [u8; 3]) -> u32 {
+    (299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)) / 1000
+}
+
+/// `#rrggbb`, else grey.
+fn rgb(color: Option<&str>) -> [u8; 3] {
+    color
         .and_then(|hex| hex.strip_prefix('#'))
         .filter(|hex| hex.len() == 6)
         .and_then(|hex| u32::from_str_radix(hex, 16).ok())
         .map_or([0x8a, 0x8d, 0x98], |hex| {
             let [_, rgb @ ..] = hex.to_be_bytes();
             rgb
-        });
-    let mut out = RgbaImage::from_pixel(BADGE, BADGE, Rgba([rgb[0], rgb[1], rgb[2], 0xff]));
+        })
+}
+
+/// The name's first letter around `center`, black or white by what reads best on `color`.
+fn letter(out: &mut RgbaImage, name: &str, color: [u8; 3], center: (u32, u32), size: f32) {
     let glyph = name
         .chars()
         .find(|c| c.is_alphanumeric())
         .and_then(|c| c.to_uppercase().next())
-        .and_then(|c| glyph(c, BADGE as f32 * 0.72));
+        .and_then(|c| glyph(c, size * UNIT as f32));
     let Some((width, height, mask)) = glyph else {
-        return out;
+        return;
     };
-    let light = 299 * u32::from(rgb[0]) + 587 * u32::from(rgb[1]) + 114 * u32::from(rgb[2]);
-    let ink = if light > 140_000 { 0x16 } else { 0xff };
+    let ink = if light(color) > 140 { 0x16 } else { 0xff };
     if let Some(ink) = RgbaImage::from_raw(
         width,
         height,
         mask.iter().flat_map(|&a| [ink, ink, ink, a]).collect(),
     ) {
-        let at = |length: u32| (i64::from(BADGE) - i64::from(length)) / 2;
-        imageops::overlay(&mut out, &ink, at(width), at(height));
+        let at = |center: u32, length: u32| i64::from(center * UNIT) - i64::from(length / 2);
+        imageops::overlay(out, &ink, at(center.0, width), at(center.1, height));
     }
-    out
 }
 
 /// A letter's coverage mask, cropped to it.
@@ -248,51 +379,6 @@ fn glyph(letter: char, size: f32) -> Option<(u32, u32, Vec<u8>)> {
     let mut scaler = context.builder(font).size(size).build();
     let image = Render::new(&[Source::Outline]).render(&mut scaler, id)?;
     Some((image.placement.width, image.placement.height, image.data))
-}
-
-/// How much of the pixel the circle around (`center`, `center`) covers.
-fn coverage(x: u32, y: u32, center: f32, radius: f32) -> f32 {
-    let distance = (x as f32 + 0.5 - center).hypot(y as f32 + 0.5 - center);
-    (radius - distance + 0.5).clamp(0., 1.)
-}
-
-/// The image filling the badge's disc, or whole on a dark one when it is transparent there.
-fn disc(image: &RgbaImage) -> RgbaImage {
-    let (width, height) = image.dimensions();
-    let fit = |side: u32| {
-        let scale = side as f32 / width.max(height).max(1) as f32;
-        let sized = |length: u32| ((length as f32 * scale).round() as u32).max(1);
-        imageops::resize(
-            image,
-            sized(width),
-            sized(height),
-            imageops::FilterType::Lanczos3,
-        )
-    };
-    let radius = BADGE as f32 / 2.;
-    let full = fit(BADGE);
-    let fills = full.dimensions() == (BADGE, BADGE)
-        && full
-            .enumerate_pixels()
-            .all(|(x, y, pixel)| coverage(x, y, radius, radius * 0.96) < 1. || pixel.0[3] > 250);
-    let mut out = RgbaImage::from_pixel(BADGE, BADGE, DISC);
-    // 0.7: the square inside the disc
-    let image = if fills {
-        full
-    } else {
-        fit((BADGE as f32 * 0.7) as u32)
-    };
-    let at = |length: u32| i64::from((BADGE - length) / 2);
-    imageops::overlay(&mut out, &image, at(image.width()), at(image.height()));
-    out
-}
-
-fn round(mut badge: RgbaImage) -> RgbaImage {
-    let radius = BADGE as f32 / 2.;
-    for (x, y, pixel) in badge.enumerate_pixels_mut() {
-        pixel.0[3] = (255. * coverage(x, y, radius, radius)) as u8;
-    }
-    badge
 }
 
 #[cfg(test)]
@@ -311,6 +397,7 @@ mod tests {
                 )
             }),
             color: Some("#0000ff".into()),
+            single: false,
         }
     }
 
@@ -359,33 +446,71 @@ mod tests {
     }
 
     #[test]
-    fn the_badge_sits_on_the_lower_right_corner() {
-        let center = SIDE - BADGE / 2;
-        let own = decode_rgba(ICON, 0).unwrap();
-        for (name, badge, middle, side) in [
+    fn the_icon_is_the_projects_picture_with_trames_mark() {
+        const DARK: [u8; 4] = [0x1b, 0x1d, 0x24, 255];
+        const LIGHT: [u8; 4] = [0xe6, 0xe9, 0xef, 255];
+        const RED: [u8; 4] = [255, 0, 0, 255];
+        const BLUE: [u8; 4] = [0, 0, 255, 255];
+        let mark = |color: &str| {
+            Some(format!(
+                "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8'%3E%3Ccircle cx='4' cy='4' r='3' fill='{color}'/%3E%3C/svg%3E"
+            ))
+        };
+        // the middle of the picture, and the tile beside it
+        for (case, badge, picture, tile) in [
+            ("a logo of its own", badge("Shop", Some("red")), RED, RED),
             (
-                "logo",
-                badge("Shop", Some("red")),
-                [255, 0, 0, 255],
-                [255, 0, 0, 255],
+                "a mark",
+                Badge {
+                    image: mark("red"),
+                    ..badge("Shop", None)
+                },
+                RED,
+                DARK,
             ),
-            ("letter", badge("ibis", None), [255; 4], [0, 0, 255, 255]),
             (
-                "no letter",
-                badge("🛒", None),
-                [0, 0, 255, 255],
-                [0, 0, 255, 255],
+                "a black mark",
+                Badge {
+                    image: mark("black"),
+                    ..badge("Shop", None)
+                },
+                [0, 0, 0, 255],
+                LIGHT,
+            ),
+            ("a letter", badge("ibis", None), [255; 4], BLUE),
+            ("no letter", badge("🛒", None), BLUE, BLUE),
+            (
+                "a broken logo",
+                Badge {
+                    image: Some("data:image/png,x".into()),
+                    ..badge("ibis", None)
+                },
+                [255; 4],
+                BLUE,
             ),
         ] {
-            let icon = decode_rgba(&draw(&badge).unwrap(), 0).unwrap();
-            assert_eq!(icon.get_pixel(center, center).0, middle, "{name}");
-            assert_eq!(icon.get_pixel(center + 120, center).0, side, "{name}");
-            assert_eq!(
-                icon.get_pixel(SIDE - BADGE - 8, center).0[3],
-                0,
-                "{name}: gap"
-            );
-            assert_eq!(icon.get_pixel(100, 100), own.get_pixel(100, 100), "{name}");
+            for single in [false, true] {
+                let icon = draw(&Badge {
+                    single,
+                    ..badge.clone()
+                })
+                .unwrap();
+                let icon = decode_rgba(&icon, 0).unwrap();
+                let at = |x: u32, y: u32| icon.get_pixel(x * UNIT, y * UNIT).0;
+                let (center, beside) = if single {
+                    ((50, 77), (50, 115))
+                } else {
+                    ((70, 72), (112, 72))
+                };
+                // on a card, even a logo that fills a tile keeps some of the dark around it
+                let tile = if single && tile == RED { DARK } else { tile };
+                assert_eq!(at(center.0, center.1), picture, "{case}, single {single}");
+                assert_eq!(at(beside.0, beside.1), tile, "{case}, single {single}");
+                assert_eq!(at(10, 30), [0xc9, 0x8a, 0x63, 255], "{case}: Trame's mark");
+                assert_eq!(at(55, 20)[3], 0, "{case}: the gap");
+                // one terminal is a narrower card
+                assert_eq!(at(110, 110)[3] == 0, single, "{case}, single {single}");
+            }
         }
     }
 }
