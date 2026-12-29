@@ -158,3 +158,22 @@ test("an image removed takes its name out of the text, unless the message is on 
   t.draft.remove(c.key);
   assert.deepEqual(t.state(), { ...left, sending: "soon" });
 });
+
+test("Up and Down go through the sent prompts and back to the draft, in whichever view", async () => {
+  const { draft, view, open, state } = setup();
+  const sent = ["first", "second"];
+  const press = (back) => [draft.recall(sent, back), state().text];
+  assert.deepEqual(press(false), [false, ""]);
+  draft.setText("a draft");
+  assert.deepEqual([press(true), press(true), press(true)], [[true, "second"], [true, "first"], [false, "first"]]);
+  open(run());
+  draft.leave(view);
+  assert.deepEqual([press(false), press(false), press(false)], [[true, "second"], [true, "a draft"], [false, "a draft"]]);
+  // an edited prompt is the new draft
+  press(true);
+  draft.setText("second too");
+  assert.deepEqual([press(false), press(true), press(false)], [[false, "second too"], [true, "second"], [true, "second too"]]);
+  // on its way, the message is locked
+  void draft.submit(view);
+  assert.deepEqual(press(true), [false, "second too"]);
+});

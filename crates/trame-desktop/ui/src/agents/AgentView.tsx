@@ -42,6 +42,7 @@ import { isAway } from "./move";
 import { MoveBanner, MoveDialog } from "./MoveRun";
 import { type PromptDraft, refusal, type RunNow } from "./prompt-draft";
 import { AddImages, ImageRows, ImageViewer } from "./PromptImages";
+import { sentPrompts } from "./prompt-recall";
 import { useDraft, useImageNames, useLasting, useNotice, usePromptDraft } from "./use-prompt-draft";
 
 const STATUS: Record<RunStatus, { label: string; tone: string }> = {
@@ -151,6 +152,7 @@ export const AgentView = memo(function AgentView(
     draft.clear();
     onClosed(runId);
   }, [run.gone, onClosed, runId, remote, draft]);
+  const sent = useMemo(() => sentPrompts(state?.items ?? []), [state?.items]);
   // the composer keeps stable callbacks, so streaming renders never reach it
   const latest = useRef({
     interrupt: () => {},
@@ -322,6 +324,7 @@ export const AgentView = memo(function AgentView(
             bar={bar}
             who={who}
             commands={state.commands}
+            sent={sent}
             ready={!refusal(now)}
             stopped={ended}
             canResume={canResume}
@@ -358,13 +361,15 @@ const PAD = 8;
 
 // Follows the draft by itself, so streaming renders never touch what is being typed.
 const Composer = memo(function Composer(
-  { draftTask, bar, who, commands, ready, active, stopped, canResume, busy, pending, draft, onSend, onInterrupt, onCycleMode, watching, asking }: {
+  { draftTask, bar, who, commands, sent, ready, active, stopped, canResume, busy, pending, draft, onSend, onInterrupt, onCycleMode, watching, asking }: {
     draftTask: Ref<(item: string) => void>;
     asking: boolean;
     bar: ReactNode;
     // a run whose machine lets this one only watch: its status line, nothing to type or stop
     watching?: boolean;
     commands?: CommandChoice[];
+    // the prompts typed in this conversation, for Up and Down
+    sent: readonly string[];
     stopped: boolean;
     canResume: boolean;
     onCycleMode: () => void;
@@ -467,7 +472,7 @@ const Composer = memo(function Composer(
             onPaste={(e) => addImages(e.files)}
             onSelect={(e) => names.select(e as unknown as EditorSelection)}
             onKeyDown={(e) => {
-              const composing = (e as unknown as { isComposing?: boolean }).isComposing;
+              const { isComposing: composing, firstLine, lastLine } = e as unknown as EditorSelection;
               if (e.key === "Enter" && !e.shiftKey && !composing) {
                 e.preventDefault();
                 onSend();
@@ -479,6 +484,13 @@ const Composer = memo(function Composer(
               } else if (e.key === "Tab" && e.shiftKey) {
                 e.preventDefault();
                 onCycleMode();
+              } else if (
+                (e.key === "ArrowUp" ? firstLine : e.key === "ArrowDown" && lastLine) && !composing
+                && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && draft.recall(sent, e.key === "ArrowUp")
+              ) {
+                e.preventDefault();
+                const end = draft.state.text.length;
+                box.current?.setSelectionRange(end, end);
               }
             }}
           />
