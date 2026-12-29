@@ -38,6 +38,48 @@ design and the LWW envelope.
 | Change tracking | server `change_log` + monotonic revision cursor | Ordering authority; not client `updated_at` |
 | TLS / deploy | **trame-hub terminates TLS + WSS itself** (rustls) | No reverse proxy on the LAN hub |
 
+## Hub addresses
+
+Each laptop reaches the hub at one URL, set in **Settings › Sync hub**. The hub can answer on several addresses, so
+every laptop uses the one that suits it: the LAN, a VPN, your own DNS name.
+
+They are set in `~/Apps/trame/.env` on the hub machine:
+
+| Setting | Default | Value |
+| :--- | :--- | :--- |
+| `TRACKER_BIND` | the LAN IP, found by the first deploy | the IPv4 address Docker publishes |
+| `TRACKER_ADDRESSES` | empty | more names and IPv4 addresses, separated by commas |
+
+`TRACKER_ADDRESSES` takes any mix of these:
+
+| Entry | Example | Effect |
+| :--- | :--- | :--- |
+| An IPv4 address | `10.8.0.2` | the hub answers there; the machine must have that address (a VPN, a second network) |
+| A DNS name | `hub.example.com` | the certificate covers it; you point it to one of the hub's addresses |
+| `tailscale` | `tailscale` | both of the above, with the machine's own Tailscale name and address |
+
+### Add an address
+
+1. Set it on the hub, for example `TRACKER_ADDRESSES=tailscale,hub.example.com`.
+2. Run `just db-deploy`. It prints each URL: `also: https://hub.example.com:8443`.
+3. On the laptop, put that URL in **Settings › Sync hub**, leave the token empty to keep the current one, and choose
+   **Connect**. Sync resumes at once, remote control within a minute.
+
+To remove one, take it off the list and deploy again. The hub stops answering there; the certificate keeps the name.
+
+### How it works
+
+The deploy signs the hub's certificate again with the same CA and key when a name is missing, so laptops keep their
+`ca.crt`. Every request except `/health` needs a device token, whatever the address.
+
+A systemd user socket on the hub, `trame-hub-addresses`, forwards the extra addresses to `TRACKER_BIND`. They are not
+Docker ports: Docker refuses to start the hub while a VPN address is missing.
+
+| Error | Cause | Fix |
+| :--- | :--- | :--- |
+| `TRACKER_ADDRESSES has tailscale, but it is not running on …` | the hub machine is logged out of Tailscale | run `sudo tailscale up` there, then deploy again |
+| `no answer from the hub on …: is it an address of …?` | the hub machine does not have that IP, or its VPN is down | correct the list or start the VPN, then deploy again |
+
 ## Sync protocol
 
 Local reads/writes never block on the network. Each pass pushes this node's rows changed since
