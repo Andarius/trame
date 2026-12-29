@@ -3,9 +3,10 @@
 
 // Adapted from Trame app/web/src/agents/AgentHistory.tsx (licenses/trame-MIT.txt).
 import { FileDiff as FileDiffIcon, Image as ImageIcon, ListTree, Terminal, X } from "lucide-react";
-import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type HistoryPage, transcriptHistory } from "../api";
 import { Markdown } from "../md/md";
+import { splitTables } from "../md/md-blocks";
 import { InlineCode } from "../md/md-inline";
 import type { HostRef } from "../reconciler";
 import { AgentIcon, SECTION_LABEL } from "../term/controls";
@@ -70,6 +71,26 @@ function Plain({ text, lead, tail }: { text: string; lead?: ReactNode; tail?: Re
           </div>
         );
       })}
+    </div>
+  );
+}
+
+const TableText = memo(({ text }: { text: string }) => <Markdown text={text} size={12.5} className="font-sans text-[12.5px]" />);
+
+// an agent's text with its tables drawn as tables; `prose` draws the text around them
+export function WithTables({ text, prose }: { text: string; prose: (text: string, first: boolean, last: boolean) => ReactNode }) {
+  const parts = useMemo(() => text.includes("|") ? splitTables(text) : [{ table: false, text }], [text]);
+  const last = parts.length - 1;
+  return (
+    <div className="flex min-w-0 flex-1 flex-col">
+      {parts.map((part, i) => (
+        <Fragment key={i}>
+          {/* what opens or closes the text gets a line of its own beside a table */}
+          {part.table && i === 0 && prose("", true, false)}
+          {part.table ? <TableText text={part.text} /> : prose(part.text, i === 0, i === last)}
+          {part.table && i === last && prose("", false, true)}
+        </Fragment>
+      ))}
     </div>
   );
 }
@@ -493,11 +514,13 @@ function Body({ items, results }: { items: Keyed[]; results: Map<string, Result>
 function Reply({ text, truncated }: { text: string; truncated: boolean }) {
   return (
     <div className="flex shrink-0 flex-col">
-      <Plain
-        text={text}
-        lead={<span className="shrink-0 whitespace-pre text-ink">● </span>}
-        tail={truncated && <span className="shrink-0 whitespace-pre text-ink-faint"> …</span>}
-      />
+      <WithTables text={text} prose={(prose, first, last) => (prose || first || truncated) && (
+        <Plain
+          text={prose}
+          lead={first && <span className="shrink-0 whitespace-pre text-ink">● </span>}
+          tail={last && truncated && <span className="shrink-0 whitespace-pre text-ink-faint"> …</span>}
+        />
+      )} />
     </div>
   );
 }

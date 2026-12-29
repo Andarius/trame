@@ -172,6 +172,27 @@ export function parseMarkdown(text: string): MarkdownBlock[] {
   return parseBlocks(text.split(/\r\n?|\n/).map((text, line) => ({ line, text })));
 }
 
+/** `text` cut into its tables and the prose around them, without the blank lines next to a table. */
+export function splitTables(text: string): { table: boolean; text: string }[] {
+  const lines = text.split(/\r\n?|\n/);
+  const parts: { table: boolean; text: string }[] = [];
+  const prose = (from: number, to: number) => {
+    const [start, end] = [from, to];
+    while (start && from < to && !lines[from].trim()) from++;
+    while (end < lines.length && from < to && !lines[to - 1].trim()) to--;
+    if (from < to) parts.push({ table: false, text: lines.slice(from, to).join("\n") });
+  };
+  let at = 0;
+  for (const block of parseMarkdown(text)) {
+    if (block.kind !== "table") continue;
+    prose(at, block.line);
+    at = block.line + 2 + block.table.rows.length;
+    parts.push({ table: true, text: lines.slice(block.line, at).join("\n") });
+  }
+  prose(at, lines.length);
+  return parts;
+}
+
 export function toggleMarkdownTodo(text: string, line: number): string {
   const lines = text.split(/(\r\n?|\n)/);
   const current = lines[line * 2];

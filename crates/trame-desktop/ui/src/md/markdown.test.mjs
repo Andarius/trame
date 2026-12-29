@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { groupSections, parseMarkdown, toggleMarkdownTodo, chooseMarkdownDecision } from "./md-blocks.ts";
+import { groupSections, parseMarkdown, splitTables, toggleMarkdownTodo, chooseMarkdownDecision } from "./md-blocks.ts";
 import { parseDecision } from "./decision.ts";
 import { linkHref, parseInline } from "./inline-tokens.ts";
 
@@ -32,6 +32,18 @@ test("escaped table pipes, alignment and widths survive neighboring blocks", () 
     rowAnchors: ["one \\  two   {{green:done}}", "three"],
   });
 });
+
+const TABLE = "| | A |\n| --- | --- |\n| b | `c` |";
+for (const [name, text, parts] of [
+  ["a table between prose", `Before:\n\n${TABLE}\n\n  after\n\nend`, ["Before:", [TABLE], "  after\n\nend"]],
+  ["a table alone", TABLE, [[TABLE]]],
+  ["two tables", `${TABLE}\n\n${TABLE}\n`, [[TABLE], [TABLE]]],
+  ["pipes that are no table", "a | b\n\n```\n| A |\n| --- |\n```\n", ["a | b\n\n```\n| A |\n| --- |\n```\n"]],
+  ["a table still being written", "Rows:\n| A | B |\n| --- | --- |\n| half", ["Rows:", ["| A | B |\n| --- | --- |\n| half"]]],
+]) {
+  test(`a text is cut around its tables: ${name}`, () =>
+    assert.deepEqual(splitTables(text).map(part => part.table ? [part.text] : part.text), parts));
+}
 
 test("marked headings create a tab strip and independent folds, including unmarked headings in each panel", () => {
   const headings = ["# Intro", "## {{tab}} Alpha", "### Details", "## Beta {{tab}}", "## More {{FOLD}}", "Folded text", "## Gamma {{tab}}"];
