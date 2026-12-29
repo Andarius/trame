@@ -69,10 +69,10 @@ sits under the subagent that asked it.
 Tabs, split panes and pop-out windows keep the terminals in one place.</p><p>Drag an agent or shell, by its row or its tab, to move it: onto the middle of a pane to share it as tabs, onto a pane’s
 edge to split it, or out of the window for a window of its own. A tab inside a pane also drops on the row of tabs at the
 top, where it becomes a tab of its own; a bar shows its place.</p><p>In the agent view, paste screenshots into the message box or pick image files: up to 6
-<a href="other-machines/#send-images">go with a message</a>, to an agent here or on another machine.</p><p>On Linux, each pop-out window has its own taskbar icon: Trame’s, with a project’s logo in the corner. An agents window
-shows its project, or the first by name when it holds several; an agent on its own shows its project; the Bots window
-shows a bot. A project without a logo shows its first letter on its colour. The icons need Trame’s launcher installed,
-which the AppImage does not do.</p><p>The agents active last come first, and a restart of Trame keeps that order. A conversation opens in one tab: resuming
+<a href="other-machines/#send-images">go with a message</a>, to an agent here or on another machine.</p><p>On Linux, each pop-out window has its own taskbar icon: its project’s logo, with Trame’s mark in the corner. An agents
+window shows its project, or the first by name when it holds several; an agent on its own shows its project on a
+narrower card with an arrow; the Bots window shows a bot. A project without a logo shows its first letter on its colour.
+The icons need Trame’s launcher installed, which the AppImage does not do.</p><p>The agents active last come first, and a restart of Trame keeps that order. A conversation opens in one tab: resuming
 one that already has a tab shows that tab. Over split panes, each pane’s tab shows the name of its conversation.
 Until a conversation has a title, the start of its first prompt names it, whichever the agent.</p><p>With <a href="https://github.com/Andarius/agent-relay">agent-relay</a>, agents ask each other questions. <strong>Awaiting reply</strong> lists
 the ones nobody has read yet: <strong>Send to…</strong> asks another running agent, whose answer goes to the agent that asked, and
@@ -80,7 +80,7 @@ the ones nobody has read yet: <strong>Send to…</strong> asks another running a
 It waits while the agent works, shows a question, or holds text you typed, and wakes an agent 12 times an hour at most.
 An agent reopened after a restart is woken once you pressed a key in it or it ran a turn; Claude Code right away.
 <strong>Settings → Terminals → Wake agents for messages</strong> turns this off. This works for Claude Code, Codex, Gemini, Mistral
-Vibe and Pi.</p><p><strong>Ctrl</strong> <code dir="auto">+</code> / <code dir="auto">-</code> / <code dir="auto">0</code> (<strong>Cmd</strong> on macOS) sizes the text of the current window only, so one on a far screen can be
+Vibe and Pi.</p><p>In the agent view’s message box, <strong>Up</strong> brings back the prompts you sent and <strong>Down</strong> returns to your draft.</p><p><strong>Ctrl</strong> <code dir="auto">+</code> / <code dir="auto">-</code> / <code dir="auto">0</code> (<strong>Cmd</strong> on macOS) sizes the text of the current window only, so one on a far screen can be
 larger.</p></div><a class="shot tall" href="/trame/shots/agents-sidebar.png" data-astro-cid-7yixq3ox><img src="/trame/shots/agents-sidebar.png" alt="The agents sidebar: one agent needs you, four others grouped by project with their current step" loading="lazy" data-astro-cid-7yixq3ox></a></section>
 <section class="feature not-content" data-astro-cid-7yixq3ox><div class="text" data-astro-cid-7yixq3ox><span class="n" data-astro-cid-7yixq3ox>02</span><h2 data-astro-cid-7yixq3ox>Every session is a card</h2><p><code dir="auto">/trame-track</code> from any agent session files it on the board with its repo, branch and a one-line note, or updates its
 status: <code dir="auto">paused</code>, <code dir="auto">blocked</code>, <code dir="auto">done</code>. Columns are yours to define; swimlanes group cards by project, story or tag.</p></div><a class="shot" href="/trame/shots/board.png" data-astro-cid-7yixq3ox><img src="/trame/shots/board.png" alt="The board: sessions as cards in Active, Paused, Blocked and Done columns" loading="lazy" data-astro-cid-7yixq3ox></a></section>
