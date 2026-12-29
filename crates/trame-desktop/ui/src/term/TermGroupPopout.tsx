@@ -18,7 +18,7 @@ import TerminalDock from "./TerminalDock";
 import { TermPopout } from "./TermPopout";
 import { firstProject, projectBadge } from "./window-badge";
 import {
-  adoptTerminals, ALL_AGENTS, closeWindow, GROUP_POPOUT, TERM_POPOUT, listTerms, NEW_TERMINAL, useRepoNames, savedShells,
+  adoptTerminals, ALL_AGENTS, closeWindow, GROUP_POPOUT, TERM_POPOUT, listTerms, NEW_TERMINAL, useRepoNames, savedShells, setListed,
   type TermInfo, useHandoffTarget, useTermDock, useTermSessions,
 } from "./term-api";
 
@@ -78,6 +78,8 @@ export function TermGroupPopout({ project, board, presence, onLink, card }: { pr
   const self = `${GROUP_POPOUT}${project}`;
   const [kept] = useState(() => savedShells(self));
   const memberKey = [...new Set([...mine.map((x) => x.term), ...kept.filter((id) => terms[id])])].sort().join(",");
+  const listed = mine.map((x) => x.term).sort().join(",");
+  useEffect(() => setListed(self, listed.split(",").filter(Boolean)), [listed, self]);
   useEffect(() => {
     adoptTerminals(self, memberKey.split(",").filter(Boolean).map((id) => terms[id]).filter(Boolean));
   }, [memberKey, self, terms]);

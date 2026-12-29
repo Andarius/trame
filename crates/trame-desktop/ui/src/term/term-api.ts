@@ -120,6 +120,7 @@ export type TermDrag =
   | { kind: "card"; id: string; tab: string | null; cwd: string | null };
 // `max`: the dock fills the main area instead of sitting under the current view
 // `wins`: windows of their own (TermGroupPopout), in the order they opened, with the tab each shows
+// `listed`: the shells in the agents list of each of them, with or without a tab
 type DockState = {
   terms: Record<string, TermInfo>;
   tabs: TermTab[];
@@ -128,8 +129,9 @@ type DockState = {
   max: boolean;
   drag: TermDrag | null;
   wins: Record<string, string | null>;
+  listed: Record<string, string[]>;
 };
-let state: DockState = { terms: {}, tabs: [], active: null, open: false, max: false, drag: null, wins: {} };
+let state: DockState = { terms: {}, tabs: [], active: null, open: false, max: false, drag: null, wins: {}, listed: {} };
 const listeners = new Set<() => void>();
 // each window saves its own layout, never over the dock's
 const layoutKey = (win?: string) => (win ? `trame:termLayout:${win}` : "trame:termLayout");
@@ -150,8 +152,10 @@ const subscribe = (l: () => void) => {
   listeners.add(l);
   return () => listeners.delete(l);
 };
-// a window's dock: its tabs and active tab; `out`: the shells another window holds, by its group (project or "all")
-export type DockView = Omit<DockState, "wins"> & { wins: string[]; out: Record<string, { group?: string }> };
+// the first window listing a shell no tab holds: only that one shows it
+const listedIn = (id: string) => Object.keys(state.wins).find((win) => state.listed[win]?.includes(id));
+// a window's dock: its tabs and active tab; `out`: the shells another window holds or lists, by its group (project or "all")
+export type DockView = Omit<DockState, "wins" | "listed"> & { wins: string[]; out: Record<string, { group?: string }> };
 let views = new Map<string | null, DockView>();
 let viewed: DockState | null = null;
 function dockView(win: string | null): DockView {
@@ -167,7 +171,11 @@ function dockView(win: string | null): DockView {
       const group = t.win.startsWith(GROUP_POPOUT) ? t.win.slice(GROUP_POPOUT.length) : undefined;
       for (const id of leaves(t.root)) out[id] = { group };
     }
-    const { wins, ...rest } = state;
+    for (const id of new Set(Object.values(state.listed).flat())) {
+      const home = placed(id) ? undefined : listedIn(id);
+      if (home && home !== win) out[id] = { group: home.slice(GROUP_POPOUT.length) };
+    }
+    const { wins, listed: _, ...rest } = state;
     view = { ...rest, tabs: state.tabs.filter((t) => (t.win ?? null) === win), active: activeIn(win ?? undefined), wins: Object.keys(wins), out };
     views.set(win, view);
   }
@@ -217,7 +225,9 @@ export async function restoreTerminals() {
   list = list.filter((t) => !t.exited);
   if (!list.length) return;
   const terms = Object.fromEntries(list.map((t) => [t.id, t]));
-  const away = parked().filter((id) => terms[id]);
+  // a shell the saved layout holds had its tab back
+  const shown = savedShells();
+  const away = parked().filter((id) => terms[id] && !shown.includes(id));
   setParked(away);
   const tabs = savedTabs(list.filter((t) => !state.terms[t.id] && !away.includes(t.id)).map((t) => t.id));
   set({ terms: { ...terms, ...state.terms }, tabs: [...state.tabs, ...tabs], active: state.active ?? frontTab(tabs) });
@@ -287,7 +297,7 @@ const arrange = (roots: PaneNode[], ids: string[], fronts: (string | undefined)[
 const frontTab = (tabs: TermTab[], win?: string) => (tabs.find((t) => t.focus === readStore(frontKey(win))) ?? tabs[0])?.id ?? null;
 
 // the shells a window's saved layout holds
-export function savedShells(win: string) {
+export function savedShells(win?: string) {
   try {
     const saved: unknown = JSON.parse(readStore(layoutKey(win)) ?? "[]");
     return Array.isArray(saved) ? saved.flatMap((root: PaneNode) => leaves(root)) : [];
@@ -625,7 +635,7 @@ export const sessionName = (s?: TermSession) => (s?.named && s.name) || s?.topic
 export const sessionLabel = (s: TermSession) => sessionName(s) ?? s.name ?? s.agent;
 
 // opens the dock on the tab holding `term`, focused on it, and raises the window of its own holding it;
-// a shell no tab holds yet (opened elsewhere) gets one in `win`'s dock
+// a shell no tab holds (closed, or opened elsewhere) gets one in the dock of the window listing it, else in `win`'s
 export async function revealTerminal(term: string, win?: string | null) {
   const t = state.tabs.find((x) => leaves(x.root).includes(term));
   if (t) {
@@ -638,7 +648,9 @@ export async function revealTerminal(term: string, win?: string | null) {
   if (!info) return false;
   unpark(term);
   state = { ...state, terms: { ...state.terms, [term]: info } };
-  set(addTab(tab(group([term]), undefined, win ?? undefined)));
+  const home = win ?? listedIn(term);
+  set(addTab(tab(group([term]), undefined, home)));
+  if (home && home !== win) activateWindow(home);
   return true;
 }
 // a whole tab dropped onto a shell of another tab: its splits join that layout (Konsole-style)
@@ -759,14 +771,18 @@ export const ALL_AGENTS = "all";
 // asks this window's dock for its New terminal dialog (the agents' own window's +)
 export const NEW_TERMINAL = "trame:term-new";
 
-// a window's dock takes in `list`, but the shells another window holds: laid out as in the main dock, or as the window
-// was left when it is `reopened` at launch
+// the shells a window shows in its agents list
+export const setListed = (win: string, ids: string[]) => set({ listed: { ...state.listed, [win]: ids } });
+// a window's dock takes in `list`, but the shells another window holds and those whose tab was closed: laid out as in
+// the main dock, or as the window was left when it is `reopened` at launch
 export function adoptTerminals(win: string, list: TermInfo[], reopened = false) {
   const elsewhere = new Set(state.tabs.filter((t) => t.win).flatMap((t) => leaves(t.root)));
-  const fresh = list.filter((t) => !t.exited && !elsewhere.has(t.id) && left.get(t.id) !== win);
+  const closed = new Set(reopened ? [] : parked().filter((id) => !placed(id)));
+  const fresh = list.filter((t) => !t.exited && !elsewhere.has(t.id) && !closed.has(t.id) && left.get(t.id) !== win);
   if (!fresh.length || !(win in state.wins)) return;
   state = { ...state, terms: { ...state.terms, ...Object.fromEntries(fresh.filter((t) => !state.terms[t.id]).map((t) => [t.id, t])) } };
   const ids = fresh.map((t) => t.id);
+  ids.forEach(unpark);
   // read before the moves below: each takes a shell out of the dock, and saves this window's layout, still empty
   const docked = state.tabs.filter((t) => !t.win);
   const own = reopened ? savedTabs(ids, win) : arrange(docked.map((t) => t.root), ids, docked.map((t) => t.focus), win);
@@ -827,7 +843,7 @@ export function useHandoffTarget() {
 function moveToWindow(id: string, win?: string) {
   const placed = state.tabs.find((t) => leaves(t.root).includes(id));
   if (placed && placed.win === win) return;
-  const from = placed?.win;
+  const from = placed ? placed.win : listedIn(id);
   // a window of its agents would take it back from the main dock
   if (from?.startsWith(GROUP_POPOUT)) left.set(id, from);
   if (win && left.get(id) === win) left.delete(id);
