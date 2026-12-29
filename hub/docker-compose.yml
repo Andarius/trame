@@ -4,7 +4,7 @@ name: trame
 
 services:
   trame-db:
-    image: postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579   # >=18: uuidv7() used by the udb_* tables; matches PGlite 0.5.x (PG 18)
+    image: postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc   # >=18: uuidv7() used by the udb_* tables; matches PGlite 0.5.x (PG 18)
     container_name: trame-db
     restart: unless-stopped
     environment:
