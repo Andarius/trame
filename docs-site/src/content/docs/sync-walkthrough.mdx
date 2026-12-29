@@ -38,6 +38,30 @@ design and the LWW envelope.
 | Change tracking | server `change_log` + monotonic revision cursor | Ordering authority; not client `updated_at` |
 | TLS / deploy | **trame-hub terminates TLS + WSS itself** (rustls) | No reverse proxy on the LAN hub |
 
+## Away from home
+
+The hub listens on its LAN address only, so a laptop on another network loses sync and
+[remote control](../hub-api/#run-streams) until it is back. With Tailscale running on the hub machine,
+`just db-deploy` adds a second address, reachable from every device of your tailnet:
+
+1. Run `just db-deploy`. It ends with `away from home, over Tailscale: https://<hub>.<tailnet>.ts.net:8443`.
+2. On the laptop, put that URL in **Settings › Sync hub**, leave the token empty to keep the current one, and
+   choose **Connect**. Remote control follows within a minute. The address also works at home, as long as Tailscale
+   runs on the laptop.
+
+The deploy adds the Tailscale name and address to the hub's certificate, signed by the same CA, so laptops keep their
+`ca.crt`. A systemd user socket on the hub, `trame-hub-tailnet`, forwards the port to the LAN address. It is not a
+Docker port because Docker refuses to start the hub when it comes up before Tailscale has its address. Every request
+still needs a device token; only `/health` answers without one.
+
+| Symptom | Cause | Remedy |
+| :--- | :--- | :--- |
+| `Tailscale is not running on …` during the deploy | the hub machine is logged out of Tailscale | `sudo tailscale up` there, then deploy again |
+| the hub answers at home, not elsewhere | the laptop still uses the LAN address, or Tailscale is off on it | change the URL as above, or start Tailscale |
+
+To go back, run `systemctl --user disable --now trame-hub-tailnet.socket` on the hub and put the LAN address back in
+Settings.
+
 ## Sync protocol
 
 Local reads/writes never block on the network. Each pass pushes this node's rows changed since

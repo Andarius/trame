@@ -9,6 +9,7 @@
 #   its hub API (trame-hub, ports 8443 and 8444) in ~/Apps/trame/bin and the link viewer
 #   bundle (built here from app/web into app/web/dist-link) in ~/Apps/trame/link-web.
 #   Fails unless the hub answers /health on :8443 after the restart.
+#   With Tailscale running there, the hub also answers on its Tailscale address (tailnet.sh).
 # USAGE: hub/deploy.sh [ssh-host]   (default: $TRACKER_HUB_HOST or 'hub')
 # EXAMPLES:
 #   just db-deploy
@@ -23,8 +24,8 @@ ssh "$HOST" "mkdir -p ~/$DIR"
 scp -q "$HERE/docker-compose.yml" "$HOST:$DIR/docker-compose.yml"
 scp -q "$HERE/../db/schema.sql" "$HOST:$DIR/schema.sql"
 scp -q "$HERE/pg_hba.conf" "$HOST:$DIR/pg_hba.conf"
-scp -q "$HERE/gen-certs.sh" "$HOST:$DIR/gen-certs.sh"
-ssh "$HOST" "chmod +x ~/$DIR/gen-certs.sh"
+scp -q "$HERE/gen-certs.sh" "$HERE/tailnet.sh" "$HOST:$DIR/"
+ssh "$HOST" "chmod +x ~/$DIR/gen-certs.sh ~/$DIR/tailnet.sh"
 
 # the link viewer bundle, built from this checkout so it can't be stale, then swapped in whole
 (cd "$HERE/../app/web" && npm ci --no-audit --no-fund && npm run build:link)
@@ -70,7 +71,9 @@ grep -q TRACKER_FORMULA_PASSWORD .env || echo "TRACKER_FORMULA_PASSWORD=$(openss
 # public hostname for share links, routed by the host's Traefik (set your own)
 grep -q TRACKER_LINK_HOST .env || echo "TRACKER_LINK_HOST=links.example.com  # ← set me" >> .env
 . ./.env
-./gen-certs.sh init "$TRACKER_BIND" "$(hostname)"
+TAILNET=$(./tailnet.sh names)
+# shellcheck disable=SC2086 # one word per name
+./gen-certs.sh init "$TRACKER_BIND" "$(hostname)" $TAILNET
 # the retired Bun API held :8443 and :8444: free them before trame-hub binds them
 if docker inspect trame-api > /dev/null 2>&1; then
   docker rm -f trame-api > /dev/null
@@ -99,6 +102,8 @@ done
 curl -fsSk --max-time 2 "https://$TRACKER_BIND:8443/health" > /dev/null ||
   { echo "trame-hub not answering /health on :8443" >&2; docker logs --tail 20 trame-hub >&2; exit 1; }
 echo "hub ready — laptops sync through the API: https://$TRACKER_BIND:8443"
+[ -z "$TAILNET" ] || ./tailnet.sh forward "$TRACKER_BIND" "${TRACKER_API_PORT:-8443}" ||
+  echo "not reachable over Tailscale; the LAN address above works" >&2
 echo "per laptop: fetch the CA once (just hub-ca), mint a device token:"
 echo "  docker exec trame-hub trame-hub token mint <node-id> [user-id]"
 echo "or onboard a guest (new user, device binding and token):"

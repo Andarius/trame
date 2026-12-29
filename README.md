@@ -215,7 +215,7 @@ through writing, composing, testing and releasing one.
 ### 4. Multi-machine sync (optional)
 
 The hub is a small API in front of Postgres on a machine you own (Docker + openssl; certs are generated there and the
-CA key never leaves it). Laptops reach it over the home LAN; install Tailscale on the hub to sync away from home.
+CA key never leaves it). Laptops reach it over the home LAN, and [away from home over Tailscale](#away-from-home).
 
 ```bash
 just db-deploy       # ssh: copies compose+schema+hba, the hub binary and link viewer to ~/Apps/trame, creates .env+certs, starts it
@@ -235,6 +235,15 @@ ssh <hub> "docker exec trame-hub trame-hub token mint mbp-14"
 Paste the URL + token in ⚙ Settings → Sync hub, or add to `~/.local/share/trame/settings.json` (chmod 600):
 ```json
 { "hubApi": "https://192.168.1.x:8443", "hubApiToken": "<minted token>" }
+```
+
+#### Away from home
+
+With [Tailscale](https://tailscale.com/) running on the hub, `just db-deploy` also makes the hub answer on its Tailscale
+address and prints it at the end. Use that one as the URL on every laptop that leaves the house: it works at home too,
+as long as Tailscale runs on the laptop. If you install Tailscale on the hub later, run `just db-deploy` again.
+```json
+{ "hubApi": "https://<hub>.<tailnet>.ts.net:8443" }
 ```
 Env (shell profile, or the project `.env` for `just`):
 ```bash
