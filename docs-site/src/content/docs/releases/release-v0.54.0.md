@@ -44,7 +44,7 @@ A message to an agent can hold images, a project's window keeps your tabs and sp
 
 ![Before and after: moving a project's agents to a window and back](https://raw.githubusercontent.com/Andarius/trame/701a7156/docs/popout-layout.png)
 
-- **A closed tab stays closed in a project's window.** It came back within seconds. The agent keeps running in the window's list, and a click there opens its tab again (#854).
+- **A closed tab stays closed in a project's window.** The agent keeps running in the window's list, and a click there opens its tab again. Closed tabs used to come back within seconds (#854).
 
 ![Before, the closed tabs back in the window; now, only the tab that was kept](https://raw.githubusercontent.com/Andarius/trame/701a7156/docs/window-close-tabs.png)
 
