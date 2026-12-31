@@ -9,7 +9,7 @@ A bot can run its agent in a sandbox, so that whoever writes to the bot cannot r
 it. The sandbox works on Linux, for Claude Code, Codex, Mistral Vibe and Pi.
 
 To turn it on, open the bot's page, click the chip that reads **Not sandboxed** and switch on **Run in a sandbox**. The
-chip then reads **Sandboxed**. Vibe and Pi [need a key](#api-keys-for-vibe-and-pi) first.
+chip then reads **Sandboxed**. Vibe and Pi [need a key](#agents-that-need-an-api-key) first.
 
 A run that cannot be sandboxed is refused, with the reason: it never starts without the sandbox. A sandboxed run stays
 there: it cannot be opened in a terminal or continued on another machine.
@@ -18,7 +18,7 @@ The agents that your other machines start here use the same sandbox when
 [**Sandbox the agents they start**](../other-machines/) is on. Vibe and Pi are refused there: those runs have no bot to
 hold a key.
 
-## API keys for Vibe and Pi
+## Agents that need an API key
 
 In the sandbox, Vibe and Pi run on an API key that you add to the bot, not on your own login.
 
@@ -67,9 +67,9 @@ The chip reads **Sandbox can't start**, and its menu says why.
 | `the agent's CLI is not installed` | the command of the bot's agent was not found | install the agent |
 | `Claude Code is not logged in with a Claude account on this machine` | there is no login to copy | run `claude` and log in |
 | `Codex is not logged in with ChatGPT on this machine …` | Codex has no login, or uses an API key | run `codex login` and choose ChatGPT |
-| `Vibe needs an API key to run sandboxed …` | the bot has no Mistral API key | [add the key](#api-keys-for-vibe-and-pi) |
+| `Vibe needs an API key to run sandboxed …` | the bot has no Mistral API key | [add the key](#agents-that-need-an-api-key) |
 | `Vibe is not installed with uv or pipx …` | Trame mounts Vibe's Python packages, and did not find them | install Vibe with `uv tool` or pipx |
-| `pi needs an API key to run sandboxed …` | the bot has no Z.AI API key | [add the key](#api-keys-for-vibe-and-pi) |
+| `pi needs an API key to run sandboxed …` | the bot has no Z.AI API key | [add the key](#agents-that-need-an-api-key) |
 | `pi's provider <name> cannot run sandboxed yet` | the bot's model, or your Pi default, is not one of Z.AI's | choose a `zai/…` model for the bot |
 | `pi has no default model on this machine …` | neither the bot nor your Pi settings name a model | choose a `zai/…` model for the bot |
 | `pi's packages were not found …` | Pi was installed another way | install Pi with its installer or npm |
