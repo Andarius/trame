@@ -12,7 +12,7 @@ The Due list groups by repo, story or tag, and an agent in a terminal goes to an
 
 ![The Due list by repo, by story, by tag, and with groups folded](https://raw.githubusercontent.com/Andarius/trame/946ec7b7/docs/due-groups.png)
 
-- **Continue on another machine from a terminal.** Right-click a Claude Code or Codex session in a terminal and pick **Continue on another machine…**. The agent leaves the shell only once you confirm. **Open in agent view** now takes Codex and Antigravity too (#856).
+- **Continue on another machine from a terminal.** A Claude Code or Codex session in a terminal now goes to another of your machines from its right-click menu. The agent leaves the shell only once you confirm. **Open in agent view** now takes Codex and Antigravity too (#856).
 
 ![The menu of a terminal, the dialog with what travels, then the session continued on the other machine](https://raw.githubusercontent.com/Andarius/trame/946ec7b7/docs/move-from-terminal.gif)
 
