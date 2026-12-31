@@ -35,7 +35,7 @@ import {
 } from "./agent-run";
 import { appendTask, conversationDetails, type RunSidebar } from "./agent-sidebar";
 import { runSession } from "../term/agent-inbox";
-import { Diffs, HistoryChanges, HistoryRail, jumpTo, type Pin, pinOnScroll, resultsOf, ToolInput, type TurnRefs, TurnView } from "./AgentHistory";
+import { Diffs, HistoryChanges, HistoryRail, jumpTo, type Pin, pinOnScroll, resultsOf, ToolInput, type TurnRefs, TurnView, WithTables } from "./AgentHistory";
 import { QuestionCard } from "./QuestionCard";
 import { AccountDot, AccountTag } from "./claude-accounts";
 import { isAway, movable } from "./move";
@@ -309,10 +309,12 @@ export const AgentView = memo(function AgentView(
               {state.partial && (
                 <div className="flex shrink-0 flex-row text-ink">
                   <span className="shrink-0 whitespace-pre text-ink">● </span>
-                  <span className="min-w-0 whitespace-pre-wrap">
-                    {state.partial}
-                    <span className="animate-pulse text-copper">▍</span>
-                  </span>
+                  <WithTables text={state.partial} prose={(prose, _, last) => (prose || last) && (
+                    <span className="min-w-0 whitespace-pre-wrap">
+                      {prose}
+                      {last && <span className="animate-pulse text-copper">▍</span>}
+                    </span>
+                  )} />
                 </div>
               )}
               {state.interactions.map((x) => (
