@@ -1,35 +1,33 @@
 // Adapted from Trame app/web/src/app/DueList.tsx (licenses/trame-MIT.txt).
-import { type MouseEvent, useEffect, useState } from "react";
+import { type MouseEvent, useEffect, useMemo, useState } from "react";
 import { setMark, todayMark } from "../page/todo-marks";
 import { type BoardData, type DueTodo, getPage, updatePage } from "../api";
+import { PageIcon, pageGlyph, useTagVocab } from "../sessions/session-chips";
+import { sectionOrder, TAG_SECTIONS_CODEC, TAG_SECTIONS_KEY } from "../sessions/tag-sections";
 import { GroupMenu } from "../term/GroupMenu";
+import { useLocalStorage } from "../term/preferences";
 import { resumeInTerminals } from "../term/resume-cards";
-import { EntityIcon, FoldLabel, SECTION_LABEL, usePreference } from "./controls";
+import { repoName, useRepoNames } from "../term/term-api";
+import { GROUP_HEAD } from "../term/TermCards";
+import { FolderIcon, FoldMark } from "../ui/icons";
+import { EntityIcon, FoldLabel, SECTION_LABEL, SET_CODEC, usePreference } from "./controls";
 
+import { DUE_LEVELS, type DueGroup, type DueGrouping, dueIds, groupDue, shownDue } from "./due-groups";
 import { dueLabel, dueTone } from "./due-label";
 
-const GROUPINGS = ["none", "project", "when"] as const;
-type Grouping = (typeof GROUPINGS)[number];
-const GROUPING_LABEL: Record<Grouping, string> = { none: "No grouping", project: "Project", when: "When" };
+const GROUPING_LABEL: Record<DueGrouping, string> = {
+  tree: "Project › repo",
+  project: "Project",
+  story: "Story",
+  storytree: "Project › story",
+  tag: "Tag",
+  when: "When",
+  none: "No grouping",
+};
 const WHEN_LABEL = { late: "LATE", soon: "NEXT 3 DAYS", later: "LATER" } as const;
 const TONE_TEXT = { late: "text-blocked", soon: "text-wait", later: "text-ink-faint" } as const;
 
-// the todo's project: its card's, else its page's or the nearest ancestor's
-function projectOf(board: BoardData | null, d: DueTodo): string | null {
-  const card = d.card_id ? board?.sessions.find((s) => s.id === d.card_id) : null;
-  if (card?.client_id) return card.client_id;
-  const pages = new Map(board?.pages.map((p) => [p.id, p]));
-  for (
-    let p = pages.get(d.page_id), seen = 0;
-    p && seen < 32;
-    p = p.parent_id ? pages.get(p.parent_id) : undefined, seen++
-  ) {
-    if (p.client_id) return p.client_id;
-    if (p.kind === "project") return p.id;
-  }
-  return null;
-}
-
+const countLabel = (late: number, all: number) => (late ? `${late} late${late < all ? ` · ${all}` : ""}` : `${all}`);
 const rowKey = (d: DueTodo) => `${d.page_id}:${d.block_id ?? d.text}`;
 const ACTION =
   "whitespace-nowrap rounded-md px-1.5 py-0.5 text-[12px] text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-40";
@@ -51,7 +49,7 @@ async function markDone(todos: DueTodo[]) {
   );
 }
 
-// The workspace sidebar's DUE section: dated todos, soonest first, optionally grouped by project or by when
+// The workspace sidebar's DUE section: dated todos, soonest first, grouped as the agents list groups agents, or by when
 export function DueList({
   due,
   board,
@@ -71,29 +69,38 @@ export function DueList({
   const [anchor, setAnchor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [grouping, setGrouping] = usePreference<Grouping>(
+  const [grouping, setGrouping] = usePreference<DueGrouping>(
     "trame:dueGrouping",
     "none",
-    (s) => GROUPINGS.find((v) => v === s) ?? "none",
+    (s) => (s in DUE_LEVELS ? s as DueGrouping : "none"),
   );
+  const [foldedGroups, setFoldedGroups] = usePreference("trame:dueFolded", new Set<string>(), SET_CODEC.decode, SET_CODEC.encode);
   const [folded, setFolded] = usePreference("trame:dueFold", false, (s) => s === "true");
   const lateCount = due.filter((d) => dueTone(d.due) === "late").length;
-  const projectName = (id: string) => board?.projects.find((p) => p.id === id)?.name ?? "";
+  const vocab = useTagVocab();
+  const [keptSections] = useLocalStorage(TAG_SECTIONS_KEY, [] as string[], TAG_SECTIONS_CODEC);
+  const dueCards = new Set(due.map((d) => d.card_id));
+  const repos = useRepoNames(board?.sessions.filter((s) => dueCards.has(s.id)).map((s) => s.repo_path) ?? []);
+  const projectOf = (id: string) => board?.projects.find((p) => p.id === id);
+  const pageOf = (id: string) => board?.pages.find((p) => p.id === id);
+  const nameOf = (kind: DueGroup["kind"], id: string) =>
+    kind === "project"
+      ? projectOf(id)?.name ?? ""
+      : kind === "story"
+      ? pageOf(id)?.title ?? ""
+      : kind === "tag"
+      ? vocab?.get(id)?.label ?? id
+      : kind === "when"
+      ? WHEN_LABEL[id as keyof typeof WHEN_LABEL]
+      : id;
+  const groups = useMemo(() => {
+    const order = sectionOrder(keptSections, vocab?.values() ?? []);
+    return groupDue(due, DUE_LEVELS[grouping], dueIds(board, order, repoName, dueTone), nameOf, order);
+    // `repos` changes when the folders' repo names arrive
+  }, [due, board, grouping, keptSections, vocab, repos]);
 
-  const keyOf = (d: DueTodo) =>
-    grouping === "project" ? projectOf(board, d) : grouping === "when" ? dueTone(d.due) : "all";
-  const groups = new Map<string | null, DueTodo[]>();
-  for (const d of due) groups.set(keyOf(d), [...(groups.get(keyOf(d)) ?? []), d]);
-  const keys = [...groups.keys()];
-  if (grouping === "project") {
-    keys.sort((a, b) => (a === null ? 1 : b === null ? -1 : projectName(a).localeCompare(projectName(b))));
-  } else if (grouping === "when") {
-    const order = Object.keys(WHEN_LABEL);
-    keys.sort((a, b) => order.indexOf(a!) - order.indexOf(b!));
-  }
-
-  // rendered order, so a Shift range follows what's on screen
-  const ordered = keys.flatMap((k) => groups.get(k)!);
+  // rendered order, so a Shift range follows what's on screen; a folded todo is never acted on
+  const ordered = grouping === "none" ? due : shownDue(groups, foldedGroups);
   const picked = ordered.filter((d) => selected.has(rowKey(d)));
   const cards = [...new Set(picked.flatMap((d) => (d.card_id ? [d.card_id] : [])))];
 
@@ -187,6 +194,53 @@ export function DueList({
     );
   };
 
+  // a group's header folds it; one inside another is a lighter line, its todos beside a rule
+  const group = (g: DueGroup, inner = false) => {
+    const closed = foldedGroups.has(g.key);
+    const late = g.all.filter((d) => dueTone(d.due) === "late").length;
+    const story = g.kind === "story" && g.id ? pageOf(g.id) : undefined;
+    const name = g.id ? nameOf(g.kind, g.id) : `No ${g.kind}`;
+    const rows = (
+      <>
+        {g.groups.map((n) => group(n, true))}
+        {g.todos.map(row)}
+      </>
+    );
+    return (
+      <div key={g.key} className={`flex shrink-0 flex-col gap-0.5 ${inner ? "" : "pb-1.5"}`}>
+        <button
+          type="button"
+          id={`due-group-${g.key}`}
+          aria-expanded={!closed}
+          title={`${closed ? "show" : "hide"} the todos of ${name}`}
+          onClick={() => {
+            const next = new Set(foldedGroups);
+            if (!next.delete(g.key)) next.add(g.key);
+            setFoldedGroups(next);
+          }}
+          className={`group/fold text-left hover:text-ink-soft ${
+            inner ? "flex flex-row items-center gap-1.5 px-2 pt-0.5 text-[11.5px] text-ink-faint" : GROUP_HEAD
+          }`}
+        >
+          {g.kind === "project" && g.id && <EntityIcon icon={projectOf(g.id)?.icon} size={14} />}
+          {g.kind === "repo" && <FolderIcon size={12} />}
+          {story && <PageIcon icon={story.icon} glyph={pageGlyph(story.kind, story.mark_role)} size={inner ? 10 : 12} />}
+          {g.kind === "tag" && g.id && (
+            <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: vocab?.get(g.id)?.color ?? "#6b7280" }} />
+          )}
+          <span className={`min-w-0 truncate ${!inner && g.id && (g.kind === "story" || g.kind === "tag") ? "tracking-normal text-ink-soft" : ""}`}>
+            {inner || (g.id && (g.kind === "story" || g.kind === "tag")) ? name : name.toUpperCase()}
+          </span>
+          <FoldMark folded={closed} />
+          <span className={`ml-auto shrink-0 whitespace-nowrap pr-1 text-[10.5px] tracking-normal tabular-nums ${late ? "text-blocked" : "text-ink-faint"}`}>
+            {countLabel(late, g.all.length)}
+          </span>
+        </button>
+        {!closed && (inner ? <div className="ml-[13px] flex flex-col gap-0.5 border-l border-line pl-1">{rows}</div> : rows)}
+      </div>
+    );
+  };
+
   return (
     <div id="due-list" className="group/due flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2">
       <div className={`flex flex-row items-center gap-1 px-2 pb-1.5 pt-4 ${SECTION_LABEL}`}>
@@ -199,13 +253,13 @@ export function DueList({
             lateCount ? "bg-blocked/15 text-blocked" : "bg-panel text-ink-soft"
           }`}
         >
-          {lateCount ? `${lateCount} late · ${due.length}` : due.length}
+          {countLabel(lateCount, due.length)}
         </span>
       </div>
-      {!folded && selected.size > 0 && (
+      {!folded && picked.length > 0 && (
         <div className="mx-1 mb-1 flex flex-col gap-0.5 rounded-md border border-line bg-panel px-1.5 py-1">
           <div className="flex flex-row items-center">
-            <span className="px-1 text-[12px] tabular-nums text-ink-soft">{selected.size} selected</span>
+            <span className="px-1 text-[12px] tabular-nums text-ink-soft">{picked.length} selected</span>
             <button
               className="ml-auto px-1 text-[13px]"
               aria-label="Clear selection"
@@ -236,24 +290,7 @@ export function DueList({
       )}
       {error && <div className="px-2 pb-1 text-[11.5px] text-blocked">{error}</div>}
       {!folded && !due.length && <span className="p-2 text-xs text-ink-muted">Nothing due this week.</span>}
-      {!folded &&
-        keys.map((key) => (
-          <div key={key ?? "none"} className="flex flex-col gap-0.5">
-            {grouping !== "none" && (
-              <div className="flex flex-row items-center gap-1.5 px-2 pb-0.5 pt-1.5 text-[10px] font-medium tracking-[0.08em] text-ink-faint">
-                {grouping === "project" && key && (
-                  <EntityIcon icon={board?.projects.find((p) => p.id === key)?.icon} size={14} />
-                )}
-                {grouping === "when"
-                  ? WHEN_LABEL[key as keyof typeof WHEN_LABEL]
-                  : key
-                    ? projectName(key).toUpperCase()
-                    : "NO PROJECT"}
-              </div>
-            )}
-            {groups.get(key)!.map(row)}
-          </div>
-        ))}
+      {!folded && (grouping === "none" ? due.map(row) : groups.map((g) => group(g)))}
     </div>
   );
 }
