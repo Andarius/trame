@@ -98,7 +98,8 @@ couple of seconds.</p></div><a class="shot" href="/trame/shots/page.png" data-as
 <details><summary>Do I need a server or an account?</summary><p>No. Trame works on one machine with no network. The hub is only for syncing several machines.</p></details>
 <details><summary>What does it change in my agent setup?</summary><p><code dir="auto">tramecli setup</code> writes the Trame skills to <code dir="auto">~/.claude/skills/</code> (or any skills directory you pass) and links
 <code dir="auto">tramecli</code> into <code dir="auto">~/.local/bin</code>. With <code dir="auto">--presence</code> it also adds hooks to <code dir="auto">~/.claude/settings.json</code> and
-<code dir="auto">~/.codex/hooks.json</code>, which report which agent is working or waiting. The
+<code dir="auto">~/.codex/hooks.json</code>, which report which agent is working or waiting. With <code dir="auto">--mod</code> Claude Code shows the session’s card
+above the prompt, with the late and due todos of its project. The
 <a href="https://github.com/Andarius/trame/blob/master/SECURITY.md">security notes</a> list everything it touches.</p></details>
 <details><summary>Does it send anything anywhere?</summary><p>No telemetry. Out of the box, the only request is a release check against the GitHub API every 6 hours
 (<code dir="auto">TRACKER_UPDATE_CHECK=0</code> turns it off). The hub and plugins only reach the network once you configure them.</p></details>
