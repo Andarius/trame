@@ -1,3 +1,5 @@
+mod claims;
+
 #[cfg(test)]
 mod tests;
 
@@ -128,6 +130,7 @@ pub(crate) fn handle(db: &mut Db, user: &str, device: &str, body: &Value) -> Res
 }
 
 fn list(client: &mut Client, user: &str, device: &str) -> Result<Reply> {
+    let devices = claims::enrolled_devices(client, user)?;
     let bots = client
         .query(
             "SELECT id::text, revision, definition, source_device FROM shared_bots
@@ -140,9 +143,9 @@ fn list(client: &mut Client, user: &str, device: &str) -> Result<Reply> {
             let revision: i64 = row.get(1);
             let definition: Value = row.get(2);
             let source: String = row.get(3);
-
+            let statuses = claims::statuses(user, &id, revision, &devices);
             json!({"id": id, "revision": revision, "definition": definition,
-                   "source": source})
+                   "source": source, "devices": statuses})
         })
         .collect::<Vec<_>>();
     Ok((

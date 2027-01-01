@@ -93,6 +93,9 @@ fn definitions_are_member_scoped_and_compare_and_swap_survives_unsharing() {
     );
     assert_eq!(response["bots"][0]["source"], f.preferred);
     assert_eq!(response["bots"][0]["definition"], definition);
+    let devices = response["bots"][0]["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 2);
+    assert!(devices.iter().all(|d| d["online"] == false));
     assert_eq!(f.send(&other_token, &list).1["bots"], json!([]));
 
     let save =

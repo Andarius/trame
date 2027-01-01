@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::target::{RequestFailure, Target, local_target};
 
-const USAGE: &str = "usage: tramecli bot list | export <bot> [file] [--url <base>] | import [file] [--bot <name>] [--dry-run] [--replace] [--url <base>] | slack <bot> [--team <T…> | --app <A…>] [--allow <U…,U…> | --anyone] | slack <bot> --update | tool <bot> <name> [--host <h>]… [--env <VAR>]… [--set <K=V>]… [--program <path>] | tool <bot> gcx --mint [--host <h>]… | tool <bot> <name> --remove | tools <bot>";
+const USAGE: &str = "usage: tramecli bot list | share <bot> --zone <zone> | machines <bot> | enable <bot> | disable <bot> | unshare <bot> | export <bot> [file] [--url <base>] | import [file] [--bot <name>] [--dry-run] [--replace] [--url <base>] | slack <bot> [--team <T…> | --app <A…>] [--allow <U…,U…> | --anyone] | slack <bot> --update | tool <bot> <name> [--host <h>]… [--env <VAR>]… [--set <K=V>]… [--program <path>] | tool <bot> gcx --mint [--host <h>]… | tool <bot> <name> --remove | tools <bot>";
 const CONFIG_PAGE: &str = "https://api.slack.com/apps";
 /// connecting checks both tokens with Slack
 const SLOW: Duration = Duration::from_secs(30);
@@ -30,7 +30,7 @@ pub async fn main(args: &[String], json_out: bool) -> Result<i32> {
         _ => {}
     }
     let Some(target) = local_target().await? else {
-        bail!("Trame app is not running: bots live in the desktop app");
+        bail!("Start Trame or trame-node on this machine first");
     };
     let token = target.get("/api/term/token").await?["token"]
         .as_str()
@@ -58,6 +58,9 @@ pub async fn main(args: &[String], json_out: bool) -> Result<i32> {
                 );
             }
             Ok(0)
+        }
+        Some("share" | "machines" | "enable" | "disable" | "unshare") => {
+            machines(&app, args, json_out).await
         }
         Some("slack") => {
             let Some(name) = args.get(1) else {
@@ -387,6 +390,71 @@ async fn tool(app: &App, bot: &str, name: &str, flags: &ToolFlags, json_out: boo
     Ok(0)
 }
 
+async fn machines(app: &App, args: &[String], json_out: bool) -> Result<i32> {
+    let Some(name) = args.get(1) else {
+        bail!(USAGE)
+    };
+    let action = match args[0].as_str() {
+        "share" if args.len() == 4 && args[2] == "--zone" => {
+            Some(json!({"action":"share","zone":args[3]}))
+        }
+        "enable" | "disable" if args.len() == 2 => {
+            Some(json!({"action":"enable","enabled":args[0]=="enable"}))
+        }
+        "unshare" if args.len() == 2 => Some(json!({"action":"unshare"})),
+        "machines" if args.len() == 2 => None,
+        _ => bail!(USAGE),
+    };
+    let (id, bot) = find_bot(app, name).await?;
+    if let Some(action) = action {
+        app.call(
+            Method::POST,
+            &format!("/api/agent/bots/{id}/sharing"),
+            Some(&action),
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!(reason(&e)))?;
+    }
+    let status = app
+        .call(Method::GET, "/api/agent/bots/sharing", None)
+        .await?;
+    let shared = &status["bots"][&id];
+    if json_out {
+        println!("{shared}");
+    } else if shared.is_null() {
+        println!("{bot} is local to this machine.");
+    } else {
+        let here = shared["device"].as_str().unwrap_or_default();
+        let readiness = if shared["enabled"] != true {
+            "disabled"
+        } else if shared["online"] != true {
+            "hub offline"
+        } else {
+            shared["problem"].as_str().unwrap_or("ready")
+        };
+        println!("{here} (this machine)  {readiness}");
+        for m in shared["devices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["device"] != here)
+        {
+            let label = m["device"].as_str().unwrap_or_default();
+            let state = if m["online"] != true {
+                "offline"
+            } else if m["enabled"] != true {
+                "disabled"
+            } else if m["ready"] == true {
+                "ready"
+            } else {
+                m["reason"].as_str().unwrap_or("waiting")
+            };
+            println!("{label}  {state}");
+        }
+    }
+    Ok(0)
+}
+
 async fn tools(app: &App, bot: &str, json_out: bool) -> Result<i32> {
     let (id, _) = find_bot(app, bot).await?;
     let list = app
@@ -398,6 +466,10 @@ async fn tools(app: &App, bot: &str, json_out: bool) -> Result<i32> {
         return Ok(0);
     }
     for t in list.as_array().into_iter().flatten() {
+        if let Some(problem) = t["problem"].as_str() {
+            println!("{:<12}  {problem}", t["name"].as_str().unwrap_or_default());
+            continue;
+        }
         let vars = t["env"]
             .as_array()
             .into_iter()

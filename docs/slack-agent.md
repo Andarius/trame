@@ -79,6 +79,26 @@ Sharing is opt-in. Use a compatible hub and sign in to the same member account o
 
 Changes made offline wait for the hub. Trame combines edits to different fields. If both copies changed the same field, compare the two drafts before choosing which version to keep. A disconnected shared bot keeps its local timer paused. Only the original machine can stop sharing, and the original hub must confirm before the local timer resumes at a later minute.
 
+### Set up another runner
+
+Run the following on the original machine while the desktop or headless service is running. Use the schedule's time zone.
+
+```sh
+tramecli bot share morning --zone Europe/Paris
+tramecli bot machines morning
+```
+
+On the other machine, choose a local working folder if needed and set up the provider. New copies start disabled. Supply credentials and approve tool hosts separately there. For example, the following commands prompt for the tool token locally.
+
+```sh
+tramecli bot tools morning
+tramecli bot tool morning api --host api.example.org --env API_KEY
+tramecli bot enable morning
+tramecli bot machines morning
+```
+
+Only tool names from the original machine become requirements. A missing token, program or approved host blocks automatic runs. A stored token can still be expired. Changing provider, mode or sandbox through another machine requires enabling this copy again. Use `tramecli bot disable morning` to block new starts here. Runs already started continue. Use `tramecli bot unshare morning` on the original machine to return to local use.
+
 ## Give a bot its own Slack app
 
 A bot with its own Slack app is a Slack user of its own: `@ada fix the flaky test` in any channel it is in starts a run of `ada`, with no name prefix. Its cards are posted as `@ada`.

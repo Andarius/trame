@@ -2,8 +2,9 @@
 mod store;
 mod sync;
 
-use super::{bots, schedule, with_db};
+use super::{bots, sandbox, schedule, tools, with_db};
 use crate::{
+    db::Db,
     routes::{Native, json_response},
     settings,
 };
@@ -69,10 +70,62 @@ pub(crate) async fn init(native: &Native) -> Result<()> {
 }
 
 pub(super) fn allow_start(bot: &bots::Bot) -> Result<(), String> {
-    if state(&bot.id).is_some() {
-        return Err("Shared execution is paused".into());
+    let Some(s) = state(&bot.id) else {
+        return Ok(());
+    };
+    if !s.enabled {
+        return Err("this bot is disabled on this machine".into());
+    }
+    if s.conflict || s.issue.is_some() || !s.online || s.revision == 0 {
+        return Err("shared bot is waiting for the hub or a conflict resolution".into());
+    }
+    if let Some(reason) = s.unready {
+        return Err(reason);
+    }
+    if s.definition["provider"] != bot.provider.name()
+        || s.definition["sandbox"] != bot.sandbox
+        || s.definition["mode"] != json!(bot.mode)
+        || s.definition["instructions"] != json!(bot.instructions)
+    {
+        return Err("this bot has changes waiting to sync".into());
     }
     Ok(())
+}
+
+fn readiness(db: &mut Db, s: &State) -> Result<Option<String>> {
+    if !s.enabled {
+        return Ok(Some("Disabled on this machine".into()));
+    }
+    if !s.online || s.conflict || s.issue.is_some() || s.revision == 0 {
+        return Ok(Some("Waiting for sync".into()));
+    }
+    let b = bots::get(db, &s.id)?.context("missing bot")?;
+    if b.cwd.as_ref().is_some_and(|p| !p.is_dir()) {
+        return Ok(Some("Working folder unavailable".into()));
+    }
+    if let Some(reason) = tools::problem(db, &s.id, &s.definition["tools"])? {
+        return Ok(Some(reason));
+    }
+    if b.sandbox {
+        if sandbox::fits(db.root_path()?, b.provider, b.cwd.as_deref()).is_err()
+            || sandbox::ready(b.provider, &s.id, b.model.as_deref()).is_err()
+        {
+            return Ok(Some("Check sandbox, agent installation and login".into()));
+        }
+    } else if sandbox::which(&b.provider.bin()).is_none() {
+        return Ok(Some("Agent is not installed".into()));
+    }
+    if !super::bot_room(&b.id, bots::MAX_LIVE) {
+        return Ok(Some("At the run limit".into()));
+    }
+    Ok(None)
+}
+
+pub(crate) fn heartbeat(binding: &str) -> Vec<Value> {
+    STATUS.read().unwrap().bots.values().filter(|s|s.binding==binding).map(|s|json!({
+        "id":s.id,"revision":s.revision,"enabled":s.enabled,"ready":s.online&&s.enabled&&!s.conflict&&s.issue.is_none()&&s.unready.is_none(),
+        "reason":s.unready
+    })).collect()
 }
 
 fn status() -> Value {
