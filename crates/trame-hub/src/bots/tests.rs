@@ -65,6 +65,25 @@ impl Fixture {
         );
         assert_eq!((status, &reply["revision"]), (200, &json!(1)), "{reply}");
     }
+
+    pub(super) fn ready(
+        &self,
+        token: &str,
+        revision: i64,
+        enabled: bool,
+        ready: bool,
+        slack_ready: bool,
+    ) {
+        let body = json!({"bots": [{"id": BOT, "revision": revision, "enabled": enabled, "ready": ready, "slackReady": slack_ready, "reason": null}]});
+        let (status, reply, _) = self.pg.call(
+            &self.api,
+            "POST",
+            "/api/fleet",
+            &refs(&headers(token)),
+            Some(&body),
+        );
+        assert_eq!(status, 200, "{reply}");
+    }
 }
 
 #[test]
@@ -143,5 +162,15 @@ fn definitions_are_member_scoped_and_compare_and_swap_survives_unsharing() {
     assert_eq!(f.send(&f.alternate_token, &list).1["bots"], json!([]));
     assert_eq!(f.send(&f.preferred_token, &save(BOT, 3)).0, 409);
     assert_eq!(f.send(&f.alternate_token, &save(BOT, 4)).0, 409);
-    assert_eq!(f.send(&f.preferred_token, &save(BOT, 4)).1["revision"], 5);
+    let mut reshare = save(BOT, 4);
+    let local_through = now.div_euclid(60) * 60 + 120;
+    reshare["localThrough"] = json!(local_through);
+    assert_eq!(f.send(&f.preferred_token, &reshare).1["revision"], 5);
+    assert_eq!(
+        super::load(&mut client, MEMBER, BOT)
+            .unwrap()
+            .unwrap()
+            .effective_minute,
+        local_through + 60
+    );
 }

@@ -1,4 +1,5 @@
 //! A local bot only enters the shared scheduler after an explicit, durable switch.
+mod dispatch;
 mod store;
 mod sync;
 
@@ -22,7 +23,7 @@ pub(super) struct State {
     pub id: String,
     pub device: String,
     pub revision: i64,
-
+    now: i64,
     pub enabled: bool,
     pub online: bool,
 
@@ -170,6 +171,19 @@ async fn request(native: &Native, bound: &str, body: &Value) -> Result<(u16, Val
         .await
 }
 
+pub(super) async fn post(native: &Native, body: Value) -> Result<Value> {
+    let s = state(body["id"].as_str().context("missing bot")?).context("not shared")?;
+    let (status, result) = request(native, &s.binding, &body).await?;
+    ensure!(
+        status == 200,
+        "{}",
+        result["error"]
+            .as_str()
+            .unwrap_or("hub refused the request")
+    );
+    Ok(result)
+}
+
 pub(crate) async fn worker(native: Native) {
     let mut timer = tokio::time::interval(Duration::from_secs(5));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -186,6 +200,27 @@ pub(crate) async fn worker(native: Native) {
                 }
             }
         }
+        let states = STATUS
+            .read()
+            .unwrap()
+            .bots
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        if states.is_empty() {
+            continue;
+        }
+
+        let mut jobs = tokio::task::JoinSet::new();
+        for s in states {
+            if s.online {
+                let app = native.clone();
+                jobs.spawn(async move {
+                    dispatch::run(&app, &s).await;
+                });
+            }
+        }
+        jobs.join_all().await;
     }
 }
 

@@ -28,6 +28,9 @@ fn merge(base: &Value, here: &Value, there: &Value) -> Option<Value> {
 async fn save(native: &Native, s: &State, revision: i64, d: &Value) -> Result<Value> {
     shared_bots::validate(d).map_err(anyhow::Error::msg)?;
     let mut body = json!({"op":"save","id":s.id,"revision":revision,"definition":d});
+    if revision == 0 {
+        body["localThrough"] = json!(chrono::Utc::now().timestamp().div_euclid(60) * 60);
+    }
     let (mut code, mut reply) = request(native, &s.binding, &body).await?;
     if code == 409
         && revision == 0
@@ -146,6 +149,7 @@ pub(super) async fn refresh(native: &Native, resolve: Option<(&str, &str)>) -> R
                 }
             }
         };
+        s.now = list["now"].as_i64().context("missing hub time")?;
         s.online = true;
         let copy = s.clone();
         s.unready = with_db(native, move |db| readiness(db, &copy))
@@ -217,6 +221,34 @@ pub(super) async fn change(native: &Native, id: &str, body: Value) -> Result<()>
                 if !enabled {
                     return Ok(());
                 }
+            }
+            "schedule" => {
+                ensure!(
+                    s.online && !s.conflict,
+                    "sync this bot before editing routing"
+                );
+                {
+                    let rule = body["scheduleId"].as_str().context("missing schedule ID")?;
+                    ensure!(
+                        s.definition["schedules"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|r| r["id"] == rule),
+                        "unknown schedule"
+                    );
+                    for key in ["zone", "preferred", "alternate"] {
+                        if let Some(value) = body.get(key) {
+                            s.routing["rules"][rule][key] = value.clone();
+                        }
+                    }
+                }
+                with_db(native, move |db| {
+                    let d = store::draft(db, &s)?;
+                    shared_bots::validate(&d).map_err(anyhow::Error::msg)?;
+                    store::save_binding(db, &s)
+                })
+                .await?;
             }
             "resolve" => {
                 let choice = body["choice"]

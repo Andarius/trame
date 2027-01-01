@@ -35,6 +35,7 @@ pub(crate) fn ensure_schema(client: &mut Client) -> Result<()> {
          CREATE INDEX IF NOT EXISTS shared_bot_schedule_ids_bot
             ON shared_bot_schedule_ids (user_id, bot_id);",
     )?;
+    claims::ensure_schema(client)?;
 
     Ok(())
 }
@@ -65,13 +66,17 @@ fn error(status: u16, error: &str) -> Reply {
     (status, json!({"error": error}))
 }
 
+fn missing() -> Reply {
+    error(404, "no such shared bot")
+}
+
 fn conflict(bot: Option<&Bot>) -> Reply {
     (
         409,
         json!({
             "error": "shared bot revision conflict",
             "revision": bot.map_or(0, |bot| bot.revision),
-            "effectiveMinute":bot.map(|b|b.effective_minute), "definition": bot.and_then(|bot| bot.definition.as_ref()),
+            "definition": bot.and_then(|bot| bot.definition.as_ref()),
         }),
     )
 }
@@ -123,8 +128,9 @@ pub(crate) fn handle(db: &mut Db, user: &str, device: &str, body: &Value) -> Res
         return Ok(error(400, "revision must be a nonnegative integer"));
     };
     match op {
-        "save" => save(client, user, device, &id, revision, &body["definition"]),
+        "save" => save(client, user, device, &id, revision, body),
         "delete" => delete(client, user, device, &id, revision),
+        "claim" => claims::claim(client, user, device, &id, revision, body),
         _ => Ok(error(400, "invalid bot sync operation")),
     }
 }
@@ -160,8 +166,20 @@ fn save(
     device: &str,
     id: &str,
     revision: i64,
-    definition: &Value,
+    body: &Value,
 ) -> Result<Reply> {
+    let definition = &body["definition"];
+    let local_next = match body.get("localThrough") {
+        None => 0,
+        Some(v) => match v
+            .as_i64()
+            .filter(|at| *at >= 0 && *at % 60 == 0)
+            .and_then(|at| at.checked_add(60))
+        {
+            Some(next) => next,
+            None => return Ok(error(400, "invalid local schedule boundary")),
+        },
+    };
     if let Err(issue) = shared_bots::validate(definition) {
         return Ok(error(400, &issue));
     }
@@ -169,9 +187,9 @@ fn save(
         client.query_opt(
             "INSERT INTO shared_bots (user_id, id, source_device, revision, definition, effective_minute)
              VALUES ($1::text::uuid, $2::text::uuid, $3, 1, $4,
-                    floor(extract(epoch FROM clock_timestamp()) / 60)::bigint * 60 + 60)
+                    greatest($5::bigint, floor(extract(epoch FROM clock_timestamp()) / 60)::bigint * 60 + 60))
              ON CONFLICT (user_id, id) DO NOTHING RETURNING id::text, revision, source_device",
-            &[&user, &id, &device, definition],
+            &[&user, &id, &device, definition, &local_next],
         )?
     } else {
         let Some(current) = load_locked(client, user, id, true)? else {
@@ -186,12 +204,12 @@ fn save(
             "UPDATE shared_bots SET revision = revision + 1, definition = $4, deleted_at = NULL,
                     effective_minute = CASE WHEN definition IS NULL
                         OR definition->'schedules' IS DISTINCT FROM $4::jsonb->'schedules'
-                        THEN floor(extract(epoch FROM clock_timestamp()) / 60)::bigint * 60 + 60
+                        THEN greatest(effective_minute, $6::bigint, floor(extract(epoch FROM clock_timestamp()) / 60)::bigint * 60 + 60)
                         ELSE effective_minute END
               WHERE user_id = $1::text::uuid AND id = $2::text::uuid AND revision = $3
                 AND (definition IS NOT NULL OR source_device = $5)
               RETURNING id::text, revision, source_device",
-            &[&user, &id, &revision, definition, &device],
+            &[&user, &id, &revision, definition, &device,&local_next],
         )?
     };
     let Some(row) = row else {
