@@ -34,7 +34,7 @@ pub(crate) mod sandbox;
 pub(crate) mod schedule;
 pub mod shared_bots;
 mod shared_history;
-
+mod shared_slack;
 pub(crate) mod sharing;
 pub(crate) mod slack;
 pub(crate) mod tools;

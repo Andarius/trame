@@ -187,6 +187,11 @@ pub(super) struct Mention {
 }
 
 impl Mention {
+    pub(super) fn is_current(&self) -> Result<bool> {
+        let (now, oldest) = oldest_event()?;
+        Ok((oldest..=now.saturating_add(60)).contains(&self.event_time))
+    }
+
     fn threaded(&self) -> bool {
         self.thread != self.ts
     }
@@ -337,6 +342,11 @@ fn parse_event(config: &Config, bot: &Bot, frame: &Value) -> Option<Input> {
     }
 }
 
+pub(super) fn oldest_event() -> Result<(u64, u64)> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    Ok((now, now.saturating_sub(EVENT_AGE)))
+}
+
 /// Claims `(event_id, event_time, oldest kept)`: true for the first claim of an event; blocking.
 type Claims = Arc<dyn Fn(&str, u64, u64) -> Result<bool> + Send + Sync>;
 
@@ -384,11 +394,10 @@ impl Ledger {
 
     /// Record the claim before launching so an accepted retry never starts a second run.
     pub(super) async fn claim(&self, mention: &Mention) -> Result<bool> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        let oldest = now.saturating_sub(EVENT_AGE);
-        if !(oldest..=now.saturating_add(60)).contains(&mention.event_time) {
+        if !mention.is_current()? {
             return Ok(false);
         }
+        let (_, oldest) = oldest_event()?;
         let (claims, event, time) = (
             self.claims.clone(),
             mention.event_id.clone(),

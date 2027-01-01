@@ -701,7 +701,7 @@ fn closing(text: &str) -> Option<usize> {
 
 /// Split `name: task` or `name with <agent>: task` when `name` could be a bot; otherwise the whole
 /// text is the task.
-fn addressed(text: &str) -> (Option<&str>, Option<Provider>, &str) {
+pub(super) fn addressed(text: &str) -> (Option<&str>, Option<Provider>, &str) {
     let whole = (None, None, text.trim());
     let Some((head, rest)) = text.split_once(':') else {
         return whole;

@@ -19,9 +19,10 @@ use tokio::{
 use super::bots::{Asked, Bot};
 use super::connector::{
     Connector, Refusal,
-    protocol::{Ack, AckState, Came, Delivery, Event, Hello, Kind, Status, VERSION},
+    protocol::{Ack, AckState, Came, Delivery, Event, Hello, Kind, SlackTarget, Status, VERSION},
 };
 use super::run::{Claim, Run, valid_choice};
+use super::shared_slack::{self, Scope};
 
 pub(crate) const RETRY: Duration = Duration::from_secs(2);
 /// Delivery ids remembered so a redelivery never runs twice.
@@ -224,6 +225,7 @@ pub(crate) async fn serve<T: Transport>(
                     model,
                     effort,
                     came,
+                    target,
                 } => {
                     let job = Start {
                         transport: transport.clone(),
@@ -241,7 +243,8 @@ pub(crate) async fn serve<T: Transport>(
                             model: model.filter(|m| valid_choice(m)),
                             effort: effort.filter(|e| valid_choice(e)),
                         };
-                        job.run(&bot, &text, &from, asked, came).await;
+                        job.run(&bot, &text, &from, asked, came, target.as_deref())
+                            .await;
                         let _ = finished.send(id);
                     });
                 }
@@ -269,7 +272,15 @@ struct Start<T> {
 }
 
 impl<T: Transport> Start<T> {
-    async fn run(&self, bot: &str, text: &str, from: &str, asked: Asked, came: Option<Came>) {
+    async fn run(
+        &self,
+        bot: &str,
+        text: &str,
+        from: &str,
+        asked: Asked,
+        came: Option<Came>,
+        target: Option<&SlackTarget>,
+    ) {
         let offered = self.offered.clone();
         let found = tokio::task::spawn_blocking(move || offered())
             .await
@@ -280,6 +291,19 @@ impl<T: Transport> Start<T> {
         let started = found
             .ok_or_else(|| "this machine no longer offers that bot".to_owned())
             .and_then(|bot| {
+                let revision = match shared_slack::scope(Some(&self.root), &bot.id) {
+                    Scope::Local => None,
+                    Scope::Shared { revision } => Some(revision),
+                    Scope::Blocked => {
+                        return Err("this machine can no longer listen for that bot".into());
+                    }
+                };
+                if target.map_or_else(
+                    || revision.is_some(),
+                    |target| target.id != bot.id || target.revision != revision,
+                ) {
+                    return Err("the Slack bot assignment changed".into());
+                }
                 let overrides = super::bots::Overrides {
                     provider: asked.agent,
                     model: asked.model,

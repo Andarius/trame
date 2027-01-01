@@ -20,7 +20,9 @@ use super::{
 use crate::agent::{
     bots::{self, Bot},
     connector::{Connector, Own, hold_slack},
-    db_failed, with_db,
+    db_failed,
+    shared_slack::Scope,
+    sharing, with_db,
 };
 use crate::{db::Db, routes::Native, routes::json_response};
 
@@ -96,7 +98,7 @@ fn all(db: &mut Db) -> Result<Vec<Stored>> {
         .collect())
 }
 
-pub(super) fn get(db: &mut Db, bot: &str) -> Result<Option<Stored>> {
+pub(in crate::agent) fn get(db: &mut Db, bot: &str) -> Result<Option<Stored>> {
     if !bots::valid_id(bot) {
         return Ok(None);
     }
@@ -424,11 +426,13 @@ pub(in crate::agent) async fn route(
                     return Ok(Err(other));
                 }
                 save(db, &owned, &name, &identity, (&tokens.0, &tokens.1), &who)?;
-                // connecting is asking for Slack: the bot's switch turns on with it
-                db.query(
-                    "update agent_bots set slack = true where id = $1::uuid",
-                    &[json!(owned)],
-                )?;
+                // Shared copies can stage an app while the shared switch remains off.
+                if sharing::state(&owned).is_none() {
+                    db.query(
+                        "update agent_bots set slack = true where id = $1::uuid",
+                        &[json!(owned)],
+                    )?;
+                }
                 Ok(Ok(get(db, &owned)?))
             })
             .await;
@@ -530,6 +534,7 @@ pub(in crate::agent) type Load = Arc<dyn Fn() -> Result<Vec<Stored>> + Send + Sy
 
 struct Listener {
     stored: Stored,
+    scope: Scope,
     task: JoinHandle<()>,
     /// why Slack stopped it, once it did
     stopped: Arc<std::sync::Mutex<Option<&'static str>>>,
@@ -576,33 +581,46 @@ impl Apps {
         self
     }
 
-    pub(in crate::agent) fn db_loader(native: Native) -> Load {
+    pub(in crate::agent) fn db_loader(native: Native, shared_only: bool) -> Load {
         Arc::new(move || {
             let mut db = Db::connect(
                 &native.root.join("socket"),
                 &native.origin,
                 Some(native.settings.clone()),
             )?;
-            all(&mut db)
+            let mut stored = all(&mut db)?;
+            if shared_only {
+                stored.retain(|stored| super::super::sharing::state(&stored.bot).is_some());
+            }
+            Ok(stored)
         })
     }
 
     /// Start a listener for each connected bot with Slack on and stop the others; a changed one restarts.
     pub(in crate::agent) async fn reconcile(&self) {
         let load = self.load.clone();
-        let Ok(Ok(stored)) = tokio::task::spawn_blocking(move || load()).await else {
+        let stored = tokio::task::spawn_blocking(move || load()).await;
+        let mut listeners = self.listeners.lock().await;
+        listeners.retain(|id, listener| self.connector.slack_scope(id) == listener.scope);
+        let Ok(Ok(stored)) = stored else {
             return eprintln!("Slack bot apps could not be read");
         };
-        let wanted: HashMap<String, Stored> = stored
+        let wanted: HashMap<_, _> = stored
             .into_iter()
-            .filter(|s| s.slack)
-            .map(|s| (s.bot.clone(), s))
+            .filter(|stored| stored.slack)
+            .filter_map(|stored| {
+                let scope = self.connector.slack_scope(&stored.bot);
+                (scope != Scope::Blocked).then(|| (stored.bot.clone(), (stored, scope)))
+            })
             .collect();
-        let mut listeners = self.listeners.lock().await;
-        listeners.retain(|id, l| wanted.get(id) == Some(&l.stored));
-        for (id, stored) in wanted {
+        listeners.retain(|id, listener| {
+            wanted.get(id).is_some_and(|(stored, scope)| {
+                *stored == listener.stored && *scope == listener.scope
+            })
+        });
+        for (id, (stored, scope)) in wanted {
             if let std::collections::hash_map::Entry::Vacant(slot) = listeners.entry(id) {
-                slot.insert(self.spawn(stored));
+                slot.insert(self.spawn(stored, scope));
             }
         }
     }
@@ -611,13 +629,16 @@ impl Apps {
     pub(in crate::agent) async fn state(&self, id: &str) -> Option<Result<(), &'static str>> {
         let listeners = self.listeners.lock().await;
         let listener = listeners.get(id)?;
+        if self.connector.slack_scope(id) != listener.scope {
+            return None;
+        }
         Some(match *listener.stopped.lock().unwrap() {
             Some(why) => Err(why),
             None => Ok(()),
         })
     }
 
-    fn spawn(&self, stored: Stored) -> Listener {
+    fn spawn(&self, stored: Stored, scope: Scope) -> Listener {
         let stopped = Arc::new(std::sync::Mutex::new(None));
         let config = Arc::new(Config {
             app_token: stored.app_token.clone(),
@@ -653,6 +674,7 @@ impl Apps {
         };
         Listener {
             stored,
+            scope,
             task,
             stopped,
         }

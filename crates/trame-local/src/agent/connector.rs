@@ -17,9 +17,14 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use self::protocol::{Ack, AckState, Came, Delivery, Event, Hello, Kind, Status, VERSION};
+use self::protocol::{
+    Ack, AckState, Came, Delivery, Event, Hello, Kind, SlackTarget, Status, VERSION,
+};
 use super::bots::{self, Asked};
 use super::runner::{self, Local, Offered};
+use super::shared_slack::{self, Scope};
+use crate::routes::Native;
+
 use super::slack::{
     Access, Config, Input, Ledger, Mention, UNREAD, UNREAD_WARNING,
     api::{Api, Earlier},
@@ -97,6 +102,7 @@ struct Pending {
     received: bool,
     /// told the done ack's refusal, if any
     done: Option<oneshot::Sender<Option<String>>>,
+    slack: Option<(String, Scope)>,
 }
 
 #[derive(Default)]
@@ -128,11 +134,15 @@ struct State {
 
 impl State {
     /// Drop expired deliveries; a start not done by then fails its card.
-    fn prune(&mut self, now: Instant) {
+    fn prune(&mut self, now: Instant, native: Option<&Native>) {
         let starts = &mut self.starts;
         for machine in self.machines.values_mut() {
             machine.queue.retain_mut(|p| {
-                if p.expires > now {
+                if p.expires > now
+                    && p.slack.as_ref().is_none_or(|(id, scope)| {
+                        shared_slack::scope(native.map(|app| app.root.as_path()), id) == *scope
+                    })
+                {
                     return true;
                 }
                 if let Some(done) = p.done.take() {
@@ -154,6 +164,7 @@ impl State {
 pub(crate) struct Connector {
     state: Mutex<State>,
     timing: Timing,
+    native: Option<Native>,
 }
 
 impl Connector {
@@ -161,7 +172,12 @@ impl Connector {
         Self {
             state: Mutex::default(),
             timing,
+            native: None,
         }
+    }
+
+    pub(super) fn slack_scope(&self, id: &str) -> Scope {
+        shared_slack::scope(self.native.as_ref().map(|app| app.root.as_path()), id)
     }
 
     /// Record `machine`'s inventory, as authenticated by the transport.
@@ -209,7 +225,7 @@ impl Connector {
             let now = Instant::now();
             let (ready, wake) = {
                 let mut state = self.state.lock().unwrap();
-                state.prune(now);
+                state.prune(now, self.native.as_ref());
                 let entry = state
                     .machines
                     .get_mut(machine)
@@ -338,7 +354,7 @@ impl Connector {
     }
 
     /// Queue a start for `machine`; the receiver follows its card.
-    pub(crate) fn start(
+    fn start(
         &self,
         machine: &str,
         bot: String,
@@ -346,11 +362,17 @@ impl Connector {
         from: String,
         asked: Asked,
         came: Option<Came>,
+        slack: Option<(String, Scope)>,
     ) -> (String, watch::Receiver<Progress>) {
         let now = Instant::now();
         let mut state = self.state.lock().unwrap();
-        state.prune(now);
+        state.prune(now, self.native.as_ref());
         let entry = state.machines.entry(machine.to_owned()).or_default();
+        let ttl = if matches!(slack.as_ref(), Some((_, Scope::Shared { .. }))) {
+            Duration::from_secs(30)
+        } else {
+            self.timing.start_ttl
+        };
         let (id, _) = queue(
             entry,
             Kind::Start {
@@ -361,9 +383,19 @@ impl Connector {
                 model: asked.model,
                 effort: asked.effort,
                 came,
+                target: slack.as_ref().map(|(id, scope)| {
+                    Box::new(SlackTarget {
+                        id: id.clone(),
+                        revision: match scope {
+                            Scope::Shared { revision } => Some(*revision),
+                            _ => None,
+                        },
+                    })
+                }),
             },
-            now + self.timing.start_ttl,
+            now + ttl,
             false,
+            slack,
         );
         let (progress, rx) = watch::channel(Progress {
             machine: machine.to_owned(),
@@ -392,7 +424,8 @@ impl Connector {
         delivery: &str,
     ) -> Result<oneshot::Receiver<Option<String>>, &'static str> {
         let (machine, run, epoch) = {
-            let state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
+            state.prune(Instant::now(), self.native.as_ref());
             let tracked = state.starts.get(delivery).ok_or("this run is over")?;
             let progress = tracked.progress.borrow();
             let (Some(run), Some(epoch)) = (&progress.run, &progress.epoch) else {
@@ -422,6 +455,7 @@ impl Connector {
             Kind::Stop { run, epoch, turn },
             now + self.timing.stop_ttl,
             true,
+            None,
         );
         done.unwrap_or_else(|| oneshot::channel().1)
     }
@@ -432,6 +466,7 @@ fn queue(
     kind: Kind,
     expires: Instant,
     report: bool,
+    slack: Option<(String, Scope)>,
 ) -> (String, Option<oneshot::Receiver<Option<String>>>) {
     let id = uuid::Uuid::new_v4().to_string();
     let (done, rx) = if report {
@@ -449,6 +484,7 @@ fn queue(
         leased: None,
         received: false,
         done,
+        slack,
     });
     machine.notify.notify_one();
     (id, rx)
@@ -470,9 +506,37 @@ impl Drop for Polling<'_> {
     }
 }
 
-/// Holds the Slack apps here (the shared one and the bots' own) with this machine as their runner,
-/// or runs for a remote connector when `TRAME_CONNECTOR_URL` is set.
-pub(crate) async fn bridge(native: crate::routes::Native) {
+#[derive(Clone, Copy)]
+enum Offers {
+    LocalConnector,
+    DedicatedApps,
+    RemoteConnector,
+}
+
+fn offered(native: Native, offers: Offers) -> Offered {
+    Arc::new(move || {
+        crate::db::Db::connect(
+            &native.root.join("socket"),
+            &native.origin,
+            Some(native.settings.clone()),
+        )
+        .and_then(|mut db| super::bots::offered_to_slack(&mut db))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|bot| {
+            let scope = shared_slack::scope(Some(&native.root), &bot.id);
+            match offers {
+                Offers::LocalConnector => scope != Scope::Blocked,
+                Offers::DedicatedApps => matches!(scope, Scope::Shared { .. }),
+                Offers::RemoteConnector => scope == Scope::Local,
+            }
+        })
+        .collect()
+    })
+}
+
+/// Hold this machine's Slack apps or run for a remote connector, keeping shared bots local.
+pub(crate) async fn bridge(native: Native) {
     // Socket Mode needs a TLS provider, and sync (which installs one) may not have run
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let machine = match crate::startup::node_id() {
@@ -481,34 +545,41 @@ pub(crate) async fn bridge(native: crate::routes::Native) {
     };
     let place = (native.port, native.root.clone());
     let ledger = Ledger::db(&native);
-    let reader = native.clone();
-    let offered: Offered = Arc::new(move || {
-        crate::db::Db::connect(
-            &reader.root.join("socket"),
-            &reader.origin,
-            Some(reader.settings.clone()),
-        )
-        .and_then(|mut db| super::bots::offered_to_slack(&mut db))
-        .unwrap_or_default()
-    });
-    // a remote runner's bots answer through the connector's shared app; their own apps are local only for now
-    match http::Remote::from_env().await {
-        Ok(Some(remote)) => {
-            return runner::serve(Arc::new(remote), machine, offered, place, runner::RETRY).await;
-        }
-        Ok(None) => {}
+    let remote = match http::Remote::from_env().await {
+        Ok(remote) => remote,
         Err(error) => return eprintln!("connector: {error}"),
-    }
-    let connector = Arc::new(Connector::new(Timing::default()));
+    };
+    let remote_mode = remote.is_some();
+    let local_offered = offered(
+        native.clone(),
+        if remote_mode {
+            Offers::DedicatedApps
+        } else {
+            Offers::LocalConnector
+        },
+    );
+    let mut connector = Connector::new(Timing::default());
+    connector.native = Some(native.clone());
+    let connector = Arc::new(connector);
     let apps = Arc::new(own::Apps::new(
         connector.clone(),
         machine.clone(),
         ledger.clone(),
-        own::Apps::db_loader(native),
+        own::Apps::db_loader(native.clone(), remote_mode),
     ));
     let _ = own::APPS.set(apps.clone());
     apps.reconcile().await;
     let shared = async {
+        if let Some(remote) = remote {
+            return runner::serve(
+                Arc::new(remote),
+                machine.clone(),
+                offered(native, Offers::RemoteConnector),
+                place.clone(),
+                runner::RETRY,
+            )
+            .await;
+        }
         let config = match Config::load().await {
             Ok(Some(config)) => Arc::new(config),
             Ok(None) => return std::future::pending().await,
@@ -529,7 +600,7 @@ pub(crate) async fn bridge(native: crate::routes::Native) {
     let local = Arc::new(Local::new(connector.clone(), machine.clone()));
     tokio::select! {
         () = shared => {}
-        () = runner::serve(local, machine, offered, place, runner::RETRY) => {}
+        () = runner::serve(local, machine.clone(), local_offered, place.clone(), runner::RETRY) => {}
     }
 }
 
@@ -584,19 +655,16 @@ pub(super) async fn hold_slack(
                     }
                     Some(Input::Refused(mention)) => {
                         if let Some(own) = own.clone()
+                            && connector.slack_scope(&own.id) != Scope::Blocked
                             && matches!(ledger.claim(&mention).await, Ok(true))
                         {
                             tokio::spawn(refused(api.clone(), own, mention));
                         }
                     }
-                    Some(Input::Mention(mention)) => match ledger.claim(&mention).await {
-                        Ok(true) if cards.len() < MAX_TRACKED_RUNS => {
-                            cards.spawn(card(api.clone(), connector.clone(), buttons.clone(), mention, own.clone()));
-                        }
-                        Ok(true) => eprintln!("Slack run limit reached"),
-                        Ok(false) => {}
-                        Err(_) => eprintln!("Slack event claim could not be saved"),
+                    Some(Input::Mention(mention)) if cards.len() < MAX_TRACKED_RUNS => {
+                        cards.spawn(card(api.clone(), connector.clone(), buttons.clone(), ledger.clone(), mention, own.clone()));
                     }
+                    Some(Input::Mention(_)) => eprintln!("Slack run limit reached"),
                 },
                 _ = cards.join_next(), if !cards.is_empty() => {}
             }
@@ -631,11 +699,72 @@ async fn reply(api: &Api, mention: &Mention, text: &str) {
     let _ = api.message(&reply, false).await;
 }
 
+/// Look up configured shared bots as well as today's advertised inventory.
+async fn shared_targets(
+    connector: &Connector,
+    text: &str,
+    routed: Option<&str>,
+) -> anyhow::Result<(bool, Option<String>)> {
+    let Some(native) = &connector.native else {
+        return Ok((false, None));
+    };
+    let (stripped, _) = bots::tagged(text);
+    let (addressed, _, _) = bots::addressed(&stripped);
+    let addressed = addressed.map(str::to_owned);
+    let chosen = routed.map(str::to_owned);
+    super::with_db(native, move |db| {
+        let found = db.query(
+            "select id::text as id, name from agent_bots where name = $1 or name = $2",
+            &[json!(addressed), json!(chosen)],
+        )?;
+        let id_for = |name| {
+            found.iter().find_map(|row| {
+                (name == row["name"].as_str())
+                    .then(|| row["id"].as_str())
+                    .flatten()
+            })
+        };
+        let blocked = id_for(addressed.as_deref())
+            .is_some_and(|id| super::sharing::state(id).is_some() && addressed != chosen);
+        let id = id_for(chosen.as_deref()).map(str::to_owned);
+        Ok((blocked || (chosen.is_some() && id.is_none()), id))
+    })
+    .await
+}
+
+/// Record the claim before any reply or delivery.
+async fn admit(
+    connector: &Connector,
+    ledger: &Ledger,
+    mention: &Mention,
+    id: Option<&str>,
+    scope: &Scope,
+) -> anyhow::Result<bool> {
+    let still_allowed = || id.is_none_or(|id| connector.slack_scope(id) == *scope);
+    if !mention.is_current()? || !still_allowed() {
+        return Ok(false);
+    }
+    match scope {
+        Scope::Local => {}
+        Scope::Shared { revision } => {
+            let (Some(native), Some(id)) = (&connector.native, id) else {
+                return Ok(false);
+            };
+            if !shared_slack::claim(native, id, *revision, &mention.event_id).await? {
+                return Ok(false);
+            }
+        }
+        Scope::Blocked => return Ok(false),
+    }
+    Ok(ledger.claim(mention).await? && still_allowed())
+}
+
 /// Route a mention, queue its start and keep its thread card current.
 async fn card(
     api: Arc<Api>,
     connector: Arc<Connector>,
     buttons: Arc<Buttons>,
+    ledger: Ledger,
     mention: Mention,
     own: Option<Own>,
 ) {
@@ -647,6 +776,37 @@ async fn card(
         }
         None => connector.route(&mention.text),
     };
+    let id = if own_id.is_some() {
+        own_id.clone()
+    } else {
+        let name = routed.as_ref().ok().map(|(_, bot, _, _)| bot.as_str());
+        match shared_targets(&connector, &mention.text, name).await {
+            Ok((false, id)) => id,
+            Ok((true, _)) => return,
+            Err(_) => return eprintln!("Slack could not read the bot assignment"),
+        }
+    };
+    let scope = id
+        .as_deref()
+        .map_or(Scope::Local, |id| connector.slack_scope(id));
+    if scope == Scope::Blocked || !matches!(mention.is_current(), Ok(true)) {
+        return;
+    }
+    let still_allowed = || {
+        id.as_deref()
+            .is_none_or(|id| connector.slack_scope(id) == scope)
+    };
+    let claim = || async {
+        admit(&connector, &ledger, &mention, id.as_deref(), &scope)
+            .await
+            .unwrap_or_else(|_| {
+                eprintln!("Slack event claim could not be saved");
+                false
+            })
+    };
+    if scope == Scope::Local && !claim().await {
+        return;
+    }
     let (machine, bot, task, asked) = match routed {
         Ok(routed) => routed,
         Err(reason) => {
@@ -665,7 +825,10 @@ async fn card(
         Earlier::Read(None) => (task, None),
         Earlier::Refused => (format!("{UNREAD}\n\n{task}"), Some(UNREAD_WARNING)),
         Earlier::NotAsked { heard } => {
-            if let (true, Some(id)) = (heard, own_id) {
+            if let (true, Some(id)) = (heard, own_id)
+                && still_allowed()
+                && (scope == Scope::Local || matches!(ledger.claim(&mention).await, Ok(true)))
+            {
                 let (sender, origin) = api.whence(&mention).await;
                 let event = bots::Event {
                     source: "slack",
@@ -683,6 +846,9 @@ async fn card(
     };
     // after the context: a reply that is not for the bot gets no usage
     if bots::wants_help(&said) {
+        if scope != Scope::Local && !claim().await {
+            return;
+        }
         if let Some(id) = own_id {
             let (sender, origin) = api.whence(&mention).await;
             let event = bots::Event {
@@ -696,7 +862,10 @@ async fn card(
             };
             bots::log(&id, event);
         }
-        return reply(&api, &mention, &bots::usage()).await;
+        if still_allowed() {
+            reply(&api, &mention, &bots::usage()).await;
+        }
+        return;
     }
     let from = format!("Slack user {}", mention.user);
     let avatar = api.avatar(&mention.user).await;
@@ -707,8 +876,21 @@ async fn card(
         said,
         warning: warning.map(str::to_owned),
     };
-    let (delivery, mut progress) =
-        connector.start(&machine, bot.clone(), task, from, asked, Some(came));
+    if scope != Scope::Local && !claim().await {
+        return;
+    }
+    if !still_allowed() {
+        return;
+    }
+    let (delivery, mut progress) = connector.start(
+        &machine,
+        bot.clone(),
+        task,
+        from,
+        asked,
+        Some(came),
+        id.as_ref().map(|id| (id.clone(), scope.clone())),
+    );
     let button = uuid::Uuid::new_v4().simple().to_string();
     let initial = progress.borrow_and_update().clone();
     let first = status_card(&mention, &bot, &initial, avatar.as_deref(), None);
@@ -725,6 +907,10 @@ async fn card(
     // the Stop message's ts, posted while a turn runs
     let mut stop: Option<String> = None;
     loop {
+        if !still_allowed() {
+            buttons.lock().unwrap().remove(&button);
+            return;
+        }
         let running = !next.waiting && matches!(next.status, Status::Working | Status::NeedsUser);
         if running && stop.is_none() {
             let posted = api
@@ -747,6 +933,10 @@ async fn card(
         }
         if next.status.terminal() || progress.changed().await.is_err() {
             break;
+        }
+        if !still_allowed() {
+            buttons.lock().unwrap().remove(&button);
+            return;
         }
         next = progress.borrow_and_update().clone();
         let update = status_card(&mention, &bot, &next, avatar.as_deref(), Some(message));
@@ -845,6 +1035,7 @@ mod tests {
             "u".into(),
             Asked::default(),
             None,
+            None,
         );
         assert!(progress.borrow().waiting, "m1 never polled");
         let first = connector.poll("m1", "1").await.unwrap();
@@ -864,6 +1055,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_queued_shared_start_cannot_outlive_its_listener_assignment() {
+        let connector = connector();
+        connector.hello("m1", hello("m1", &["alpha"], "1")).unwrap();
+        let (_, progress) = connector.start(
+            "m1",
+            "alpha".into(),
+            "x".into(),
+            "u".into(),
+            Asked::default(),
+            None,
+            Some((
+                uuid::Uuid::new_v4().to_string(),
+                Scope::Shared { revision: 1 },
+            )),
+        );
+        assert_eq!(connector.poll("m1", "1").await, Ok(Vec::new()));
+        assert_eq!(progress.borrow().status, Status::Failed);
+    }
+
+    #[tokio::test]
     async fn a_start_nobody_picks_up_fails_and_a_finished_one_refuses_stop() {
         let connector = connector();
         connector.hello("m1", hello("m1", &["alpha"], "1")).unwrap();
@@ -874,6 +1085,7 @@ mod tests {
             "u".into(),
             Asked::default(),
             None,
+            None,
         );
         tokio::time::sleep(Duration::from_millis(350)).await;
         let (id, progress) = connector.start(
@@ -882,6 +1094,7 @@ mod tests {
             "y".into(),
             "u".into(),
             Asked::default(),
+            None,
             None,
         );
         assert_eq!(lost.borrow().status, Status::Failed);

@@ -1,6 +1,6 @@
 mod claims;
 mod history;
-
+mod slack;
 #[cfg(test)]
 mod tests;
 
@@ -8,7 +8,7 @@ use crate::validate;
 use anyhow::Result;
 use postgres::{Client, Row};
 use serde_json::{Value, json};
-use trame_local::{db::Db, shared_bots};
+use trame_local::{db::Db, fleet, shared_bots};
 
 pub(crate) const BODY_LIMIT: usize = 1024 * 1024;
 
@@ -38,7 +38,7 @@ pub(crate) fn ensure_schema(client: &mut Client) -> Result<()> {
     )?;
     claims::ensure_schema(client)?;
     history::ensure_schema(client)?;
-    Ok(())
+    slack::ensure_schema(client)
 }
 
 struct Bot {
@@ -133,8 +133,9 @@ pub(crate) fn handle(db: &mut Db, user: &str, device: &str, body: &Value) -> Res
     };
     match op {
         "save" => save(client, user, device, &id, revision, body),
-        "delete" => delete(client, user, device, &id, revision),
+        "delete" => delete(client, user, device, &id, revision, body.get("slackAfter")),
         "claim" => claims::claim(client, user, device, &id, revision, body),
+        "slack" | "seedSlack" => slack::handle(client, user, device, &id, revision, body),
         _ => Ok(error(400, "invalid bot sync operation")),
     }
 }
@@ -204,6 +205,21 @@ fn save(
         {
             return Ok(conflict(Some(&current)));
         }
+        if let Some(listener) = definition["listener"].as_str().filter(|listener| {
+            definition["slack"] == true
+                && current.definition.as_ref().is_some_and(|old| {
+                    old["slack"] == true && old["listener"].as_str() != Some(*listener)
+                })
+        }) {
+            let ready = fleet::bot_status(user, listener, &current.id).is_some_and(|status| {
+                status["revision"].as_i64() == Some(revision)
+                    && status["enabled"] == true
+                    && status["slackReady"] == true
+            });
+            if !ready || !claims::device_is_enrolled(client, user, listener)? {
+                return Ok(error(409, "new Slack listener must be enabled and ready"));
+            }
+        }
         client.query_opt(
             "UPDATE shared_bots SET revision = revision + 1, definition = $4, deleted_at = NULL,
                     effective_minute = CASE WHEN definition IS NULL
@@ -262,16 +278,30 @@ fn reserve_schedule_ids(
         .is_none())
 }
 
-fn delete(client: &mut Client, user: &str, device: &str, id: &str, revision: i64) -> Result<Reply> {
+fn delete(
+    client: &mut Client,
+    user: &str,
+    device: &str,
+    id: &str,
+    revision: i64,
+    cursor: Option<&Value>,
+) -> Result<Reply> {
+    let after = match cursor {
+        None => "",
+        Some(cursor) => match slack::event_id(cursor) {
+            Some(id) => id,
+            None => return Ok(error(400, "invalid Slack event cursor")),
+        },
+    };
     let Some(bot) = load_locked(client, user, id, true)? else {
         return Ok(conflict(None));
     };
     if bot.source != device {
         return Ok(error(403, "only the source device may unshare this bot"));
     }
-    let (revision, _deleted_at) = match bot.deleted_at {
+    let (revision, deleted_at) = match bot.deleted_at {
         Some(at) if bot.revision - 1 == revision => (bot.revision, at),
-        None if bot.revision == revision && bot.definition.is_some() => {
+        None if bot.revision == revision && bot.definition.is_some() && cursor.is_none() => {
             let row = client.query_one(
                 "UPDATE shared_bots SET revision = revision + 1, definition = NULL, deleted_at = clock_timestamp()
                   WHERE user_id = $1::text::uuid AND id = $2::text::uuid
@@ -282,10 +312,10 @@ fn delete(client: &mut Client, user: &str, device: &str, id: &str, revision: i64
         }
         _ => return Ok(conflict(Some(&bot))),
     };
-
+    let (events, next) = slack::events_after(client, user, id, deleted_at, after)?;
     Ok((
         200,
         json!({"id": bot.id, "revision": revision, "definition": null, "source": device,
-               "now": server_now(client)?}),
+               "now": server_now(client)?, "slackEvents": events, "slackNext": next}),
     ))
 }

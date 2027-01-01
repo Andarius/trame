@@ -151,6 +151,11 @@ pub(super) async fn refresh(native: &Native, resolve: Option<(&str, &str)>) -> R
         };
         s.now = list["now"].as_i64().context("missing hub time")?;
         s.online = true;
+        if s.definition["slack"] == true && s.enabled {
+            s.slack_ready = super::super::shared_slack::ready_to_listen(native, &s.id)
+                .await
+                .unwrap_or(false);
+        }
         let copy = s.clone();
         s.unready = with_db(native, move |db| readiness(db, &copy))
             .await
@@ -222,6 +227,19 @@ pub(super) async fn change(native: &Native, id: &str, body: Value) -> Result<()>
                     return Ok(());
                 }
             }
+            "listener" => {
+                ensure!(
+                    s.online && !s.conflict && s.issue.is_none(),
+                    "sync this bot before moving its Slack listener"
+                );
+                if s.definition["listener"] == s.device {
+                    super::super::shared_slack::prepare(native, id).await?;
+                }
+                let mut next = s.definition.clone();
+                next["listener"] = body["listener"].clone();
+                // A failed handover must leave the active listener untouched.
+                save(native, &s, s.revision, &next).await?;
+            }
             "schedule" => {
                 ensure!(
                     s.online && !s.conflict,
@@ -263,23 +281,35 @@ pub(super) async fn change(native: &Native, id: &str, body: Value) -> Result<()>
                     s.source == s.device,
                     "only the original machine can stop sharing"
                 );
-                let (code, response) = request(
-                    native,
-                    &s.binding,
-                    &json!({"op":"delete","id":id,"revision":s.revision}),
-                )
-                .await?;
-                ensure!(
-                    code == 200
-                        && response["revision"] == s.revision + 1
-                        && response["source"] == s.device
-                        && response["id"] == id
-                        && response.get("definition").is_some_and(Value::is_null),
-                    "the original hub must confirm before restoring local schedules"
-                );
-                let local = id.to_owned();
-                let now = response["now"].as_i64().context("missing hub time")?;
-                with_db(native, move |db| store::unshare(db, &local, now)).await?;
+                let mut payload = json!({"op":"delete","id":id,"revision":s.revision});
+                loop {
+                    let (code, mut response) = request(native, &s.binding, &payload).await?;
+                    ensure!(
+                        code == 200
+                            && response["revision"] == s.revision + 1
+                            && response["source"] == s.device
+                            && response["id"] == id
+                            && response.get("definition").is_some_and(Value::is_null),
+                        "the original hub must confirm before restoring local schedules"
+                    );
+                    let events = response["slackEvents"].take();
+                    let next = response.get("slackNext").context("missing ledger cursor")?;
+                    if next.is_null() {
+                        let local = id.to_owned();
+                        let now = response["now"].as_i64().context("missing hub time")?;
+                        with_db(native, move |db| store::unshare(db, &local, now, &events)).await?;
+                        break;
+                    }
+                    ensure!(
+                        next.is_string() && *next != payload["slackAfter"],
+                        "invalid ledger cursor"
+                    );
+                    with_db(native, move |db| {
+                        super::super::shared_slack::restore_ledger(db, &events)
+                    })
+                    .await?;
+                    payload["slackAfter"] = next.clone();
+                }
                 STATUS.write().unwrap().bots.remove(id);
                 return Ok(());
             }

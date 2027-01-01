@@ -44,6 +44,14 @@ pub(crate) struct Came {
     pub warning: Option<String>,
 }
 
+/// The bot identity and shared revision approved by a local Slack ingress.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SlackTarget {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Kind {
@@ -60,6 +68,8 @@ pub(crate) enum Kind {
         effort: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         came: Option<Came>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<Box<SlackTarget>>,
     },
     /// Interrupt turn `turn` of incarnation `epoch` of `run`, only while it is that turn.
     Stop {
@@ -165,6 +175,7 @@ mod tests {
                 model: None,
                 effort: None,
                 came: None,
+                target: None,
             },
         };
         let stop = Delivery {
