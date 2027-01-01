@@ -4,13 +4,13 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Due, Link } from '../types'
 
 const link = atom({ plugin: 'trame', key: 'link' } as const, null)
-const dueAtom = atom({ plugin: 'trame', key: 'due' } as const, { late: 0, soon: 0 })
+const dueAtom = atom({ plugin: 'trame', key: 'due' } as const, { late: 0, soon: 0, project: null })
 const DAY_MS = 86_400_000
 // status key -> board color; refetched only when an unknown key shows up (the board is large)
 let statusColors: Record<string, string> = {}
 
 // late = before today, soon = today .. +7 days (the sidebar's DUE window)
-export function countDue(dates: string[], today: string): Due {
+export function countDue(dates: string[], today: string): { late: number; soon: number } {
   const t = Date.parse(today)
   const late = dates.filter(d => Date.parse(d) < t).length
   const soon = dates.filter(d => Date.parse(d) >= t && Date.parse(d) - t <= 7 * DAY_MS).length
@@ -40,7 +40,8 @@ async function refresh($: EngineInterface): Promise<void> {
   const base = await appBase($)
   if (base) {
     try {
-      const r = await $.http.fetch(`${base}/api/sessions/${await $.session.id()}?events=1`)
+      const id = await $.session.id()
+      const r = await $.http.fetch(`${base}/api/sessions/${id}?events=1`)
       if (r.ok) {
         const card = JSON.parse(r.text)
         if (!(card.status in statusColors)) {
@@ -54,11 +55,14 @@ async function refresh($: EngineInterface): Promise<void> {
         next = { kind: 'tracked', url: `${base}/?view=card&card=${card.id}`, title: card.title, color: statusColors[card.status] }
       }
       else if (r.status === 404) next = { kind: 'untracked' }
-      const d = await $.http.fetch(`${base}/api/due`)
+      const d = await $.http.fetch(`${base}/api/due?session=${id}&cwd=${encodeURIComponent(await $.session.cwd())}`)
       if (d.ok) {
-        const dates = (JSON.parse(d.text) as { due: string }[]).map(x => x.due)
-        const due = countDue(dates, localDay(new Date(await $.clock.now())))
-        await update($, dueAtom, () => due)
+        type Todos = { due: string }[]
+        const got = JSON.parse(d.text) as Todos | { project: { name: string } | null; due: Todos }
+        // an app older than the query answers with every todo
+        const { project, due: todos } = Array.isArray(got) ? { project: null, due: got } : got
+        const due = countDue(todos.map(x => x.due), localDay(new Date(await $.clock.now())))
+        await update($, dueAtom, () => ({ ...due, project: project?.name ?? null }))
       }
     } catch {
       // app gone: stays offline
@@ -121,7 +125,7 @@ export const register: Register = on => {
       <Text>
         {'  '}
         {due.late ? <Text color="red">⚑ {due.late} late</Text> : <Text color="yellow">⚑</Text>}
-        <Text dimColor>{due.late ? ' · ' : ' '}{due.soon} due</Text>
+        <Text dimColor>{due.late ? ' · ' : ' '}{due.soon} due in {due.project ?? 'all projects'}</Text>
       </Text>
     )
     if (l.kind !== 'tracked') {
