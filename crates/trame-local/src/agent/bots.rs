@@ -1,5 +1,5 @@
 //! Bots: named agent setups (provider, folder, mode) that Slack, a hook or the app start runs from.
-//! Stored in `agent_bots`, a table of this machine's database that is not synced.
+//! Sharing publishes a restricted definition. The bot row and its credentials stay local.
 
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -17,7 +17,7 @@ use super::{MODES, claude::Launch};
 use crate::db::Db;
 
 /// Live runs a bot may have at once; a trigger beyond it is refused, not queued.
-const MAX_LIVE: usize = 4;
+pub(super) const MAX_LIVE: usize = 4;
 static STARTING: Mutex<()> = Mutex::new(());
 const MAX_BOTS: i64 = 64;
 const COLUMNS: &str =
@@ -28,10 +28,10 @@ const COLUMNS: &str =
                               'teamName', s.team_name)
        from agent_bot_slack s where s.bot_id = agent_bots.id) as slack_app";
 /// Largest system prompt a bot may keep.
-const MAX_INSTRUCTIONS: usize = 32 << 10;
+pub(super) const MAX_INSTRUCTIONS: usize = 32 << 10;
 const INSTRUCTION_FILES: &[&str] = &["CLAUDE.md", "AGENTS.md", "GEMINI.md"];
 /// A style letter (flat face, sprite, chip, blot) and a variant.
-const FACES: &[&str] = &[
+pub(super) const FACES: &[&str] = &[
     "f1", "f2", "f3", "f4", "s1", "s2", "s3", "s4", "c1", "c2", "c3", "c4", "b1", "b2", "b3", "b4",
 ];
 /// Largest avatar an upload may be.
@@ -245,7 +245,7 @@ pub(crate) fn workspace(root: &Path, id: &str) -> PathBuf {
     root.join("bots").join(id)
 }
 
-fn new_secret() -> String {
+pub(super) fn new_secret() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
@@ -762,6 +762,7 @@ pub(crate) fn start(
     sender: &str,
     overrides: Overrides,
 ) -> Result<Arc<Run>, String> {
+    super::sharing::allow_start(bot)?;
     if text.trim().is_empty() || text.len() > 64 << 10 {
         return Err("text required, up to 64 KiB".into());
     }

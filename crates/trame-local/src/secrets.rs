@@ -116,6 +116,36 @@ pub fn set_hub_api_token(settings_path: &Path, token: Option<&str>) -> Result<()
     Ok(())
 }
 
+pub(crate) fn credential_key<'a>(all: &'a Value, name: &'a str) -> &'a str {
+    all["sharedBotKeys"][name].as_str().unwrap_or(name)
+}
+
+/// Pin a shared bot's existing local credentials to its immutable ID.
+pub(crate) fn bind_bot(root: &Path, name: &str, id: &str, existing: bool) -> Result<()> {
+    update(&file(root), |s| {
+        if let Some(key) = s["sharedBotKeys"][name].as_str() {
+            anyhow::ensure!(key == id, "a different bot owns this name");
+            return Ok(());
+        }
+        let named = s["bots"].get(name).is_some();
+        let keyed = s["bots"].get(id).is_some();
+        anyhow::ensure!(
+            (existing || (!named && !keyed)) && !(named && keyed),
+            "resolve the existing local credentials before sharing"
+        );
+        if named {
+            let item = s["bots"][name].take();
+            if let Some(bots) = s["bots"].as_object_mut() {
+                bots.remove(name);
+            }
+            s["bots"][id] = item;
+        }
+        s["sharedBotKeys"][name] = json!(id);
+        Ok(())
+    })?;
+    Ok(())
+}
+
 pub fn bot_hook(root: &Path, name: &str, bot_id: &str) -> Option<String> {
     let all = read(&file(root));
     non_empty(&all["bots"][name]["hook"]).or_else(|| non_empty(&all["bots"][bot_id]["hook"]))
@@ -126,6 +156,8 @@ pub fn set_bot_hook(root: &Path, name: &str, bot_id: &str, secret: &str) -> Resu
         if !s["bots"].is_object() {
             s["bots"] = json!({});
         }
+        let key = credential_key(s, name).to_owned();
+        let name = key.as_str();
         if !s["bots"][name].is_object() {
             s["bots"][name] = json!({});
         }
@@ -168,6 +200,8 @@ pub fn set_bot_slack_tokens(
         if !s["bots"].is_object() {
             s["bots"] = json!({});
         }
+        let key = credential_key(s, name).to_owned();
+        let name = key.as_str();
         if !s["bots"][name].is_object() {
             s["bots"][name] = json!({});
         }
@@ -215,6 +249,21 @@ pub fn rename_bot(root: &Path, old_name: &str, new_name: &str) -> Result<()> {
         return Ok(());
     }
     update(&path, |s| {
+        if let Some(id) = s["sharedBotKeys"][old_name].as_str().map(str::to_owned) {
+            anyhow::ensure!(
+                s["sharedBotKeys"].get(new_name).is_none() && s["bots"].get(new_name).is_none(),
+                "credentials already exist for that name"
+            );
+            if let Some(map) = s["sharedBotKeys"].as_object_mut() {
+                map.remove(old_name);
+            }
+            s["sharedBotKeys"][new_name] = json!(id);
+            return Ok(());
+        }
+        anyhow::ensure!(
+            s["sharedBotKeys"].get(new_name).is_none(),
+            "a shared bot owns that name"
+        );
         if let Some(bots) = s["bots"].as_object_mut()
             && let Some(entry) = bots.remove(old_name)
         {
@@ -235,6 +284,9 @@ pub fn remove_bot(root: &Path, name: &str, bot_id: &str) -> Result<()> {
             bots.remove(name);
             bots.remove(bot_id);
         }
+        if let Some(map) = s["sharedBotKeys"].as_object_mut() {
+            map.remove(name);
+        }
         Ok(())
     })?;
     Ok(())
@@ -242,7 +294,8 @@ pub fn remove_bot(root: &Path, name: &str, bot_id: &str) -> Result<()> {
 
 /// The tokens of bot `bot_name`'s tools, by tool.
 pub fn bot_tool_tokens(root: &Path, bot_name: &str) -> Value {
-    read(&file(root))["bots"][bot_name]["tools"].take()
+    let all = read(&file(root));
+    all["bots"][credential_key(&all, bot_name)]["tools"].clone()
 }
 
 /// Keep `token` for tool `tool` of bot `bot_name`, or forget it when None.
@@ -257,6 +310,8 @@ pub fn set_bot_tool_token(
         return Ok(());
     }
     update(&path, |s| {
+        let key = credential_key(s, bot_name).to_owned();
+        let bot_name = key.as_str();
         for key in ["bots", bot_name, "tools"] {
             let at = match key {
                 "bots" => &mut *s,
@@ -279,7 +334,8 @@ pub fn set_bot_tool_token(
 }
 
 pub fn bot_webhook_secret(root: &Path, bot_name: &str, webhook_name: &str) -> Option<String> {
-    non_empty(&read(&file(root))["bots"][bot_name]["webhooks"][webhook_name])
+    let all = read(&file(root));
+    non_empty(&all["bots"][credential_key(&all, bot_name)]["webhooks"][webhook_name])
 }
 
 pub fn set_bot_webhook_secret(
@@ -292,6 +348,8 @@ pub fn set_bot_webhook_secret(
         if !s["bots"].is_object() {
             s["bots"] = json!({});
         }
+        let key = credential_key(s, bot_name).to_owned();
+        let bot_name = key.as_str();
         if !s["bots"][bot_name].is_object() {
             s["bots"][bot_name] = json!({});
         }
@@ -318,6 +376,8 @@ pub fn rename_bot_webhook_secret(
         return Ok(());
     }
     update(&path, |s| {
+        let key = credential_key(s, bot_name).to_owned();
+        let bot_name = key.as_str();
         if let Some(hooks) = s["bots"][bot_name]["webhooks"].as_object_mut()
             && let Some(val) = hooks.remove(old_name)
         {
@@ -334,6 +394,8 @@ pub fn remove_bot_webhook_secret(root: &Path, bot_name: &str, webhook_name: &str
         return Ok(());
     }
     update(&path, |s| {
+        let key = credential_key(s, bot_name).to_owned();
+        let bot_name = key.as_str();
         if let Some(hooks) = s["bots"][bot_name]["webhooks"].as_object_mut() {
             hooks.remove(webhook_name);
         }
@@ -416,7 +478,8 @@ pub fn migrate(root: &Path, settings_path: &Path, db: &mut Db) -> Result<()> {
             )?;
         }
         // re-key any legacy UUID entry in secrets.json under the bot's name
-        if id != name && read(&file(root))["bots"].get(id).is_some() {
+        let all = read(&file(root));
+        if id != name && credential_key(&all, name) != id && all["bots"].get(id).is_some() {
             if let Some(hook) = non_empty(&read(&file(root))["bots"][id]["hook"]) {
                 set_bot_hook(root, name, id, &hook)?;
             }
@@ -481,6 +544,31 @@ pub fn migrate(root: &Path, settings_path: &Path, db: &mut Db) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn sharing_pins_local_credentials_across_rename_and_retry() {
+        let root = crate::scratch_root(
+            &crate::workspace().join(format!(".scratch/bind-{}", uuid::Uuid::new_v4())),
+        )
+        .unwrap();
+        set_bot_slack_tokens(&root, "daily", "b1", "app", "bot").unwrap();
+        set_bot_hook(&root, "daily", "b1", "hook").unwrap();
+        set_bot_tool_token(&root, "daily", "api", Some("secret")).unwrap();
+        assert!(bind_bot(&root, "daily", "b2", false).is_err());
+        bind_bot(&root, "daily", "b1", true).unwrap();
+        bind_bot(&root, "daily", "b1", true).unwrap();
+        assert!(bind_bot(&root, "daily", "b2", false).is_err());
+        rename_bot(&root, "daily", "brief").unwrap();
+        assert!(bot_tool_tokens(&root, "daily").is_null());
+        assert_eq!(bot_tool_tokens(&root, "brief")["api"], "secret");
+        assert_eq!(bot_hook(&root, "brief", "b1").as_deref(), Some("hook"));
+        assert_eq!(
+            bot_slack_tokens(&root, "brief", "b1"),
+            Some(("app".into(), "bot".into()))
+        );
+        assert!(read(&file(&root))["bots"].get("daily").is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn secrets_file_is_owner_only_and_round_trips_entries() {

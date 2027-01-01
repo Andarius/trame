@@ -32,6 +32,9 @@ pub mod run;
 pub(crate) mod runner;
 pub(crate) mod sandbox;
 pub(crate) mod schedule;
+pub mod shared_bots;
+
+pub(crate) mod sharing;
 pub(crate) mod slack;
 pub(crate) mod tools;
 pub(crate) mod webhook;
@@ -1178,7 +1181,7 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
         };
         let hooked = hook
             .or_else(|| body["hook"].as_str().map(str::to_owned))
-            .is_some_and(|h| h == bot.hook);
+            .is_some_and(|h| !bot.hook.is_empty() && h == bot.hook);
         if !app && !hooked {
             // what an unauthenticated caller sent is not kept
             bots::log(
@@ -1226,6 +1229,7 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
                 let status = match e.as_str() {
                     "text required, up to 64 KiB" => 400,
                     "this bot already has as many runs as it may" => 429,
+                    _ if sharing::state(&bot.id).is_some() => 409,
                     _ => 500,
                 };
                 json_response(status, json!({"error":e}))
@@ -1262,6 +1266,8 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
     }
     let body = body.clone();
     match (method, rest) {
+        (&Method::GET, ["sharing"]) => sharing::read(),
+        (&Method::POST, [id, "sharing"]) => sharing::change(native, id, body).await,
         (&Method::GET, []) => {
             match with_db(native, |db| Ok((bots::list(db)?, bots::last_runs(db)?))).await {
                 Ok((list, last)) => json_response(
@@ -1304,6 +1310,10 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
                 Err(_) => db_failed(),
             }
         }
+        (&Method::DELETE, [id]) if sharing::state(id).is_some() => json_response(
+            409,
+            json!({"error":"Stop sharing on the original machine first"}),
+        ),
         // its runs stay; they just no longer belong to a bot
         (&Method::DELETE, [id]) => {
             let owned = (*id).to_owned();
