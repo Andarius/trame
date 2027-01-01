@@ -34,12 +34,21 @@ test("escaped table pipes, alignment and widths survive neighboring blocks", () 
 });
 
 const TABLE = "| | A |\n| --- | --- |\n| b | `c` |";
+const indent = (text) => text.replace(/^/gm, "    ");
+const quoted = (text) => text.replace(/^/gm, "> ");
 for (const [name, text, parts] of [
   ["a table between prose", `Before:\n\n${TABLE}\n\n  after\n\nend`, ["Before:", [TABLE], "  after\n\nend"]],
   ["a table alone", TABLE, [[TABLE]]],
   ["two tables", `${TABLE}\n\n${TABLE}\n`, [[TABLE], [TABLE]]],
   ["pipes that are no table", "a | b\n\n```\n| A |\n| --- |\n```\n", ["a | b\n\n```\n| A |\n| --- |\n```\n"]],
   ["a table still being written", "Rows:\n| A | B |\n| --- | --- |\n| half", ["Rows:", ["| A | B |\n| --- | --- |\n| half"]]],
+  ["a separator still being written", "| A | B |\n| -", ["| A | B |\n| -"]],
+  ["a pipeline over a rule", "build | test\n---\ncat log | head\n", ["build | test\n---\ncat log | head\n"]],
+  ["a table in a tilde fence", `~~~\n${TABLE}\n\`\`\`\n${TABLE}\n~~~\n\n${TABLE}`, [`~~~\n${TABLE}\n\`\`\`\n${TABLE}\n~~~`, [TABLE]]],
+  ["a table in indented code", `Say:\n\n${indent(TABLE)}`, [`Say:\n\n${indent(TABLE)}`]],
+  ["a table in a list item", `1. Say:\n\n${indent(TABLE)}\n\nend`, ["1. Say:", [indent(TABLE)], "end"]],
+  ["a quoted table", `Before:\n\n${quoted(`Say:\n\n${TABLE}`)}\n\nend`, ["Before:", [quoted(`Say:\n\n${TABLE}`)], "end"]],
+  ["a quote without a table", "> a | b\n\nend", ["> a | b\n\nend"]],
 ]) {
   test(`a text is cut around its tables: ${name}`, () =>
     assert.deepEqual(splitTables(text).map(part => part.table ? [part.text] : part.text), parts));

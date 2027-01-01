@@ -10,6 +10,7 @@ import { splitTables } from "../md/md-blocks";
 import { InlineCode } from "../md/md-inline";
 import type { HostRef } from "../reconciler";
 import { AgentIcon, SECTION_LABEL } from "../term/controls";
+import { openAgentLink } from "./agent-links";
 import { questionsFrom } from "./agent-question";
 import { CopyButton } from "../ui/CopyButton";
 import { TurnMarkIcon } from "../ui/icons";
@@ -75,7 +76,7 @@ function Plain({ text, lead, tail }: { text: string; lead?: ReactNode; tail?: Re
   );
 }
 
-const TableText = memo(({ text }: { text: string }) => <Markdown text={text} size={12.5} className="font-sans text-[12.5px]" />);
+const TableText = memo(({ text }: { text: string }) => <Markdown text={text} size={12.5} className="font-sans text-[12.5px]" onLink={openAgentLink} />);
 
 // an agent's text with its tables drawn as tables; `prose` draws the text around them
 export function WithTables({ text, prose }: { text: string; prose: (text: string, first: boolean, last: boolean) => ReactNode }) {
@@ -349,7 +350,7 @@ export const TurnView = memo(function TurnView({ turn, results, working, provide
             <CopyButton id={`agent-copy-reply-${turn.key}`} text={answer.text} />
           </div>
           <InlineCode.Provider value={links ? renderCode : null}>
-            <Markdown text={answer.text} size={13.5} className="text-[13.5px] text-ink" />
+            <Markdown text={answer.text} size={13.5} className="text-[13.5px] text-ink" onLink={openAgentLink} />
           </InlineCode.Provider>
           {answer.truncated && <span className="text-[11.5px] text-ink-muted">… Reply truncated</span>}
         </div>

@@ -285,6 +285,7 @@ function Workspace() {
       }, showError);
     } else if (/^(https?|file):\/\//i.test(url)) {
       void openInBrowser(url).then((response) => {
+        if (response.status === 400 && /^file:/i.test(url)) throw new Error(`Not on this machine: ${decodeURI(url.slice("file://".length))}`);
         if (!response.ok) throw new Error(`Could not open link (HTTP ${response.status})`);
       }).catch(showError);
     }

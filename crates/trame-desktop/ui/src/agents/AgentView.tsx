@@ -33,6 +33,7 @@ import {
   remoteRun,
   useAgentRun,
 } from "./agent-run";
+import { openAgentLink } from "./agent-links";
 import { appendTask, conversationDetails, type RunSidebar } from "./agent-sidebar";
 import { runSession } from "../term/agent-inbox";
 import { Diffs, HistoryChanges, HistoryRail, jumpTo, type Pin, pinOnScroll, resultsOf, ToolInput, type TurnRefs, TurnView, WithTables } from "./AgentHistory";
@@ -579,7 +580,7 @@ function InteractionCard(
     return (
       <div id={`agent-interaction-${x.requestId}`} className={card}>
         <div className={SECTION_LABEL}>PLAN TO APPROVE</div>
-        <Markdown className="text-[12.5px] text-ink-soft" text={String(x.input.plan ?? "")} />
+        <Markdown className="text-[12.5px] text-ink-soft" text={String(x.input.plan ?? "")} onLink={openAgentLink} />
         <textarea
           className={`${field} h-[48px]`}
           placeholder="What should change? (for Revise)"

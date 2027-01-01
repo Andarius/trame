@@ -216,6 +216,83 @@ fn tags_statuses_and_invalid_tags_preserve_card_integrity() {
 }
 
 #[test]
+fn due_todos_of_the_project_a_session_works_in() {
+    let mut t = TestDb::new();
+    let mut page = |title: &str, more: Value| {
+        let content = json!([{"type":"todo","id":"a","text":format!("{title} {{{{trame:due=2026-10-13}}}}"),"done":false}]);
+        let mut body = json!({"title":title,"content":content});
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        pages::create(&mut t.db, &body).unwrap()
+    };
+    let acme = page("Acme", json!({"kind":"project"}));
+    let globex = page("Globex", json!({"kind":"project"}));
+    let story = page("Checkout", json!({"kind":"story","parent_id":acme}));
+    page("Notes", json!({"parent_id":story}));
+    page("Loose", json!({"parent_id":null}));
+    // filed under Acme, its card is Globex's
+    let spec = page("Spec", json!({"parent_id":story}));
+    let claude = uuid::Uuid::new_v4().to_string();
+    t.db.query(
+        "insert into sessions(title,status,client_id,repo_path,specs_page_id,claude_id) values('site','active',$1,'/repos/site',$2,$3)",
+        &[json!(globex), json!(spec), json!(claude)],
+    )
+    .unwrap();
+    let acme_todos = vec!["Acme", "Checkout", "Notes"];
+    let all = vec!["Acme", "Checkout", "Globex", "Loose", "Notes", "Spec"];
+    for (name, query, project, want) in [
+        (
+            "its card's",
+            format!("session={claude}&cwd=/home/dev/Acme/api"),
+            json!("Globex"),
+            vec!["Globex", "Spec"],
+        ),
+        (
+            "its folder's",
+            "session=none&cwd=/home/dev/Acme/api%20v2".into(),
+            json!("Acme"),
+            acme_todos,
+        ),
+        (
+            "a card's folder",
+            "cwd=/repos/site/web".into(),
+            json!("Globex"),
+            vec!["Globex", "Spec"],
+        ),
+        (
+            "none",
+            "session=none&cwd=/elsewhere".into(),
+            Value::Null,
+            all,
+        ),
+    ] {
+        let (status, got) = sessions::handle(&mut t.db, "GET", "/api/due", &query, &Value::Null)
+            .unwrap()
+            .unwrap();
+        let mut texts: Vec<_> = got["due"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["text"].as_str().unwrap())
+            .collect();
+        texts.sort_unstable();
+        assert_eq!(
+            (status, &got["project"]["name"], texts),
+            (200, &project, want),
+            "{name}"
+        );
+    }
+    let projects =
+        t.db.query(
+            "select title from pages where kind='project' and not deleted",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(projects.len(), 2, "asking creates no project: {projects:?}");
+}
+
+#[test]
 fn due_and_presence_validate_real_blocks() {
     let mut t = TestDb::new();
     let page=pages::create(&mut t.db,&json!({"title":"Due","content":[{"type":"todo","id":"a1","text":"Bump {{trame:due=2026-10-13}}","done":false},{"type":"todo","id":"a2","text":"Old {{trame:due=2026-10-01}}","done":true}]})).unwrap();

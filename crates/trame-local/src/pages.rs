@@ -272,6 +272,19 @@ pub fn resolve_home_project_in(db: &mut Db, repo_path: &str, clients: &Value) ->
     if path.is_empty() {
         return Ok(Value::Null);
     }
+    let known = known_home_project(db, path)?;
+    if !known.is_null() {
+        return Ok(known);
+    }
+    resolve_client(db, &crate::sessions::client_for(path, clients))
+}
+
+/// The project that already holds a path, by its repos, its cards or its name; null rather than a new one.
+pub fn known_home_project(db: &mut Db, repo_path: &str) -> Result<Value> {
+    let path = repo_path.trim_end_matches('/');
+    if path.is_empty() {
+        return Ok(Value::Null);
+    }
     if let Some(repo) = crate::repos::repo_for(db, path, &Value::Null)? {
         return Ok(repo["project_id"].clone());
     }
@@ -289,7 +302,7 @@ pub fn resolve_home_project_in(db: &mut Db, repo_path: &str, clients: &Value) ->
     }
     if let Some(row) = db.query("select id from pages where kind='project' and not deleted and position('/' || title || '/' in $1) > 0
      order by length(title) desc limit 1", &[json!(format!("{path}/"))])?.first() { return Ok(row["id"].clone()); }
-    resolve_client(db, &crate::sessions::client_for(path, clients))
+    Ok(Value::Null)
 }
 
 pub fn resolve_client(db: &mut Db, name: &str) -> Result<Value> {

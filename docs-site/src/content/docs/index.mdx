@@ -76,7 +76,8 @@ Vibe and Pi.
 
 In the agent view's message box, **Up** brings back the prompts you sent and **Down** returns to your draft.
 
-A table an agent writes shows as a table with working links, while the agent writes it and among the run's steps.
+A table an agent writes shows as a table, while the agent writes it and among the run's steps. A click on a link in its
+replies and tables opens the web page, the file on this machine, or the Trame card or page it names.
 
 **Ctrl** `+` / `-` / `0` (**Cmd** on macOS) sizes the text of the current window only, so one on a far screen can be
 larger.
@@ -132,7 +133,8 @@ No. Trame works on one machine with no network. The hub is only for syncing seve
 
 `tramecli setup` writes the Trame skills to `~/.claude/skills/` (or any skills directory you pass) and links
 `tramecli` into `~/.local/bin`. With `--presence` it also adds hooks to `~/.claude/settings.json` and
-`~/.codex/hooks.json`, which report which agent is working or waiting. The
+`~/.codex/hooks.json`, which report which agent is working or waiting. With `--mod` Claude Code shows the session's card
+above the prompt, with the late and due todos of its project. The
 [security notes](https://github.com/Andarius/trame/blob/master/SECURITY.md) list everything it touches.
 
 </details>
