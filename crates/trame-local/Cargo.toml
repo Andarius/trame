@@ -12,7 +12,7 @@ axum = { version = "0.8.9", features = ["ws"] }
 libc = "0.2.192"
 portable-pty = "0.9"
 postgres = { version = "0.19.15", features = ["with-serde_json-1", "with-uuid-1", "with-chrono-0_4"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["stream", "json", "query", "rustls"] }
+reqwest = { version = "0.13.6", default-features = false, features = ["stream", "json", "query", "rustls"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "net", "time", "signal", "sync", "fs", "io-util", "process"] }
 uuid = { version = "1.30.0", features = ["v4", "v5"] }
@@ -20,7 +20,7 @@ uuid = { version = "1.30.0", features = ["v4", "v5"] }
 trame-core = { path = "../trame-core" }
 trame-plugin = { path = "../trame-plugin", default-features = false }
 hyper = { version = "1.13.1", features = ["client", "http1", "server"] }
-hyper-util = { version = "0.1.22", features = ["tokio"] }
+hyper-util = { version = "0.1.23", features = ["tokio"] }
 bytes = "1.12.2"
 regex = "1.13.2"
 chrono = { version = "0.4.46", features = ["serde"] }

@@ -10,7 +10,7 @@ anyhow = "1.0.105"
 axum = { version = "0.8.9", features = ["ws"] }
 chrono = "0.4.46"
 hyper = { version = "1.13.1", features = ["server", "http1"] }
-hyper-util = { version = "0.1.22", features = ["tokio", "service"] }
+hyper-util = { version = "0.1.23", features = ["tokio", "service"] }
 postgres = "0.19.15"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-pemfile = "2.2.0"
