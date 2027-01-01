@@ -52,3 +52,10 @@ test("a folded group's todos are off the screen, its nested ones too", () => {
   assert.deepEqual(shown("project:acme/repo:api"), ["no repo", "on a page", "web", "on its own"]);
   assert.deepEqual(shown("project:acme", "project:"), ["web"]);
 });
+
+test("a todo on a page deep in a project is still in it", () => {
+  const pages = [{ id: "top", parent_id: null, kind: "project", title: "Top" },
+    ...Array.from({ length: 25 }, (_, i) => ({ id: `p${i}`, parent_id: i ? `p${i - 1}` : "top", kind: "page", title: `${i}` }))];
+  const idOf = dueIds({ projects: [], pages, sessions: [] }, [], () => null, (d) => d);
+  assert.equal(idOf("project", todo("deep", "late", null, "p24")), "top");
+});

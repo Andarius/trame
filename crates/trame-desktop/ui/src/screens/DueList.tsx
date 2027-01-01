@@ -1,6 +1,7 @@
 // Adapted from Trame app/web/src/app/DueList.tsx (licenses/trame-MIT.txt).
 import { type MouseEvent, useEffect, useMemo, useState } from "react";
-import { setMark, todayMark } from "../page/todo-marks";
+import { useToday } from "../app/clock";
+import { todayMark } from "../page/todo-marks";
 import { type BoardData, type DueTodo, getPage, updatePage } from "../api";
 import { PageIcon, pageGlyph, useTagVocab } from "../sessions/session-chips";
 import { sectionOrder, TAG_SECTIONS_CODEC, TAG_SECTIONS_KEY } from "../sessions/tag-sections";
@@ -14,6 +15,7 @@ import { EntityIcon, FoldLabel, SECTION_LABEL, SET_CODEC, usePreference } from "
 
 import { DUE_LEVELS, type DueGroup, type DueGrouping, dueIds, groupDue, shownDue } from "./due-groups";
 import { dueLabel, dueTone } from "./due-label";
+import { pickedOf, rangeOf, rowKey, tickTodos } from "./due-select";
 
 const GROUPING_LABEL: Record<DueGrouping, string> = {
   tree: "Project › repo",
@@ -28,25 +30,14 @@ const WHEN_LABEL = { late: "LATE", soon: "NEXT 3 DAYS", later: "LATER" } as cons
 const TONE_TEXT = { late: "text-blocked", soon: "text-wait", later: "text-ink-faint" } as const;
 
 const countLabel = (late: number, all: number) => (late ? `${late} late${late < all ? ` · ${all}` : ""}` : `${all}`);
-const rowKey = (d: DueTodo) => `${d.page_id}:${d.block_id ?? d.text}`;
 const ACTION =
   "whitespace-nowrap rounded-md px-1.5 py-0.5 text-[12px] text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-40";
 
-// ticks the selected todos on their pages, stamped like a click in the editor
+// every page is read and checked before one is written
 async function markDone(todos: DueTodo[]) {
-  const byPage = new Map<string, Set<string>>();
-  for (const d of todos) if (d.block_id) byPage.set(d.page_id, (byPage.get(d.page_id) ?? new Set()).add(d.block_id));
-  await Promise.all(
-    [...byPage].map(async ([pageId, ids]) => {
-      const page = await getPage(pageId);
-      const content = page.content.map((b) =>
-        b.type === "todo" && !b.done && ids.has(b.id ?? "")
-          ? { ...b, done: true, text: setMark(b.text, "completed_at", todayMark()) }
-          : b,
-      );
-      await updatePage(pageId, { content });
-    }),
-  );
+  const ids = [...new Set(todos.map((d) => d.page_id))];
+  const pages = new Map(await Promise.all(ids.map(async (id) => [id, await getPage(id)] as const)));
+  await Promise.all([...tickTodos(todos, pages, todayMark())].map(([id, content]) => updatePage(id, { content })));
 }
 
 // The workspace sidebar's DUE section: dated todos, soonest first, grouped as the agents list groups agents, or by when
@@ -76,7 +67,8 @@ export function DueList({
   );
   const [foldedGroups, setFoldedGroups] = usePreference("trame:dueFolded", new Set<string>(), SET_CODEC.decode, SET_CODEC.encode);
   const [folded, setFolded] = usePreference("trame:dueFold", false, (s) => s === "true");
-  const lateCount = due.filter((d) => dueTone(d.due) === "late").length;
+  const today = useToday();
+  const lateCount = due.filter((d) => dueTone(d.due, today) === "late").length;
   const vocab = useTagVocab();
   const [keptSections] = useLocalStorage(TAG_SECTIONS_KEY, [] as string[], TAG_SECTIONS_CODEC);
   const dueCards = new Set(due.map((d) => d.card_id));
@@ -95,13 +87,13 @@ export function DueList({
       : id;
   const groups = useMemo(() => {
     const order = sectionOrder(keptSections, vocab?.values() ?? []);
-    return groupDue(due, DUE_LEVELS[grouping], dueIds(board, order, repoName, dueTone), nameOf, order);
+    return groupDue(due, DUE_LEVELS[grouping], dueIds(board, order, repoName, (d) => dueTone(d, today)), nameOf, order);
     // `repos` changes when the folders' repo names arrive
-  }, [due, board, grouping, keptSections, vocab, repos]);
+  }, [due, board, grouping, keptSections, vocab, repos, today]);
 
   // rendered order, so a Shift range follows what's on screen; a folded todo is never acted on
   const ordered = grouping === "none" ? due : shownDue(groups, foldedGroups);
-  const picked = ordered.filter((d) => selected.has(rowKey(d)));
+  const picked = pickedOf(ordered, selected);
   const cards = [...new Set(picked.flatMap((d) => (d.card_id ? [d.card_id] : [])))];
 
   // drop selections whose todo left the list (done elsewhere, date moved)
@@ -121,11 +113,8 @@ export function DueList({
 
   const select = (d: DueTodo, e: MouseEvent) => {
     const k = rowKey(d);
-    if (e.shiftKey && anchor) {
-      const keys = ordered.map(rowKey);
-      const [a, b] = [keys.indexOf(anchor), keys.indexOf(k)].sort((x, y) => x - y);
-      if (a >= 0) return setSelected(new Set(keys.slice(a, b + 1)));
-    }
+    const range = e.shiftKey && anchor && rangeOf(ordered, anchor, k);
+    if (range) return setSelected(range);
     const next = new Set(selected);
     if (next.has(k)) next.delete(k);
     else next.add(k);
@@ -162,14 +151,14 @@ export function DueList({
       if (failed.length) throw new Error(`can't resume here: ${failed.map((c) => c.title).join(", ")}`);
     });
 
-  const row = (d: DueTodo) => {
-    const tone = dueTone(d.due);
+  const row = (d: DueTodo, key: string) => {
+    const tone = dueTone(d.due, today);
     const on = selected.has(rowKey(d));
     return (
       <button
         type="button"
-        key={rowKey(d)}
-        id={"due-item-" + rowKey(d)}
+        key={key}
+        id={"due-item-" + key}
         aria-pressed={on}
         onMouseDown={(e) => e.shiftKey && e.preventDefault()}
         onClick={(e) => {
@@ -189,21 +178,31 @@ export function DueList({
       >
         <span className={TONE_TEXT[tone]}>⚑</span>
         <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{d.text}</span>
-        <span className={`whitespace-nowrap text-[11px] tabular-nums ${TONE_TEXT[tone]}`}>{dueLabel(d.due)}</span>
+        <span className={`whitespace-nowrap text-[11px] tabular-nums ${TONE_TEXT[tone]}`}>{dueLabel(d.due, today)}</span>
       </button>
     );
+  };
+
+  // todos that share an id still get a row each
+  const rows = (todos: DueTodo[]) => {
+    const seen = new Map<string, number>();
+    return todos.map((d) => {
+      const n = seen.get(rowKey(d)) ?? 0;
+      seen.set(rowKey(d), n + 1);
+      return row(d, n ? `${rowKey(d)}#${n}` : rowKey(d));
+    });
   };
 
   // a group's header folds it; one inside another is a lighter line, its todos beside a rule
   const group = (g: DueGroup, inner = false) => {
     const closed = foldedGroups.has(g.key);
-    const late = g.all.filter((d) => dueTone(d.due) === "late").length;
+    const late = g.all.filter((d) => dueTone(d.due, today) === "late").length;
     const story = g.kind === "story" && g.id ? pageOf(g.id) : undefined;
     const name = g.id ? nameOf(g.kind, g.id) : `No ${g.kind}`;
-    const rows = (
+    const content = (
       <>
         {g.groups.map((n) => group(n, true))}
-        {g.todos.map(row)}
+        {rows(g.todos)}
       </>
     );
     return (
@@ -236,7 +235,7 @@ export function DueList({
             {countLabel(late, g.all.length)}
           </span>
         </button>
-        {!closed && (inner ? <div className="ml-[13px] flex flex-col gap-0.5 border-l border-line pl-1">{rows}</div> : rows)}
+        {!closed && (inner ? <div className="ml-[13px] flex flex-col gap-0.5 border-l border-line pl-1">{content}</div> : content)}
       </div>
     );
   };
@@ -290,7 +289,7 @@ export function DueList({
       )}
       {error && <div className="px-2 pb-1 text-[11.5px] text-blocked">{error}</div>}
       {!folded && !due.length && <span className="p-2 text-xs text-ink-muted">Nothing due this week.</span>}
-      {!folded && (grouping === "none" ? due.map(row) : groups.map((g) => group(g)))}
+      {!folded && (grouping === "none" ? rows(due) : groups.map((g) => group(g)))}
     </div>
   );
 }
