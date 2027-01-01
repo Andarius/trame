@@ -26,13 +26,15 @@ export type MarkdownBlock = { line: number } & (
   | { kind: "fence"; language: string; source: string; delimiter: string; endLine: number; closed: boolean }
 );
 
-const FENCE = /^\s*(`{3,})(?!`)\s*([\w+#-]*)/;
-const CLOSE_FENCE = /^\s*(`{3,})\s*$/;
+const FENCE = /^\s*(`{3,}(?!`)|~{3,}(?!~))\s*([\w+#-]*)/;
+const CLOSE_FENCE = /^\s*(`{3,}|~{3,})\s*$/;
 const HEADING = /^(#{1,6})[ \t]+(.*)$/;
 const RULE = /^\s*([-*_])\1{2,}\s*$/;
 const QUOTE = /^\s*>[ \t]?/;
 const LIST = /^([ \t]*)([-*+]|\d{1,9}[.)])(?:[ \t]+(.*)|$)/;
 const TODO = /^(\[)([ xX])(\][ \t]+|\]$)/;
+// four columns in, a line is code, unless it belongs to a list item
+const INDENTED = /^(?: {4}| {0,3}\t)/;
 const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 const isBlockStart = (line: string) =>
   FENCE.test(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line) || LIST.test(line);
@@ -57,7 +59,8 @@ function parseTableRow(line: string): string[] {
 }
 
 function tableStart(lines: SourceLine[], index: number): boolean {
-  return lines[index].text.includes("|") && TABLE_SEP.test(lines[index + 1]?.text ?? "");
+  const [header, separator] = [lines[index].text, lines[index + 1]?.text ?? ""];
+  return header.includes("|") && TABLE_SEP.test(separator) && parseTableRow(header).length === parseTableRow(separator).length;
 }
 
 export function tableRowAnchor(text: string): string {
@@ -90,12 +93,15 @@ function parseTable(lines: SourceLine[], start: number): [Table, number] {
 function parseBlocks(lines: SourceLine[]): MarkdownBlock[] {
   const blocks: MarkdownBlock[] = [];
   let index = 0;
+  let inList = false;
+  const isTable = (at: number) => tableStart(lines, at) && (inList || !INDENTED.test(lines[at].text));
   while (index < lines.length) {
     const { line, text } = lines[index];
     if (!text.trim()) {
       index++;
       continue;
     }
+    inList = LIST.test(text) || (inList && /^\s/.test(text));
     const fence = text.match(FENCE);
     if (fence) {
       const body: string[] = [];
@@ -103,7 +109,7 @@ function parseBlocks(lines: SourceLine[]): MarkdownBlock[] {
       index++;
       while (index < lines.length) {
         const next = lines[index++].text;
-        if ((next.match(CLOSE_FENCE)?.[1].length ?? 0) >= fence[1].length) {
+        if (next.match(CLOSE_FENCE)?.[1].startsWith(fence[1])) {
           closed = true;
           break;
         }
@@ -152,7 +158,7 @@ function parseBlocks(lines: SourceLine[]): MarkdownBlock[] {
       blocks.push({ kind: "list", line, items });
       continue;
     }
-    if (tableStart(lines, index)) {
+    if (isTable(index)) {
       const [table, end] = parseTable(lines, index);
       blocks.push({ kind: "table", line, table });
       index = end;
@@ -160,7 +166,7 @@ function parseBlocks(lines: SourceLine[]): MarkdownBlock[] {
     }
     const paragraph = [text];
     index++;
-    while (index < lines.length && lines[index].text.trim() && !isBlockStart(lines[index].text) && !tableStart(lines, index)) {
+    while (index < lines.length && lines[index].text.trim() && !isBlockStart(lines[index].text) && !isTable(index)) {
       paragraph.push(lines[index++].text);
     }
     blocks.push({ kind: "paragraph", line, text: paragraph });
@@ -172,7 +178,9 @@ export function parseMarkdown(text: string): MarkdownBlock[] {
   return parseBlocks(text.split(/\r\n?|\n/).map((text, line) => ({ line, text })));
 }
 
-/** `text` cut into its tables and the prose around them, without the blank lines next to a table. */
+const hasTable = (block: MarkdownBlock): boolean => block.kind === "table" || (block.kind === "quote" && block.blocks.some(hasTable));
+
+/** `text` cut into its tables, or quotes that hold one, and the prose around them, without the blank lines next to a table. */
 export function splitTables(text: string): { table: boolean; text: string }[] {
   const lines = text.split(/\r\n?|\n/);
   const parts: { table: boolean; text: string }[] = [];
@@ -184,9 +192,11 @@ export function splitTables(text: string): { table: boolean; text: string }[] {
   };
   let at = 0;
   for (const block of parseMarkdown(text)) {
-    if (block.kind !== "table") continue;
+    if (!hasTable(block)) continue;
     prose(at, block.line);
-    at = block.line + 2 + block.table.rows.length;
+    at = block.line;
+    if (block.kind === "table") at += 2 + block.table.rows.length;
+    else while (at < lines.length && QUOTE.test(lines[at])) at++;
     parts.push({ table: true, text: lines.slice(block.line, at).join("\n") });
   }
   prose(at, lines.length);

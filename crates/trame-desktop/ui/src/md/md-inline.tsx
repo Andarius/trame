@@ -5,6 +5,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { isMetadataMark } from "../plugins";
 import { openInBrowser, openPath } from "../api";
+import { openAppLink } from "../term/trame-links";
 import { PrChip, SentryChip } from "./chips";
 import { PR_HREF, SENTRY_ISSUE, parseInline, type InlineToken } from "./inline-tokens";
 
@@ -41,7 +42,7 @@ export function openMarkdownLink(href: string) {
     }
   } else if (/^https?:\/\//i.test(href)) {
     void openInBrowser(href).catch(() => {});
-  }
+  } else if (/^trame:\/\//i.test(href)) openAppLink(href);
 }
 
 function imageSource(src: string): string | undefined {

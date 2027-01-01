@@ -98,6 +98,9 @@ export function receiveDesktopLink(url: string) {
   else pendingLink = url;
 }
 
+/** Opens a link as a click in a terminal does: Trame's own in the app, any other with the system. */
+export const openAppLink = (url: string) => desktopHandler?.(url);
+
 export function subscribeDesktopLinks(handler: (url: string) => void) {
   desktopHandler = handler;
   if (pendingLink) {
