@@ -3,7 +3,7 @@ use std::io::{self, BufRead, Write};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let input: Box<dyn BufRead> = match std::env::args().nth(1) {
         Some(path) => Box::new(io::BufReader::new(std::fs::File::open(path)?)),
-        None => Box::new(io::BufReader::new(io::stdin())),
+        None => Box::new(io::stdin().lock()),
     };
     let mut out = io::BufWriter::new(io::stdout().lock());
     for line in input.lines() {
