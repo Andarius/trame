@@ -17,6 +17,47 @@ export type BotSchedule = {
   lastRunId: string | null;
   lastError: string | null;
 };
+export type BotMachine = {
+  device: string;
+  enabled: boolean;
+  ready: boolean;
+  slackReady?: boolean;
+  reason: string | null;
+  at: number | null;
+  online: boolean;
+};
+export type SharedBotSchedule = Pick<BotSchedule, "id" | "name" | "cron" | "prompt" | "enabled"> & {
+  zone: string;
+  preferred: string;
+  alternate: string | null;
+};
+export type SharedBotStatus = {
+  enabled: boolean;
+  online: boolean;
+  revision: number;
+  source: boolean;
+  devices: BotMachine[];
+  listener: string | null;
+  schedules: SharedBotSchedule[];
+  conflict: boolean;
+  differences?: { field: string; local: unknown; remote: unknown }[];
+  problem?: string;
+  error?: string;
+  requiredTools: string[];
+};
+export type BotSharing = {
+  available: boolean;
+  device: string;
+  bots: Record<string, SharedBotStatus>;
+  error?: string;
+};
+export type BotSharingAction =
+  | { action: "share"; zone: string }
+  | { action: "enable"; enabled: boolean }
+  | { action: "schedule"; scheduleId: string; zone: string; preferred: string; alternate: string | null }
+  | { action: "listener"; listener: string | null }
+  | { action: "resolve"; choice: "remote" | "local" }
+  | { action: "unshare" };
 export type BotWebhook = {
   id: string;
   botId: string;
@@ -71,6 +112,11 @@ export type BotRun = {
   needsYou: boolean;
   cwd: string | null; // where it worked; null before this was kept
   agent: Agent | null;
+  device?: string;
+  remote?: boolean;
+  unconfirmed?: boolean;
+  skipped?: boolean;
+  scheduleId?: string;
 };
 export type Daily = { day: string; runs: number; failed: number };
 // Something that reached a bot, and what the bot did with it.

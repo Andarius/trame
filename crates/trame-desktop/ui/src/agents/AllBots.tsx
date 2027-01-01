@@ -67,7 +67,7 @@ export function AllBots({ onOpenBot, onOpenRun, onNew }: {
   // only the bots with a run asking you something: which runs, for the Needs you list
   const asking = bots.filter((b) => b.waiting > 0);
   const waiting = usePoll(
-    () => Promise.all(asking.map((b) => botRuns(b.id, 20).then((rs) => rs.filter((r) => r.needsYou).map((r) => ({ bot: b, run: r }))))),
+    () => Promise.all(asking.map((b) => botRuns(b.id, 20).then((rs) => rs.filter((r) => !r.remote && r.needsYou).map((r) => ({ bot: b, run: r }))))),
     5000,
     asking.map((b) => b.id).join(),
   );

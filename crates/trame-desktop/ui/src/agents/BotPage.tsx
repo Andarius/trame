@@ -24,6 +24,8 @@ import {
   type BotInput,
   type BotRun,
   botRuns,
+  botSharing,
+  type BotSharingAction,
   botStats,
   type BotStats,
   createBot,
@@ -38,10 +40,11 @@ import {
   runBot,
   type RunSource,
   updateBot,
+  updateBotSharing,
   useBots,
   usePoll,
 } from "./bot-api.ts";
-import { AGENTS } from "./bot-types.ts";
+import { AGENTS, type SharedBotSchedule } from "./bot-types.ts";
 import { BotAvatar, type BotState, botState, bumpBotImage, FACE_STYLES, Glyph, hueWash, Switch, TRIGGER_TONE } from "./bot-faces.tsx";
 import {
   botFolder,
@@ -59,13 +62,15 @@ import { Button, Chevron, Dropdown, EmptyState, ErrorNote, Field, HueSlider, Men
 import { useBotsBoard } from "./Bots.tsx";
 import { BotIncoming } from "./BotIncoming.tsx";
 import { BotInstructions, approxTokens } from "./BotInstructions.tsx";
+import { BotMachines, ShareBotReview } from "./BotMachines.tsx";
 import { BotSlackSetup } from "./BotSlack.tsx";
 import { type BotTools, ToolSetup, ToolsChip, ToolsReach, useBotTools } from "./BotTools.tsx";
 import { BotWiring } from "./BotWiring.tsx";
 
-type Tab = "overview" | "incoming" | "instructions" | "wiring" | "settings";
+type Tab = "overview" | "machines" | "incoming" | "instructions" | "wiring" | "settings";
 const TABS: { value: Tab; label: string }[] = [
   { value: "overview", label: "Overview" },
+  { value: "machines", label: "Machines" },
   { value: "incoming", label: "Incoming" },
   { value: "instructions", label: "Instructions" },
   { value: "wiring", label: "Wiring" },
@@ -616,7 +621,7 @@ function LiveChip(
 ) {
   const [open, setOpen] = useState(false);
   const live = useMemo(() => {
-    const live = (runs ?? []).filter((r) => r.live && ["working", "needs you"].includes(runLabel(r)));
+    const live = (runs ?? []).filter((r) => !r.remote && r.live && ["working", "needs you"].includes(runLabel(r)));
     // the runs waiting on the user come first
     return [...live.filter((r) => r.needsYou), ...live.filter((r) => !r.needsYou)];
   }, [runs]);
@@ -665,10 +670,37 @@ function BotView(
   const [filter, setFilter] = useState<RunFilter>(null);
   const runs = usePoll(() => botRuns(bot.id, 50), 5000, bot.id);
   const stats = usePoll(() => botStats(bot.id, 30), 30_000, bot.id);
+  const sharing = usePoll(botSharing, 5000, "bot-sharing");
+  const shared = sharing.data?.bots[bot.id];
+  const [review, setReview] = useState(false);
+  const [sharingBusy, setSharingBusy] = useState(false);
+  const [sharingError, setSharingError] = useState<string | null>(null);
   const [composing, setComposing] = useState(false);
   const [width, setWidth] = useState(Infinity);
   const state = botState(bot, runs.data);
+  const startProblem = !shared ? undefined : !shared.enabled ? "Enable this bot on this machine first"
+    : shared.conflict ? "Resolve the shared settings conflict first" : !shared.online ? "Reconnect the Trame hub first" : shared.problem || undefined;
   const tools = useBotTools(bot, reload);
+  const updateSharing = async (action: BotSharingAction) => {
+    if (sharingBusy) return;
+    setSharingBusy(true);
+    setSharingError(null);
+    try {
+      await updateBotSharing(bot.id, action);
+      if (action.action === "share") {
+        setReview(false);
+        setTab("machines");
+      }
+      if (action.action === "unshare") setTab("overview");
+      sharing.reload();
+      runs.reload();
+      tools.reload();
+    } catch (e) {
+      fail(setSharingError)(e);
+    } finally {
+      setSharingBusy(false);
+    }
+  };
   return (
     <div id="bot-page" className="flex min-h-full w-full shrink-0 flex-col bg-canvas" onLayout={(box) => setWidth(box.width)}>
       <div className="border-b border-line px-7 pb-[18px] pt-[26px]" style={hueWash(bot.hue)}>
@@ -676,6 +708,7 @@ function BotView(
           <AvatarMenu bot={bot} state={state} reload={reload} />
           <div className="min-w-0 flex-1">
             <HeroIdentity bot={bot} tools={tools} reload={reload}>
+              {shared && <span className={CHIP}>Shared · {shared.devices.length} {shared.devices.length === 1 ? "machine" : "machines"}</span>}
               {bot.instructions && (
                 <button
                   id="bot-prompt-chip"
@@ -690,14 +723,18 @@ function BotView(
               {state !== "idle" && <LiveChip bot={bot} runs={runs.data} state={state} onOpenRun={onOpenRun} />}
             </HeroIdentity>
           </div>
-          <div className="flex flex-row gap-2 self-start">
-            <Button id="bot-run-now" variant="primary" className="flex flex-row items-center gap-1.5" onClick={() => setComposing(!composing)}>
+          <div className="flex flex-row flex-wrap justify-end gap-2 self-start">
+            {sharing.data?.available && !shared && (
+              <Button id="bot-share-review" onClick={() => (setSharingError(null), setReview(true))}>Share bot…</Button>
+            )}
+            <Button id="bot-run-now" variant="primary" className="flex flex-row items-center gap-1.5" disabled={!!startProblem}
+              title={startProblem} onClick={() => setComposing(!composing)}>
               <Glyph name="play" />
               Run now
             </Button>
           </div>
         </div>
-        {composing && (
+        {composing && !startProblem && (
           <RunComposer
             bot={bot}
             onCancel={() => setComposing(false)}
@@ -705,8 +742,8 @@ function BotView(
           />
         )}
       </div>
-      <div className="flex flex-row gap-4 border-b border-line px-7" role="tablist">
-        {TABS.map((t) => (
+      <div className={`flex flex-row gap-4 border-b border-line px-7 ${shared ? "flex-wrap" : ""}`} role="tablist">
+        {TABS.filter((t) => t.value !== "machines" || shared).map((t) => (
           <button
             key={t.value}
             id={`bot-tab-${t.value}`}
@@ -724,7 +761,8 @@ function BotView(
           </button>
         ))}
       </div>
-      {tab === "overview" && (
+      {sharing.data?.error && <ErrorNote className="mx-7 mt-3">{sharing.data.error}</ErrorNote>}
+      {(tab === "overview" || (tab === "machines" && !shared)) && (
         <Overview
           bot={bot}
           runs={runs.data}
@@ -736,6 +774,14 @@ function BotView(
           onFilter={setFilter}
           width={width}
         />
+      )}
+      {tab === "machines" && shared && sharing.data && (
+        <BotMachines shared={shared} device={sharing.data.device} slackEnabled={bot.slack} tools={tools} busy={sharingBusy} error={sharingError ?? sharing.error}
+          width={width} history={<MachineHistory runs={runs.data} error={runs.error} schedules={shared.schedules} />} onUpdate={(action) => void updateSharing(action)} />
+      )}
+      {review && sharing.data && (
+        <ShareBotReview name={bot.name} device={sharing.data.device} available={sharing.data.available && !shared} busy={sharingBusy} error={sharingError}
+          onClose={() => setReview(false)} onShare={(zone) => void updateSharing({ action: "share", zone })} />
       )}
       {tab === "incoming" && <BotIncoming bot={bot} onOpenRun={onOpenRun} width={width} />}
       {tab === "instructions" && (
@@ -862,14 +908,17 @@ const LABEL_DOT: Record<RunLabel, string> = {
   finished: "bg-ink-faint",
   failed: "bg-blocked",
   stopped: "border border-ink-faint",
+  unconfirmed: "bg-wait",
+  skipped: "border border-ink-faint",
 };
-function Dot({ label }: { label: RunLabel }) {
-  return <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${LABEL_DOT[label]}`} />;
+function Dot({ label, tone }: { label: RunLabel; tone?: string }) {
+  return <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${tone ?? LABEL_DOT[label]}`} />;
 }
-export function RunStatus({ label }: { label: RunLabel }) {
+export function RunStatus({ label, emphasizeFinished }: { label: RunLabel; emphasizeFinished?: boolean }) {
+  const completed = emphasizeFinished && label === "finished";
   return (
-    <span className="flex shrink-0 flex-row items-center gap-1.5 text-[11px] text-ink-soft">
-      <Dot label={label} />
+    <span className={`flex shrink-0 flex-row items-center gap-1.5 text-[11px] ${completed ? "text-live" : "text-ink-soft"}`}>
+      <Dot label={label} tone={completed ? "bg-live" : undefined} />
       {label}
     </span>
   );
@@ -972,7 +1021,7 @@ function Overview(
           )}
           {shown.map((r, i) => {
             const label = runLabel(r);
-            const can = r.live || held.has(r.id);
+            const can = !r.remote && !r.unconfirmed && !r.skipped && (r.live || held.has(r.id));
             const took = fmtSeconds(runSeconds(r));
             const extra = runExtras(bot, r);
             return (
@@ -981,7 +1030,7 @@ function Overview(
                 id={`bot-run-${r.id}`}
                 type="button"
                 disabled={!can}
-                title={can ? "open this run" : "this run was closed; only its record stays"}
+                title={r.skipped ? "This schedule was skipped" : r.unconfirmed ? "A machine claimed this schedule. Its start is unconfirmed." : r.remote ? "This run is on another machine" : can ? "open this run" : "this run was closed; only its record stays"}
                 className={`flex w-full flex-row items-center gap-2.5 px-3.5 py-[9px] text-left ${i ? "border-t border-line-soft" : ""} ${can ? "hover:bg-hover" : ""}`}
                 onClick={() => onOpenRun(r.id)}
               >
@@ -992,7 +1041,7 @@ function Overview(
                   <Glyph name={SOURCE[r.source].glyph} />
                 </span>
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="block truncate text-[12.5px] text-ink">{r.summary || <span className="italic text-ink-faint">no task</span>}</span>
+                  <span className="block truncate text-[12.5px] text-ink">{r.summary || (r.remote || r.unconfirmed || r.skipped ? SOURCE[r.source].label : <span className="italic text-ink-faint">no task</span>)}</span>
                   <span className="flex flex-row items-center gap-1 truncate text-[11px] text-ink-faint">
                     {extra.agent && (
                       <span title={PROVIDER_LABEL[extra.agent]}>
@@ -1006,11 +1055,12 @@ function Overview(
                       </span>
                     )}
                     <span className="truncate">
-                      {r.requester} · {timeAgo(r.startedAt)}
+                      {r.requester && `${r.requester} · `}{timeAgo(r.startedAt)}
                       {took && ` · ${took}`}
                     </span>
                   </span>
                 </span>
+                {r.device && <span className="max-w-[108px] truncate text-[11px] text-ink-muted" title={r.device}>{r.device}</span>}
                 <RunStatus label={label} />
               </button>
             );
@@ -1020,6 +1070,26 @@ function Overview(
       <div className={`min-w-0 ${width >= BREAK_3XL ? "flex-1" : ""}`}>
         <StartedBy bot={bot} runs={runs} reload={reload} />
       </div>
+    </div>
+  );
+}
+
+function MachineHistory({ runs, error, schedules }: { runs: BotRun[] | null; error: string | null; schedules: SharedBotSchedule[] }) {
+  if (error && !runs) return <ErrorNote>{error}</ErrorNote>;
+  if (runs && !runs.length) return <span className="text-[12px] text-ink-muted">No runs yet.</span>;
+  return (
+    <div className="flex flex-col gap-1.5">
+      {runs?.slice(0, 5).map((run) => {
+        const summary = run.summary || schedules.find((schedule) => schedule.id === run.scheduleId)?.name || SOURCE[run.source].label;
+        return (
+          <div key={run.id} className="flex flex-row flex-wrap items-center gap-x-3 gap-y-1 py-0.5">
+            <span className="min-w-[115px] flex-1 truncate text-[12px] text-ink" title={summary}>{summary}</span>
+            <span className="w-[78px] text-[11.5px] text-ink-muted">{timeAgo(run.startedAt)}</span>
+            <span className="w-[92px] truncate text-[11.5px] text-ink-soft" title={run.device}>{run.device ?? "—"}</span>
+            <span className="w-[85px]"><RunStatus label={runLabel(run)} emphasizeFinished /></span>
+          </div>
+        );
+      })}
     </div>
   );
 }

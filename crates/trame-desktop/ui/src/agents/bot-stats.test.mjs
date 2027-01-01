@@ -13,6 +13,8 @@ for (const [id, run, expected] of [
   ["errored", { ...base, endedAt: "x", outcome: "error" }, "failed"],
   ["interrupted", { ...base, endedAt: "x", outcome: "interrupted" }, "stopped"],
   ["closed before its turn ended", base, "stopped"],
+  ["claimed without a confirmed start", { ...base, unconfirmed: true }, "unconfirmed"],
+  ["skipped scheduled occurrence", { ...base, skipped: true }, "skipped"],
 ]) test(`runLabel: ${id}`, () => assert.equal(runLabel(run), expected));
 
 for (const [id, s, expected] of [

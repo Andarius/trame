@@ -7,6 +7,8 @@ export type BotTool = {
   program: string | null;
   placeholder: string;
   token: boolean;
+  problem?: string;
+  unconfigured?: boolean;
 };
 export type ToolPreset = {
   name: string;
@@ -55,15 +57,16 @@ export function parseHosts(fields: readonly string[], required: boolean): { host
   return { hosts, error };
 }
 
-export type ToolState = "unused" | "token" | "hosts" | "set";
+export type ToolState = "unused" | "token" | "hosts" | "setup" | "set";
 export const TOOL_STATE: Record<ToolState, { label: string; text: string; dot: string }> = {
   unused: { label: "not in use", text: "text-ink-faint", dot: "bg-chipline" },
   token: { label: "needs its token", text: "text-wait", dot: "bg-wait" },
   hosts: { label: "needs its hosts", text: "text-wait", dot: "bg-wait" },
+  setup: { label: "needs setup", text: "text-wait", dot: "bg-wait" },
   set: { label: "token set", text: "text-live", dot: "bg-live" },
 };
 export const toolState = (tool: BotTool, sandboxed: boolean): ToolState =>
-  !sandboxed ? "unused" : !tool.token ? "token" : !tool.hosts.length ? "hosts" : "set";
+  !sandboxed ? "unused" : !tool.token ? "token" : !tool.hosts.length ? "hosts" : tool.problem ? "setup" : "set";
 
 export function toolsChip(tools: readonly BotTool[], sandboxed: boolean): { label: string; waiting: boolean } {
   if (!sandboxed) return { label: "Tools · not in use", waiting: false };

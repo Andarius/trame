@@ -10,9 +10,11 @@ const fmtDuration = (ms: number) => {
   return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")}`;
 };
 
-export type RunLabel = "working" | "needs you" | "finished" | "failed" | "stopped";
+export type RunLabel = "working" | "needs you" | "finished" | "failed" | "stopped" | "unconfirmed" | "skipped";
 // what a run of the history shows as its state
-export function runLabel(r: Pick<BotRun, "live" | "needsYou" | "outcome" | "endedAt">): RunLabel {
+export function runLabel(r: Pick<BotRun, "live" | "needsYou" | "outcome" | "endedAt" | "unconfirmed" | "skipped">): RunLabel {
+  if (r.skipped) return "skipped";
+  if (r.unconfirmed) return "unconfirmed";
   if (r.needsYou) return "needs you";
   if (r.live && !r.endedAt) return "working";
   if (r.outcome === "error") return "failed";

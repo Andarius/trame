@@ -196,6 +196,7 @@ export function ToolsChip({ bot, tools, open, onToggle, onClose, className }: {
                   </div>
                 )}
                 <Variables tool={t} />
+                {bot.sandbox && t.problem && <span className="text-[11px] text-wait">{t.problem}</span>}
                 {!t.hosts.length && <HostPicker bot={bot} tool={t} tools={tools} />}
                 <ToolActions tool={t} tools={tools} onSetup={setup} />
               </div>
@@ -224,7 +225,8 @@ const HOST_H = 32, HOST_GAP = 8;
 function Lane({ bot, tool, tools, mid }: { bot: Bot; tool: BotTool; tools: BotTools; mid: number }) {
   const state = toolState(tool, bot.sandbox);
   const rows = Math.max(tool.hosts.length, 1);
-  const cardH = 116 + Object.keys(tool.vars).length * 18;
+  const problem = bot.sandbox ? tool.problem : null;
+  const cardH = 116 + Object.keys(tool.vars).length * 18 + (problem ? 18 : 0);
   const hostsH = rows * HOST_H + (rows - 1) * HOST_GAP;
   const h = Math.max(cardH, hostsH);
   const lines = useMemo(() => {
@@ -243,7 +245,7 @@ function Lane({ bot, tool, tools, mid }: { bot: Bot; tool: BotTool; tools: BotTo
       <div className="flex flex-row items-center">
         <div
           className={`flex min-w-0 flex-1 flex-col justify-center gap-1.5 overflow-hidden rounded-xl border bg-panel px-3 py-2.5 ${
-            state === "token" || state === "hosts" ? "border-wait/45" : "border-line"
+            problem || state === "token" || state === "hosts" ? "border-wait/45" : "border-line"
           } ${bot.sandbox ? "" : "opacity-60"}`}
           style={{ height: cardH }}
         >
@@ -251,6 +253,7 @@ function Lane({ bot, tool, tools, mid }: { bot: Bot; tool: BotTool; tools: BotTo
             <ToolName tool={tool} />
           </div>
           <Variables tool={tool} />
+          {problem && <span className="truncate text-[11px] text-wait" title={problem}>{problem}</span>}
           <ToolActions tool={tool} tools={tools} onSetup={tools.openSetup} />
         </div>
         <div className="relative shrink-0" style={{ width: mid, height: h }}>
@@ -356,12 +359,18 @@ function Step({ n, title, stacked, children }: { n: number; title: string; stack
 // Choose a program, define its access, give it a token; an existing tool takes new hosts or a new token.
 export function ToolSetup({ bot, tools }: { bot: Bot; tools: BotTools }) {
   const scale = useScale();
-  const editing = tools.list?.find((t) => t.name === tools.setup?.name) ?? null;
-  const [choice, setChoice] = useState<string | null>(null);
-  const [name, setName] = useState("");
+  const requested = tools.list?.find((t) => t.name === tools.setup?.name) ?? null;
+  const editing = requested?.unconfigured ? null : requested;
+  const pending = requested?.unconfigured ? requested.name : null;
+  const knownPreset = tools.presets?.find((p) => p.name === pending);
+  const [choice, setChoice] = useState<string | null>(() => pending ? knownPreset?.name ?? CUSTOM : null);
+  const [name, setName] = useState(pending ?? "");
   const [program, setProgram] = useState("");
   const [variable, setVariable] = useState("");
-  const [fields, setFields] = useState<string[]>(() => (editing?.hosts.length ? [...editing.hosts] : [""]));
+  const [fields, setFields] = useState<string[]>(() => {
+    const hosts = editing?.hosts ?? knownPreset?.hosts;
+    return hosts?.length ? [...hosts] : [""];
+  });
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -377,7 +386,7 @@ export function ToolSetup({ bot, tools }: { bot: Bot; tools: BotTools }) {
   const locked = !!editing && Object.values(editing.vars).includes(`https://${editing.hosts[0]}`);
   const parsed = locked ? { hosts: editing.hosts, error: null } : parseHosts(fields, !editing && !custom);
   const moved = !!editing && parsed.hosts.join(" ") !== editing.hosts.join(" ");
-  const taken = tools.list?.some((t) => t.name === name) ?? false;
+  const taken = tools.list?.some((t) => t.name === name && !t.unconfigured) ?? false;
   const problem = !editing && !choice
     ? "Choose a program or a key."
     : custom && !TOOL_NAME.test(name)
