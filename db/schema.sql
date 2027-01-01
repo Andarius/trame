@@ -504,6 +504,14 @@ create table if not exists agent_shared_starts (
 );
 create index if not exists agent_shared_starts_run on agent_shared_starts (bot_id, run_id);
 
+create table if not exists agent_shared_run_sync (
+  bot_id uuid not null references agent_bots (id) on delete cascade,
+  device text not null,
+  run_id text not null references agent_bot_runs (run_id) on delete cascade,
+  wire jsonb not null,
+  binding text not null,
+  primary key (bot_id, binding, device, run_id)
+);
 
 -- local and hub-relayed webhooks for bots (NOT synced; signing secrets live in secrets.json)
 create table if not exists agent_bot_webhooks (

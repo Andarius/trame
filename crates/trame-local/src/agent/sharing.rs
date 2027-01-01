@@ -216,7 +216,10 @@ pub(crate) async fn worker(native: Native) {
             if s.online {
                 let app = native.clone();
                 jobs.spawn(async move {
-                    dispatch::run(&app, &s).await;
+                    let _ = tokio::join!(
+                        dispatch::run(&app, &s),
+                        super::shared_history::sync(&app, &s.id)
+                    );
                 });
             }
         }

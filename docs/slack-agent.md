@@ -107,6 +107,12 @@ Only a new claim committed by the hub authorizes a start. The claim belongs to t
 
 If both runners lose contact with the hub, neither starts. Hosting the hub and preferred runner together means a host outage can stop both. A crash or lost response after a claim can also cost a run. Trame never reassigns that claim or runs missed minutes on wake.
 
+### Read shared history
+
+The hub keeps the machine, run ID, source, times, outcome and any scheduled occurrence. Each device combines those reports with its own local history. A remote entry can be out of date while a runner is disconnected. Prompts from individual runs, working directories, raw failures, requesters and transcripts stay local.
+
+**Missed** means the hub has no claim for a recent completed minute under the current schedule. **Start unconfirmed** means a runner took the claim and has yet to report a corresponding start. Check the original machine before manually repeating work.
+
 ## Give a bot its own Slack app
 
 A bot with its own Slack app is a Slack user of its own: `@ada fix the flaky test` in any channel it is in starts a run of `ada`, with no name prefix. Its cards are posted as `@ada`.
