@@ -16,7 +16,7 @@ export type TreePage = {
 // ancestor walk with a hop cap: parent_id has no FK, sync can deliver odd states
 export function* ancestry<P extends TreePage>(start: P | undefined, byId: Map<string, P>): Generator<P> {
   let p = start;
-  for (let hops = 0; p && hops < 20; hops++) {
+  for (let hops = 0; p && hops < 32; hops++) {
     yield p;
     p = p.parent_id ? byId.get(p.parent_id) : undefined;
   }
