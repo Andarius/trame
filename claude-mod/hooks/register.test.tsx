@@ -6,7 +6,7 @@ const CARD = 'cc31da19-4411-4da3-899e-e51d8169e971'
 const json = (status: number, body: unknown) => ({ status, ok: status < 300, headers: {}, text: JSON.stringify(body) })
 const BOARD = json(200, { statuses: [{ key: 'active', color: '#7bd88f' }, { key: 'blocked', color: '#e06c75' }] })
 const fetched = (url: string, card: ReturnType<typeof json> | null, due = json(200, [])) =>
-  url.endsWith('/api/due') ? due : url.endsWith('/api/board') ? BOARD : card
+  url.includes('/api/due?') ? due : url.endsWith('/api/board') ? BOARD : card
 
 for (
   const [id, port, response, shown] of [
@@ -20,6 +20,7 @@ for (
     mock.env(on, { HOME: '/home/me' })
     on('session.start', async (_$, e) => ({ cwd: e.cwd }))
     on('session.id', async () => ({ value: 'a-claude-session' }))
+    on('session.cwd', async () => ({ value: '/repo' }))
     on('fs.read', async () => {
       if (port === null) throw new Error('ENOENT')
       return { value: JSON.stringify({ port }) }
@@ -47,6 +48,7 @@ for (
     mock.env(on, { HOME: '/home/me' })
     on('session.start', async (_$, e) => ({ cwd: e.cwd }))
     on('session.id', async () => ({ value: 'a-claude-session' }))
+    on('session.cwd', async () => ({ value: '/repo' }))
     on('fs.read', async () => ({ value: JSON.stringify({ port: 8787 }) }))
     on('http.fetch', async (_$, e) => ({ value: fetched(e.url, json(200, { id: CARD, title: 'x', status: 'active' })) }))
     on('process.run', async (_$, e) => {
@@ -70,25 +72,35 @@ for (
   })
 }
 
-test('the band shows late and due todos next to the card', async ($, on) => {
-  mock.clock(on, { now: Date.parse('2026-10-09T10:00:00') })
-  mock.env(on, { HOME: '/home/me' })
-  on('session.start', async (_$, e) => ({ cwd: e.cwd }))
-  on('session.id', async () => ({ value: 'a-claude-session' }))
-  on('fs.read', async () => ({ value: JSON.stringify({ port: 8787 }) }))
-  on('http.fetch', async (_$, e) => ({
-    value: fetched(
-      e.url,
-      json(200, { id: CARD, title: 'x', status: 'active' }),
-      json(200, [{ due: '2026-10-06' }, { due: '2026-10-11' }, { due: '2026-10-13' }, { due: '2026-12-01' }]),
-    ),
-  }))
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount({ plugin: 'trame', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false } as never })
-  expect(await ui.find({ type: 'Text', text: /1 late/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /2 due/ })).toBeDefined()
-  await ui.unmount()
-})
+const TODOS = [{ due: '2026-10-06' }, { due: '2026-10-11' }, { due: '2026-10-13' }, { due: '2026-12-01' }]
+for (
+  const [id, card, body, where] of [
+    ["the card's project", json(200, { id: CARD, title: 'x', status: 'active' }), { project: { id: 'p', name: 'Acme' }, due: TODOS }, /2 due in Acme/],
+    ["no card: the folder's project", json(404, {}), { project: { id: 'p', name: 'Acme' }, due: TODOS }, /2 due in Acme/],
+    ['no project', json(404, {}), { project: null, due: TODOS }, /2 due in all projects/],
+    ['an older app: every todo', json(404, {}), TODOS, /2 due in all projects/],
+  ] as const
+) {
+  test(`band due todos: ${id}`, async ($, on) => {
+    const asked: string[] = []
+    mock.clock(on, { now: Date.parse('2026-10-09T10:00:00') })
+    mock.env(on, { HOME: '/home/me' })
+    on('session.start', async (_$, e) => ({ cwd: e.cwd }))
+    on('session.id', async () => ({ value: 'a-claude-session' }))
+    on('session.cwd', async () => ({ value: '/my repo' }))
+    on('fs.read', async () => ({ value: JSON.stringify({ port: 8787 }) }))
+    on('http.fetch', async (_$, e) => {
+      if (e.url.includes('/api/due')) asked.push(e.url)
+      return { value: fetched(e.url, card, json(200, body)) }
+    })
+    await $.session.start({ cwd: '/my repo', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount({ plugin: 'trame', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false, isWorking: false } as never })
+    expect(asked[0]).toBe('http://127.0.0.1:8787/api/due?session=a-claude-session&cwd=%2Fmy%20repo')
+    expect(await ui.find({ type: 'Text', text: /1 late/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: where })).toBeDefined()
+    await ui.unmount()
+  })
+}
 
 for (
   const [id, status, color] of [
@@ -101,6 +113,7 @@ for (
     mock.env(on, { HOME: '/home/me' })
     on('session.start', async (_$, e) => ({ cwd: e.cwd }))
     on('session.id', async () => ({ value: 'a-claude-session' }))
+    on('session.cwd', async () => ({ value: '/repo' }))
     on('fs.read', async () => ({ value: JSON.stringify({ port: 8787 }) }))
     on('http.fetch', async (_$, e) => ({ value: fetched(e.url, json(200, { id: CARD, title: 'x', status })) }))
     await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })

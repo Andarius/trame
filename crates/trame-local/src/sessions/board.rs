@@ -442,6 +442,44 @@ pub fn list_due(db: &mut Db) -> Result<Value> {
     Ok(json!(due))
 }
 
+/// The due todos of the project a session works in, its card's or else its folder's; all of them when it has none.
+pub fn list_session_due(db: &mut Db, session: &str, cwd: &str) -> Result<Value> {
+    let card = first(
+        db,
+        "select client_id from sessions where (id::text=$1 or claude_id::text=$1) and not deleted
+          order by (id::text=$1) desc,last_touched desc limit 1",
+        &[json!(session)],
+    )?;
+    let id = match &card["client_id"] {
+        Value::Null => crate::pages::known_home_project(db, cwd)?,
+        id => id.clone(),
+    };
+    let project = first(
+        db,
+        "select id,title as name from pages where id=$1 and kind='project' and not deleted",
+        &[id],
+    )?;
+    let mut due = list_due(db)?;
+    if let Some(todos) = due.as_array_mut().filter(|_| !project.is_null()) {
+        let pages: Vec<_> = todos.iter().map(|d| &d["page_id"]).collect();
+        // like the Due list: a todo is in its card's project, else in the nearest one above its page
+        let inside = db.query(
+            "with recursive up as (
+               select p.id as page, p.id, p.parent_id, p.kind, 0 as d,
+                      coalesce((select s.client_id from sessions s where s.specs_page_id=p.id and not s.deleted limit 1), p.client_id) as client_id
+                 from pages p where p.id = any($1::uuid[])
+               union all
+               select up.page, p.id, p.parent_id, p.kind, up.d + 1, p.client_id
+                 from up join pages p on p.id = up.parent_id
+                where up.client_id is null and up.kind <> 'project' and up.d < 32 and not p.deleted
+             ) select page from up where client_id=$2 or (client_id is null and kind='project' and id=$2)",
+            &[json!(pages), project["id"].clone()],
+        )?;
+        todos.retain(|d| inside.iter().any(|p| p["page"] == d["page_id"]));
+    }
+    Ok(json!({"project":project,"due":due}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{classify_hit, make_excerpt};

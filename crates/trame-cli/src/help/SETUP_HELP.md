@@ -22,5 +22,6 @@ being pushed. Bypass one push with `git push --no-verify`.
 Existing hooks are kept; running it twice adds nothing. Codex asks you to trust them.
 
 `--mod` writes a Claude Code mod to ~/.local/share/trame/claude-mod and installs it with
-`claude plugin`: above the prompt, the card this session is linked to and an open button.
+`claude plugin`: above the prompt, the card this session is linked to, an open button, and how many
+todos of its project are late or due within 7 days (of every project when it has none).
 Open sessions pick it up with /reload-plugins.
