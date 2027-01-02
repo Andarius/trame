@@ -625,7 +625,7 @@ pub(crate) fn transcript_path(db: &Db, source: &str, id: &str) -> Result<Option<
         return Ok(None);
     }
     if source == "claude" {
-        return Ok(claude_copies(db, id)?.next());
+        return Ok(latest(claude_copies(db, id)?, None));
     }
     if source == "agy" {
         let path = transcript_dir(db, "TRACKER_AGY_DIR", "agy-sessions")?
@@ -636,6 +636,32 @@ pub(crate) fn transcript_path(db: &Db, source: &str, id: &str) -> Result<Option<
     }
     Ok(None)
 }
+
+/// The transcript an agent of Claude's `account` (None: the default one) goes on with; the others have one place.
+pub(crate) fn transcript_on(
+    db: &Db,
+    source: &str,
+    id: &str,
+    account: Option<&Path>,
+) -> Result<Option<PathBuf>> {
+    if source != "claude" || !valid_uuid(id) {
+        return transcript_path(db, source, id);
+    }
+    let own = match account {
+        Some(dir) => Some(dir.join("projects")),
+        None => claude_dirs(db)?.into_iter().next().map(|(dir, _)| dir),
+    };
+    Ok(latest(claude_copies(db, id)?, own.as_deref()))
+}
+
+/// The copy written last, as the conversation went on there; one under `own` comes first.
+fn latest(copies: impl Iterator<Item = PathBuf>, own: Option<&Path>) -> Option<PathBuf> {
+    copies.max_by_key(|path| {
+        let written = path.metadata().and_then(|m| m.modified()).ok();
+        (own.is_some_and(|dir| path.starts_with(dir)), written)
+    })
+}
+
 /// Every transcript of Claude session `id`: one conversation can be under several folders.
 fn claude_copies(db: &Db, id: &str) -> Result<impl Iterator<Item = PathBuf>> {
     let name = format!("{id}.jsonl");
@@ -682,9 +708,11 @@ pub(crate) fn place_transcript(
             .join(claude_folder(cwd))
             .join(format!("{id}.jsonl")),
         ("codex", Some(old)) => old.clone(),
-        ("codex", None) => transcript_dir(db, "TRACKER_CODEX_DIR", "codex-sessions")?
-            .join(chrono::Local::now().format("%Y/%m/%d").to_string())
-            .join(name),
+        ("codex", None) => codex_place(
+            &transcript_dir(db, "TRACKER_CODEX_DIR", "codex-sessions")?,
+            id,
+            name,
+        ),
         _ => anyhow::bail!("this agent's conversations can't move"),
     };
     write_atomic(&path, content)?;
@@ -692,6 +720,14 @@ pub(crate) fn place_transcript(
         fs::remove_file(copy)?;
     }
     Ok(copies.is_empty().then_some(path))
+}
+
+/// Where a rollout that arrives goes: under its conversation's own day, as its turns are looked for there.
+pub(crate) fn codex_place(sessions: &Path, id: &str, name: &str) -> PathBuf {
+    let today = || chrono::Local::now().format("%Y/%m/%d").to_string();
+    sessions
+        .join(crate::pty::codex_day(id).unwrap_or_else(today))
+        .join(name)
 }
 
 /// The folder Claude Code keeps `cwd`'s transcripts in: every character but letters and digits as `-`.
@@ -1262,4 +1298,34 @@ pub fn handle(
         };
         Ok((200, result))
     })())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn of_several_copies_the_accounts_own_then_the_one_written_last_is_the_conversation() {
+        let dir = std::env::temp_dir().join(format!("trame-copies-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("own")).unwrap();
+        let copy = |name: &str, secs: u64| {
+            let path = dir.join(name);
+            let file = fs::File::create(&path).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+                .unwrap();
+            path
+        };
+        let copies = [
+            copy("a", 20),
+            copy("b", 30),
+            copy("c", 10),
+            copy("own/a", 5),
+        ];
+        let of = |own: Option<&Path>| latest(copies.iter().cloned(), own);
+        let found =
+            [None, Some("own"), Some("none")].map(|own| of(own.map(|o| dir.join(o)).as_deref()));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, [1, 3, 1].map(|at| Some(copies[at].clone())));
+        assert_eq!(latest(std::iter::empty(), None), None);
+    }
 }

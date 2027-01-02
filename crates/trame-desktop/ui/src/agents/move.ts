@@ -11,10 +11,22 @@ type Refusal = { error: string };
 // the agents whose conversation another machine can go on with
 export const movable = (agent: string | undefined) => agent === "claude" || agent === "codex";
 // what the dialog moves: an agent view run, or the conversation of an agent in a shell
-export type Mover = { run: string } | { shell: string };
-export type MovePreview = { here: MoveHere | Refusal; there?: { checkout: string } | Refusal };
+export type Mover = { run: string } | { shell: string; session: string };
+// `cwd`: the folder a shell's conversation works in
+export type MovePreview = { here: MoveHere | Refusal; there?: { checkout: string } | Refusal; cwd?: string | null };
+type Previews = Record<string, MovePreview>;
 
 export const refusal = (x: object | undefined) => (x && "error" in x ? (x as Refusal).error : null);
+
+export const takes = (p: MovePreview | undefined) => !!p?.there && !refusal(p.there) && !refusal(p.here);
+
+// the machine picked, while it still allows Control and its last answer was yes
+export const destination = <D extends { device: string; control?: string | null }>(fleet: readonly D[], previews: Previews, picked: string | null) =>
+  fleet.find((d) => d.device === picked && d.control === "control" && takes(previews[d.device])) ?? null;
+
+// what travels, or why nothing can: one machine's failed answer doesn't speak for the others
+export const travels = (previews: Previews, device: string | undefined) =>
+  (device ? previews[device] : Object.values(previews).find((p) => !refusal(p.here)) ?? Object.values(previews)[0])?.here;
 
 // the run no longer takes prompts here, or must not until its end is known
 export const isAway = (move: RunMove | null | undefined) => !!move && move.phase !== "waiting" && move.phase !== "failed";

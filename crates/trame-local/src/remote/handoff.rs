@@ -178,33 +178,52 @@ pub(super) async fn preview(node: &str, id: &str, grant: Option<&str>) -> Answer
     carried(node, found.await, grant).await
 }
 
-/// The same for the conversation in the shell `term`, which moves once it is an agent view run.
-pub(super) async fn preview_shell(sync: &Sync, node: &str, term: &str) -> Answer {
-    carried(node, in_shell(sync, term).await, None).await
-}
-
-async fn in_shell(sync: &Sync, term: &str) -> Result<(Result<work::Survey>, Provider, String)> {
-    let shell = crate::pty::agent_in_shell(term)
-        .await
-        .ok_or("no agent that can move runs in that shell")?;
-    let provider = movable(shell.agent)?;
-    transcript(sync, provider, shell.id.ok_or(NOTHING_SAID)?).await?;
-    let cwd = PathBuf::from(shell.cwd.ok_or("the conversation's folder is gone")?);
-    off(move || Ok((work::survey(&cwd), provider, remote_of(&cwd)?))).await
-}
-
-async fn transcript(sync: &Sync, provider: Provider, session: String) -> Result<PathBuf> {
-    sync.db(move |db| crate::imports::transcript_path(db, provider.name(), &session))
-        .await
-        .map_err(|e| format!("could not find the conversation: {e:#}"))?
-        .ok_or_else(|| NOTHING_SAID.to_owned())
-}
-
-async fn carried(
+/// The same for conversation `session` in the shell `term`, which moves once it is an agent view run; `cwd` is the
+/// folder looked at.
+pub(super) async fn preview_shell(
+    sync: &Sync,
     node: &str,
-    found: Result<(Result<work::Survey>, Provider, String)>,
-    grant: Option<&str>,
+    term: &str,
+    session: Option<&str>,
 ) -> Answer {
+    let (found, cwd) = match in_shell(sync, term, session).await {
+        Ok((found, cwd)) => (Ok(found), Some(cwd)),
+        Err(error) => (Err(error), None),
+    };
+    let mut answer = carried(node, found, None).await?;
+    answer["cwd"] = json!(cwd);
+    Ok(answer)
+}
+
+type Found = (Result<work::Survey>, Provider, String);
+
+async fn in_shell(sync: &Sync, term: &str, session: Option<&str>) -> Result<(Found, String)> {
+    let (provider, shell) = agent::leaving_shell(term, session)
+        .await
+        .map_err(|(_, why)| why)?;
+    movable(provider.name())?;
+    transcript(sync, provider, shell.id.ok_or(NOTHING_SAID)?, shell.account).await?;
+    let folder = shell.cwd.ok_or("the conversation's folder is gone")?;
+    let cwd = PathBuf::from(&folder);
+    let found = off(move || Ok((work::survey(&cwd), provider, remote_of(&cwd)?))).await?;
+    Ok((found, folder))
+}
+
+async fn transcript(
+    sync: &Sync,
+    provider: Provider,
+    session: String,
+    account: Option<PathBuf>,
+) -> Result<PathBuf> {
+    sync.db(move |db| {
+        crate::imports::transcript_on(db, provider.name(), &session, account.as_deref())
+    })
+    .await
+    .map_err(|e| format!("could not find the conversation: {e:#}"))?
+    .ok_or_else(|| NOTHING_SAID.to_owned())
+}
+
+async fn carried(node: &str, found: Result<Found>, grant: Option<&str>) -> Answer {
     let (survey, provider, remote) = match found {
         Ok(found) => found,
         Err(error) => return Ok(json!({"here":{"error":error}})),
@@ -353,7 +372,7 @@ async fn send(
     // asked again: the turn it waited for may have taken hours
     let offer = ask(&to.to, run.provider, remote, to.grant.as_deref()).await?;
     let (session, provider) = (run.session(), run.provider);
-    let transcript = transcript(sync, provider, session.clone()).await?;
+    let transcript = transcript(sync, provider, session.clone(), run.account()).await?;
     let (moved, remote) = (run.clone(), remote.to_owned());
     let bytes = off(move || {
         let survey = work::survey(&moved.cwd)?;

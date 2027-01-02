@@ -322,7 +322,7 @@ pub fn owns(path: &str) -> bool {
 
 /// `/api/remote/<node>`: what an agent may be started with there; `/runs` starts one; `/runs/<id>/ws` opens one;
 /// `/move/<id>` is this machine's run `id` moving there: what it would carry, starting it, calling it off;
-/// `/move-shell/<term>` is what the conversation in the shell `term` would carry there;
+/// `/move-shell/<term>?session=` is what that conversation in the shell `term` would carry there;
 /// `/runs/<id>/bring` is that machine's run `id` moving here, the same way; `/runs/<id>/images` gives it an image.
 pub async fn serve(sync: &Sync, req: Request<Body>) -> Response {
     use crate::routes::json_response;
@@ -350,7 +350,8 @@ pub async fn serve(sync: &Sync, req: Request<Body>) -> Response {
             handoff::preview(node, run, None).await
         }
         (Method::GET, ["", "api", "remote", node, "move-shell", term]) => {
-            handoff::preview_shell(sync, node, term).await
+            let session = req.uri().query().and_then(|q| q.strip_prefix("session="));
+            handoff::preview_shell(sync, node, term, session).await
         }
         (Method::DELETE, ["", "api", "remote", _, "move", run]) => handoff::call_off(run),
         (Method::GET, ["", "api", "remote", node, "runs", run, "bring"]) => {

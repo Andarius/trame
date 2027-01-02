@@ -36,9 +36,9 @@ export const startRemoteRun = (node: string, body: { cmdId: string; cwd: string;
 const movePath = (node: string, id: string) => `/api/remote/${encodeURIComponent(node)}/move/${id}`;
 // what moving a run of this computer to `node` would carry, and why it can't
 export const previewMove = (node: string, id: string) => call<MovePreview>(movePath(node, id));
-// the same for the conversation in the shell `term`, before it leaves it
-export const previewShellMove = (node: string, term: string) =>
-  call<MovePreview>(`/api/remote/${encodeURIComponent(node)}/move-shell/${encodeURIComponent(term)}`);
+// the same for conversation `session` in the shell `term`, before it leaves it
+export const previewShellMove = (node: string, term: string, session: string) =>
+  call<MovePreview>(`/api/remote/${encodeURIComponent(node)}/move-shell/${encodeURIComponent(term)}?session=${encodeURIComponent(session)}`);
 export const startMove = (node: string, id: string, body: { label: string; text: string }) =>
   call<{ ok: boolean }>(movePath(node, id), { method: "POST", body: JSON.stringify(body) });
 export const callOffMove = (node: string, id: string) => call<{ ok: boolean }>(movePath(node, id), { method: "DELETE" });
@@ -59,8 +59,9 @@ export const putRunImage = (id: string, image: Blob, signal: AbortSignal) =>
 export const restartRun = (id: string) => call<{ ok: boolean }>(`/api/agent/runs/${id}/restart`, { method: "POST" });
 // an idle run continues in a Trame shell, and an idle shell's Claude in the agent view
 export const runToTerminal = (id: string) => call<{ term: string }>(`/api/agent/runs/${id}/handoff`, { method: "POST" });
-export const terminalToRun = (term: string) =>
-  call<RunSummary>("/api/agent/handoff", { method: "POST", body: JSON.stringify({ term }) });
+// `session` and `cwd` are what the user saw there: anything else stays; `wait` answers once the run takes prompts
+export const terminalToRun = (from: { term: string; session: string; cwd?: string | null; wait?: boolean }) =>
+  call<RunSummary>("/api/agent/handoff", { method: "POST", body: JSON.stringify(from) });
 // the run already holding a conversation, from a refused start
 export const heldBy = (e: unknown) => ((e as { body?: { run?: string } }).body?.run) ?? null;
 // how a hook posts into a run's inbox: its URL and the run's own secret

@@ -21,8 +21,9 @@ import {
   startMove,
   terminalToRun,
 } from "./agent-run";
-import { bringRefusal, commitsLine, filesLine, type MovePreview, type Mover, moveText, refusal, type RunMove } from "./move";
+import { bringRefusal, commitsLine, destination, filesLine, type MovePreview, type Mover, moveText, refusal, type RunMove, takes, travels } from "./move";
 
+const branchOf = ({ here }: MovePreview) => ("branch" in here ? here.branch : null);
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 // Picks the machine a conversation goes on with, and shows what travels there; a run on another machine comes to this one.
@@ -38,6 +39,7 @@ export function MoveDialog({ mover, provider, talk, working = false, onRun, onCl
 }) {
   const fleet = useFleet();
   const shell = "shell" in mover ? mover.shell : null;
+  const session = "shell" in mover ? mover.session : null;
   const runId = "run" in mover ? mover.run : null;
   const from = runId ? remoteRun(runId) : null;
   // the run a shell's conversation became: it has left the shell, even if the move then fails
@@ -52,6 +54,7 @@ export function MoveDialog({ mover, provider, talk, working = false, onRun, onCl
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [asked, setAsked] = useState(0);
   // kept for a retry, which then never moves the run twice
   const [cmdId] = useState(commandId);
   useEffect(() => {
@@ -59,18 +62,38 @@ export function MoveDialog({ mover, provider, talk, working = false, onRun, onCl
     const remote = runId ? remoteRun(runId) : null;
     const local = runId ?? became.current;
     for (const node of able ? able.split("\n") : []) {
-      void (remote ? previewBring(remote.node, remote.run) : local ? previewMove(node, local) : previewShellMove(node, shell!))
+      void (remote ? previewBring(remote.node, remote.run) : local ? previewMove(node, local) : previewShellMove(node, shell!, session!))
         .catch((e): MovePreview => ({ here: { error: said(e) } }))
-        .then((p) => active && setPreviews((all) => ({ ...all, [node]: p })));
+        .then((p) => {
+          if (!active) return;
+          setPreviews((all) => ({ ...all, [node]: p }));
+          // the first that can take it, kept whoever answers next
+          if (takes(p)) setPicked((was) => was ?? node);
+        });
     }
     return () => { active = false; };
-  }, [able, runId, shell]);
-  const takes = (node: string) => !!previews[node]?.there && !refusal(previews[node].there);
-  const device = from ? null : fleet.find((d) => d.device === picked) ?? fleet.find((d) => takes(d.device)) ?? null;
+  }, [able, runId, shell, session, asked]);
+  const device = from ? null : destination(fleet, previews, picked);
   const to = from ? "this computer" : device?.label;
-  const ready = from ? takes(from.node) : !!device;
-  const here = Object.values(previews)[0]?.here;
+  const ready = from ? takes(previews[from.node]) : !!device;
+  const here = travels(previews, device?.device);
   const stuck = from ? bringRefusal(previews[from.node], from.node) : refusal(here);
+  // what stood in the way may be gone
+  const again = !busy && !ready && !!able && able.split("\n").every((node) => previews[node]);
+  const askAgain = () => {
+    setError(null);
+    setPreviews({});
+    setAsked((n) => n + 1);
+  };
+  // the agent leaves its terminal only for a machine that answers now
+  const leaveShell = async (node: string, term: string, talk: string) => {
+    const now = await previewShellMove(node, term, talk);
+    setPreviews((all) => ({ ...all, [node]: now }));
+    const no = refusal(now.here) ?? refusal(now.there);
+    if (no) throw new Error(no);
+    if (branchOf(now) !== branchOf(previews[node])) throw new Error("the folder is on another branch now: look again at what moves");
+    became.current = (await terminalToRun({ term, session: talk, cwd: previews[node].cwd, wait: true })).id;
+  };
   const submit = async () => {
     if (!ready || stuck || busy) return;
     setBusy(true);
@@ -78,8 +101,8 @@ export function MoveDialog({ mover, provider, talk, working = false, onRun, onCl
     try {
       if (from) await startBring(from.node, from.run, { cmdId, text: text.trim() });
       else if (device) {
-        const id = runId ?? (became.current ??= (await terminalToRun(shell!)).id);
-        await startMove(device.device, id, { label: device.label, text: text.trim() });
+        if (!runId && !became.current) await leaveShell(device.device, shell!, session!);
+        await startMove(device.device, runId ?? became.current!, { label: device.label, text: text.trim() });
       }
       close();
     } catch (e) {
@@ -103,9 +126,10 @@ export function MoveDialog({ mover, provider, talk, working = false, onRun, onCl
           <div className="flex flex-row flex-wrap gap-1.5">
             {fleet.map((d) => {
               const off = d.control === "control" ? null : NOT_CONTROLLED[d.control ?? "off"];
-              const why = off ? off : !previews[d.device] ? "asking…" : refusal(previews[d.device].there);
+              const p = previews[d.device];
+              const why = off ?? (!p ? "asking…" : refusal(p.there) ?? (refusal(p.here) === stuck ? null : refusal(p.here)));
               return (
-                <button key={d.device} id={`move-to-${d.device}`} type="button" aria-pressed={d === device} disabled={!takes(d.device)}
+                <button key={d.device} id={`move-to-${d.device}`} type="button" aria-pressed={d === device} disabled={busy || !!off || !takes(p)}
                   title={off ? `Allow Control on ${d.label}: Settings › Agents › Remote` : undefined}
                   className={chipClass(d === device)} onClick={() => setPicked(d.device)}>
                   <DeviceIcon kind={d.kind} size={14} />
@@ -138,7 +162,7 @@ export function MoveDialog({ mover, provider, talk, working = false, onRun, onCl
         <>
           <div className="flex flex-col gap-1.5">
             <div className={SECTION_LABEL}>THEN SAY</div>
-            <input id="move-run-text" autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder={`optional: what to do next ${from ? "here" : "there"}`}
+            <input id="move-run-text" autoFocus disabled={busy} value={text} onChange={(e) => setText(e.target.value)} placeholder={`optional: what to do next ${from ? "here" : "there"}`}
               aria-label={`What to tell the agent once it is ${from ? "here" : "there"}`}
               className="rounded-md border border-line bg-transparent px-2 py-1 text-[12px] text-ink outline-none placeholder:text-ink-faint focus:border-copper/50" />
           </div>
@@ -150,6 +174,9 @@ export function MoveDialog({ mover, provider, talk, working = false, onRun, onCl
         </>
       )}
       {(error ?? stuck) && <span className="text-[11.5px] text-blocked">{error ?? stuck}</span>}
+      {again && (
+        <button id="move-run-again" type="button" className="self-start text-[11.5px] text-copper hover:text-ink" onClick={askAgain}>Ask again</button>
+      )}
       <Footer id="move-run-submit" busy={busy} disabled={!ready || !!stuck} onClose={close} onSubmit={() => void submit()}
         hint={working ? "The agent is working: it moves when this turn ends." : undefined}
         action={to ? `Continue on ${to}` : "Continue"} />

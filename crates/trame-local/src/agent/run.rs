@@ -2,7 +2,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -116,12 +116,13 @@ impl Provider {
             .unwrap_or_else(|| default.to_owned())
     }
 
-    /// The shell command that resumes `session` in a terminal.
-    pub fn resume_command(self, session: &str) -> Option<String> {
+    /// The shell command that resumes `session` in a terminal, on Claude's `account` when it isn't the default one.
+    pub fn resume_command(self, session: &str, account: Option<&Path>) -> Option<String> {
         if session.is_empty() || session.chars().any(char::is_control) {
             return None;
         }
         let account = match self {
+            Self::Claude if account.is_some() => crate::claude_accounts::env_prefix(account),
             Self::Claude => crate::claude_accounts::resume_prefix(session),
             _ => String::new(),
         };
@@ -1712,8 +1713,16 @@ impl Run {
         let i = self.inner.lock().unwrap();
         i.state
             .terminal_resume
-            .then(|| self.provider.resume_command(&i.state.session))
+            .then(|| {
+                self.provider
+                    .resume_command(&i.state.session, i.state.account.as_deref())
+            })
             .flatten()
+    }
+
+    /// Claude Code's config dir, for an account other than the default.
+    pub fn account(&self) -> Option<PathBuf> {
+        self.inner.lock().unwrap().state.account.clone()
     }
 
     pub(super) fn restore_can_load(&self, value: Option<bool>) {
@@ -2043,6 +2052,20 @@ impl Run {
         self.send(&codex::request(self.rpc(Rpc::Thread), method, &params));
     }
 
+    /// Codex runs but not the conversation: ends it, as nothing more will come.
+    fn codex_failed(&self, error: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        self.emit(
+            &mut inner,
+            "run.state",
+            json!({"status":"failed","error":error}),
+        );
+        inner.stdin = None;
+        if let Some(pid) = inner.child_pid {
+            signal_group(pid, libc::SIGKILL);
+        }
+    }
+
     fn codex(&self, msg: Msg) {
         match msg {
             Msg::Response { id, result, error } => {
@@ -2065,10 +2088,9 @@ impl Run {
                             .to_owned();
                         let expected = self.session();
                         if self.inner.lock().unwrap().resuming && thread != expected {
-                            self.publish(
-                                "run.warning",
-                                json!({"text":format!("Codex resumed thread {thread} instead of {expected}")}),
-                            );
+                            return self.codex_failed(&format!(
+                                "Codex opened the conversation {thread} instead of {expected}"
+                            ));
                         }
                         // each turn names its model and effort: the ones asked for, else Codex's own
                         let (model, effort) = {
@@ -2109,9 +2131,7 @@ impl Run {
                             .collect();
                         self.publish("run.info", json!({"models":models}));
                     }
-                    (Some(Rpc::Initialize | Rpc::Thread), Some(e)) => {
-                        self.publish("run.state", json!({"status":"failed","error":e}));
-                    }
+                    (Some(Rpc::Initialize | Rpc::Thread), Some(e)) => self.codex_failed(&e),
                     (Some(Rpc::Turn), Some(e)) => {
                         self.publish("run.warning", json!({"text":e}));
                         self.publish(

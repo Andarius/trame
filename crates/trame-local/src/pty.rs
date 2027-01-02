@@ -375,6 +375,13 @@ impl Term {
         }
     }
 
+    /// The folder the agent in front signed for.
+    fn signed_cwd(&self) -> Option<String> {
+        self.foreground_record(&self.resume.lock().unwrap())?
+            .cwd
+            .clone()
+    }
+
     fn foreground_record<'a>(&self, state: &'a ResumeState) -> Option<&'a Record> {
         let live = state.live.as_ref()?;
         let fg = self.master.lock().unwrap().process_group_leader()?;
@@ -404,6 +411,11 @@ impl Term {
             });
         }
         woke
+    }
+
+    fn in_front(&self, pid: u32) -> bool {
+        let front = self.master.lock().unwrap().process_group_leader();
+        i32::try_from(pid).is_ok_and(|pid| front == Some(unsafe { libc::getpgid(pid) }))
     }
 
     fn shell_in_foreground(&self) -> bool {
@@ -1993,6 +2005,9 @@ struct Running {
     agent: &'static str,
     #[serde(flatten)]
     session: AgentSession,
+    /// A Codex conversation told from when and where it started: enough to show, not to move it.
+    #[serde(skip)]
+    guessed: bool,
     /// The start of its first prompt, when it has no title.
     #[serde(skip_serializing_if = "Option::is_none")]
     topic: Option<String>,
@@ -2148,16 +2163,18 @@ fn codex_options(args: &[String]) -> Worker {
 pub(crate) fn live_claude_sessions() -> HashMap<String, Value> {
     claude_session_files()
         .into_iter()
-        .filter(|f| {
-            let pid = f["pid"].as_i64().and_then(|p| i32::try_from(p).ok());
-            // signal 0 only checks the process exists
-            pid.is_some_and(|p| p > 0 && unsafe { libc::kill(p, 0) } == 0)
-        })
+        .filter(claude_runs)
         .filter_map(|f| {
             let id = f["sessionId"].as_str()?.to_owned();
             Some((id, json!({"kind": f["kind"], "job": f["jobId"]})))
         })
         .collect()
+}
+
+/// Whether the process of a Claude session file is there; signal 0 only checks that it exists.
+fn claude_runs(file: &Value) -> bool {
+    let pid = file["pid"].as_i64().and_then(|p| i32::try_from(p).ok());
+    pid.is_some_and(|p| p > 0 && unsafe { libc::kill(p, 0) } == 0)
 }
 
 fn claude_session_files() -> Vec<Value> {
@@ -2575,32 +2592,72 @@ fn parse_claude_session(file: &Value) -> Option<AgentSession> {
 /// An agent conversation running in a Trame shell, as a handoff to the agent view needs it.
 pub(crate) struct ShellAgent {
     pub agent: &'static str,
+    /// its conversation, when it is known for sure
     pub id: Option<String>,
     pub cwd: Option<String>,
     pub pid: u32,
-    /// neither working on a turn nor waiting on the user
-    pub idle: bool,
+    /// neither working on a turn nor waiting on the user; None when nothing tells
+    pub idle: Option<bool>,
+    /// it holds the conversation that was asked for
+    pub same: bool,
+    /// it has the keyboard, not stopped or behind another program
+    pub front: bool,
+    /// the shell holds text the user typed and did not send
+    pub draft: bool,
+    /// another terminal holds the same conversation, even one that isn't Trame's for Claude
+    pub twice: bool,
+    /// Claude Code's config dir, for an account other than the default
+    pub account: Option<PathBuf>,
 }
 
-pub(crate) async fn agent_in_shell(term: &str) -> Option<ShellAgent> {
-    let r = running_in_shells()
+/// The agent of the shell `term`: the one with conversation `session`, else the one with the keyboard.
+pub(crate) async fn agent_in_shell(term: &str, session: Option<&str>) -> Option<ShellAgent> {
+    let shell = get(term)?;
+    let (mut here, others): (Vec<Running>, Vec<Running>) = running_in_shells()
         .await
         .into_iter()
-        .find(|r| r.term == term && matches!(r.agent, "claude" | "codex" | "agy") && !r.asleep)
-        // its daemon would keep writing to the conversation
-        .filter(|r| r.session.job.is_none())?;
+        .filter(|r| !r.asleep)
+        .partition(|r| r.term == term);
+    here.retain(|r| {
+        // a job's daemon would keep writing to the conversation
+        matches!(r.agent, "claude" | "codex" | "agy") && r.session.job.is_none()
+    });
+    let same = |r: &Running| session.is_none_or(|s| r.session.id == s);
+    let at = here
+        .iter()
+        .position(|r| session.is_some() && same(r))
+        .or_else(|| here.iter().position(|r| shell.in_front(r.pid)))
+        .unwrap_or(0);
+    let r = (at < here.len()).then(|| here.swap_remove(at))?;
     let cwd = i32::try_from(r.pid)
         .ok()
         .and_then(process_cwd)
-        .or_else(|| get(term).map(|t| t.cwd.clone()));
-    let known = r.agent == "claude" || crate::routes::valid_uuid(&r.session.id);
-    let id = known.then_some(r.session.id);
+        .or_else(|| shell.signed_cwd())
+        .or_else(|| shell.live_cwd());
+    let known = !r.guessed && (r.agent == "claude" || crate::routes::valid_uuid(&r.session.id));
+    // without its rollout a working Codex looks idle
+    let tells = r.agent != "codex"
+        || codex_sessions_dir().is_some_and(|d| codex_markers(&d, &r.session.id).is_some());
+    let twice = known
+        && (here
+            .iter()
+            .chain(&others)
+            .any(|o| !o.guessed && o.session.id == r.session.id)
+            || r.agent == "claude"
+                && claude_session_files().iter().any(|f| {
+                    f["sessionId"] == r.session.id.as_str() && f["pid"] != r.pid && claude_runs(f)
+                }));
     Some(ShellAgent {
         agent: r.agent,
         cwd,
         pid: r.pid,
-        idle: !r.session.busy && r.session.waiting.is_none(),
-        id,
+        idle: tells.then_some(!r.session.busy && r.session.waiting.is_none()),
+        same: same(&r),
+        front: shell.in_front(r.pid),
+        draft: shell.typed.lock().unwrap().draft(),
+        twice,
+        account: r.session.account.map(PathBuf::from),
+        id: known.then_some(r.session.id),
     })
 }
 
@@ -2689,16 +2746,17 @@ fn runs_agent(command: &str) -> bool {
 }
 
 impl Term {
-    /// Types `command` into this shell, or runs it in a new shell like this one when the agent's exit closed it.
-    pub(crate) fn type_or_reopen(&self, command: &str) -> anyhow::Result<()> {
-        if !self.exited() {
+    /// Types `command` at this shell's prompt in `cwd`, or runs it in a new shell there when this one has closed,
+    /// runs something else or is in another folder.
+    pub(crate) fn type_or_reopen(&self, cwd: &str, command: &str) -> anyhow::Result<()> {
+        if !self.exited() && self.shell_in_foreground() && self.live_cwd().as_deref() == Some(cwd) {
             self.write(format!("{command}\r").as_bytes());
             return Ok(());
         }
         let card = self.card.lock().unwrap().clone();
         spawn(
             None,
-            &self.cwd,
+            cwd,
             Some(command),
             &self.title,
             card,
@@ -2802,14 +2860,16 @@ async fn running_in_shells() -> Vec<Running> {
                 };
                 if let Some(known) = known {
                     let owner = known.pid;
-                    if agent.kind == "codex"
-                        && known.agent == "codex"
-                        && known.session.id != agent.session
+                    if known.agent == "codex"
+                        && let Some(id) = codex_resume_id(osc)
                         && let Some(item) = running.iter_mut().find(|r| r.pid == owner)
                     {
-                        item.session.name = codex_names.get(&agent.session).cloned();
-                        item.session.named = item.session.name.is_some();
-                        item.session.id = agent.session;
+                        item.guessed = false;
+                        if item.session.id != id {
+                            item.session.name = codex_names.get(id).cloned();
+                            item.session.named = item.session.name.is_some();
+                            id.clone_into(&mut item.session.id);
+                        }
                     }
                     continue;
                 }
@@ -2952,6 +3012,7 @@ fn asleep_agent(term: &str, agent: &SavedAgent) -> Option<Running> {
             context: None,
             job: agent.job.clone(),
         },
+        guessed: false,
         topic: None,
         asleep: true,
         suspended: agent.suspended,
@@ -3114,14 +3175,17 @@ fn codex_resume_id(record: &Record) -> Option<&str> {
         .then_some(id)
 }
 
-/// The `UUIDv7` date narrows the lookup to one day's rollouts, including for resumed sessions.
-fn codex_rollout(sessions: &Path, id: &str) -> Option<PathBuf> {
+/// The folder of Codex conversation `id`'s rollout: the day its `UUIDv7` was made, however late it goes on.
+pub(crate) fn codex_day(id: &str) -> Option<String> {
     let (seconds, _) = uuid::Uuid::parse_str(id).ok()?.get_timestamp()?.to_unix();
     let at = chrono::DateTime::from_timestamp(i64::try_from(seconds).ok()?, 0)?;
-    let day = at
-        .with_timezone(&chrono::Local)
-        .format("%Y/%m/%d")
-        .to_string();
+    let day = at.with_timezone(&chrono::Local).format("%Y/%m/%d");
+    Some(day.to_string())
+}
+
+/// The day's folder narrows the lookup, including for resumed sessions.
+fn codex_rollout(sessions: &Path, id: &str) -> Option<PathBuf> {
+    let day = codex_day(id)?;
     let suffix = format!("-{id}.jsonl");
     let entry = std::fs::read_dir(sessions.join(day))
         .ok()?
@@ -3922,6 +3986,8 @@ fn running_agents(
                     pid: p.pid,
                     agent,
                     session,
+                    guessed: agent == "codex"
+                        && !matches!(codex_command(&p), Some(CodexRun::Resume(id)) if crate::routes::valid_uuid(id)),
                     topic: None,
                     asleep: false,
                     suspended: false,
@@ -5335,6 +5401,19 @@ mod tests {
             Some("mine")
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_rollout_that_arrived_days_later_is_found_by_its_id() {
+        let id = "019ec628-759e-7000-a630-818b24e182d0";
+        let dir = std::env::temp_dir().join(format!("trame-codex-{}", uuid::Uuid::new_v4()));
+        let name = format!("rollout-2026-06-14T10-00-00-{id}.jsonl");
+        let placed = crate::imports::codex_place(&dir, id, &name);
+        fs::create_dir_all(placed.parent().unwrap()).unwrap();
+        fs::write(&placed, "").unwrap();
+        let found = super::codex_rollout(&dir, id);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, Some(placed));
     }
 
     #[test]
