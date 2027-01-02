@@ -108,7 +108,7 @@ pub(crate) fn remember(bot: &str, tools: Vec<Tool>) {
     TOOLS.lock().unwrap().insert(bot.to_owned(), tools);
 }
 
-const MAX_TOOLS: usize = 8;
+pub(super) const MAX_TOOLS: usize = 8;
 const MAX_HOSTS: usize = 8;
 const MAX_ENV: usize = 8;
 const MAX_VARS: usize = 16;
@@ -222,7 +222,7 @@ fn installed(name: &str) -> Option<PathBuf> {
 }
 
 /// `[a-z0-9-]`, not starting or ending with a dash: a tool's name, or a host's label.
-fn valid_label(label: &str, max: usize) -> bool {
+pub(super) fn valid_label(label: &str, max: usize) -> bool {
     (1..=max).contains(&label.len())
         && !label.starts_with('-')
         && !label.ends_with('-')
@@ -510,7 +510,8 @@ pub(crate) fn load(db: &mut Db) -> Result<()> {
     let rows = db.query(&format!("{ROWS} order by t.bot_id, t.name"), &[])?;
     let mut all: HashMap<&str, Vec<Tool>> = HashMap::new();
     for row in &rows {
-        let tokens = &secrets["bots"][row["bot"].as_str().unwrap_or_default()]["tools"];
+        let key = crate::secrets::credential_key(&secrets, row["bot"].as_str().unwrap_or_default());
+        let tokens = &secrets["bots"][key]["tools"];
         if let (Some(bot), Some(tool)) = (row["bot_id"].as_str(), from_row(row, tokens)) {
             all.entry(bot).or_default().push(tool);
         }

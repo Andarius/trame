@@ -481,6 +481,21 @@ create table if not exists agent_bot_schedules (
   created_at timestamptz not null default now(),
   unique (bot_id, name)
 );
+-- Local projections keep shared timers invisible to legacy schedulers.
+alter table agent_bot_schedules add column if not exists shared_enabled boolean;
+alter table agent_bot_schedules add column if not exists resume_at timestamptz;
+create table if not exists agent_shared_bots (
+  bot_id uuid primary key references agent_bots (id) on delete cascade,
+  binding text not null,
+  device text not null,
+  source_device text not null,
+  revision bigint not null,
+  definition jsonb not null,
+  routing jsonb not null,
+  enabled boolean not null default false
+);
+
+
 -- local and hub-relayed webhooks for bots (NOT synced; signing secrets live in secrets.json)
 create table if not exists agent_bot_webhooks (
   id uuid primary key default uuidv7(),

@@ -1,6 +1,7 @@
 mod acl;
 mod api;
 mod auth;
+mod bots;
 mod comment_links;
 mod handoffs;
 mod links;
@@ -25,6 +26,7 @@ use std::{
 /// Creates the hub-only tables; idempotent, run on every start.
 fn ensure_schema(client: &mut Client) -> Result<()> {
     auth::ensure_schema(client)?;
+    bots::ensure_schema(client)?;
     trame_local::artifact_links::ensure_schema(client)?;
     usage::ensure_schema(client)?;
     comment_links::ensure_schema(client)?;

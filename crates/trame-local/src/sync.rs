@@ -464,11 +464,22 @@ impl Sync {
     ) -> Result<(u16, Value)> {
         let (url, token) =
             settings::hub_api(&self.settings).ok_or_else(|| anyhow::anyhow!("no hub"))?;
+        self.post_bound(client, &url, &token, path, body).await
+    }
+
+    pub(crate) async fn post_bound(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+        token: &str,
+        path: &str,
+        body: &Value,
+    ) -> Result<(u16, Value)> {
         let res = client
             .post(format!("{url}{path}"))
             .timeout(Duration::from_secs(10))
             .header("x-trame-protocol", registry().version)
-            .bearer_auth(&token)
+            .bearer_auth(token)
             .json(body)
             .send()
             .await

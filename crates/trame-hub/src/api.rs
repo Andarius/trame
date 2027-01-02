@@ -1,5 +1,6 @@
 use crate::{
     auth::{self, Caller},
+    bots,
     comment_links::{self, Gate, Limiter},
     handoffs::{self, Handoffs},
     links::Bundle,
@@ -77,6 +78,7 @@ pub(crate) fn routers(hub: &Arc<Hub>) -> (Router, Router) {
             get(async || Json(json!({"ok":true,"protocol":trame_protocol::registry().version}))),
         )
         .route("/sync", post(sync_route))
+        .route("/api/bot-sync", post(bot_sync_route))
         .route("/usage", get(usage_route).put(usage_route))
         .route("/ws", get(ws))
         .route("/api/handoffs", post(handoff_put))
@@ -321,6 +323,34 @@ async fn sync_route(State(hub): State<Arc<Hub>>, headers: HeaderMap, body: Body)
     })
     .await;
     respond(reply.unwrap_or_else(|e| failed(&e)))
+}
+
+async fn bot_sync_route(State(hub): State<Arc<Hub>>, headers: HeaderMap, body: Body) -> Response {
+    let Some(token) = bearer(&headers).map(str::to_owned) else {
+        return respond(error(401, "invalid or missing token"));
+    };
+    let body = read_body(body, bots::BODY_LIMIT).await;
+    let reply = with_db(hub, move |db| {
+        db.transaction_if(
+            |db| {
+                let caller = match authed(db, &token)? {
+                    Ok(caller) => caller,
+                    Err(reply) => return Ok(reply),
+                };
+                let Some(member) = caller.member else {
+                    return Ok(error(403, "bot sync is for members only"));
+                };
+                let body = match body {
+                    Ok(bytes) => json_or_null(&bytes),
+                    Err(reply) => return Ok(reply),
+                };
+                bots::handle(db, &member, &caller.node, &body)
+            },
+            |(status, _)| *status < 400,
+        )
+    })
+    .await;
+    respond(reply.unwrap_or_else(|e| failed_public(&e)))
 }
 
 async fn usage_route(

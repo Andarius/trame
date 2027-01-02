@@ -71,6 +71,14 @@ Drag the **Bots** rail icon, or one bot, out of the main window. You can also cl
 
 ![The Bots view in its own window, in front of the main one](bots-window.png)
 
+## Share a bot with your machines
+
+A new or upgraded bot stays on this machine, even if you connect to a hub. Local schedules run only while Trame is awake during the scheduled minute. Exporting and importing a bot creates an independent copy. Two copies can run the same task.
+
+Sharing is opt-in. Use a compatible hub and sign in to the same member account on each machine. Review inline instructions and schedule prompts for anything private before you share. Trame shares those texts, the name, avatar style, role, provider, mode, model and effort settings, sandbox requirement, required tool names and schedules. Folders, files, local tool configuration, hook URLs, credentials and transcripts stay on each machine. An existing bot keeps its ID, history and local secrets. If an unrelated bot already has the same name, rename it first.
+
+Changes made offline wait for the hub. Trame combines edits to different fields. If both copies changed the same field, compare the two drafts before choosing which version to keep. A disconnected shared bot keeps its local timer paused. Only the original machine can stop sharing, and the original hub must confirm before the local timer resumes at a later minute.
+
 ## Give a bot its own Slack app
 
 A bot with its own Slack app is a Slack user of its own: `@ada fix the flaky test` in any channel it is in starts a run of `ada`, with no name prefix. Its cards are posted as `@ada`.

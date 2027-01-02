@@ -5,6 +5,7 @@
 )]
 
 pub mod agent;
+pub use agent::shared_bots;
 pub mod artifact_fetch;
 pub mod artifact_links;
 pub mod artifacts;
@@ -371,6 +372,9 @@ pub async fn run(
             eprintln!("agent view: restored {n} runs");
         }
     }
+    agent::sharing::init(&native).await?;
+    let bot_sync = (!offline && agent::enabled())
+        .then(|| tokio::spawn(agent::sharing::worker(native.clone())));
     let relay_bridge = (!config.demo && agent::enabled()).then(|| tokio::spawn(agent::bridge()));
     // a dev instance answers Slack only when asked to: its bots' own apps, on real workspaces
     let slack_live = std::env::var("TRAME_SLACK_LIVE").as_deref() == Ok("1");
@@ -435,6 +439,7 @@ pub async fn run(
     // open terminals hold WebSocket connections the graceful shutdown would wait on
     let _ = blocking::spawn(pty::shutdown).await;
     for task in [
+        bot_sync,
         slack_bridge,
         relay_bridge,
         schedule_loop,

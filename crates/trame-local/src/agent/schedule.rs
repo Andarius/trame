@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use super::bots::{self, Overrides, Refused};
 use crate::{db::Db, routes::Native};
 
-const MAX_SCHEDULES: i64 = 16;
-const MAX_PROMPT: usize = 16 << 10;
-const COLUMNS: &str = "id::text as id, bot_id::text as bot_id, name, cron, prompt, enabled, last_run_at, last_run_id, last_error";
+pub(super) const MAX_SCHEDULES: i64 = 16;
+pub(super) const MAX_PROMPT: usize = 16 << 10;
+const COLUMNS: &str = "id::text as id, bot_id::text as bot_id, name, cron, prompt, coalesce(shared_enabled,enabled) as enabled, last_run_at, last_run_id, last_error";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Schedule {
@@ -110,7 +110,7 @@ impl CronExpr {
         })
     }
 
-    pub(crate) fn matches(&self, dt: DateTime<Local>) -> bool {
+    pub(crate) fn matches<T: chrono::TimeZone>(&self, dt: &DateTime<T>) -> bool {
         let dow = dt.weekday().num_days_from_sunday();
         let day_match = if !self.dom.wildcard && !self.dow.wildcard {
             self.dom.contains(dt.day()) || self.dow.contains(dow)
@@ -305,7 +305,9 @@ pub(crate) fn upsert(
     let rows = if let Some(sched) = &current {
         db.query(
             &format!(
-                "update agent_bot_schedules set name = $1, cron = $2, prompt = $3, enabled = $4
+                "update agent_bot_schedules set name = $1, cron = $2, prompt = $3,
+                  enabled = shared_enabled is null and $4,
+                  shared_enabled = case when shared_enabled is not null then $4 end
                   where id = $5::uuid and bot_id = $6::uuid returning {COLUMNS}"
             ),
             &[
@@ -332,8 +334,10 @@ pub(crate) fn upsert(
         }
         db.query(
             &format!(
-                "insert into agent_bot_schedules (bot_id, name, cron, prompt, enabled)
-                 values ($1::uuid, $2, $3, $4, $5) returning {COLUMNS}"
+                "insert into agent_bot_schedules (bot_id, name, cron, prompt, enabled, shared_enabled)
+                 select $1::uuid, $2, $3, $4, $5 and not shared, case when shared then $5 end
+                 from (select exists(select 1 from agent_shared_bots where bot_id=$1::uuid) as shared) as bot
+                 returning {COLUMNS}"
             ),
             &[
                 json!(bot_id),
@@ -414,7 +418,8 @@ pub(crate) async fn runner(native: Native) {
         let minute_key = now.timestamp() / 60;
         let Ok(due) = super::with_db(&native, move |db| {
             let rows = db.query(
-                &format!("select {COLUMNS} from agent_bot_schedules where enabled"),
+                &format!("select {COLUMNS} from agent_bot_schedules where enabled and shared_enabled is null
+                     and (resume_at is null or resume_at<=now())"),
                 &[],
             )?;
             let mut out = Vec::new();
@@ -422,7 +427,7 @@ pub(crate) async fn runner(native: Native) {
                 let Ok(expr) = CronExpr::parse(&sched.cron) else {
                     continue;
                 };
-                if !expr.matches(now) {
+                if !expr.matches(&now) {
                     continue;
                 }
                 if let Some(last) = sched
@@ -444,7 +449,9 @@ pub(crate) async fn runner(native: Native) {
             continue;
         };
         for (bot, sched) in due {
-            if fired_minute.get(&sched.id).copied() == Some(minute_key) {
+            if super::sharing::state(&bot.id).is_some()
+                || fired_minute.get(&sched.id).copied() == Some(minute_key)
+            {
                 continue;
             }
             fired_minute.insert(sched.id.clone(), minute_key);
@@ -466,9 +473,9 @@ mod tests {
         let mon_0900 = Local.with_ymd_and_hms(2026, 12, 21, 9, 0, 0).unwrap();
         let mon_0915 = Local.with_ymd_and_hms(2026, 12, 21, 9, 15, 0).unwrap();
         let sun_0900 = Local.with_ymd_and_hms(2026, 12, 20, 9, 0, 0).unwrap();
-        assert!(expr.matches(mon_0900));
-        assert!(!expr.matches(mon_0915));
-        assert!(!expr.matches(sun_0900));
+        assert!(expr.matches(&mon_0900));
+        assert!(!expr.matches(&mon_0915));
+        assert!(!expr.matches(&sun_0900));
         assert_eq!(
             expr.next_after(mon_0915),
             Some(Local.with_ymd_and_hms(2026, 12, 21, 9, 30, 0).unwrap())
@@ -479,8 +486,8 @@ mod tests {
         );
 
         let sun7 = CronExpr::parse("0 8 * * 7").unwrap();
-        assert!(sun7.matches(Local.with_ymd_and_hms(2026, 12, 20, 8, 0, 0).unwrap()));
-        assert!(CronExpr::parse("@hourly").unwrap().matches(mon_0900));
+        assert!(sun7.matches(&Local.with_ymd_and_hms(2026, 12, 20, 8, 0, 0).unwrap()));
+        assert!(CronExpr::parse("@hourly").unwrap().matches(&mon_0900));
         assert!(CronExpr::parse("@daily").is_ok());
         assert!(CronExpr::parse("@weekly").is_ok());
     }

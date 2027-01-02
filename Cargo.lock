@@ -6859,6 +6859,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "icu_collator",
+ "jiff 0.2.38",
  "libc",
  "portable-pty",
  "postgres",
