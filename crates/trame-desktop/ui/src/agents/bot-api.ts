@@ -74,6 +74,8 @@ export type {
   BotEvent,
   BotRun,
   BotSchedule,
+  BotSharing,
+  BotSharingAction,
   BotSlack,
   BotSlackApp,
   BotSlackMade,
@@ -98,6 +100,8 @@ import type {
   BotEvent,
   BotRun,
   BotSchedule,
+  BotSharing,
+  BotSharingAction,
   BotSlack,
   BotSlackApp,
   BotSlackMade,
@@ -110,6 +114,10 @@ import type {
   WebhookProvider,
   WebhookRelayStatus,
 } from "./bot-types.ts";
+
+export const botSharing = () => call<BotSharing>("/api/agent/bots/sharing");
+export const updateBotSharing = (id: string, action: BotSharingAction) =>
+  call<{ ok: boolean }>(`/api/agent/bots/${id}/sharing`, { method: "POST", body: JSON.stringify(action) });
 
 export const listBotSchedules = (id: string) => call<BotSchedule[]>(`/api/agent/bots/${id}/schedules`);
 export const createBotSchedule = (id: string, b: { name: string; cron: string; prompt: string; enabled?: boolean }) =>

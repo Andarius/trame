@@ -23,6 +23,7 @@ for (const [id, tool, sandboxed, state, label, waiting] of [
   ["ready", set, true, "set", "Tools · 1", false],
   ["no token", { ...set, token: false }, true, "token", "Tools · 1", true],
   ["no host", { ...set, hosts: [] }, true, "hosts", "Tools · 1", true],
+  ["missing program", { ...set, problem: "Missing gh program" }, true, "setup", "Tools · 1", true],
   ["not sandboxed", { ...set, token: false }, false, "unused", "Tools · not in use", false],
 ]) {
   test(`tool state and chip: ${id}`, () => {
