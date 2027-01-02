@@ -19,7 +19,7 @@ use super::{
 };
 use crate::agent::{
     bots::{self, Bot},
-    connector::{Connector, Own, hold_slack},
+    connector::{Cards, Connector, Own, hold_slack},
     db_failed,
     shared_slack::Scope,
     sharing, with_db,
@@ -553,6 +553,8 @@ pub(in crate::agent) struct Apps {
     ledger: Ledger,
     load: Load,
     listeners: Mutex<HashMap<String, Listener>>,
+    /// live cards by bot and bot token: a listener restart keeps them
+    cards: std::sync::Mutex<HashMap<(String, String), Arc<Cards>>>,
     #[cfg(test)]
     endpoint: Option<std::net::SocketAddr>,
 }
@@ -570,6 +572,7 @@ impl Apps {
             ledger,
             load,
             listeners: Mutex::default(),
+            cards: std::sync::Mutex::default(),
             #[cfg(test)]
             endpoint: None,
         }
@@ -605,6 +608,11 @@ impl Apps {
         let Ok(Ok(stored)) = stored else {
             return eprintln!("Slack bot apps could not be read");
         };
+        self.cards.lock().unwrap().retain(|(bot, token), _| {
+            stored
+                .iter()
+                .any(|stored| stored.bot == *bot && stored.bot_token == *token)
+        });
         let wanted: HashMap<_, _> = stored
             .into_iter()
             .filter(|stored| stored.slack)
@@ -664,8 +672,15 @@ impl Apps {
                 bot: stored.name.clone(),
                 id: stored.bot.clone(),
             };
+            let cards = self
+                .cards
+                .lock()
+                .unwrap()
+                .entry((stored.bot.clone(), stored.bot_token.clone()))
+                .or_default()
+                .clone();
             tokio::spawn(async move {
-                let why = hold_slack(Arc::new(api), connector, ledger, Some(own)).await;
+                let why = hold_slack(Arc::new(api), connector, ledger, Some(own), cards).await;
                 *stopped.lock().unwrap() = Some(why);
             })
         } else {

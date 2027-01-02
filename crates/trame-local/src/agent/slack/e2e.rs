@@ -258,7 +258,7 @@ async fn fake_slack(connector: Arc<Connector>) -> (FakeSlack, JoinHandle<()>) {
     });
     let api = Arc::new(Api::new(config).unwrap().with_test_endpoint(addr));
     let slack = tokio::spawn(async move {
-        connector::hold_slack(api, connector, Ledger::memory(), None).await;
+        connector::hold_slack(api, connector, Ledger::memory(), None, Arc::default()).await;
     });
     let socket = incoming.recv().await.unwrap();
     let fake = FakeSlack {
@@ -606,6 +606,20 @@ fn a_bots_own_app_starts_it_for_its_people_only() {
                 shared.posted.try_recv().is_err(),
                 "the shared app stays quiet"
             );
+
+            // a hub outage closes the socket, not the live run's card: Stop works once it is back
+            own_slack.mention_from("Ev5", "U5", "C7", "hang").await;
+            let stop = own_slack.posted("Stop ada").await;
+            crate::agent::sharing::lose_hub(&ada.id, true);
+            apps.reconcile().await;
+            assert!(apps.state(&ada.id).await.is_none());
+            // any stop drops what the queue no longer keeps
+            assert!(connector.stop("no such start").is_err());
+            crate::agent::sharing::lose_hub(&ada.id, false);
+            apps.reconcile().await;
+            own_slack.socket = incoming.recv().await.unwrap();
+            own_slack.click_from("clicked-again", "U5", &stop).await;
+            own_slack.posted("ada stopped").await;
 
             // forgetting the app stops its listener
             stored.lock().unwrap().clear();

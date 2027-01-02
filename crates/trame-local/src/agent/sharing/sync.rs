@@ -203,9 +203,11 @@ pub(super) async fn change(native: &Native, id: &str, body: Value) -> Result<()>
         .await?;
         publish(new);
         refresh(native, None).await?;
+        let s = state(id).context("not a shared bot")?;
         ensure!(
-            state(id).is_some_and(|s| s.revision > 0),
-            "sharing is pending. Local timers are paused"
+            s.revision > 0,
+            "The hub has not accepted this bot: {}. Its schedules are paused here until it does or you stop sharing",
+            s.issue.as_deref().unwrap_or("no answer yet")
         );
     } else {
         let mut s = state(id).context("not a shared bot")?;
@@ -284,9 +286,12 @@ pub(super) async fn change(native: &Native, id: &str, body: Value) -> Result<()>
                 let mut payload = json!({"op":"delete","id":id,"revision":s.revision});
                 loop {
                     let (code, mut response) = request(native, &s.binding, &payload).await?;
+                    let deleted = response["revision"].as_i64();
+                    // revision 0 cancels a share the hub never accepted
                     ensure!(
                         code == 200
-                            && response["revision"] == s.revision + 1
+                            && deleted
+                                .is_some_and(|r| r == s.revision + 1 || (s.revision == 0 && r > 0))
                             && response["source"] == s.device
                             && response["id"] == id
                             && response.get("definition").is_some_and(Value::is_null),

@@ -3335,6 +3335,7 @@ dependencies = [
  "defmt",
  "jiff-core 0.1.1",
  "jiff-static 0.2.38",
+ "jiff-tzdb",
  "jiff-tzdb-platform",
  "js-sys",
  "log",

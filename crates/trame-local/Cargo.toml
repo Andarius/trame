@@ -24,7 +24,7 @@ hyper-util = { version = "0.1.22", features = ["tokio"] }
 bytes = "1.12.2"
 regex = "1.13.2"
 chrono = { version = "0.4.46", features = ["serde"] }
-jiff = "0.2.38"
+jiff = { version = "0.2.38", features = ["tzdb-bundle-always"] } # the hub image has no zoneinfo
 base64 = "0.23.1"
 glob = "0.3.4"
 icu_collator = "2.4.1"

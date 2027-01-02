@@ -779,20 +779,20 @@ mod tests {
         assert_eq!(push(&mac).0, 200);
         let (status, seen) = push(&laptop);
         assert_eq!(status, 200);
+        // the fleet is process-wide: other tests' devices of this user show too
         let devices: Vec<_> = seen
             .as_array()
             .unwrap()
             .iter()
-            .map(|d| d["device"].clone())
+            .filter(|d| d["device"].as_str().unwrap().starts_with("fleet-"))
             .collect();
-        assert_eq!(
-            devices,
-            [json!("fleet-mac")],
-            "the other user's device leaked"
-        );
+        let [only] = devices.as_slice() else {
+            panic!("the other user's device leaked: {devices:?}");
+        };
+        assert_eq!(only["device"], "fleet-mac");
         // a run keeps its kind and folder name; its path never leaves the hub
-        assert_eq!(seen[0]["agents"][0]["kind"], "run");
-        assert!(seen[0]["agents"][0].get("cwd").is_none());
+        assert_eq!(only["agents"][0]["kind"], "run");
+        assert!(only["agents"][0].get("cwd").is_none());
         assert_eq!(push(&guest).0, 403);
     }
 

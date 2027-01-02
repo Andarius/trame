@@ -53,6 +53,18 @@ pub(super) fn state(id: &str) -> Option<State> {
     STATUS.read().unwrap().bots.get(&canonical).cloned()
 }
 
+/// Make `id` a shared bot whose hub is out of reach, or a local one again.
+#[cfg(test)]
+pub(super) fn lose_hub(id: &str, lost: bool) {
+    STATUS.write().unwrap().bots.remove(id);
+    if lost {
+        publish(State {
+            id: id.to_owned(),
+            ..State::default()
+        });
+    }
+}
+
 fn publish(s: State) {
     STATUS.write().unwrap().bots.insert(s.id.clone(), s);
 }
