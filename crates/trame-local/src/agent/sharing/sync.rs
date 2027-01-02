@@ -98,12 +98,52 @@ async fn pull(native: &Native, s: &mut State, remote: &Value, choice: Option<&st
     Ok(())
 }
 
+/// End the share of `s` on its hub, then give its schedules back to this machine. Revision 0
+/// cancels a share the hub never accepted.
+async fn unshare(native: &Native, s: &State) -> Result<()> {
+    let mut payload = json!({"op":"delete","id":s.id,"revision":s.revision});
+    loop {
+        let (code, mut response) = request(native, &s.binding, &payload).await?;
+        let asked = payload["revision"].as_i64().unwrap_or_default();
+        let there = response["revision"].as_i64().unwrap_or_default();
+        if code == 409 && asked == 0 && there > 0 && response["definition"].is_object() {
+            // the first save had landed after all
+            payload["revision"] = json!(there);
+            continue;
+        }
+        ensure!(
+            code == 200
+                && (there == asked + 1 || (asked == 0 && there > 0))
+                && response["source"] == s.device
+                && response["id"] == s.id
+                && response.get("definition").is_some_and(Value::is_null),
+            "the original hub must confirm before restoring local schedules"
+        );
+        let events = response["slackEvents"].take();
+        let next = response.get("slackNext").context("missing ledger cursor")?;
+        if next.is_null() {
+            let local = s.id.clone();
+            let now = response["now"].as_i64().context("missing hub time")?;
+            return with_db(native, move |db| store::unshare(db, &local, now, &events)).await;
+        }
+        ensure!(
+            next.is_string() && *next != payload["slackAfter"],
+            "invalid ledger cursor"
+        );
+        with_db(native, move |db| {
+            super::super::shared_slack::restore_ledger(db, &events)
+        })
+        .await?;
+        payload["slackAfter"] = next.clone();
+    }
+}
+
 pub(super) async fn refresh(native: &Native, resolve: Option<(&str, &str)>) -> Result<()> {
     let key = current(native).context("connect to a hub to share a bot")?;
     let (code, list) = request(native, &key, &json!({"op":"list"})).await?;
     ensure!(code == 200, "this hub does not support shared bots");
     let device = list["device"].as_str().context("missing device")?;
-    let mut local = with_db(native, store::all)
+    let local = with_db(native, store::all)
         .await?
         .into_iter()
         .map(|s| (s.id.clone(), s))
@@ -113,8 +153,21 @@ pub(super) async fn refresh(native: &Native, resolve: Option<(&str, &str)>) -> R
         device: device.into(),
         ..Registry::default()
     };
+    // finish the cancels whose confirmation was lost, before anything could share those bots again
+    let (stopping, mut local): (BTreeMap<_, _>, BTreeMap<_, _>) = local
+        .into_iter()
+        .partition(|(_, s)| s.stopping() && s.binding == key && s.device == device);
+    for (id, mut s) in stopping.clone() {
+        if let Err(e) = unshare(native, &s).await {
+            s.issue = Some(e.to_string());
+            registry.bots.insert(id, s);
+        }
+    }
     for remote in list["bots"].as_array().context("invalid bot list")? {
         let id = remote["id"].as_str().context("missing bot ID")?;
+        if stopping.contains_key(id) {
+            continue;
+        }
         let mut s = if let Some(mut s) = local.remove(id) {
             if s.binding != key || s.device != device {
                 s.issue = Some("Reconnect to the original hub".into());
@@ -211,6 +264,10 @@ pub(super) async fn change(native: &Native, id: &str, body: Value) -> Result<()>
         );
     } else {
         let mut s = state(id).context("not a shared bot")?;
+        ensure!(
+            action == "unshare" || !s.stopping(),
+            "sharing stops as soon as the hub confirms"
+        );
         match action {
             "enable" => {
                 let enabled = body["enabled"].as_bool().context("expected enabled")?;
@@ -283,38 +340,14 @@ pub(super) async fn change(native: &Native, id: &str, body: Value) -> Result<()>
                     s.source == s.device,
                     "only the original machine can stop sharing"
                 );
-                let mut payload = json!({"op":"delete","id":id,"revision":s.revision});
-                loop {
-                    let (code, mut response) = request(native, &s.binding, &payload).await?;
-                    let deleted = response["revision"].as_i64();
-                    // revision 0 cancels a share the hub never accepted
-                    ensure!(
-                        code == 200
-                            && deleted
-                                .is_some_and(|r| r == s.revision + 1 || (s.revision == 0 && r > 0))
-                            && response["source"] == s.device
-                            && response["id"] == id
-                            && response.get("definition").is_some_and(Value::is_null),
-                        "the original hub must confirm before restoring local schedules"
-                    );
-                    let events = response["slackEvents"].take();
-                    let next = response.get("slackNext").context("missing ledger cursor")?;
-                    if next.is_null() {
-                        let local = id.to_owned();
-                        let now = response["now"].as_i64().context("missing hub time")?;
-                        with_db(native, move |db| store::unshare(db, &local, now, &events)).await?;
-                        break;
-                    }
-                    ensure!(
-                        next.is_string() && *next != payload["slackAfter"],
-                        "invalid ledger cursor"
-                    );
-                    with_db(native, move |db| {
-                        super::super::shared_slack::restore_ledger(db, &events)
-                    })
-                    .await?;
-                    payload["slackAfter"] = next.clone();
+                if s.revision == 0 {
+                    // kept first: a lost answer must not let the next refresh share the bot again
+                    s.routing["stopping"] = json!(true);
+                    let copy = s.clone();
+                    with_db(native, move |db| store::save_binding(db, &copy)).await?;
+                    publish(s.clone());
                 }
+                unshare(native, &s).await?;
                 STATUS.write().unwrap().bots.remove(id);
                 return Ok(());
             }

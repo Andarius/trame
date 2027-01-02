@@ -93,7 +93,8 @@ export function BotMachines({ shared, device, slackEnabled, tools, busy, error, 
 
   return (
     <div id="bot-machines" className="flex w-full max-w-[840px] flex-col gap-5 px-7 py-[18px]">
-      {unaccepted && <ErrorNote>{`The hub has not accepted this bot${shared.problem ? `: ${shared.problem}` : ""}. Its schedules are paused here until it does or you stop sharing.`}</ErrorNote>}
+      {shared.stopping && <ErrorNote>{`Stopping sharing${shared.problem ? `: ${shared.problem}` : ""}. Its schedules run here again once the hub confirms.`}</ErrorNote>}
+      {unaccepted && !shared.stopping && <ErrorNote>{`The hub has not accepted this bot${shared.problem ? `: ${shared.problem}` : ""}. Its schedules are paused here until it does or you stop sharing.`}</ErrorNote>}
       {!shared.online && !unaccepted && <ErrorNote>Hub unavailable. Shared schedules are skipped while the hub is offline. They cannot start locally.</ErrorNote>}
       {shared.conflict && (
         <div className="flex flex-col gap-2 rounded-lg border border-line bg-panel p-3">

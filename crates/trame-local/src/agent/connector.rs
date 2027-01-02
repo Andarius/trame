@@ -292,6 +292,10 @@ impl Connector {
                 }
                 AckState::Done => {
                     let mut pending = entry.queue.swap_remove(at);
+                    // its last status never came
+                    if let Some(tracked) = starts.remove(&ack.id) {
+                        tracked.progress.send_modify(|p| p.status = Status::Failed);
+                    }
                     if let Some(done) = pending.done.take() {
                         let _ = done.send(ack.error);
                     }
@@ -584,7 +588,8 @@ pub(crate) async fn bridge(native: Native) {
         connector.clone(),
         machine.clone(),
         ledger.clone(),
-        own::Apps::db_loader(native.clone(), remote_mode),
+        own::Apps::db_loader(native.clone()),
+        remote_mode,
     ));
     let _ = own::APPS.set(apps.clone());
     apps.reconcile().await;
@@ -642,7 +647,7 @@ pub(super) struct Own {
 /// The Stop buttons on live cards: button → (channel, card message, start delivery).
 type Buttons = Mutex<HashMap<String, (String, String, String)>>;
 
-/// The live cards of one Slack app and their Stop buttons: they outlive its socket.
+/// The cards of one Slack app's accepted runs and their Stop buttons: they outlive its listener.
 #[derive(Default)]
 pub(super) struct Cards {
     tasks: Mutex<JoinSet<()>>,
@@ -650,21 +655,20 @@ pub(super) struct Cards {
 }
 
 impl Cards {
-    /// Follow one more card, refused at the limit.
-    fn spawn(&self, card: impl Future<Output = ()> + Send + 'static) -> bool {
+    fn live(&self) -> usize {
         let mut tasks = self.tasks.lock().unwrap();
         while tasks.try_join_next().is_some() {}
-        let room = tasks.len() < MAX_TRACKED_RUNS;
-        if room {
-            tasks.spawn(card);
-        }
-        room
+        tasks.len()
+    }
+
+    fn follow(&self, card: impl Future<Output = ()> + Send + 'static) {
+        self.tasks.lock().unwrap().spawn(card);
     }
 }
 
 /// Listen to Slack and turn mentions and Stop clicks into deliveries until Slack refuses a token,
 /// which it returns. `own` is the bot of a bot's own app; the shared app routes by bot name.
-/// Cards already in `cards` go on after this stops.
+/// Accepted runs go on in `cards` after this stops; mentions not started yet end with it.
 pub(super) async fn hold_slack(
     api: Arc<Api>,
     connector: Arc<Connector>,
@@ -673,13 +677,25 @@ pub(super) async fn hold_slack(
     cards: Arc<Cards>,
 ) -> &'static str {
     let (input, mut recv) = mpsc::channel(64);
-    let buttons = cards.buttons.clone();
     let dispatch = async {
+        let mut asks = JoinSet::new();
         loop {
-            match recv.recv().await {
+            let event = tokio::select! {
+                event = recv.recv() => event,
+                _ = asks.join_next(), if !asks.is_empty() => continue,
+            };
+            match event {
                 None => return,
                 Some(Input::Stop(stop)) => {
-                    let delivery = buttons
+                    // another machine listens for this bot now
+                    if own
+                        .as_ref()
+                        .is_some_and(|own| connector.slack_scope(&own.id) == Scope::Blocked)
+                    {
+                        continue;
+                    }
+                    let delivery = cards
+                        .buttons
                         .lock()
                         .unwrap()
                         .get(&stop.button)
@@ -705,19 +721,17 @@ pub(super) async fn hold_slack(
                         tokio::spawn(refused(api.clone(), own, mention));
                     }
                 }
-                Some(Input::Mention(mention)) => {
-                    let card = card(
+                Some(Input::Mention(mention)) if asks.len() + cards.live() < MAX_TRACKED_RUNS => {
+                    asks.spawn(ask(
                         api.clone(),
                         connector.clone(),
-                        buttons.clone(),
+                        cards.clone(),
                         ledger.clone(),
                         mention,
                         own.clone(),
-                    );
-                    if !cards.spawn(card) {
-                        eprintln!("Slack run limit reached");
-                    }
+                    ));
                 }
+                Some(Input::Mention(_)) => eprintln!("Slack run limit reached"),
             }
         }
     };
@@ -810,11 +824,11 @@ async fn admit(
     Ok(ledger.claim(mention).await? && still_allowed())
 }
 
-/// Route a mention, queue its start and keep its thread card current.
-async fn card(
+/// Route a mention and queue its start, whose thread card then lives in `cards`.
+async fn ask(
     api: Arc<Api>,
     connector: Arc<Connector>,
-    buttons: Arc<Buttons>,
+    cards: Arc<Cards>,
     ledger: Ledger,
     mention: Mention,
     own: Option<Own>,
@@ -933,7 +947,7 @@ async fn card(
     if !still_allowed() {
         return;
     }
-    let (delivery, mut progress) = connector.start(
+    let (delivery, progress) = connector.start(
         &machine,
         bot.clone(),
         task,
@@ -942,6 +956,28 @@ async fn card(
         Some(came),
         id.as_ref().map(|id| (id.clone(), scope.clone())),
     );
+    // no await since the start: a queued run always has its card
+    cards.follow(card(
+        api,
+        cards.buttons.clone(),
+        mention,
+        bot,
+        avatar,
+        delivery,
+        progress,
+    ));
+}
+
+/// Keep the thread card of start `delivery` current, whatever happens to the bot's assignment.
+async fn card(
+    api: Arc<Api>,
+    buttons: Arc<Buttons>,
+    mention: Mention,
+    bot: String,
+    avatar: Option<String>,
+    delivery: String,
+    mut progress: watch::Receiver<Progress>,
+) {
     let button = uuid::Uuid::new_v4().simple().to_string();
     let initial = progress.borrow_and_update().clone();
     let first = status_card(&mention, &bot, &initial, avatar.as_deref(), None);
@@ -957,7 +993,6 @@ async fn card(
     let mut next = initial;
     // the Stop message's ts, posted while a turn runs
     let mut stop: Option<String> = None;
-    // an accepted run keeps its card, whatever happens to the bot's assignment
     loop {
         let running = !next.waiting && matches!(next.status, Status::Working | Status::NeedsUser);
         if running && stop.is_none() {
@@ -1222,5 +1257,23 @@ mod tests {
         connector.events("m1", vec![event(Status::Completed), event(Status::Working)]);
         assert_eq!(progress.borrow().status, Status::Completed);
         assert_eq!(connector.stop(&id).unwrap_err(), "this run is over");
+
+        // a run whose last status got lost ends its card too
+        let (id, progress) = connector.start(
+            "m1",
+            "alpha".into(),
+            "z".into(),
+            "u".into(),
+            Asked::default(),
+            None,
+            None,
+        );
+        let done = Ack {
+            id,
+            state: AckState::Done,
+            error: None,
+        };
+        connector.acks("m1", vec![done]);
+        assert_eq!(progress.borrow().status, Status::Failed);
     }
 }

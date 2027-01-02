@@ -552,8 +552,10 @@ pub(in crate::agent) struct Apps {
     machine: String,
     ledger: Ledger,
     load: Load,
+    /// listen for shared bots only: a remote connector answers for the others
+    shared_only: bool,
     listeners: Mutex<HashMap<String, Listener>>,
-    /// live cards by bot and bot token: a listener restart keeps them
+    /// accepted runs' cards by bot and bot token: a listener restart keeps them
     cards: std::sync::Mutex<HashMap<(String, String), Arc<Cards>>>,
     #[cfg(test)]
     endpoint: Option<std::net::SocketAddr>,
@@ -565,12 +567,14 @@ impl Apps {
         machine: String,
         ledger: Ledger,
         load: Load,
+        shared_only: bool,
     ) -> Self {
         Self {
             connector,
             machine,
             ledger,
             load,
+            shared_only,
             listeners: Mutex::default(),
             cards: std::sync::Mutex::default(),
             #[cfg(test)]
@@ -584,18 +588,14 @@ impl Apps {
         self
     }
 
-    pub(in crate::agent) fn db_loader(native: Native, shared_only: bool) -> Load {
+    pub(in crate::agent) fn db_loader(native: Native) -> Load {
         Arc::new(move || {
             let mut db = Db::connect(
                 &native.root.join("socket"),
                 &native.origin,
                 Some(native.settings.clone()),
             )?;
-            let mut stored = all(&mut db)?;
-            if shared_only {
-                stored.retain(|stored| super::super::sharing::state(&stored.bot).is_some());
-            }
-            Ok(stored)
+            all(&mut db)
         })
     }
 
@@ -618,7 +618,12 @@ impl Apps {
             .filter(|stored| stored.slack)
             .filter_map(|stored| {
                 let scope = self.connector.slack_scope(&stored.bot);
-                (scope != Scope::Blocked).then(|| (stored.bot.clone(), (stored, scope)))
+                let here = match scope {
+                    Scope::Local => !self.shared_only,
+                    Scope::Shared { .. } => true,
+                    Scope::Blocked => false,
+                };
+                here.then(|| (stored.bot.clone(), (stored, scope)))
             })
             .collect();
         listeners.retain(|id, listener| {
