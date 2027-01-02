@@ -60,13 +60,53 @@ fn agent(raw: &Value) -> Option<Value> {
     Some(Value::Object(out))
 }
 
+/// Wall time of the last fleet heartbeat, for display only.
+pub fn last_seen(user: &str, device: &str) -> Option<i64> {
+    let map = devices().lock().unwrap();
+    let entry = map.get(device)?;
+    (entry.user == user)
+        .then(|| entry.snapshot["at"].as_i64())
+        .flatten()
+}
+
+/// Fresh readiness is a routing hint. A scheduler still needs a durable hub claim.
+pub fn bot_status(user: &str, device: &str, id: &str) -> Option<Value> {
+    let map = devices().lock().unwrap();
+    let current = map.get(device)?;
+    let snapshot = &current.snapshot;
+    if current.user != user || now() - snapshot["at"].as_i64()? > FRESH_MS {
+        return None;
+    }
+    let mut result = snapshot["bots"]
+        .as_array()?
+        .iter()
+        .find(|r| r["id"] == id)?
+        .clone();
+    result["device"] = json!(device);
+    result["at"] = snapshot["at"].clone();
+    Some(result)
+}
+
+fn bot(raw: &Value) -> Option<Value> {
+    let id = uuid::Uuid::parse_str(raw["id"].as_str()?).ok()?;
+    let reason = raw["reason"]
+        .as_str()
+        .filter(|s| s.len() <= 96 && !s.chars().any(char::is_control));
+    Some(
+        json!({"id":id.to_string(),"revision":raw["revision"].as_i64()?,
+        "enabled":raw["enabled"].as_bool()?,"ready":raw["ready"].as_bool()?,"slackReady":raw["slackReady"]==true,"reason":reason}),
+    )
+}
+
 /// The fresh snapshots of `user`'s devices but `me`.
 fn others(me: &str, user: &str, at: i64) -> Value {
     let mut map = devices().lock().unwrap();
-    map.retain(|_, e| at - e.snapshot["at"].as_i64().unwrap_or(0) <= FRESH_MS);
+    map.retain(|_, e| at - e.snapshot["at"].as_i64().unwrap_or(0) <= 86_400_000);
     json!(
         map.iter()
-            .filter(|(k, e)| *k != me && e.user == user)
+            .filter(|(k, e)| *k != me
+                && e.user == user
+                && at - e.snapshot["at"].as_i64().unwrap_or(0) <= FRESH_MS)
             .map(|(_, e)| e.snapshot.clone())
             .collect::<Vec<_>>()
     )
@@ -141,11 +181,18 @@ fn store_into(map: &mut BTreeMap<String, Entry>, device: &str, user: &str, d: &V
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let bots: Vec<_> = d["bots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(64)
+        .filter_map(bot)
+        .collect();
     map.insert(
         device.to_owned(),
         Entry {
             user: user.to_owned(),
-            snapshot: json!({"device":device,"label":label,"kind":kind,"control":control,"at":at,"agents":agents}),
+            snapshot: json!({"device":device,"label":label,"kind":kind,"control":control,"at":at,"agents":agents,"bots":bots}),
         },
     );
 }

@@ -1,4 +1,4 @@
-use super::{Registry, STATUS, State, current, publish, request, state, store, with_db};
+use super::{Registry, STATUS, State, current, publish, readiness, request, state, store, with_db};
 use crate::{routes::Native, shared_bots};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -147,6 +147,10 @@ pub(super) async fn refresh(native: &Native, resolve: Option<(&str, &str)>) -> R
             }
         };
         s.online = true;
+        let copy = s.clone();
+        s.unready = with_db(native, move |db| readiness(db, &copy))
+            .await
+            .unwrap_or_else(|_| Some("Cannot check local setup".into()));
         registry.bots.insert(id.into(), s);
     }
     for (id, mut s) in local {
@@ -195,8 +199,25 @@ pub(super) async fn change(native: &Native, id: &str, body: Value) -> Result<()>
             "sharing is pending. Local timers are paused"
         );
     } else {
-        let s = state(id).context("not a shared bot")?;
+        let mut s = state(id).context("not a shared bot")?;
         match action {
+            "enable" => {
+                let enabled = body["enabled"].as_bool().context("expected enabled")?;
+                if enabled {
+                    ensure!(
+                        s.online && !s.conflict && s.issue.is_none(),
+                        "sync this bot before enabling"
+                    );
+                }
+                s.enabled = enabled;
+                s.unready = Some("Updating readiness".into());
+                let copy = s.clone();
+                with_db(native, move |db| store::save_binding(db, &copy)).await?;
+                publish(s);
+                if !enabled {
+                    return Ok(());
+                }
+            }
             "resolve" => {
                 let choice = body["choice"]
                     .as_str()

@@ -327,8 +327,17 @@ impl Sync {
         loop {
             let mut agents = crate::pty::fleet_snapshot().await;
             agents.extend(crate::agent::fleet_snapshot());
-            let body = json!({"label":label,"kind":kind,"control":crate::remote::allowed(&self),"agents":agents});
-            let pass = self.hub_post(&client, "/api/fleet", &body).await;
+            let Some((url, token)) = settings::hub_api(&self.settings) else {
+                crate::fleet::set_remote(&Value::Null);
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            };
+            let binding = crate::agent::sharing::binding(&url, &token);
+            let bots = crate::agent::sharing::heartbeat(&binding);
+            let body = json!({"label":label,"kind":kind,"control":crate::remote::allowed(&self),"agents":agents,"bots":bots});
+            let pass = self
+                .post_bound(&client, &url, &token, "/api/fleet", &body)
+                .await;
             // no hub, or none answering /api/fleet: nobody else is shown
             let remote = match pass {
                 Ok((status, value)) if (200..300).contains(&status) => value,

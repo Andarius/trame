@@ -52,7 +52,11 @@ static TOOLS: LazyLock<Mutex<HashMap<String, Vec<Tool>>>> = LazyLock::new(Mutex:
 /// The tools of bot `bot` that have their token, as last loaded or saved.
 pub(crate) fn of_bot(bot: &str) -> Vec<Tool> {
     let mut tools = TOOLS.lock().unwrap().get(bot).cloned().unwrap_or_default();
-    tools.retain(|t| !t.secret.is_empty());
+    if super::sharing::state(bot).is_some() {
+        tools.retain(|t| issue(t).is_none());
+    } else {
+        tools.retain(|t| !t.secret.is_empty());
+    }
     tools
 }
 
@@ -522,10 +526,62 @@ pub(crate) fn load(db: &mut Db) -> Result<()> {
     Ok(())
 }
 
+fn issue(tool: &Tool) -> Option<String> {
+    let name = &tool.name;
+    if tool.secret.is_empty() {
+        Some(format!("Missing {name} token"))
+    } else if tool.hosts.is_empty() {
+        Some(format!("Configure {name} hosts"))
+    } else if tool.program.as_ref().is_some_and(|p| !p.is_file()) {
+        Some(format!("Missing {name} program"))
+    } else {
+        None
+    }
+}
+
+fn required(tools: &[Tool], expected: &Value) -> Option<String> {
+    expected
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .find_map(|name| match tools.iter().find(|t| t.name == name) {
+            Some(tool) => issue(tool),
+            None => Some(format!("Missing {name} token")),
+        })
+}
+
+pub(super) fn problem(db: &mut Db, id: &str, expected: &Value) -> Result<Option<String>> {
+    Ok(required(&stored(db, id)?, expected))
+}
+
 /// The views of bot `bot_id`'s tools.
 pub(crate) fn list(db: &mut Db, bot_id: &str) -> Result<Vec<Value>, Refused> {
     let (bot, _) = known(db, bot_id)?.ok_or(Refused::Missing)?;
-    Ok(stored(db, &bot)?.iter().map(view).collect())
+    let local = stored(db, &bot)?;
+    let mut list = local
+        .iter()
+        .map(|t| {
+            let mut row = view(t);
+            if let Some(message) = issue(t) {
+                row["problem"] = json!(message);
+            }
+            row
+        })
+        .collect::<Vec<_>>();
+    if let Some(state) = super::sharing::state(&bot) {
+        for name in state.definition["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if local.iter().all(|t| t.name != name) {
+                list.push(json!({"name":name,"hosts":[],"env":[],"vars":{},"program":null,"token":false,"unconfigured":true,
+                    "placeholder":format!("trame_secret_{name}_"),"problem":format!("Missing {name} token")}));
+            }
+        }
+    }
+    Ok(list)
 }
 
 /// Bot `bot_id`'s id and name, and its tool `name` as `body` would save it.
@@ -566,6 +622,7 @@ pub(crate) fn save(db: &mut Db, bot_id: &str, name: &str, body: &Value) -> Resul
     )?;
     crate::secrets::set_bot_tool_token(&root, &bot_name, &tool.name, Some(&tool.secret))?;
     remember(&bot, stored(db, &bot)?);
+    update_requirements(db, &bot)?;
     Ok(view(&tool))
 }
 
@@ -617,12 +674,44 @@ pub(crate) fn remove(db: &mut Db, bot_id: &str, name: &str) -> Result<bool, Refu
     )?;
     crate::secrets::set_bot_tool_token(&root, &bot_name, name, None)?;
     remember(&bot, stored(db, &bot)?);
+    update_requirements(db, &bot)?;
     Ok(!rows.is_empty())
+}
+
+/// Only the source can change which tools every runner needs.
+fn update_requirements(db: &mut Db, bot: &str) -> Result<()> {
+    db.query("update agent_shared_bots set routing=jsonb_set(routing,'{tools}',
+        (select coalesce(jsonb_agg(name order by name),'[]'::jsonb) from agent_bot_tools where bot_id=$1::uuid))
+        where bot_id=$1::uuid and device=source_device",&[json!(bot)])?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_tool_names_are_not_local_credentials() {
+        let expected = json!(["api"]);
+        let missing = Some("Missing api token".to_owned());
+        assert_eq!(required(&[], &expected), missing);
+        let mut tool = Tool {
+            name: "api".into(),
+            hosts: vec!["example.org".into()],
+            env: vec![],
+            set: vec![],
+            program: None,
+            secret: String::new(),
+        };
+        assert_eq!(required(std::slice::from_ref(&tool), &expected), missing);
+        tool.secret = "local-only".into();
+        assert_eq!(required(std::slice::from_ref(&tool), &expected), None);
+        tool.program = Some("/no/such/program".into());
+        assert_eq!(
+            required(&[tool], &expected).as_deref(),
+            Some("Missing api program")
+        );
+    }
 
     fn installed() -> (PathBuf, PathBuf) {
         let dir = crate::workspace()

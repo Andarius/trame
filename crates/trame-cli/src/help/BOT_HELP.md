@@ -1,6 +1,12 @@
 tramecli bot — the bots of the running Trame app
 
   tramecli bot list [--json]            the bots: id, name, agent, whether Slack is connected
+  tramecli bot share <bot> --zone <zone>
+                                      share via your hub, e.g. --zone Europe/Paris
+  tramecli bot machines <bot> [--json]  show where a shared bot is ready
+  tramecli bot enable <bot>             enable it on this machine
+  tramecli bot disable <bot>            prevent new starts on this machine
+  tramecli bot unshare <bot>            return to local use on the original machine
   tramecli bot export <bot> [file] [--url <base>]
                                       export one bot (config, avatar, workspace; no secrets)
   tramecli bot import [file] [--bot <name>] [--dry-run] [--replace] [--url <base>]
