@@ -2043,6 +2043,20 @@ impl Run {
         self.send(&codex::request(self.rpc(Rpc::Thread), method, &params));
     }
 
+    /// Codex runs but not the conversation: ends it, as nothing more will come.
+    fn codex_failed(&self, error: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        self.emit(
+            &mut inner,
+            "run.state",
+            json!({"status":"failed","error":error}),
+        );
+        inner.stdin = None;
+        if let Some(pid) = inner.child_pid {
+            signal_group(pid, libc::SIGKILL);
+        }
+    }
+
     fn codex(&self, msg: Msg) {
         match msg {
             Msg::Response { id, result, error } => {
@@ -2065,10 +2079,9 @@ impl Run {
                             .to_owned();
                         let expected = self.session();
                         if self.inner.lock().unwrap().resuming && thread != expected {
-                            self.publish(
-                                "run.warning",
-                                json!({"text":format!("Codex resumed thread {thread} instead of {expected}")}),
-                            );
+                            return self.codex_failed(&format!(
+                                "Codex opened the conversation {thread} instead of {expected}"
+                            ));
                         }
                         // each turn names its model and effort: the ones asked for, else Codex's own
                         let (model, effort) = {
@@ -2109,9 +2122,7 @@ impl Run {
                             .collect();
                         self.publish("run.info", json!({"models":models}));
                     }
-                    (Some(Rpc::Initialize | Rpc::Thread), Some(e)) => {
-                        self.publish("run.state", json!({"status":"failed","error":e}));
-                    }
+                    (Some(Rpc::Initialize | Rpc::Thread), Some(e)) => self.codex_failed(&e),
                     (Some(Rpc::Turn), Some(e)) => {
                         self.publish("run.warning", json!({"text":e}));
                         self.publish(

@@ -165,7 +165,7 @@ export function TermCards(
   const [menuFor, setMenuFor] = useState<string | null>(null); // the project right-clicked for a new terminal
   const [newOpen, setNewOpen] = useState(false);
   const [linkFor, setLinkFor] = useState<string | null>(null); // the shell to link to a card
-  const [moveFor, setMoveFor] = useState<{ term: string; agent: "claude" | "codex" } | null>(null); // the shell whose conversation goes to another machine
+  const [moveFor, setMoveFor] = useState<{ term: string; session: string; agent: "claude" | "codex" } | null>(null); // the shell whose conversation goes to another machine
   const [menu, setMenu] = useState<string | null>(null); // the agent row right-clicked
   const [restartFor, setRestartFor] = useState<string | null>(null); // the Gemini row whose menu shows Restart with…
   const [handoffFor, setHandoffFor] = useState<string | null>(null); // the row whose menu shows Hand off to…
@@ -688,10 +688,10 @@ export function TermCards(
               nest={from && topLevel(from.f) ? { under: sessionLabel(from.parent), run: () => setTopLevel(from.f, false) } : undefined}
               onHandoff={["writing", "starting"].includes(handoffs[x.term]?.state ?? "") ? undefined : () => (setMenu(key), setHandoffFor(key))}
               onAgentView={!popout && ["claude", "codex", "agy"].includes(x.agent) && !x.job
-                ? () => terminalToRun(x.term).then((r) => onSelectAgent(r.id), (e: Error) => setLaunchError(e.message))
+                ? () => terminalToRun({ term: x.term, session: x.id }).then((r) => onSelectAgent(r.id), (e: Error) => setLaunchError(e.message))
                 : undefined}
               onMove={!popout && movable(x.agent) && !x.job && fleet.length > 0
-                ? () => setMoveFor({ term: x.term, agent: x.agent as "claude" | "codex" })
+                ? () => setMoveFor({ term: x.term, session: x.id, agent: x.agent as "claude" | "codex" })
                 : undefined}
               noMachine={!fleet.some((d) => d.control === "control")}
               onStop={() => void interruptTerminal(x.term).catch((e: Error) => setLaunchError(e.message))}
@@ -1636,7 +1636,7 @@ export function TermCards(
       )}
       </AgentList>
       {moveFor && (
-        <MoveDialog mover={{ shell: moveFor.term }} provider={moveFor.agent} onRun={onSelectAgent} onClose={() => setMoveFor(null)} />
+        <MoveDialog mover={{ shell: moveFor.term, session: moveFor.session }} provider={moveFor.agent} onRun={onSelectAgent} onClose={() => setMoveFor(null)} />
       )}
       {linkFor && (
         <LinkCardDialog

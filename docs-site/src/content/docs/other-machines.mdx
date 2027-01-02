@@ -143,10 +143,18 @@ Both open the same window: pick the machine, see what travels, then choose **Con
 before that.
 
 From a terminal, the agent then leaves the shell and its conversation opens in the agent view, where you follow the
-move. If the move fails, the agent goes on in the agent view, not in the shell.
+move. If the move fails, the agent goes on in the agent view, not in the shell. If the conversation can't be opened
+there, it is resumed in a terminal and nothing moves.
+
+The agent stays in its shell, and the window says why, when:
+
+- the shell holds text you typed and didn't send
+- it is behind another program in that shell, such as a second agent
+- Codex hasn't said which conversation it is in, as before its first message
+- the conversation or its folder isn't the one the window showed
 
 <Flow
-	caption="A move that fails at any step leaves the agent running here."
+	caption="A move that fails is undone: the agent goes on here. If it can't be resumed, the run says why."
 	nodes={[
 		{ icon: 'clock', label: 'Waiting', sub: 'until this turn ends' },
 		{ icon: 'package', label: 'Sending', sub: 'the agent stops here', exit: { status: 'failed', tone: 'bad', text: 'it goes on here' } },

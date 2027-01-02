@@ -178,19 +178,35 @@ pub(super) async fn preview(node: &str, id: &str, grant: Option<&str>) -> Answer
     carried(node, found.await, grant).await
 }
 
-/// The same for the conversation in the shell `term`, which moves once it is an agent view run.
-pub(super) async fn preview_shell(sync: &Sync, node: &str, term: &str) -> Answer {
-    carried(node, in_shell(sync, term).await, None).await
+/// The same for conversation `session` in the shell `term`, which moves once it is an agent view run; `cwd` is the
+/// folder looked at.
+pub(super) async fn preview_shell(
+    sync: &Sync,
+    node: &str,
+    term: &str,
+    session: Option<&str>,
+) -> Answer {
+    let (found, cwd) = match in_shell(sync, term, session).await {
+        Ok((found, cwd)) => (Ok(found), Some(cwd)),
+        Err(error) => (Err(error), None),
+    };
+    let mut answer = carried(node, found, None).await?;
+    answer["cwd"] = json!(cwd);
+    Ok(answer)
 }
 
-async fn in_shell(sync: &Sync, term: &str) -> Result<(Result<work::Survey>, Provider, String)> {
-    let shell = crate::pty::agent_in_shell(term)
+type Found = (Result<work::Survey>, Provider, String);
+
+async fn in_shell(sync: &Sync, term: &str, session: Option<&str>) -> Result<(Found, String)> {
+    let (provider, shell) = agent::leaving_shell(term, session)
         .await
-        .ok_or("no agent that can move runs in that shell")?;
-    let provider = movable(shell.agent)?;
+        .map_err(|(_, why)| why)?;
+    movable(provider.name())?;
     transcript(sync, provider, shell.id.ok_or(NOTHING_SAID)?).await?;
-    let cwd = PathBuf::from(shell.cwd.ok_or("the conversation's folder is gone")?);
-    off(move || Ok((work::survey(&cwd), provider, remote_of(&cwd)?))).await
+    let folder = shell.cwd.ok_or("the conversation's folder is gone")?;
+    let cwd = PathBuf::from(&folder);
+    let found = off(move || Ok((work::survey(&cwd), provider, remote_of(&cwd)?))).await?;
+    Ok((found, folder))
 }
 
 async fn transcript(sync: &Sync, provider: Provider, session: String) -> Result<PathBuf> {
@@ -200,11 +216,7 @@ async fn transcript(sync: &Sync, provider: Provider, session: String) -> Result<
         .ok_or_else(|| NOTHING_SAID.to_owned())
 }
 
-async fn carried(
-    node: &str,
-    found: Result<(Result<work::Survey>, Provider, String)>,
-    grant: Option<&str>,
-) -> Answer {
+async fn carried(node: &str, found: Result<Found>, grant: Option<&str>) -> Answer {
     let (survey, provider, remote) = match found {
         Ok(found) => found,
         Err(error) => return Ok(json!({"here":{"error":error}})),

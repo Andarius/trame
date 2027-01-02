@@ -568,87 +568,296 @@ fn runs_come_back_stopped_with_their_history_and_hand_off_to_a_terminal() {
     let _ = std::fs::remove_file(&log);
 }
 
-#[test]
-fn a_codex_in_a_shell_becomes_a_run_of_its_thread_once_it_has_one() {
-    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-codex.py");
-    let log = trame_local::workspace().join(format!(
-        ".scratch/agent-shell-codex-{}.log",
-        uuid::Uuid::new_v4().simple()
-    ));
-    let t = TestDb::with_env(&[
-        ("TRAME_CODEX_BIN", fake),
-        ("FAKE_LOG", log.to_str().unwrap()),
-        ("SHELL", "/bin/bash"),
-    ]);
-    let (base, cwd) = (t.base_url(), t.root.to_str().unwrap().to_owned());
-    let thread = "0197a1f2-0000-7000-8000-0000000000cc";
-    // an idle stand-in, run by an interpreter as npm's `codex` is
-    let codex = t.root.join("codex");
-    std::fs::write(&codex, "sleep 600;").unwrap();
-    tokio::runtime::Runtime::new().unwrap().block_on(async {
-        let client = reqwest::Client::new();
-        let token = client
-            .get(format!("{base}/api/term/token"))
+/// A server whose shells run a stand-in `codex`, an idle program that only its arguments name.
+struct CodexShells {
+    t: TestDb,
+    base: String,
+    token: String,
+    client: reqwest::Client,
+    // dropped last, once nothing writes there
+    files: Files,
+}
+
+/// `CODEX_HOME` and the stand-in's log, gone when dropped.
+struct Files(std::path::PathBuf);
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl CodexShells {
+    fn start() -> Self {
+        let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-codex.py");
+        let files = Files(
+            trame_local::workspace()
+                .join(format!(".scratch/codex-{}", uuid::Uuid::new_v4().simple())),
+        );
+        std::fs::create_dir(&files.0).unwrap();
+        let t = TestDb::with_env(&[
+            ("TRAME_CODEX_BIN", fake),
+            ("FAKE_LOG", files.0.join("log").to_str().unwrap()),
+            ("SHELL", "/bin/bash"),
+            ("CODEX_HOME", files.0.to_str().unwrap()),
+        ]);
+        // run by an interpreter, as npm's `codex` is
+        std::fs::write(t.root.join("codex"), "sleep 600;").unwrap();
+        let base = t.base_url();
+        let token = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(terminal_token(&base));
+        Self {
+            t,
+            base,
+            token,
+            client: reqwest::Client::new(),
+            files,
+        }
+    }
+
+    /// Conversation `id`'s rollout, where Codex writes it, in the middle of a turn or not.
+    fn rollout(&self, id: &str, working: bool) {
+        let (secs, _) = uuid::Uuid::parse_str(id)
+            .unwrap()
+            .get_timestamp()
+            .unwrap()
+            .to_unix();
+        let day = chrono::DateTime::from_timestamp(secs.cast_signed(), 0)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%Y/%m/%d")
+            .to_string();
+        let dir = self.files.0.join("sessions").join(day);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lines =
+            json!({"type":"session_meta","payload":{"id":id,"cwd":self.t.root}}).to_string();
+        if working {
+            lines += "\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}";
+        }
+        let file = format!("rollout-2025-06-24T10-00-00-{id}.jsonl");
+        std::fs::write(dir.join(file), lines + "\n").unwrap();
+    }
+
+    async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        let answer = self
+            .client
+            .post(format!("{}{path}", self.base))
+            .header(TOKEN_HEADER, &self.token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (answer.status().as_u16(), answer.json().await.unwrap())
+    }
+
+    /// The conversations open in the shell `term`.
+    async fn open(&self, term: &str) -> Vec<String> {
+        let all: Value = self
+            .client
+            .get(format!("{}/api/term/sessions", self.base))
+            .header(TOKEN_HEADER, &self.token)
             .send()
             .await
             .unwrap()
-            .json::<Value>()
+            .json()
             .await
-            .unwrap()["token"]
-            .as_str()
+            .unwrap();
+        all.as_array()
             .unwrap()
-            .to_owned();
-        let post = |path: &str, body: Value| {
-            client
-                .post(format!("{base}{path}"))
-                .header(TOKEN_HEADER, &token)
-                .json(&body)
+            .iter()
+            .filter(|s| s["term"] == term)
+            .map(|s| s["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// A shell running Codex once per entry of `args`, all but the last in the background.
+    async fn shell(&self, args: &[&str]) -> String {
+        let codex = self.t.root.join("codex");
+        let runs: Vec<String> = args
+            .iter()
+            .map(|a| format!("perl {} {a}", codex.display()))
+            .collect();
+        let (_, shell) = self
+            .post(
+                "/api/term",
+                json!({"cwd":self.t.root,"command":runs.join(" & ")}),
+            )
+            .await;
+        let term = shell["id"].as_str().unwrap().to_owned();
+        for _ in 0..100 {
+            if self.open(&term).await.len() == args.len() {
+                return term;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("Codex did not start in {term}");
+    }
+
+    async fn leave(&self, term: &str, seen: Value) -> (u16, String) {
+        let mut body = seen;
+        body["term"] = json!(term);
+        let (status, answer) = self.post("/api/agent/handoff", body).await;
+        let told = if status == 201 { "sessionId" } else { "error" };
+        (status, answer[told].as_str().unwrap().to_owned())
+    }
+}
+
+async fn terminal_token(base: &str) -> String {
+    let token = reqwest::get(format!("{base}/api/term/token"))
+        .await
+        .unwrap();
+    token.json::<Value>().await.unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn a_codex_leaves_its_shell_only_as_the_user_saw_it() {
+    const IDLE: &str = "0197a1f2-0000-7000-8000-0000000000cc";
+    const WORKING: &str = "0197a1f2-0000-7000-8000-0000000000c1";
+    const UNTOLD: &str = "0197a1f2-0000-7000-8000-0000000000c2";
+    let c = CodexShells::start();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        c.rollout(IDLE, false);
+        c.rollout(WORKING, true);
+        let resume = |id: &str| format!("resume {id}");
+        for (args, seen, why) in [
+            (String::new(), json!({}), "has not said which conversation"),
+            (resume(UNTOLD), json!({}), "nothing tells whether"),
+            (resume(WORKING), json!({}), "is working"),
+            (
+                resume(IDLE),
+                json!({"session":WORKING}),
+                "another conversation",
+            ),
+            (
+                resume(IDLE),
+                json!({"session":IDLE,"cwd":"/"}),
+                "another folder",
+            ),
+        ] {
+            let term = c.shell(&[&args]).await;
+            let (status, said) = c.leave(&term, seen).await;
+            assert!(status == 409 && said.contains(why), "{args}: {said}");
+            // refused, it is still there to talk to
+            assert_eq!(c.open(&term).await.len(), 1, "{args}");
+        }
+
+        // what was typed isn't thrown away; once cleared, the same conversation goes on as a run
+        let term = c.shell(&[&resume(IDLE)]).await;
+        let url = format!("{}/api/term/{term}/ws", c.base.replacen("http", "ws", 1));
+        let (mut ws, _) = connect_async(url).await.unwrap();
+        ws.send(Message::Text(
+            json!({"type":"auth","token":c.token,"from":null,"cols":100,"rows":30})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let seen = json!({"session":IDLE,"cwd":c.t.root,"wait":true});
+        ws.send(Message::Binary(b"and then".to_vec().into()))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let (status, said) = c.leave(&term, seen.clone()).await;
+        assert!(status == 409 && said.contains("unsent text"), "{said}");
+        ws.send(Message::Binary(b"\x15".to_vec().into()))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // asked twice at once, it leaves once
+        let (one, two) = tokio::join!(c.leave(&term, seen.clone()), c.leave(&term, seen));
+        let mut both = [one.0, two.0];
+        both.sort_unstable();
+        assert_eq!(both, [201, 409], "{one:?} {two:?}");
+        assert_eq!(c.open(&term).await, Vec::<String>::new());
+    });
+}
+
+#[test]
+fn a_codex_taken_for_its_neighbour_does_not_leave_with_its_conversation() {
+    let c = CodexShells::start();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let term = c.shell(&[""]).await;
+        // another Codex of this folder, started just after, is the first to be told something
+        let now = chrono::Local::now();
+        let ms = format!("{:012x}", now.timestamp_millis());
+        let neighbour = format!("{}-{}-7000-8000-0000000000aa", &ms[..8], &ms[8..]);
+        let dir = c.files.0.join(now.format("sessions/%Y/%m/%d").to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta =
+            json!({"type":"session_meta","payload":{"id":neighbour,"cwd":c.t.root,"source":"cli"}});
+        let stamp = now.format("%Y-%m-%dT%H-%M-%S");
+        let file = dir.join(format!("rollout-{stamp}-{neighbour}.jsonl"));
+        std::fs::write(file, format!("{meta}\n")).unwrap();
+        for _ in 0..50 {
+            if c.open(&term).await == [neighbour.as_str()] {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(c.open(&term).await, [neighbour.as_str()], "the best guess");
+        let (status, said) = c.leave(&term, json!({"session":neighbour})).await;
+        assert!(
+            status == 409 && said.contains("has not said which conversation"),
+            "{said}"
+        );
+        assert_eq!(c.open(&term).await.len(), 1);
+    });
+}
+
+#[test]
+fn only_the_agent_with_the_keyboard_leaves_a_shared_shell() {
+    const BEHIND: &str = "0197a1f2-0000-7000-8000-0000000000b1";
+    const FRONT: &str = "0197a1f2-0000-7000-8000-0000000000b2";
+    let c = CodexShells::start();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        c.rollout(BEHIND, false);
+        c.rollout(FRONT, false);
+        let term = c
+            .shell(&[&format!("resume {BEHIND}"), &format!("resume {FRONT}")])
+            .await;
+        let (status, said) = c.leave(&term, json!({"session":BEHIND})).await;
+        assert!(
+            status == 409 && said.contains("behind another program"),
+            "{said}"
+        );
+        assert_eq!(c.open(&term).await.len(), 2);
+        // without a conversation named, the one in front is meant
+        assert_eq!(c.leave(&term, json!({})).await, (201, FRONT.to_owned()));
+    });
+}
+
+#[test]
+fn a_codex_that_cannot_resume_goes_back_to_a_terminal() {
+    let c = CodexShells::start();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        for (id, why) in [
+            ("0197a1f2-0000-7000-8000-00000000dead", "no rollout found"),
+            ("0197a1f2-0000-7000-8000-00000000beef", "instead of"),
+        ] {
+            c.rollout(id, false);
+            let term = c.shell(&[&format!("resume {id}")]).await;
+            let (status, said) = c.leave(&term, json!({"wait":true})).await;
+            assert!(
+                status == 500 && said.contains(why) && said.ends_with("resumed in a terminal"),
+                "{said}"
+            );
+            let runs: Value = c
+                .client
+                .get(format!("{}/api/agent/runs", c.base))
+                .header(TOKEN_HEADER, &c.token)
                 .send()
-        };
-        for (args, wanted) in [("", 409), (thread, 201)] {
-            let resume = if args.is_empty() { "" } else { "resume " };
-            let command = format!("perl {} {resume}{args}", codex.display());
-            let shell: Value = post("/api/term", json!({"cwd":cwd,"command":command}))
                 .await
                 .unwrap()
                 .json()
                 .await
                 .unwrap();
-            let term = shell["id"].as_str().unwrap();
-            let running = async || {
-                let all: Value = client
-                    .get(format!("{base}/api/term/sessions"))
-                    .header(TOKEN_HEADER, &token)
-                    .send()
-                    .await
-                    .unwrap()
-                    .json()
-                    .await
-                    .unwrap();
-                all.as_array().unwrap().iter().any(|s| s["term"] == term)
-            };
-            for _ in 0..100 {
-                if running().await {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            let handed = post("/api/agent/handoff", json!({"term":term}))
-                .await
-                .unwrap();
-            assert_eq!(handed.status(), wanted, "codex {resume}{args}");
-            // refused, it is still there to talk to
-            assert_eq!(running().await, wanted == 409);
-            let body: Value = handed.json().await.unwrap();
-            if wanted == 201 {
-                assert_eq!(
-                    (&body["provider"], &body["sessionId"]),
-                    (&json!("codex"), &json!(thread))
-                );
-            }
+            assert_eq!(runs, json!([]), "no run is left behind");
         }
     });
-    let _ = std::fs::remove_file(&log);
 }
 
 #[test]

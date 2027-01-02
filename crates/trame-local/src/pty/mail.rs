@@ -120,6 +120,11 @@ impl Typed {
         self.menu = false;
     }
 
+    /// Unsent text, which an interrupt would clear.
+    pub(super) fn draft(&self) -> bool {
+        self.line
+    }
+
     fn held(&self) -> bool {
         self.line || self.menu
     }

@@ -3,7 +3,7 @@
 # Stands in for `codex app-server` (JSON-RPC on stdio) in the agent supervisor tests. Prompts pick a
 # behaviour: "run" asks to approve a command, "edit" a file change, "ask" asks a question, "hang"
 # waits for turn/interrupt; anything else is echoed, with the count and types of its images. Every
-# method received is logged.
+# method received is logged. A thread ending in "dead" can't be resumed, one in "beef" resumes as another.
 # USAGE
 # FAKE_LOG=calls.log fake-codex.py app-server
 import base64
@@ -97,8 +97,12 @@ for line in sys.stdin:
     params = msg.get("params") or {}
     if method == "initialize":
         out({"id": rid, "result": {"userAgent": "fake", "codexHome": "/tmp", "platformFamily": "unix", "platformOs": "linux"}})
+    elif method == "thread/resume" and params["threadId"].endswith("dead"):
+        out({"id": rid, "error": {"code": -32600, "message": "no rollout found"}})
     elif method in ("thread/start", "thread/resume"):
         thread = params.get("threadId") or str(uuid.uuid4())
+        if thread.endswith("beef"):
+            thread = str(uuid.uuid4())
         out({"id": rid, "result": {"thread": {"id": thread}, "model": "gpt-fake", "reasoningEffort": "low", "cwd": params.get("cwd")}})
         note("thread/started", {"thread": {"id": thread}})
     elif method == "model/list":

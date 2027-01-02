@@ -414,16 +414,26 @@ pub(crate) fn expect(provider: Provider, session: &str) -> Result<Arrival, Strin
     }
 }
 
-fn held(provider: Provider, session: &str) -> Option<Value> {
-    if let Some(run) = runs().lock().unwrap().values().find(|r| {
+const OPEN: &str = "this conversation is already open in the agent view";
+
+/// The run that holds conversation `session`, if any.
+fn in_agent_view(provider: Provider, session: &str) -> Option<String> {
+    let runs = runs().lock().unwrap();
+    let holds = |r: &&Arc<Run>| {
         !session.is_empty()
             && r.provider == provider
             && (r.running() || r.leaving())
             && r.session() == session
-    }) {
-        return Some(
-            json!({"error":"this conversation is already open in the agent view","run":run.id}),
-        );
+    };
+    runs.values().find(holds).map(|r| r.id.clone())
+}
+
+fn held(provider: Provider, session: &str) -> Option<Value> {
+    if let Some(run) = in_agent_view(provider, session) {
+        return Some(json!({"error":OPEN,"run":run}));
+    }
+    if LEAVING.lock().unwrap().contains(session) {
+        return Some(json!({"error":LEAVES}));
     }
     // only Claude says which conversations its processes hold
     (provider == Provider::Claude && crate::pty::live_claude_sessions().contains_key(session))
@@ -1857,20 +1867,87 @@ fn default_mode(provider: Provider) -> Option<String> {
     }
 }
 
-/// `{term}`: move the idle Claude, Codex or Gemini (`agy`) conversation of a Trame shell into the agent
-/// view. The CLI exits first (Ctrl+C, as a user would), then the same conversation resumes in its folder.
-async fn from_terminal(native: &Native, body: &Value) -> Response {
-    let Some(term) = body["term"].as_str() else {
-        return json_response(400, json!({"error":"term required"}));
-    };
-    let Some(agent) = crate::pty::agent_in_shell(term).await else {
-        return json_response(
-            404,
-            json!({"error":"no handoff-capable agent runs in that shell"}),
-        );
+/// The shells and conversations leaving a terminal now: nothing else may take them meanwhile.
+static LEAVING: Mutex<std::collections::BTreeSet<String>> =
+    Mutex::new(std::collections::BTreeSet::new());
+const LEAVES: &str = "this conversation is leaving its terminal";
+
+/// Keeps what it claimed in `LEAVING` until dropped.
+struct Leaving(Vec<String>);
+
+impl Leaving {
+    fn claim(&mut self, key: &str) -> bool {
+        let new = LEAVING.lock().unwrap().insert(key.to_owned());
+        if new {
+            self.0.push(key.to_owned());
+        }
+        new
+    }
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        let mut leaving = LEAVING.lock().unwrap();
+        for key in &self.0 {
+            leaving.remove(key);
+        }
+    }
+}
+
+/// The agent of the shell `term`, holding conversation `session` if one is named, when it may leave now; else the
+/// status and why not.
+pub(crate) async fn leaving_shell(
+    term: &str,
+    session: Option<&str>,
+) -> Result<(Provider, crate::pty::ShellAgent), (u16, String)> {
+    let Some(agent) = crate::pty::agent_in_shell(term, session).await else {
+        return Err((404, "no agent that can leave it runs in that shell".into()));
     };
     let Some(provider) = Provider::parse(agent.agent) else {
-        return json_response(409, json!({"error":"unsupported agent for handoff"}));
+        return Err((409, "unsupported agent for handoff".into()));
+    };
+    let label = provider.label();
+    let why = if !agent.front {
+        format!("{label} is behind another program in that shell: bring it back to the front first")
+    } else if provider == Provider::Codex && agent.id.is_none() {
+        // it names a conversation at its first message: before that, a run would start another one
+        "Codex has not said which conversation it is in: send it a message there first, or update it"
+            .into()
+    } else if !agent.same {
+        "another conversation runs in that shell now: look at it again".into()
+    } else if agent.idle.is_none() {
+        format!("nothing tells whether {label} is working in that shell: end it there first")
+    } else if agent.idle == Some(false) {
+        format!("{label} is working or waiting in that shell: let it finish first")
+    } else if agent.draft {
+        "that shell holds unsent text: send it or clear it with Ctrl+C first".into()
+    } else if let Some(id) = &agent.id
+        && in_agent_view(provider, id).is_some()
+    {
+        OPEN.into()
+    } else {
+        return Ok((provider, agent));
+    };
+    Err((409, why))
+}
+
+/// `{term, session?, cwd?, mode?, wait?}`: move the idle Claude, Codex or Gemini (`agy`) conversation of a Trame
+/// shell into the agent view. The CLI exits first (Ctrl+C, as a user would), then the same conversation resumes in
+/// its folder. `session` and `cwd` are what the user saw: anything else there now stays. `wait` answers once the run
+/// takes prompts.
+async fn from_terminal(native: &Native, body: &Value) -> Response {
+    let refuse = |status: u16, error: &str| json_response(status, json!({"error":error}));
+    let Some(term) = body["term"].as_str() else {
+        return refuse(400, "term required");
+    };
+    // claimed first, then looked at: a second request finds the shell as the first one leaves it
+    let mut leaving = Leaving(Vec::new());
+    if !leaving.claim(term) {
+        return refuse(409, LEAVES);
+    }
+    let (provider, agent) = match leaving_shell(term, body["session"].as_str()).await {
+        Ok(found) => found,
+        Err((status, error)) => return refuse(status, &error),
     };
     let mode = body["mode"].as_str().map(str::to_owned);
     if let Some(m) = mode.as_deref() {
@@ -1879,31 +1956,27 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
             _ => provider.modes() && MODES.contains(&m),
         };
         if !ok {
-            return json_response(400, json!({"error":"unknown permission mode"}));
+            return refuse(400, "unknown permission mode");
         }
     }
-    let label = provider.label();
-    if !agent.idle {
-        return json_response(
+    if body["cwd"].is_string() && body["cwd"].as_str() != agent.cwd.as_deref() {
+        return refuse(
             409,
-            json!({"error":format!("{label} is working or waiting in that shell: let it finish first")}),
-        );
-    }
-    // Codex names a conversation at its first message: before that, a run would start another one
-    if provider == Provider::Codex && agent.id.is_none() {
-        return json_response(
-            409,
-            json!({"error":"nothing was said to Codex in that shell yet"}),
+            "the agent works in another folder now: look again at what moves",
         );
     }
     let Some(cwd) = agent.cwd.map(PathBuf::from).filter(|p| p.is_dir()) else {
-        return json_response(409, json!({"error":"the conversation's folder is gone"}));
+        return refuse(409, "the conversation's folder is gone");
     };
+    if agent.id.as_deref().is_some_and(|id| !leaving.claim(id)) {
+        return refuse(409, LEAVES);
+    }
+    let label = provider.label();
     // held: the agent's clean exit closes its shell, and a failed start resumes it in one like it
     let shell = crate::pty::get(term);
-    // the first Ctrl+C clears a draft, the next ones exit an idle prompt
     for _ in 0..4 {
-        if !alive(agent.pid) {
+        // never typed to another program
+        if !alive(agent.pid) || !crate::pty::in_front(term, agent.pid) {
             break;
         }
         crate::pty::type_into(term, b"\x03");
@@ -1912,10 +1985,7 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while alive(agent.pid) {
         if tokio::time::Instant::now() > deadline {
-            return json_response(
-                409,
-                json!({"error":format!("{label} didn't exit in that shell")}),
-            );
+            return refuse(409, &format!("{label} didn't exit in that shell"));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -1928,7 +1998,7 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
         mode: mode.or_else(|| default_mode(provider)),
         ..Launch::default()
     };
-    let run = start_run(
+    let started = start_run(
         &native.sync,
         provider,
         cwd,
@@ -1936,23 +2006,29 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
         launch,
         Asked::Here,
     )
-    .await;
+    .await
+    .map_err(|e| format!("could not start the agent: {e}"));
+    let run = match started {
+        Ok(run) if body["wait"] == true => ready(run).await,
+        started => started,
+    };
+    let error = match run {
+        Ok(run) => return json_response(201, run.summary()),
+        Err(error) => error,
+    };
     // the CLI has left the shell: resume the conversation there rather than lose it
-    if run.is_err() {
-        let cmd = match resume.as_deref() {
-            Some(id) => provider.resume_command(id),
-            None => Some(agent.agent.to_owned()),
-        };
-        if let Some(cmd) = cmd {
-            let cmd = crate::settings::agy_command(&native.root, &cmd);
-            if let Some(shell) = &shell {
-                if let Err(e) = shell.type_or_reopen(&cmd) {
-                    eprintln!("agent view: could not resume {label} in a shell: {e:#}");
-                }
-            }
+    let cmd = match resume.as_deref() {
+        Some(id) => provider.resume_command(id),
+        None => Some(agent.agent.to_owned()),
+    };
+    if let (Some(cmd), Some(shell)) = (cmd, shell) {
+        let cmd = crate::settings::agy_command(&native.root, &cmd);
+        match shell.type_or_reopen(&cmd) {
+            Ok(()) => return refuse(500, &format!("{error}. It was resumed in a terminal")),
+            Err(e) => eprintln!("agent view: could not resume {label} in a shell: {e:#}"),
         }
     }
-    started(&run)
+    refuse(500, &error)
 }
 
 /// Move an idle run back to a Trame shell: stop it, then resume the same conversation there.

@@ -625,7 +625,7 @@ pub(crate) fn transcript_path(db: &Db, source: &str, id: &str) -> Result<Option<
         return Ok(None);
     }
     if source == "claude" {
-        return Ok(claude_copies(db, id)?.next());
+        return Ok(latest(claude_copies(db, id)?));
     }
     if source == "agy" {
         let path = transcript_dir(db, "TRACKER_AGY_DIR", "agy-sessions")?
@@ -636,6 +636,12 @@ pub(crate) fn transcript_path(db: &Db, source: &str, id: &str) -> Result<Option<
     }
     Ok(None)
 }
+
+/// The copy written last: the conversation went on there.
+fn latest(copies: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    copies.max_by_key(|path| path.metadata().and_then(|m| m.modified()).ok())
+}
+
 /// Every transcript of Claude session `id`: one conversation can be under several folders.
 fn claude_copies(db: &Db, id: &str) -> Result<impl Iterator<Item = PathBuf>> {
     let name = format!("{id}.jsonl");
@@ -682,9 +688,11 @@ pub(crate) fn place_transcript(
             .join(claude_folder(cwd))
             .join(format!("{id}.jsonl")),
         ("codex", Some(old)) => old.clone(),
-        ("codex", None) => transcript_dir(db, "TRACKER_CODEX_DIR", "codex-sessions")?
-            .join(chrono::Local::now().format("%Y/%m/%d").to_string())
-            .join(name),
+        ("codex", None) => codex_place(
+            &transcript_dir(db, "TRACKER_CODEX_DIR", "codex-sessions")?,
+            id,
+            name,
+        ),
         _ => anyhow::bail!("this agent's conversations can't move"),
     };
     write_atomic(&path, content)?;
@@ -692,6 +700,14 @@ pub(crate) fn place_transcript(
         fs::remove_file(copy)?;
     }
     Ok(copies.is_empty().then_some(path))
+}
+
+/// Where a rollout that arrives goes: under its conversation's own day, as its turns are looked for there.
+pub(crate) fn codex_place(sessions: &Path, id: &str, name: &str) -> PathBuf {
+    let today = || chrono::Local::now().format("%Y/%m/%d").to_string();
+    sessions
+        .join(crate::pty::codex_day(id).unwrap_or_else(today))
+        .join(name)
 }
 
 /// The folder Claude Code keeps `cwd`'s transcripts in: every character but letters and digits as `-`.
@@ -1262,4 +1278,27 @@ pub fn handle(
         };
         Ok((200, result))
     })())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn of_several_copies_the_one_written_last_is_the_conversation() {
+        let dir = std::env::temp_dir().join(format!("trame-copies-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let copy = |name: &str, secs: u64| {
+            let path = dir.join(name);
+            let file = fs::File::create(&path).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+                .unwrap();
+            path
+        };
+        let copies = [copy("a", 20), copy("b", 30), copy("c", 10)];
+        let found = latest(copies.iter().cloned());
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found.as_ref(), Some(&copies[1]));
+        assert_eq!(latest(std::iter::empty()), None);
+    }
 }
