@@ -71,6 +71,8 @@ export function BotMachines({ shared, device, slackEnabled, tools, busy, error, 
   const devices = [...new Set([device, ...shared.devices.map((machine) => machine.device)])];
   const missing = tools.list?.filter((tool) => shared.requiredTools.includes(tool.name) && !tool.token).map((tool) => tool.name) ?? [];
   const canEdit = shared.online && !shared.conflict && !busy;
+  // the hub never took the first save: only giving up is left
+  const unaccepted = shared.revision === 0;
   const roomy = width >= 580;
   const describe = (name: string) => {
     if (name === device) return "This machine";
@@ -91,7 +93,9 @@ export function BotMachines({ shared, device, slackEnabled, tools, busy, error, 
 
   return (
     <div id="bot-machines" className="flex w-full max-w-[840px] flex-col gap-5 px-7 py-[18px]">
-      {!shared.online && <ErrorNote>Hub unavailable. Shared schedules are skipped while the hub is offline. They cannot start locally.</ErrorNote>}
+      {shared.stopping && <ErrorNote>{`Stopping sharing${shared.problem ? `: ${shared.problem}` : ""}. Its schedules run here again once the hub confirms.`}</ErrorNote>}
+      {unaccepted && !shared.stopping && <ErrorNote>{`The hub has not accepted this bot${shared.problem ? `: ${shared.problem}` : ""}. Its schedules are paused here until it does or you stop sharing.`}</ErrorNote>}
+      {!shared.online && !unaccepted && <ErrorNote>Hub unavailable. Shared schedules are skipped while the hub is offline. They cannot start locally.</ErrorNote>}
       {shared.conflict && (
         <div className="flex flex-col gap-2 rounded-lg border border-line bg-panel p-3">
           <div className="text-[12.5px] font-semibold text-wait">Shared settings conflict</div>
@@ -151,7 +155,7 @@ export function BotMachines({ shared, device, slackEnabled, tools, busy, error, 
         {history}
       </div>
       {shared.source && (
-        <Button id="bot-stop-sharing" className="self-start" disabled={!canEdit} onClick={() => setConfirm("unshare")}>Stop sharing…</Button>
+        <Button id="bot-stop-sharing" className="self-start" disabled={unaccepted ? busy : !canEdit} onClick={() => setConfirm("unshare")}>Stop sharing…</Button>
       )}
       {confirm && (
         <Modal label={confirmLabel} width={460} onClose={() => setConfirm(null)}>
@@ -163,7 +167,7 @@ export function BotMachines({ shared, device, slackEnabled, tools, busy, error, 
           </div>
           <div className="flex flex-row justify-end gap-2">
             <Button onClick={() => setConfirm(null)}>Cancel</Button>
-            <Button variant="primary" disabled={!shared.online || busy} onClick={resolve}>{confirmLabel}</Button>
+            <Button variant="primary" disabled={(!shared.online && !unaccepted) || busy} onClick={resolve}>{confirmLabel}</Button>
           </div>
         </Modal>
       )}

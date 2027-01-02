@@ -174,3 +174,39 @@ fn definitions_are_member_scoped_and_compare_and_swap_survives_unsharing() {
         local_through + 60
     );
 }
+
+#[test]
+fn a_share_the_hub_refused_can_be_canceled_and_its_late_save_is_refused() {
+    let f = Fixture::new("cancel");
+    let save = |id: &str, revision| json!({"op":"save", "id":id, "revision":revision, "definition":f.definition()});
+    let cancel = json!({"op":"delete", "id":BOT, "revision":0});
+    let send = |body: &Value| f.send(&f.preferred_token, body);
+    // another bot holds the schedule ID: this one can never be accepted
+    assert_eq!(send(&save(OTHER_BOT, 0)).0, 200);
+    assert_eq!(send(&save(BOT, 0)).0, 409);
+    for revision in [1, 2] {
+        let (status, reply) = send(&cancel);
+        assert_eq!(
+            (status, &reply["revision"], &reply["source"]),
+            (200, &json!(revision), &json!(f.preferred)),
+            "{reply}"
+        );
+        assert!(reply["definition"].is_null() && reply["slackNext"].is_null());
+    }
+    for late in [0, 1] {
+        let (status, reply) = send(&save(BOT, late));
+        assert_eq!((status, &reply["revision"]), (409, &json!(2)));
+    }
+    let free = json!({"op":"delete", "id":OTHER_BOT, "revision":1});
+    // a live share is not canceled, and only its source ends it
+    let live = json!({"op":"delete", "id":OTHER_BOT, "revision":0});
+    assert_eq!(send(&live).0, 409);
+    assert_eq!(f.send(&f.alternate_token, &live).0, 403);
+    assert_eq!(send(&free).0, 200);
+    // what another device ended refuses this one's saves already
+    let (status, reply) = f.send(&f.alternate_token, &live);
+    assert_eq!((status, &reply["revision"]), (200, &json!(2)));
+    let mut again = save(BOT, 2);
+    again["definition"]["schedules"] = json!([]);
+    assert_eq!(send(&again).1["revision"], 3);
+}

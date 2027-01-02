@@ -19,7 +19,7 @@ use super::{
 };
 use crate::agent::{
     bots::{self, Bot},
-    connector::{Connector, Own, hold_slack},
+    connector::{Cards, Connector, Own, hold_slack},
     db_failed,
     shared_slack::Scope,
     sharing, with_db,
@@ -552,7 +552,11 @@ pub(in crate::agent) struct Apps {
     machine: String,
     ledger: Ledger,
     load: Load,
+    /// listen for shared bots only: a remote connector answers for the others
+    shared_only: bool,
     listeners: Mutex<HashMap<String, Listener>>,
+    /// accepted runs' cards by bot and bot token: a listener restart keeps them
+    cards: std::sync::Mutex<HashMap<(String, String), Arc<Cards>>>,
     #[cfg(test)]
     endpoint: Option<std::net::SocketAddr>,
 }
@@ -563,13 +567,16 @@ impl Apps {
         machine: String,
         ledger: Ledger,
         load: Load,
+        shared_only: bool,
     ) -> Self {
         Self {
             connector,
             machine,
             ledger,
             load,
+            shared_only,
             listeners: Mutex::default(),
+            cards: std::sync::Mutex::default(),
             #[cfg(test)]
             endpoint: None,
         }
@@ -581,18 +588,14 @@ impl Apps {
         self
     }
 
-    pub(in crate::agent) fn db_loader(native: Native, shared_only: bool) -> Load {
+    pub(in crate::agent) fn db_loader(native: Native) -> Load {
         Arc::new(move || {
             let mut db = Db::connect(
                 &native.root.join("socket"),
                 &native.origin,
                 Some(native.settings.clone()),
             )?;
-            let mut stored = all(&mut db)?;
-            if shared_only {
-                stored.retain(|stored| super::super::sharing::state(&stored.bot).is_some());
-            }
-            Ok(stored)
+            all(&mut db)
         })
     }
 
@@ -605,12 +608,22 @@ impl Apps {
         let Ok(Ok(stored)) = stored else {
             return eprintln!("Slack bot apps could not be read");
         };
+        self.cards.lock().unwrap().retain(|(bot, token), _| {
+            stored
+                .iter()
+                .any(|stored| stored.bot == *bot && stored.bot_token == *token)
+        });
         let wanted: HashMap<_, _> = stored
             .into_iter()
             .filter(|stored| stored.slack)
             .filter_map(|stored| {
                 let scope = self.connector.slack_scope(&stored.bot);
-                (scope != Scope::Blocked).then(|| (stored.bot.clone(), (stored, scope)))
+                let here = match scope {
+                    Scope::Local => !self.shared_only,
+                    Scope::Shared { .. } => true,
+                    Scope::Blocked => false,
+                };
+                here.then(|| (stored.bot.clone(), (stored, scope)))
             })
             .collect();
         listeners.retain(|id, listener| {
@@ -664,8 +677,15 @@ impl Apps {
                 bot: stored.name.clone(),
                 id: stored.bot.clone(),
             };
+            let cards = self
+                .cards
+                .lock()
+                .unwrap()
+                .entry((stored.bot.clone(), stored.bot_token.clone()))
+                .or_default()
+                .clone();
             tokio::spawn(async move {
-                let why = hold_slack(Arc::new(api), connector, ledger, Some(own)).await;
+                let why = hold_slack(Arc::new(api), connector, ledger, Some(own), cards).await;
                 *stopped.lock().unwrap() = Some(why);
             })
         } else {

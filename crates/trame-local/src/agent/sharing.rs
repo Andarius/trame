@@ -38,6 +38,13 @@ pub(super) struct State {
     unready: Option<String>,
 }
 
+impl State {
+    /// Canceled here while the hub's confirmation is still missing.
+    fn stopping(&self) -> bool {
+        self.routing["stopping"] == true
+    }
+}
+
 #[derive(Default)]
 struct Registry {
     available: bool,
@@ -51,6 +58,18 @@ static UPDATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub(super) fn state(id: &str) -> Option<State> {
     let canonical = uuid::Uuid::parse_str(id).ok()?.to_string();
     STATUS.read().unwrap().bots.get(&canonical).cloned()
+}
+
+/// Make `id` a shared bot whose hub is out of reach, or a local one again.
+#[cfg(test)]
+pub(super) fn lose_hub(id: &str, lost: bool) {
+    STATUS.write().unwrap().bots.remove(id);
+    if lost {
+        publish(State {
+            id: id.to_owned(),
+            ..State::default()
+        });
+    }
 }
 
 fn publish(s: State) {
@@ -136,7 +155,7 @@ fn status() -> Value {
         bots[&s.id] = json!({"device":s.device,"source":s.device==s.source,"enabled":s.enabled,"online":s.online,
             "revision":s.revision,"devices":s.devices.as_array().cloned().unwrap_or_default(),
             "schedules":s.definition["schedules"],"listener":s.definition["listener"],
-            "requiredTools":s.definition["tools"],"conflict":s.conflict,"differences":s.differences,"problem":s.issue.as_ref().or(s.unready.as_ref())});
+            "requiredTools":s.definition["tools"],"conflict":s.conflict,"differences":s.differences,"stopping":s.stopping(),"problem":s.issue.as_ref().or(s.unready.as_ref())});
     }
     json!({"available":r.available,"device":r.device,"bots":bots,"error":r.error})
 }

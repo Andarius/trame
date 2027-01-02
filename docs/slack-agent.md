@@ -77,7 +77,9 @@ A new or upgraded bot stays on this machine, even if you connect to a hub. Local
 
 Sharing is opt-in. Use a compatible hub and sign in to the same member account on each machine. Review inline instructions and schedule prompts for anything private before you share. Trame shares those texts, the name, avatar style, role, provider, mode, model and effort settings, sandbox requirement, required tool names and schedules. Folders, files, local tool configuration, hook URLs, credentials and transcripts stay on each machine. An existing bot keeps its ID, history and local secrets. If an unrelated bot already has the same name, rename it first.
 
-Changes made offline wait for the hub. Trame combines edits to different fields. If both copies changed the same field, compare the two drafts before choosing which version to keep. A disconnected shared bot keeps its local timer paused. Only the original machine can stop sharing, and the original hub must confirm before the local timer resumes at a later minute.
+Changes made offline wait for the hub. Trame combines edits to different fields. If both copies changed the same field, compare the two drafts before choosing which version to keep. A disconnected shared bot keeps its local timer paused. Only the original machine can stop sharing, and the original hub must confirm before the local timer resumes at a later minute. If the hub refuses a bot you share, its local timer stays paused and the bot page says why: fix the cause, or stop sharing to cancel and run the timer here again. Trame repeats a cancel until the hub confirms it.
+
+![A demo bot the hub refused: the reason, its paused schedule and Stop sharing](shared-bot-refused.png)
 
 ### Set up another runner
 
@@ -117,7 +119,7 @@ The hub keeps the machine, run ID, source, times, outcome and any scheduled occu
 
 The Slack listener is independent of the schedule preference. Configure the app tokens and access rules locally on the intended machine, enable that machine and wait for it to report readiness before moving the listener. Keep one listener when a machine disconnects.
 
-Slack can deliver a payload to any of an app's [open Socket Mode connections](https://docs.slack.dev/apis/events-api/using-socket-mode/#using-multiple-connections) and retries unacknowledged events. Trame checks the assigned listener and records the [event ID](https://docs.slack.dev/apis/events-api/#event-type-structure) at the hub before handling a shared mention. Duplicates and stale listeners cannot start another reply. A lost confirmation can leave a mention unanswered. Returning to local use restores recent accepted event IDs first.
+Slack can deliver a payload to any of an app's [open Socket Mode connections](https://docs.slack.dev/apis/events-api/using-socket-mode/#using-multiple-connections) and retries unacknowledged events. Trame checks the assigned listener and records the [event ID](https://docs.slack.dev/apis/events-api/#event-type-structure) at the hub before handling a shared mention. Duplicates and stale listeners cannot start another reply. A lost confirmation can leave a mention unanswered. A run that has started keeps its card up to its answer, even if the hub goes away, the bot is edited or the listener moves; its **Stop** button works only while this machine is the listener. Returning to local use restores recent accepted event IDs first.
 
 ### Manage machines in the desktop app
 

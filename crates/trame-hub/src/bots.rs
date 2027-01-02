@@ -278,6 +278,18 @@ fn reserve_schedule_ids(
         .is_none())
 }
 
+/// Refuse a first save of `id` still on its way from `device`, whose share was never accepted.
+fn cancel(client: &mut Client, user: &str, device: &str, id: &str) -> Result<()> {
+    client.execute(
+        "INSERT INTO shared_bots (user_id, id, source_device, revision, effective_minute, deleted_at)
+         VALUES ($1::text::uuid, $2::text::uuid, $3, 1, 0, clock_timestamp())
+         ON CONFLICT (user_id, id) DO UPDATE SET revision = shared_bots.revision + 1
+          WHERE shared_bots.definition IS NULL AND shared_bots.source_device = excluded.source_device",
+        &[&user, &id, &device],
+    )?;
+    Ok(())
+}
+
 fn delete(
     client: &mut Client,
     user: &str,
@@ -293,14 +305,19 @@ fn delete(
             None => return Ok(error(400, "invalid Slack event cursor")),
         },
     };
+    if revision == 0 && cursor.is_none() {
+        cancel(client, user, device, id)?;
+    }
     let Some(bot) = load_locked(client, user, id, true)? else {
         return Ok(conflict(None));
     };
-    if bot.source != device {
+    // another device's tombstone already refuses this device's saves
+    let canceled = revision == 0 && bot.definition.is_none();
+    if bot.source != device && !canceled {
         return Ok(error(403, "only the source device may unshare this bot"));
     }
     let (revision, deleted_at) = match bot.deleted_at {
-        Some(at) if bot.revision - 1 == revision => (bot.revision, at),
+        Some(at) if canceled || bot.revision - 1 == revision => (bot.revision, at),
         None if bot.revision == revision && bot.definition.is_some() && cursor.is_none() => {
             let row = client.query_one(
                 "UPDATE shared_bots SET revision = revision + 1, definition = NULL, deleted_at = clock_timestamp()

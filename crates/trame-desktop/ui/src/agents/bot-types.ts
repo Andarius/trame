@@ -41,6 +41,8 @@ export type SharedBotStatus = {
   schedules: SharedBotSchedule[];
   conflict: boolean;
   differences?: { field: string; local: unknown; remote: unknown }[];
+  /** canceled here, the hub has yet to confirm */
+  stopping?: boolean;
   problem?: string;
   error?: string;
   requiredTools: string[];

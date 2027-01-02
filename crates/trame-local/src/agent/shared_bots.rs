@@ -195,6 +195,16 @@ mod tests {
     }
 
     #[test]
+    fn named_time_zones_need_no_system_database() {
+        // the hub validates schedules in an image without zoneinfo
+        assert!(
+            jiff::tz::TimeZoneDatabase::bundled()
+                .get("Europe/Paris")
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn sharing_rejects_local_fields_and_credentials_at_every_depth() {
         let base = json!({"name":"daily","provider":"claude","sandbox":true,"tools":["gh"],"slack":false,"schedules":[rule()]});
         validate(&base).unwrap();

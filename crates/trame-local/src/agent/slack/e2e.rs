@@ -23,6 +23,11 @@ use tokio::{sync::mpsc, task::JoinHandle};
 
 const MESSAGE: &str = "1700000000.000001";
 const THREAD: &str = "1699999990.000000";
+/// Holds the history of C9 back until it gets a permit; true once it was asked for.
+static HISTORY: (tokio::sync::Semaphore, std::sync::atomic::AtomicBool) = (
+    tokio::sync::Semaphore::const_new(0),
+    std::sync::atomic::AtomicBool::new(false),
+);
 
 /// Run `exercise` in a child test process with fake Claude: runs live in a process-wide registry.
 fn in_child<F: Future<Output = ()>>(name: &str, exercise: impl FnOnce(PathBuf) -> F) {
@@ -197,6 +202,16 @@ async fn serve(
             }),
         )
         .route(
+            "/api/conversations.history",
+            get(|Query(query): Query<HashMap<String, String>>| async move {
+                if query["channel"] == "C9" {
+                    HISTORY.1.store(true, std::sync::atomic::Ordering::SeqCst);
+                    HISTORY.0.acquire().await.unwrap().forget();
+                }
+                Json(json!({"ok":true,"messages":[]}))
+            }),
+        )
+        .route(
             "/socket",
             get(move |ws: WebSocketUpgrade| async move {
                 ws.on_upgrade(move |socket| async move {
@@ -258,7 +273,7 @@ async fn fake_slack(connector: Arc<Connector>) -> (FakeSlack, JoinHandle<()>) {
     });
     let api = Arc::new(Api::new(config).unwrap().with_test_endpoint(addr));
     let slack = tokio::spawn(async move {
-        connector::hold_slack(api, connector, Ledger::memory(), None).await;
+        connector::hold_slack(api, connector, Ledger::memory(), None, Arc::default()).await;
     });
     let socket = incoming.recv().await.unwrap();
     let fake = FakeSlack {
@@ -550,8 +565,25 @@ fn a_bots_own_app_starts_it_for_its_people_only() {
                 let stored = stored.clone();
                 Arc::new(move || Ok(stored.lock().unwrap().clone()))
             };
-            let apps = own::Apps::new(connector.clone(), "Workshop".into(), Ledger::memory(), load)
-                .with_test_endpoint(addr);
+            // where a remote connector answers, only shared bots are listened for
+            let beside = own::Apps::new(
+                connector.clone(),
+                "Workshop".into(),
+                Ledger::memory(),
+                load.clone(),
+                true,
+            )
+            .with_test_endpoint(addr);
+            beside.reconcile().await;
+            assert!(beside.state(&ada.id).await.is_none());
+            let apps = own::Apps::new(
+                connector.clone(),
+                "Workshop".into(),
+                Ledger::memory(),
+                load,
+                false,
+            )
+            .with_test_endpoint(addr);
             apps.reconcile().await;
             let mut own_slack = FakeSlack {
                 app,
@@ -606,6 +638,38 @@ fn a_bots_own_app_starts_it_for_its_people_only() {
                 shared.posted.try_recv().is_err(),
                 "the shared app stays quiet"
             );
+
+            // a hub outage closes the socket, not the live run's card: Stop works once it is back
+            own_slack.mention_from("Ev5", "U5", "C7", "hang").await;
+            let stop = own_slack.posted("Stop ada").await;
+            crate::agent::sharing::lose_hub(&ada.id, true);
+            // not through the old socket before it closes, though
+            own_slack.click_from("stale", "U5", &stop).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            while let Ok(card) = own_slack.posted.try_recv() {
+                assert_ne!(card["text"], "ada stopped");
+            }
+            apps.reconcile().await;
+            assert!(apps.state(&ada.id).await.is_none());
+            // any stop drops what the queue no longer keeps
+            assert!(connector.stop("no such start").is_err());
+            crate::agent::sharing::lose_hub(&ada.id, false);
+            apps.reconcile().await;
+            own_slack.socket = incoming.recv().await.unwrap();
+            own_slack.click_from("clicked-again", "U5", &stop).await;
+            own_slack.posted("ada stopped").await;
+
+            // someone removed from the list while Trame reads the conversation starts nothing
+            own_slack.mention_from("Ev6", "U5", "C9", "hang").await;
+            until(|| HISTORY.1.load(std::sync::atomic::Ordering::SeqCst)).await;
+            stored.lock().unwrap()[0].allowed = vec!["U6".into()];
+            apps.reconcile().await;
+            own_slack.socket = incoming.recv().await.unwrap();
+            while own_slack.posted.try_recv().is_ok() {}
+            HISTORY.0.add_permits(1);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(own_slack.posted.try_recv().is_err());
+            assert_eq!(started(&root), 3);
 
             // forgetting the app stops its listener
             stored.lock().unwrap().clear();

@@ -679,7 +679,7 @@ function BotView(
   const [width, setWidth] = useState(Infinity);
   const state = botState(bot, runs.data);
   const startProblem = !shared ? undefined : !shared.enabled ? "Enable this bot on this machine first"
-    : shared.conflict ? "Resolve the shared settings conflict first" : !shared.online ? "Reconnect the Trame hub first" : shared.problem || undefined;
+    : shared.conflict ? "Resolve the shared settings conflict first" : shared.stopping ? "Sharing stops once the hub confirms" : shared.revision === 0 ? "The hub has not accepted this bot" : !shared.online ? "Reconnect the Trame hub first" : shared.problem || undefined;
   const tools = useBotTools(bot, reload);
   const updateSharing = async (action: BotSharingAction) => {
     if (sharingBusy) return;

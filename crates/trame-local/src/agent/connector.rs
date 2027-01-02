@@ -46,6 +46,8 @@ pub(crate) struct Timing {
     /// a poll with nothing to deliver is held this long
     pub hold: Duration,
     pub start_ttl: Duration,
+    /// how long a shared bot's start waits to be received
+    pub shared_wait: Duration,
     pub stop_ttl: Duration,
 }
 
@@ -56,6 +58,7 @@ impl Default for Timing {
             offline: Duration::from_secs(60),
             hold: Duration::from_secs(25),
             start_ttl: Duration::from_hours(24),
+            shared_wait: Duration::from_secs(30),
             stop_ttl: Duration::from_mins(5),
         }
     }
@@ -105,6 +108,12 @@ struct Pending {
     slack: Option<(String, Scope)>,
 }
 
+impl Pending {
+    fn shared(&self) -> bool {
+        matches!(self.slack, Some((_, Scope::Shared { .. })))
+    }
+}
+
 #[derive(Default)]
 struct Machine {
     rev: Option<String>,
@@ -133,15 +142,17 @@ struct State {
 }
 
 impl State {
-    /// Drop expired deliveries; a start not done by then fails its card.
+    /// Drop expired deliveries; a start not done by then fails its card. A received start no longer
+    /// depends on its bot's Slack assignment.
     fn prune(&mut self, now: Instant, native: Option<&Native>) {
         let starts = &mut self.starts;
         for machine in self.machines.values_mut() {
             machine.queue.retain_mut(|p| {
                 if p.expires > now
-                    && p.slack.as_ref().is_none_or(|(id, scope)| {
-                        shared_slack::scope(native.map(|app| app.root.as_path()), id) == *scope
-                    })
+                    && (p.received
+                        || p.slack.as_ref().is_none_or(|(id, scope)| {
+                            shared_slack::scope(native.map(|app| app.root.as_path()), id) == *scope
+                        }))
                 {
                     return true;
                 }
@@ -256,6 +267,7 @@ impl Connector {
     }
 
     pub(crate) fn acks(&self, machine: &str, acks: Vec<Ack>) {
+        let now = Instant::now();
         let mut state = self.state.lock().unwrap();
         let State { machines, starts } = &mut *state;
         let Some(entry) = machines.get_mut(machine) else {
@@ -271,9 +283,19 @@ impl Connector {
                     .send_if_modified(|p| std::mem::replace(&mut p.waiting, false));
             }
             match ack.state {
-                AckState::Received => entry.queue[at].received = true,
+                AckState::Received => {
+                    let pending = &mut entry.queue[at];
+                    if !pending.received && pending.shared() {
+                        pending.expires = now + self.timing.start_ttl;
+                    }
+                    pending.received = true;
+                }
                 AckState::Done => {
                     let mut pending = entry.queue.swap_remove(at);
+                    // its last status never came
+                    if let Some(tracked) = starts.remove(&ack.id) {
+                        tracked.progress.send_modify(|p| p.status = Status::Failed);
+                    }
                     if let Some(done) = pending.done.take() {
                         let _ = done.send(ack.error);
                     }
@@ -368,8 +390,9 @@ impl Connector {
         let mut state = self.state.lock().unwrap();
         state.prune(now, self.native.as_ref());
         let entry = state.machines.entry(machine.to_owned()).or_default();
+        // a shared start waits briefly for its machine; once received it lasts like any other
         let ttl = if matches!(slack.as_ref(), Some((_, Scope::Shared { .. }))) {
-            Duration::from_secs(30)
+            self.timing.shared_wait
         } else {
             self.timing.start_ttl
         };
@@ -565,7 +588,8 @@ pub(crate) async fn bridge(native: Native) {
         connector.clone(),
         machine.clone(),
         ledger.clone(),
-        own::Apps::db_loader(native.clone(), remote_mode),
+        own::Apps::db_loader(native.clone()),
+        remote_mode,
     ));
     let _ = own::APPS.set(apps.clone());
     apps.reconcile().await;
@@ -595,7 +619,7 @@ pub(crate) async fn bridge(native: Native) {
             eprintln!("Slack HTTP client could not be started");
             return std::future::pending().await;
         };
-        hold_slack(api, connector.clone(), ledger, None).await;
+        hold_slack(api, connector.clone(), ledger, None, Arc::default()).await;
     };
     let local = Arc::new(Local::new(connector.clone(), machine.clone()));
     tokio::select! {
@@ -623,50 +647,91 @@ pub(super) struct Own {
 /// The Stop buttons on live cards: button → (channel, card message, start delivery).
 type Buttons = Mutex<HashMap<String, (String, String, String)>>;
 
+/// The cards of one Slack app's accepted runs and their Stop buttons: they outlive its listener.
+#[derive(Default)]
+pub(super) struct Cards {
+    tasks: Mutex<JoinSet<()>>,
+    buttons: Arc<Buttons>,
+}
+
+impl Cards {
+    fn live(&self) -> usize {
+        let mut tasks = self.tasks.lock().unwrap();
+        while tasks.try_join_next().is_some() {}
+        tasks.len()
+    }
+
+    fn follow(&self, card: impl Future<Output = ()> + Send + 'static) {
+        self.tasks.lock().unwrap().spawn(card);
+    }
+}
+
 /// Listen to Slack and turn mentions and Stop clicks into deliveries until Slack refuses a token,
 /// which it returns. `own` is the bot of a bot's own app; the shared app routes by bot name.
+/// Accepted runs go on in `cards` after this stops; mentions not started yet end with it.
 pub(super) async fn hold_slack(
     api: Arc<Api>,
     connector: Arc<Connector>,
     ledger: Ledger,
     own: Option<Own>,
+    cards: Arc<Cards>,
 ) -> &'static str {
     let (input, mut recv) = mpsc::channel(64);
-    let buttons = Arc::new(Buttons::default());
     let dispatch = async {
-        let mut cards = JoinSet::new();
+        let mut asks = JoinSet::new();
         loop {
-            tokio::select! {
-                event = recv.recv() => match event {
-                    None => return,
-                    Some(Input::Stop(stop)) => {
-                        let delivery = buttons.lock().unwrap().get(&stop.button)
-                            .filter(|(channel, message, _)| *channel == stop.channel && *message == stop.message)
-                            .map(|(_, _, delivery)| delivery.clone());
-                        let Some(delivery) = delivery else { continue };
-                        match connector.stop(&delivery) {
-                            Ok(done) => drop(tokio::spawn(async move {
-                                if let Ok(Some(error)) = done.await {
-                                    eprintln!("Slack Stop refused: {error}");
-                                }
-                            })),
-                            Err(error) => eprintln!("Slack Stop refused: {error}"),
-                        }
+            let event = tokio::select! {
+                event = recv.recv() => event,
+                _ = asks.join_next(), if !asks.is_empty() => continue,
+            };
+            match event {
+                None => return,
+                Some(Input::Stop(stop)) => {
+                    // another machine listens for this bot now
+                    if own
+                        .as_ref()
+                        .is_some_and(|own| connector.slack_scope(&own.id) == Scope::Blocked)
+                    {
+                        continue;
                     }
-                    Some(Input::Refused(mention)) => {
-                        if let Some(own) = own.clone()
-                            && connector.slack_scope(&own.id) != Scope::Blocked
-                            && matches!(ledger.claim(&mention).await, Ok(true))
-                        {
-                            tokio::spawn(refused(api.clone(), own, mention));
-                        }
+                    let delivery = cards
+                        .buttons
+                        .lock()
+                        .unwrap()
+                        .get(&stop.button)
+                        .filter(|(channel, message, _)| {
+                            *channel == stop.channel && *message == stop.message
+                        })
+                        .map(|(_, _, delivery)| delivery.clone());
+                    let Some(delivery) = delivery else { continue };
+                    match connector.stop(&delivery) {
+                        Ok(done) => drop(tokio::spawn(async move {
+                            if let Ok(Some(error)) = done.await {
+                                eprintln!("Slack Stop refused: {error}");
+                            }
+                        })),
+                        Err(error) => eprintln!("Slack Stop refused: {error}"),
                     }
-                    Some(Input::Mention(mention)) if cards.len() < MAX_TRACKED_RUNS => {
-                        cards.spawn(card(api.clone(), connector.clone(), buttons.clone(), ledger.clone(), mention, own.clone()));
+                }
+                Some(Input::Refused(mention)) => {
+                    if let Some(own) = own.clone()
+                        && connector.slack_scope(&own.id) != Scope::Blocked
+                        && matches!(ledger.claim(&mention).await, Ok(true))
+                    {
+                        tokio::spawn(refused(api.clone(), own, mention));
                     }
-                    Some(Input::Mention(_)) => eprintln!("Slack run limit reached"),
-                },
-                _ = cards.join_next(), if !cards.is_empty() => {}
+                }
+                Some(Input::Mention(mention)) if asks.len() + cards.live() < MAX_TRACKED_RUNS => {
+                    asks.spawn(ask(
+                        api.clone(),
+                        connector.clone(),
+                        cards.clone(),
+                        ledger.clone(),
+                        mention,
+                        own.clone(),
+                    ));
+                }
+                Some(Input::Mention(_)) => eprintln!("Slack run limit reached"),
             }
         }
     };
@@ -759,11 +824,11 @@ async fn admit(
     Ok(ledger.claim(mention).await? && still_allowed())
 }
 
-/// Route a mention, queue its start and keep its thread card current.
-async fn card(
+/// Route a mention and queue its start, whose thread card then lives in `cards`.
+async fn ask(
     api: Arc<Api>,
     connector: Arc<Connector>,
-    buttons: Arc<Buttons>,
+    cards: Arc<Cards>,
     ledger: Ledger,
     mention: Mention,
     own: Option<Own>,
@@ -882,7 +947,7 @@ async fn card(
     if !still_allowed() {
         return;
     }
-    let (delivery, mut progress) = connector.start(
+    let (delivery, progress) = connector.start(
         &machine,
         bot.clone(),
         task,
@@ -891,6 +956,28 @@ async fn card(
         Some(came),
         id.as_ref().map(|id| (id.clone(), scope.clone())),
     );
+    // no await since the start: a queued run always has its card
+    cards.follow(card(
+        api,
+        cards.buttons.clone(),
+        mention,
+        bot,
+        avatar,
+        delivery,
+        progress,
+    ));
+}
+
+/// Keep the thread card of start `delivery` current, whatever happens to the bot's assignment.
+async fn card(
+    api: Arc<Api>,
+    buttons: Arc<Buttons>,
+    mention: Mention,
+    bot: String,
+    avatar: Option<String>,
+    delivery: String,
+    mut progress: watch::Receiver<Progress>,
+) {
     let button = uuid::Uuid::new_v4().simple().to_string();
     let initial = progress.borrow_and_update().clone();
     let first = status_card(&mention, &bot, &initial, avatar.as_deref(), None);
@@ -907,10 +994,6 @@ async fn card(
     // the Stop message's ts, posted while a turn runs
     let mut stop: Option<String> = None;
     loop {
-        if !still_allowed() {
-            buttons.lock().unwrap().remove(&button);
-            return;
-        }
         let running = !next.waiting && matches!(next.status, Status::Working | Status::NeedsUser);
         if running && stop.is_none() {
             let posted = api
@@ -933,10 +1016,6 @@ async fn card(
         }
         if next.status.terminal() || progress.changed().await.is_err() {
             break;
-        }
-        if !still_allowed() {
-            buttons.lock().unwrap().remove(&button);
-            return;
         }
         next = progress.borrow_and_update().clone();
         let update = status_card(&mention, &bot, &next, avatar.as_deref(), Some(message));
@@ -970,6 +1049,7 @@ mod tests {
             offline: Duration::from_millis(50),
             hold: Duration::from_millis(200),
             start_ttl: Duration::from_millis(300),
+            shared_wait: Duration::from_millis(100),
             stop_ttl: Duration::from_millis(300),
         })
     }
@@ -1075,6 +1155,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_received_shared_start_outlives_its_short_wait_and_its_assignment() {
+        let connector = connector();
+        connector.hello("m1", hello("m1", &["alpha"], "1")).unwrap();
+        let shared = Scope::Shared { revision: 1 };
+        let (id, progress) = connector.start(
+            "m1",
+            "alpha".into(),
+            "x".into(),
+            "u".into(),
+            Asked::default(),
+            None,
+            // no such shared bot: its assignment is already gone at the first prune
+            Some((uuid::Uuid::new_v4().to_string(), shared)),
+        );
+        let received = Ack {
+            id: id.clone(),
+            state: AckState::Received,
+            error: None,
+        };
+        connector.acks("m1", vec![received]);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        // any stop prunes
+        assert!(connector.stop("no such start").is_err());
+        let done = Event {
+            delivery: id,
+            status: Status::Completed,
+            run: Some("r".into()),
+            epoch: Some("e".into()),
+            link: None,
+            answer: Some("late".into()),
+            model: None,
+            activity: None,
+        };
+        connector.events("m1", vec![done]);
+        let progress = progress.borrow();
+        assert_eq!(
+            (progress.status, progress.answer.as_deref()),
+            (Status::Completed, Some("late"))
+        );
+    }
+
+    #[tokio::test]
     async fn a_start_nobody_picks_up_fails_and_a_finished_one_refuses_stop() {
         let connector = connector();
         connector.hello("m1", hello("m1", &["alpha"], "1")).unwrap();
@@ -1135,5 +1257,23 @@ mod tests {
         connector.events("m1", vec![event(Status::Completed), event(Status::Working)]);
         assert_eq!(progress.borrow().status, Status::Completed);
         assert_eq!(connector.stop(&id).unwrap_err(), "this run is over");
+
+        // a run whose last status got lost ends its card too
+        let (id, progress) = connector.start(
+            "m1",
+            "alpha".into(),
+            "z".into(),
+            "u".into(),
+            Asked::default(),
+            None,
+            None,
+        );
+        let done = Ack {
+            id,
+            state: AckState::Done,
+            error: None,
+        };
+        connector.acks("m1", vec![done]);
+        assert_eq!(progress.borrow().status, Status::Failed);
     }
 }
