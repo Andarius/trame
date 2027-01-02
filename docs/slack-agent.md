@@ -113,6 +113,12 @@ The hub keeps the machine, run ID, source, times, outcome and any scheduled occu
 
 **Missed** means the hub has no claim for a recent completed minute under the current schedule. **Start unconfirmed** means a runner took the claim and has yet to report a corresponding start. Check the original machine before manually repeating work.
 
+### Choose one Slack listener
+
+The Slack listener is independent of the schedule preference. Configure the app tokens and access rules locally on the intended machine, enable that machine and wait for it to report readiness before moving the listener. Keep one listener when a machine disconnects.
+
+Slack can deliver a payload to any of an app's [open Socket Mode connections](https://docs.slack.dev/apis/events-api/using-socket-mode/#using-multiple-connections) and retries unacknowledged events. Trame checks the assigned listener and records the [event ID](https://docs.slack.dev/apis/events-api/#event-type-structure) at the hub before handling a shared mention. Duplicates and stale listeners cannot start another reply. A lost confirmation can leave a mention unanswered. Returning to local use restores recent accepted event IDs first.
+
 ## Give a bot its own Slack app
 
 A bot with its own Slack app is a Slack user of its own: `@ada fix the flaky test` in any channel it is in starts a run of `ada`, with no name prefix. Its cards are posted as `@ada`.

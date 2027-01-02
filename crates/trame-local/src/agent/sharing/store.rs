@@ -83,9 +83,9 @@ pub(super) fn stage(
     })
 }
 
-pub(super) fn unshare(db: &mut Db, id: &str, now: i64) -> Result<()> {
+pub(super) fn unshare(db: &mut Db, id: &str, now: i64, events: &Value) -> Result<()> {
     db.transaction(|db|{
-
+        super::super::shared_slack::restore_ledger(db,events)?;
         db.query("update agent_bot_schedules set enabled=coalesce(shared_enabled,false),shared_enabled=null,
                 resume_at=date_trunc('minute',greatest(now(),to_timestamp($2::bigint)))+interval '1 minute'
                 where bot_id=$1::uuid",&[json!(id),json!(now)])?;

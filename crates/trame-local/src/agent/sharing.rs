@@ -26,7 +26,7 @@ pub(super) struct State {
     now: i64,
     pub enabled: bool,
     pub online: bool,
-
+    slack_ready: bool,
     pub definition: Value,
     pub binding: String,
     source: String,
@@ -125,7 +125,7 @@ fn readiness(db: &mut Db, s: &State) -> Result<Option<String>> {
 pub(crate) fn heartbeat(binding: &str) -> Vec<Value> {
     STATUS.read().unwrap().bots.values().filter(|s|s.binding==binding).map(|s|json!({
         "id":s.id,"revision":s.revision,"enabled":s.enabled,"ready":s.online&&s.enabled&&!s.conflict&&s.issue.is_none()&&s.unready.is_none(),
-        "reason":s.unready
+        "reason":s.unready,"slackReady":s.online&&!s.conflict&&s.issue.is_none()&&s.slack_ready
     })).collect()
 }
 
@@ -210,7 +210,7 @@ pub(crate) async fn worker(native: Native) {
         if states.is_empty() {
             continue;
         }
-
+        super::slack::own::reconcile().await;
         let mut jobs = tokio::task::JoinSet::new();
         for s in states {
             if s.online {
@@ -218,12 +218,14 @@ pub(crate) async fn worker(native: Native) {
                 jobs.spawn(async move {
                     let _ = tokio::join!(
                         dispatch::run(&app, &s),
+                        super::shared_slack::prepare(&app, &s.id),
                         super::shared_history::sync(&app, &s.id)
                     );
                 });
             }
         }
         jobs.join_all().await;
+        super::slack::own::reconcile().await;
     }
 }
 
@@ -233,7 +235,7 @@ pub(super) async fn change(native: &Native, id: &str, body: Value) -> Response {
         return json_response(404, json!({"error":"no such bot"}));
     };
     let change = sync::change(native, &canonical.to_string(), body).await;
-
+    super::slack::own::reconcile().await;
     match change {
         Ok(()) => json_response(200, json!({"ok":true})),
         Err(error) => json_response(409, json!({"error":error.to_string()})),

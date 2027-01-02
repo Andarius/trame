@@ -66,9 +66,6 @@ fn choices(model: Option<&str>, effort: Option<&str>) -> bool {
 /// Reject extra fields, including nested ones, before persisting a definition.
 pub fn validate(value: &Value) -> Result<(), String> {
     let bot = Definition::deserialize(value).map_err(|_| "invalid shared bot fields")?;
-    if bot.slack {
-        return Err("Update all runners before sharing Slack bots".into());
-    }
     let provider = bots::provider(&bot.provider).ok_or("unknown provider")?;
     if !bots::valid_name(&bot.name)
         || bot
