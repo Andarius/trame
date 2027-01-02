@@ -99,6 +99,14 @@ tramecli bot machines morning
 
 Only tool names from the original machine become requirements. A missing token, program or approved host blocks automatic runs. A stored token can still be expired. Changing provider, mode or sandbox through another machine requires enabling this copy again. Use `tramecli bot disable morning` to block new starts here. Runs already started continue. Use `tramecli bot unshare morning` on the original machine to return to local use.
 
+### Which machine runs a schedule?
+
+Each schedule has a preferred runner, an optional alternate and a named time zone. The original machine starts as preferred. A heartbeat every five seconds reports local readiness. The hub gives a ready preferred machine the first 30 seconds. An enabled, ready alternate can ask immediately when the preferred runner is missing, disabled, unready or silent for over 30 seconds.
+
+Only a new claim committed by the hub authorizes a start. The claim belongs to the account, schedule ID and scheduled UTC minute, across restarts and edits. The runner records that grant locally and rechecks its switch before starting. **Run now** is a separate, intentional run. Sharing or changing schedule timing or assignments takes effect from the next minute. At a daylight saving transition a nonexistent minute is skipped and a repeated minute runs only on its first occurrence.
+
+If both runners lose contact with the hub, neither starts. Hosting the hub and preferred runner together means a host outage can stop both. A crash or lost response after a claim can also cost a run. Trame never reassigns that claim or runs missed minutes on wake.
+
 ## Give a bot its own Slack app
 
 A bot with its own Slack app is a Slack user of its own: `@ada fix the flaky test` in any channel it is in starts a run of `ada`, with no name prefix. Its cards are posted as `@ada`.
