@@ -375,6 +375,13 @@ impl Term {
         }
     }
 
+    /// The folder the agent in front signed for.
+    fn signed_cwd(&self) -> Option<String> {
+        self.foreground_record(&self.resume.lock().unwrap())?
+            .cwd
+            .clone()
+    }
+
     fn foreground_record<'a>(&self, state: &'a ResumeState) -> Option<&'a Record> {
         let live = state.live.as_ref()?;
         let fg = self.master.lock().unwrap().process_group_leader()?;
@@ -2156,16 +2163,18 @@ fn codex_options(args: &[String]) -> Worker {
 pub(crate) fn live_claude_sessions() -> HashMap<String, Value> {
     claude_session_files()
         .into_iter()
-        .filter(|f| {
-            let pid = f["pid"].as_i64().and_then(|p| i32::try_from(p).ok());
-            // signal 0 only checks the process exists
-            pid.is_some_and(|p| p > 0 && unsafe { libc::kill(p, 0) } == 0)
-        })
+        .filter(claude_runs)
         .filter_map(|f| {
             let id = f["sessionId"].as_str()?.to_owned();
             Some((id, json!({"kind": f["kind"], "job": f["jobId"]})))
         })
         .collect()
+}
+
+/// Whether the process of a Claude session file is there; signal 0 only checks that it exists.
+fn claude_runs(file: &Value) -> bool {
+    let pid = file["pid"].as_i64().and_then(|p| i32::try_from(p).ok());
+    pid.is_some_and(|p| p > 0 && unsafe { libc::kill(p, 0) } == 0)
 }
 
 fn claude_session_files() -> Vec<Value> {
@@ -2595,18 +2604,24 @@ pub(crate) struct ShellAgent {
     pub front: bool,
     /// the shell holds text the user typed and did not send
     pub draft: bool,
+    /// another terminal holds the same conversation, even one that isn't Trame's for Claude
+    pub twice: bool,
+    /// Claude Code's config dir, for an account other than the default
+    pub account: Option<PathBuf>,
 }
 
 /// The agent of the shell `term`: the one with conversation `session`, else the one with the keyboard.
 pub(crate) async fn agent_in_shell(term: &str, session: Option<&str>) -> Option<ShellAgent> {
     let shell = get(term)?;
-    let mut here: Vec<Running> = running_in_shells()
+    let (mut here, others): (Vec<Running>, Vec<Running>) = running_in_shells()
         .await
         .into_iter()
-        .filter(|r| r.term == term && matches!(r.agent, "claude" | "codex" | "agy") && !r.asleep)
-        // its daemon would keep writing to the conversation
-        .filter(|r| r.session.job.is_none())
-        .collect();
+        .filter(|r| !r.asleep)
+        .partition(|r| r.term == term);
+    here.retain(|r| {
+        // a job's daemon would keep writing to the conversation
+        matches!(r.agent, "claude" | "codex" | "agy") && r.session.job.is_none()
+    });
     let same = |r: &Running| session.is_none_or(|s| r.session.id == s);
     let at = here
         .iter()
@@ -2617,11 +2632,21 @@ pub(crate) async fn agent_in_shell(term: &str, session: Option<&str>) -> Option<
     let cwd = i32::try_from(r.pid)
         .ok()
         .and_then(process_cwd)
+        .or_else(|| shell.signed_cwd())
         .or_else(|| shell.live_cwd());
     let known = !r.guessed && (r.agent == "claude" || crate::routes::valid_uuid(&r.session.id));
     // without its rollout a working Codex looks idle
     let tells = r.agent != "codex"
-        || codex_sessions_dir().is_some_and(|d| codex_rollout(&d, &r.session.id).is_some());
+        || codex_sessions_dir().is_some_and(|d| codex_markers(&d, &r.session.id).is_some());
+    let twice = known
+        && (here
+            .iter()
+            .chain(&others)
+            .any(|o| !o.guessed && o.session.id == r.session.id)
+            || r.agent == "claude"
+                && claude_session_files().iter().any(|f| {
+                    f["sessionId"] == r.session.id.as_str() && f["pid"] != r.pid && claude_runs(f)
+                }));
     Some(ShellAgent {
         agent: r.agent,
         cwd,
@@ -2630,13 +2655,10 @@ pub(crate) async fn agent_in_shell(term: &str, session: Option<&str>) -> Option<
         same: same(&r),
         front: shell.in_front(r.pid),
         draft: shell.typed.lock().unwrap().draft(),
+        twice,
+        account: r.session.account.map(PathBuf::from),
         id: known.then_some(r.session.id),
     })
-}
-
-/// Whether the process `pid` has the keyboard of the shell `term`.
-pub(crate) fn in_front(term: &str, pid: u32) -> bool {
-    get(term).is_some_and(|t| t.in_front(pid))
 }
 
 /// The agent kind of a live or asleep Trame shell running session `id`, when archiveable.
@@ -2724,16 +2746,17 @@ fn runs_agent(command: &str) -> bool {
 }
 
 impl Term {
-    /// Types `command` into this shell, or runs it in a new shell like this one when the agent's exit closed it.
-    pub(crate) fn type_or_reopen(&self, command: &str) -> anyhow::Result<()> {
-        if !self.exited() {
+    /// Types `command` at this shell's prompt in `cwd`, or runs it in a new shell there when this one has closed,
+    /// runs something else or is in another folder.
+    pub(crate) fn type_or_reopen(&self, cwd: &str, command: &str) -> anyhow::Result<()> {
+        if !self.exited() && self.shell_in_foreground() && self.live_cwd().as_deref() == Some(cwd) {
             self.write(format!("{command}\r").as_bytes());
             return Ok(());
         }
         let card = self.card.lock().unwrap().clone();
         spawn(
             None,
-            &self.cwd,
+            cwd,
             Some(command),
             &self.title,
             card,

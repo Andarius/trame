@@ -202,18 +202,25 @@ async fn in_shell(sync: &Sync, term: &str, session: Option<&str>) -> Result<(Fou
         .await
         .map_err(|(_, why)| why)?;
     movable(provider.name())?;
-    transcript(sync, provider, shell.id.ok_or(NOTHING_SAID)?).await?;
+    transcript(sync, provider, shell.id.ok_or(NOTHING_SAID)?, shell.account).await?;
     let folder = shell.cwd.ok_or("the conversation's folder is gone")?;
     let cwd = PathBuf::from(&folder);
     let found = off(move || Ok((work::survey(&cwd), provider, remote_of(&cwd)?))).await?;
     Ok((found, folder))
 }
 
-async fn transcript(sync: &Sync, provider: Provider, session: String) -> Result<PathBuf> {
-    sync.db(move |db| crate::imports::transcript_path(db, provider.name(), &session))
-        .await
-        .map_err(|e| format!("could not find the conversation: {e:#}"))?
-        .ok_or_else(|| NOTHING_SAID.to_owned())
+async fn transcript(
+    sync: &Sync,
+    provider: Provider,
+    session: String,
+    account: Option<PathBuf>,
+) -> Result<PathBuf> {
+    sync.db(move |db| {
+        crate::imports::transcript_on(db, provider.name(), &session, account.as_deref())
+    })
+    .await
+    .map_err(|e| format!("could not find the conversation: {e:#}"))?
+    .ok_or_else(|| NOTHING_SAID.to_owned())
 }
 
 async fn carried(node: &str, found: Result<Found>, grant: Option<&str>) -> Answer {
@@ -365,7 +372,7 @@ async fn send(
     // asked again: the turn it waited for may have taken hours
     let offer = ask(&to.to, run.provider, remote, to.grant.as_deref()).await?;
     let (session, provider) = (run.session(), run.provider);
-    let transcript = transcript(sync, provider, session.clone()).await?;
+    let transcript = transcript(sync, provider, session.clone(), run.account()).await?;
     let (moved, remote) = (run.clone(), remote.to_owned());
     let bytes = off(move || {
         let survey = work::survey(&moved.cwd)?;

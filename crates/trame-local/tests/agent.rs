@@ -568,7 +568,18 @@ fn runs_come_back_stopped_with_their_history_and_hand_off_to_a_terminal() {
     let _ = std::fs::remove_file(&log);
 }
 
-/// A server whose shells run a stand-in `codex`, an idle program that only its arguments name.
+/// An idle `codex`, which only its arguments name. Ctrl+C ends it, after a first one that starts a turn in the
+/// rollout `TURN` names, if any.
+const IDLE_CODEX: &str = r#"#!/usr/bin/perl
+$SIG{INT} = sub {
+    my $turn = delete $ENV{TURN} or exit 130;
+    open(my $rollout, ">>", $turn);
+    print $rollout qq({"type":"event_msg","payload":{"type":"task_started"}}\n);
+};
+sleep 600 while 1;
+"#;
+
+/// A server whose shells run that stand-in.
 struct CodexShells {
     t: TestDb,
     base: String,
@@ -600,9 +611,14 @@ impl CodexShells {
             ("FAKE_LOG", files.0.join("log").to_str().unwrap()),
             ("SHELL", "/bin/bash"),
             ("CODEX_HOME", files.0.to_str().unwrap()),
+            ("HOME", files.0.to_str().unwrap()),
         ]);
-        // run by an interpreter, as npm's `codex` is
-        std::fs::write(t.root.join("codex"), "sleep 600;").unwrap();
+        // what a resume finds: never this machine's own
+        let codex = files.0.join("codex");
+        std::fs::write(&codex, IDLE_CODEX).unwrap();
+        std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        std::fs::write(files.0.join(".bash_profile"), "PATH=$HOME:$PATH\n").unwrap();
         let base = t.base_url();
         let token = tokio::runtime::Runtime::new()
             .unwrap()
@@ -617,7 +633,7 @@ impl CodexShells {
     }
 
     /// Conversation `id`'s rollout, where Codex writes it, in the middle of a turn or not.
-    fn rollout(&self, id: &str, working: bool) {
+    fn rollout(&self, id: &str, working: bool) -> std::path::PathBuf {
         let (secs, _) = uuid::Uuid::parse_str(id)
             .unwrap()
             .get_timestamp()
@@ -635,8 +651,9 @@ impl CodexShells {
         if working {
             lines += "\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}";
         }
-        let file = format!("rollout-2025-06-24T10-00-00-{id}.jsonl");
-        std::fs::write(dir.join(file), lines + "\n").unwrap();
+        let file = dir.join(format!("rollout-2025-06-24T10-00-00-{id}.jsonl"));
+        std::fs::write(&file, lines + "\n").unwrap();
+        file
     }
 
     async fn post(&self, path: &str, body: Value) -> (u16, Value) {
@@ -651,42 +668,44 @@ impl CodexShells {
         (answer.status().as_u16(), answer.json().await.unwrap())
     }
 
-    /// The conversations open in the shell `term`.
-    async fn open(&self, term: &str) -> Vec<String> {
-        let all: Value = self
-            .client
-            .get(format!("{}/api/term/sessions", self.base))
+    async fn get(&self, path: &str) -> Value {
+        self.client
+            .get(format!("{}{path}", self.base))
             .header(TOKEN_HEADER, &self.token)
             .send()
             .await
             .unwrap()
             .json()
             .await
-            .unwrap();
-        all.as_array()
             .unwrap()
-            .iter()
-            .filter(|s| s["term"] == term)
-            .map(|s| s["id"].as_str().unwrap().to_owned())
-            .collect()
+    }
+
+    /// The conversations open in the shell `term`.
+    async fn open(&self, term: &str) -> Vec<String> {
+        let all = self.get("/api/term/sessions").await;
+        let here = all.as_array().unwrap().iter().filter(|s| s["term"] == term);
+        here.map(|s| s["id"].as_str().unwrap().to_owned()).collect()
     }
 
     /// A shell running Codex once per entry of `args`, all but the last in the background.
     async fn shell(&self, args: &[&str]) -> String {
-        let codex = self.t.root.join("codex");
-        let runs: Vec<String> = args
-            .iter()
-            .map(|a| format!("perl {} {a}", codex.display()))
-            .collect();
+        let runs: Vec<String> = args.iter().map(|a| self.codex(a)).collect();
+        self.run(&runs.join(" & "), args.len()).await
+    }
+
+    /// The command of a stand-in, run by an interpreter as npm's `codex` is.
+    fn codex(&self, args: &str) -> String {
+        format!("perl {} {args}", self.files.0.join("codex").display())
+    }
+
+    /// A shell running `command`, once it shows `agents` of them.
+    async fn run(&self, command: &str, agents: usize) -> String {
         let (_, shell) = self
-            .post(
-                "/api/term",
-                json!({"cwd":self.t.root,"command":runs.join(" & ")}),
-            )
+            .post("/api/term", json!({"cwd":self.t.root,"command":command}))
             .await;
         let term = shell["id"].as_str().unwrap().to_owned();
         for _ in 0..100 {
-            if self.open(&term).await.len() == args.len() {
+            if self.open(&term).await.len() == agents {
                 return term;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -718,24 +737,41 @@ fn a_codex_leaves_its_shell_only_as_the_user_saw_it() {
     const IDLE: &str = "0197a1f2-0000-7000-8000-0000000000cc";
     const WORKING: &str = "0197a1f2-0000-7000-8000-0000000000c1";
     const UNTOLD: &str = "0197a1f2-0000-7000-8000-0000000000c2";
+    const GONE: &str = "0197a1f2-0000-7000-8000-0000000000c3";
+    const OTHER: &str = "0197a1f2-0000-7000-8000-0000000000c4";
+    const ELSEWHERE: &str = "0197a1f2-0000-7000-8000-0000000000c5";
+    const SENT: &str = "0197a1f2-0000-7000-8000-0000000000c6";
     let c = CodexShells::start();
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         c.rollout(IDLE, false);
         c.rollout(WORKING, true);
+        for id in [OTHER, ELSEWHERE] {
+            c.rollout(id, false);
+        }
+        let gone = c.rollout(GONE, false);
+        std::fs::remove_file(&gone).unwrap();
+        std::os::unix::fs::symlink("/nowhere", &gone).unwrap();
         let resume = |id: &str| format!("resume {id}");
         for (args, seen, why) in [
             (String::new(), json!({}), "has not said which conversation"),
             (resume(UNTOLD), json!({}), "nothing tells whether"),
+            (resume(GONE), json!({}), "nothing tells whether"),
             (resume(WORKING), json!({}), "is working"),
             (
-                resume(IDLE),
+                resume(OTHER),
                 json!({"session":WORKING}),
                 "another conversation",
             ),
             (
-                resume(IDLE),
-                json!({"session":IDLE,"cwd":"/"}),
+                resume(ELSEWHERE),
+                json!({"session":ELSEWHERE,"cwd":"/"}),
                 "another folder",
+            ),
+            // the one before it still runs; a bare resume would only show its tab
+            (
+                format!("{}; true", resume(ELSEWHERE)),
+                json!({}),
+                "another terminal",
             ),
         ] {
             let term = c.shell(&[&args]).await;
@@ -744,6 +780,14 @@ fn a_codex_leaves_its_shell_only_as_the_user_saw_it() {
             // refused, it is still there to talk to
             assert_eq!(c.open(&term).await.len(), 1, "{args}");
         }
+
+        // a turn that starts between two Ctrl+C isn't cut short
+        let turn = c.rollout(SENT, false);
+        let command = format!("TURN={} {}", turn.display(), c.codex(&resume(SENT)));
+        let term = c.run(&command, 1).await;
+        let (status, said) = c.leave(&term, json!({"session":SENT})).await;
+        assert!(status == 409 && said.contains("is working"), "{said}");
+        assert_eq!(c.open(&term).await, [SENT]);
 
         // what was typed isn't thrown away; once cleared, the same conversation goes on as a run
         let term = c.shell(&[&resume(IDLE)]).await;
@@ -776,6 +820,8 @@ fn a_codex_leaves_its_shell_only_as_the_user_saw_it() {
     });
 }
 
+// the guess reads /proc
+#[cfg(target_os = "linux")]
 #[test]
 fn a_codex_taken_for_its_neighbour_does_not_leave_with_its_conversation() {
     let c = CodexShells::start();
@@ -833,29 +879,71 @@ fn only_the_agent_with_the_keyboard_leaves_a_shared_shell() {
 #[test]
 fn a_codex_that_cannot_resume_goes_back_to_a_terminal() {
     let c = CodexShells::start();
+    let root = c.t.root.canonicalize().unwrap();
+    std::fs::create_dir(root.join("sub")).unwrap();
     tokio::runtime::Runtime::new().unwrap().block_on(async {
-        for (id, why) in [
-            ("0197a1f2-0000-7000-8000-00000000dead", "no rollout found"),
-            ("0197a1f2-0000-7000-8000-00000000beef", "instead of"),
+        // where it goes on: at the prompt it left, else in a new shell
+        for (id, why, around, folder, same) in [
+            (
+                "0197a1f2-0000-7000-8000-00000001dead",
+                "no rollout found",
+                ("", ""),
+                "",
+                true,
+            ),
+            (
+                "0197a1f2-0000-7000-8000-00000001beef",
+                "instead of",
+                ("", ""),
+                "",
+                true,
+            ),
+            // what reads that shell's keyboard now isn't a prompt
+            (
+                "0197a1f2-0000-7000-8000-00000002dead",
+                "no rollout found",
+                ("", "; cat"),
+                "",
+                false,
+            ),
+            (
+                "0197a1f2-0000-7000-8000-00000003dead",
+                "no rollout found",
+                ("(cd sub && ", ")"),
+                "sub",
+                false,
+            ),
         ] {
             c.rollout(id, false);
-            let term = c.shell(&[&format!("resume {id}")]).await;
+            let command = format!(
+                "{}{}{}",
+                around.0,
+                c.codex(&format!("resume {id}")),
+                around.1
+            );
+            let term = c.run(&command, 1).await;
             let (status, said) = c.leave(&term, json!({"wait":true})).await;
             assert!(
                 status == 500 && said.contains(why) && said.ends_with("resumed in a terminal"),
                 "{said}"
             );
-            let runs: Value = c
-                .client
-                .get(format!("{}/api/agent/runs", c.base))
-                .header(TOKEN_HEADER, &c.token)
-                .send()
-                .await
+            assert_eq!(c.get("/api/agent/runs").await, json!([]), "a run is left");
+            let all = c.get("/api/term/sessions").await;
+            let back: Vec<&str> = all
+                .as_array()
                 .unwrap()
-                .json()
-                .await
-                .unwrap();
-            assert_eq!(runs, json!([]), "no run is left behind");
+                .iter()
+                .filter(|s| s["id"] == id)
+                .map(|s| s["term"].as_str().unwrap())
+                .collect();
+            assert_eq!((back.len(), back[0] == term), (1, same), "{command}");
+            let now = c.get(&format!("/api/term/{}/now", back[0])).await;
+            let folder = if folder.is_empty() {
+                root.clone()
+            } else {
+                root.join(folder)
+            };
+            assert_eq!(now["cwd"], json!(folder), "{command}");
         }
     });
 }
@@ -1794,16 +1882,23 @@ fn a_bots_hook_starts_its_runs_up_to_a_cap_and_only_with_its_secret() {
         assert_eq!(started.status(), 201);
         let run: Value = started.json().await.unwrap();
         assert_eq!(run["bot"], json!(id));
-        let mut ws = attach(
-            &base,
-            run["id"].as_str().unwrap(),
-            json!({"type":"attach","token":token}),
-        )
-        .await;
-        assert_eq!(
-            assistant_texts(&until(&mut ws, kind("turn.finished")).await),
-            ["echo: Message from a hook (ci):\n\nping"]
-        );
+        // its turn may be over before the first attach
+        let viewer = json!({"type":"attach","token":token});
+        let run_id = run["id"].as_str().unwrap();
+        let mut ws = attach(&base, run_id, viewer.clone()).await;
+        let hello = until(&mut ws, |v| v["type"] == "snapshot").await;
+        if hello.last().unwrap()["state"]["status"] != "ready" {
+            until(&mut ws, kind("turn.finished")).await;
+        }
+        let mut ws = attach(&base, run_id, viewer).await;
+        let hello = until(&mut ws, |v| v["type"] == "snapshot").await;
+        let items = hello.last().unwrap()["state"]["items"].as_array().unwrap();
+        let said: Vec<&Value> = items
+            .iter()
+            .filter(|i| i["kind"] == "assistant")
+            .map(|i| &i["text"])
+            .collect();
+        assert_eq!(said, ["echo: Message from a hook (ci):\n\nping"]);
 
         // four live runs at most: the finished one makes room for the fifth, a busy one never does
         for _ in 0..4 {

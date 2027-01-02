@@ -838,6 +838,8 @@ fn requested(body: &Value) -> Result<(Provider, Option<String>, Launch), &'stati
 /// Who asked for a run: this machine, or another one of the user's, maybe in the sandbox.
 enum Asked<'a> {
     Here,
+    /// this machine, for the conversation that just left a terminal
+    Leaving,
     From(&'a str, Option<sandbox::Sandbox>),
 }
 
@@ -1008,8 +1010,12 @@ async fn start_run(
         Some(session) => history(sync, provider, session).await,
         None => Vec::new(),
     };
+    let leaves = |s: &String| LEAVING.lock().unwrap().contains(s);
+    if matches!(asked, Asked::Here) && resume.as_ref().is_some_and(leaves) {
+        return Err(std::io::Error::other(LEAVES));
+    }
     let (from, sandbox) = match asked {
-        Asked::Here => (None, None),
+        Asked::Here | Asked::Leaving => (None, None),
         Asked::From(from, sandbox) => (Some(from), sandbox),
     };
     // it may have begun to arrive while its history loaded
@@ -1894,6 +1900,21 @@ impl Drop for Leaving {
     }
 }
 
+/// Why the agent of a shell can't be interrupted now, if so.
+fn occupied(label: &str, agent: &crate::pty::ShellAgent) -> Option<String> {
+    match agent.idle {
+        None => Some(format!(
+            "nothing tells whether {label} is working in that shell: end it there first"
+        )),
+        Some(false) => Some(format!(
+            "{label} is working or waiting in that shell: let it finish first"
+        )),
+        Some(true) => agent.draft.then(|| {
+            "that shell holds unsent text: send it or clear it with Ctrl+C first".to_owned()
+        }),
+    }
+}
+
 /// The agent of the shell `term`, holding conversation `session` if one is named, when it may leave now; else the
 /// status and why not.
 pub(crate) async fn leaving_shell(
@@ -1915,12 +1936,10 @@ pub(crate) async fn leaving_shell(
             .into()
     } else if !agent.same {
         "another conversation runs in that shell now: look at it again".into()
-    } else if agent.idle.is_none() {
-        format!("nothing tells whether {label} is working in that shell: end it there first")
-    } else if agent.idle == Some(false) {
-        format!("{label} is working or waiting in that shell: let it finish first")
-    } else if agent.draft {
-        "that shell holds unsent text: send it or clear it with Ctrl+C first".into()
+    } else if agent.twice {
+        "this conversation is also open in another terminal: close it there first".into()
+    } else if let Some(why) = occupied(label, &agent) {
+        why
     } else if let Some(id) = &agent.id
         && in_agent_view(provider, id).is_some()
     {
@@ -1968,16 +1987,26 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
     let Some(cwd) = agent.cwd.map(PathBuf::from).filter(|p| p.is_dir()) else {
         return refuse(409, "the conversation's folder is gone");
     };
-    if agent.id.as_deref().is_some_and(|id| !leaving.claim(id)) {
-        return refuse(409, LEAVES);
+    if let Some(id) = agent.id.as_deref() {
+        if !leaving.claim(id) {
+            return refuse(409, LEAVES);
+        }
+        // one that opened it before the claim
+        if in_agent_view(provider, id).is_some() {
+            return refuse(409, OPEN);
+        }
     }
     let label = provider.label();
     // held: the agent's clean exit closes its shell, and a failed start resumes it in one like it
     let shell = crate::pty::get(term);
     for _ in 0..4 {
-        // never typed to another program
-        if !alive(agent.pid) || !crate::pty::in_front(term, agent.pid) {
+        // looked at each time: it may be gone, or the user may have sent it something meanwhile
+        let now = crate::pty::agent_in_shell(term, agent.id.as_deref()).await;
+        let Some(now) = now.filter(|now| now.pid == agent.pid && now.front) else {
             break;
+        };
+        if let Some(why) = occupied(label, &now) {
+            return refuse(409, &why);
         }
         crate::pty::type_into(term, b"\x03");
         tokio::time::sleep(Duration::from_millis(400)).await;
@@ -1996,15 +2025,16 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
         .map(str::to_owned);
     let launch = Launch {
         mode: mode.or_else(|| default_mode(provider)),
+        account: agent.account.clone(),
         ..Launch::default()
     };
     let started = start_run(
         &native.sync,
         provider,
-        cwd,
+        cwd.clone(),
         resume.clone(),
         launch,
-        Asked::Here,
+        Asked::Leaving,
     )
     .await
     .map_err(|e| format!("could not start the agent: {e}"));
@@ -2018,17 +2048,35 @@ async fn from_terminal(native: &Native, body: &Value) -> Response {
     };
     // the CLI has left the shell: resume the conversation there rather than lose it
     let cmd = match resume.as_deref() {
-        Some(id) => provider.resume_command(id),
+        Some(id) => provider.resume_command(id, agent.account.as_deref()),
         None => Some(agent.agent.to_owned()),
     };
-    if let (Some(cmd), Some(shell)) = (cmd, shell) {
-        let cmd = crate::settings::agy_command(&native.root, &cmd);
-        match shell.type_or_reopen(&cmd) {
-            Ok(()) => return refuse(500, &format!("{error}. It was resumed in a terminal")),
-            Err(e) => eprintln!("agent view: could not resume {label} in a shell: {e:#}"),
-        }
+    let (Some(cmd), Some(shell)) = (cmd, shell) else {
+        return refuse(500, &error);
+    };
+    let cmd = crate::settings::agy_command(&native.root, &cmd);
+    if let Err(e) = shell.type_or_reopen(&cwd.to_string_lossy(), &cmd) {
+        eprintln!("agent view: could not resume {label} in a shell: {e:#}");
+    } else if let Some(id) = resume.as_deref()
+        && resumed_in_shell(id).await
+    {
+        return refuse(500, &format!("{error}. It was resumed in a terminal"));
     }
-    refuse(500, &error)
+    refuse(
+        500,
+        &format!("{error}. To go on with it, run this in its folder: {cmd}"),
+    )
+}
+
+/// Whether conversation `id` shows up in a terminal soon.
+async fn resumed_in_shell(id: &str) -> bool {
+    for _ in 0..50 {
+        if crate::pty::session_agent_kind(id).await.is_some() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    false
 }
 
 /// Move an idle run back to a Trame shell: stop it, then resume the same conversation there.
