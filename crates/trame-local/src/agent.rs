@@ -33,6 +33,7 @@ pub(crate) mod runner;
 pub(crate) mod sandbox;
 pub(crate) mod schedule;
 pub mod shared_bots;
+mod shared_history;
 
 pub(crate) mod sharing;
 pub(crate) mod slack;
@@ -1627,18 +1628,13 @@ async fn bot_route(native: &Native, req: BotRequest<'_>) -> Response {
         }
         (&Method::GET, [id, "runs"]) => {
             let (owned, limit) = ((*id).to_owned(), query_int(query, "limit", 50, 1..=200));
-            let read = with_db(native, move |db| {
-                // what the writer still holds belongs in the list
-                flush(Duration::from_secs(2));
-                if bots::get(db, &owned)?.is_none() {
-                    return Ok(None);
-                }
-                bots::history(db, &owned, limit).map(Some)
-            })
-            .await;
+            let read = shared_history::history(native, &owned, limit).await;
             match read {
                 Ok(Some(mut list)) => {
                     for row in &mut list {
+                        if row["remote"] == true {
+                            continue;
+                        }
                         let run = row["id"].as_str().and_then(get).filter(|r| r.running());
                         let waiting = run.as_ref().is_some_and(|r| r.asking());
                         row["live"] = json!(run.is_some());

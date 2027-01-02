@@ -1,4 +1,5 @@
 mod claims;
+mod history;
 
 #[cfg(test)]
 mod tests;
@@ -36,7 +37,7 @@ pub(crate) fn ensure_schema(client: &mut Client) -> Result<()> {
             ON shared_bot_schedule_ids (user_id, bot_id);",
     )?;
     claims::ensure_schema(client)?;
-
+    history::ensure_schema(client)?;
     Ok(())
 }
 
@@ -124,6 +125,9 @@ pub(crate) fn handle(db: &mut Db, user: &str, device: &str, body: &Value) -> Res
     let Ok(id) = validate::row_id(body.get("id")) else {
         return Ok(error(400, "id must be a UUID"));
     };
+    if op == "runs" {
+        return history::sync(client, user, device, &id, &body["runs"]);
+    }
     let Some(revision) = body["revision"].as_i64().filter(|n| *n >= 0) else {
         return Ok(error(400, "revision must be a nonnegative integer"));
     };
